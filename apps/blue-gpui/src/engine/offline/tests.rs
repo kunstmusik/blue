@@ -450,9 +450,24 @@ fn real_offline_engine_renders_every_container_advanced_options_and_override() {
     let plan = plain.plan(&properties, format, false).unwrap();
     render(&dir, &path, &plan).unwrap();
 
+    for (options, filename) in [
+        ("--format=wav:double", "precision.wav"),
+        ("--format=ogg:vorbis", "advanced.ogg"),
+    ] {
+        properties.disk_advanced = options.into();
+        let plan = plain.plan(&properties, format, false).unwrap();
+        render(&dir, &dir.join(filename), &plan).unwrap();
+        files += 1;
+    }
     properties.disk_advanced = "--format=flac:24bit".into();
     let plan = plain.plan(&properties, format, false).unwrap();
-    assert_eq!(plan.resolved, None);
+    assert_eq!(
+        plan.resolved,
+        Some(Format {
+            container: Container::Flac,
+            sample: Some(SampleFormat::Bits24)
+        })
+    );
     let advanced = render(&dir, &dir.join("advanced.flac"), &plan).unwrap();
     assert_eq!(&fs::read(advanced).unwrap()[..4], b"fLaC");
 

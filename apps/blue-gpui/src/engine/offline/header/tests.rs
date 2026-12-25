@@ -19,7 +19,7 @@ fn wave_format(tag: u16, bits: u16) -> Vec<u8> {
         format.extend(field.to_le_bytes());
     }
     format.extend(44_100_u32.to_le_bytes());
-    format.extend(88_200_u32.to_le_bytes());
+    format.extend((44_100_u32 * u32::from(bits / 8)).to_le_bytes());
     for field in [bits / 8, bits] {
         format.extend(field.to_le_bytes());
     }
@@ -41,7 +41,7 @@ fn extensible(tag: u16, bits: u16) -> Vec<u8> {
     format.extend([22, 0]);
     format.extend([0; 6]);
     format.extend(tag.to_le_bytes());
-    format.resize(40, 0);
+    format.extend([0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
     format
 }
 
@@ -58,8 +58,8 @@ fn aiff(kind: Option<&[u8; 4]>, bits: u16, frames: u32) -> Vec<u8> {
         chunk(b"COMM", (comm.len() as u32).to_be_bytes(), &comm),
         chunk(
             b"SSND",
-            12_u32.to_be_bytes(),
-            &[0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4],
+            (8 + u32::from(bits / 8)).to_be_bytes(),
+            &[0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4][..8 + usize::from(bits / 8)],
         ),
     ]
     .concat();
@@ -125,7 +125,11 @@ fn each_container_rejects_empty_truncated_and_mismatched_files() {
     use Container::*;
     use SampleFormat::*;
     let short = Some(Short);
-    let ircam = [&[0x64, 0xa3, 2, 0][..], &[0; 1020], &[1; 4]].concat();
+    let mut ircam = [&[0x64, 0xa3, 3, 0][..], &[0; 1020], &[1; 4]].concat();
+    ircam[4..8].copy_from_slice(&44100_f32.to_le_bytes());
+    ircam[8..12].copy_from_slice(&2_u32.to_le_bytes());
+    ircam[12..16].copy_from_slice(&2_u32.to_le_bytes());
+    assert!(!check(&ircam[..1026], Some((Ircam, short))));
     let ogg = [ogg_page(2, 0), ogg_page(4, 100)].concat();
     // Valid bytes, expected format, truncated length and a mismatched format.
     let cases = [
@@ -206,7 +210,15 @@ fn headers_without_audio_are_incomplete() {
     assert!(check(&[1; 6], Some((Raw, Some(SampleFormat::Bits24)))));
     assert!(!check(&[1; 5], Some((Raw, Some(SampleFormat::Short)))));
     assert!(!check(&[], Some((Raw, Some(SampleFormat::Short)))));
-    assert!(check(b"anything else", None));
+    assert!(!check(b"anything else", None));
+    assert!(!check(b"RIFF", None));
+    assert!(!check(&wave(&wave_format(1, 24), &[1; 4]), None));
+    assert!(!check(&aiff(None, 24, 2), None));
+    let mut padded = aiff(None, 24, 1);
+    padded[42..46].copy_from_slice(&12_u32.to_be_bytes());
+    assert!(check(&padded, None));
+    *padded.last_mut().unwrap() = 5;
+    assert!(!check(&padded, None));
     assert!(!check(&[], None));
 }
 
@@ -224,4 +236,23 @@ fn sd2_needs_its_resource_fork() {
     assert!(check().is_err());
     fs::write(path.join("..namedfork/rsrc"), b"header").unwrap();
     check().unwrap();
+}
+
+#[test]
+fn wav_validates_rate_guid_and_exact_float_precision() {
+    let mut bad = wave_format(1, 16);
+    bad[8] ^= 1;
+    assert!(!check(&wave(&bad, &[1, 2]), None));
+    let mut guid = extensible(1, 16);
+    guid[39] ^= 1;
+    assert!(!check(&wave(&guid, &[1, 2]), None));
+    let double = wave(&wave_format(3, 64), &[1; 8]);
+    assert!(check(
+        &double,
+        Some((Container::Wav, Some(SampleFormat::Double)))
+    ));
+    assert!(!check(
+        &double,
+        Some((Container::Wav, Some(SampleFormat::Float)))
+    ));
 }

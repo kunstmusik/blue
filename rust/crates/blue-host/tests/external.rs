@@ -114,6 +114,28 @@ fn outfile_written_untouched_and_empty_truncated() {
 
 #[cfg(unix)]
 #[test]
+fn rejects_fifo_and_symlink_outfiles_without_waiting_for_a_writer() {
+    for command in [
+        "rm $outfile && mkfifo $outfile # $infile",
+        "rm $outfile && ln -s $infile $outfile",
+    ] {
+        let dir = temp_dir("outfile-substitution");
+        let opts = enabled(&dir);
+        let (send, recv) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(run_external_score_command(command, "i1 0 1", &opts));
+        });
+        let result = recv.recv_timeout(Duration::from_secs(5));
+        let leftovers = leftover_ext_files(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        let err = result.expect("blocked opening $outfile").unwrap_err();
+        assert!(err.contains("Failed to read $outfile"), "{err}");
+        assert!(leftovers.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn nonzero_exit_reports_stderr_and_stdout() {
     let dir = temp_dir("stderr");
     let err = run_external_score_command(
@@ -196,6 +218,77 @@ fn timeout_and_cancel_kill_process_group_and_cleanup() {
     thread::sleep(Duration::from_millis(1200));
     assert!(!dir.join("cancel-survived").exists());
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn early_shell_exit_keeps_pipe_writers_supervised() {
+    let dir = temp_dir("inherited");
+    let opts = enabled(&dir);
+    let score =
+        run_external_score_command("(sleep 0.1; cat $infile) & exit 0", "i1 0 1", &opts).unwrap();
+    assert_eq!(score, "i1 0 1");
+
+    let short = Options {
+        external_timeout: Some(Duration::from_millis(250)),
+        ..enabled(&dir)
+    };
+    let timeout = run_external_score_command(
+        "(sleep 1; touch timeout-survived) >&2 & exit 0 # $infile",
+        "x",
+        &short,
+    )
+    .unwrap_err();
+    assert!(timeout.contains("timed out"), "{timeout}");
+
+    let cancel = enabled(&dir);
+    let flag = cancel.cancelled.clone();
+    let run = thread::spawn(move || {
+        run_external_score_command(
+            "(sleep 1; touch cancel-survived) & exit 0 # $infile",
+            "x",
+            &cancel,
+        )
+    });
+    thread::sleep(Duration::from_millis(200));
+    flag.store(true, Ordering::Release);
+    let error = run.join().unwrap().unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+
+    let overflow = run_external_score_command(
+        "(sleep 0.1; head -c 1048577 /dev/zero; sleep 1; touch overflow-survived) & exit 0 # $infile",
+        "x", &opts,
+    ).unwrap_err();
+    assert!(overflow.contains("output limit"), "{overflow}");
+    thread::sleep(Duration::from_millis(1200));
+    assert!(leftover_ext_files(&dir).is_empty());
+    for marker in ["timeout-survived", "cancel-survived", "overflow-survived"] {
+        assert!(!dir.join(marker).exists(), "{marker}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn powershell_job_owns_descendants_after_shell_exit() {
+    let dir = temp_dir("job");
+    let opts = enabled(&dir);
+    let score = run_external_score_command("Get-Content $infile", "i1 0 1", &opts).unwrap();
+    assert_eq!(score.trim(), "i1 0 1");
+    let short = Options {
+        external_timeout: Some(Duration::from_secs(3)),
+        ..opts
+    };
+    let error = run_external_score_command(
+        r#"Start-Process cmd.exe -ArgumentList '/d /c "echo ready>started & ping -n 6 127.0.0.1 >nul & echo bad>survived"' -NoNewWindow; exit 0 # $infile"#,
+        "x", &short,
+    ).unwrap_err();
+    assert!(error.contains("timed out"), "{error}");
+    assert!(dir.join("started").exists());
+    thread::sleep(Duration::from_secs(6));
+    assert!(!dir.join("survived").exists());
+    assert!(leftover_ext_files(&dir).is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 

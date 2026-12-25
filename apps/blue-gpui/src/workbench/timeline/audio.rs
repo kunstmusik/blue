@@ -137,6 +137,7 @@ impl Timeline {
         scope: StructureScope,
         target: String,
         choice: MediaChoice,
+        drop_token: Option<Arc<AtomicBool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<MediaRequest> {
@@ -161,9 +162,9 @@ impl Timeline {
             scope,
             target,
             copy_target: self.track_copy_target.clone(),
-            dropped: false,
+            dropped: drop_token.is_some(),
             grant,
-            token: self.audio_picker.begin(window.window_handle()),
+            token: drop_token.unwrap_or_else(|| self.audio_picker.begin(window.window_handle())),
         })
     }
 
@@ -175,7 +176,7 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(request) = self.media_request(scope, target, choice, window, cx) else {
+        let Some(request) = self.media_request(scope, target, choice, None, window, cx) else {
             return;
         };
         let Some(owner) = self.owner.upgrade() else {
@@ -249,14 +250,16 @@ impl Timeline {
     pub(super) fn drop_audio(
         &mut self,
         scope: StructureScope,
-        layer: String,
-        start_beat: f64,
+        point: PastePoint,
         path: PathBuf,
+        token: Arc<AtomicBool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let choice = MediaChoice::Create { start_beat };
-        if !self.media_target_exists(&layer, choice) {
+        let choice = MediaChoice::Create {
+            start_beat: point.start,
+        };
+        if !self.media_target_exists(&point.layer, choice) {
             crate::workbench::files::alert(
                 "Drop a recording on a Track layer of the root Score.",
                 window,
@@ -264,10 +267,10 @@ impl Timeline {
             );
             return;
         }
-        let Some(mut request) = self.media_request(scope, layer, choice, window, cx) else {
+        let Some(request) = self.media_request(scope, point.layer, choice, Some(token), window, cx)
+        else {
             return;
         };
-        request.dropped = true;
         let grant = request.grant.clone();
         let token = request.token.clone();
         let executor = cx.background_executor().clone();

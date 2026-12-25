@@ -1,5 +1,7 @@
 ## Context
 
+Rust is the canonical desktop design. Use the Electron betas to check compatibility with existing content and familiar workflows. Document intentional differences when Rust can preserve data or handle an interaction more reliably.
+
 The baseline is the review of f45e822ea..0fd4dfe00. Changes are grouped by resource owner so each can be reviewed and reverted independently.
 
 ## Decisions

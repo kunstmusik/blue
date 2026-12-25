@@ -12,19 +12,24 @@ const W64_RIFF: &[u8; 16] = b"riff\x2e\x91\xcf\x11\xa5\xd6\x28\xdb\x04\xc1\x00\x
 /// The tail shared by the W64 `wave`, `fmt ` and `data` GUIDs.
 const W64_TAIL: &[u8; 12] = b"\xf3\xac\xd3\x11\x8c\xd1\x00\xc0\x4f\x8e\xdb\x8a";
 
-/// `expected` is `None` when project options may have changed the container.
-/// Then a recognized header is checked and other nonempty data is accepted.
+/// With no declared format, only accept a recognized and validated header.
 pub(super) fn validate(file: &File, path: &Path, expected: Option<Format>) -> io::Result<()> {
     let len = file.metadata()?.len();
     ensure(len > 0)?;
     let mut audio = Audio { file, len };
     let found = audio.identify()?;
     let Some(Format { container, sample }) = expected else {
-        return found.map_or(Ok(()), |found| audio.check(found, None));
+        return audio.check(
+            found.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?,
+            None,
+        );
     };
     match container {
         Container::Raw => ensure(sample.is_none_or(|sample| len % width(sample) == 0)),
-        Container::Sd2 => resource_fork(path),
+        Container::Sd2 => {
+            ensure(sample.is_none_or(|sample| len % width(sample) == 0))?;
+            resource_fork(path)
+        }
         Container::Wavex => {
             ensure(found == Some(Container::Wav))?;
             audio.check(container, sample)
@@ -53,6 +58,7 @@ fn width(sample: SampleFormat) -> u64 {
         SampleFormat::Short => 2,
         SampleFormat::Bits24 => 3,
         SampleFormat::Float | SampleFormat::Long => 4,
+        SampleFormat::Double => 8,
     }
 }
 
@@ -121,36 +127,62 @@ impl Audio<'_> {
             Container::Aiff => self.aiff(sample),
             Container::Au => self.au(sample),
             Container::W64 => self.w64(sample),
-            Container::Ircam => ensure(self.len > 1024),
+            Container::Ircam => self.ircam(sample),
             Container::Flac => self.flac(sample),
             Container::Ogg => self.ogg(),
             Container::Raw | Container::Sd2 => Ok(()),
         }
     }
 
+    fn ircam(&mut self, sample: Option<SampleFormat>) -> io::Result<()> {
+        ensure(self.len > 1024)?;
+        let head = self.bytes::<16>(0)?;
+        let word = if head[0] == 0x64 { le32 } else { be32 };
+        let rate = f32::from_bits(word(&head[4..]));
+        let channels = word(&head[8..]);
+        ensure(rate.is_finite() && rate > 0. && channels > 0)?;
+        let encoding = match word(&head[12..]) {
+            2 => SampleFormat::Short,
+            4 => SampleFormat::Float,
+            0x40004 => SampleFormat::Long,
+            0x10001 => SampleFormat::Alaw,
+            0x20001 => SampleFormat::Ulaw,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        ensure(
+            sample.is_none_or(|wanted| wanted == encoding)
+                && (self.len - 1024).is_multiple_of(u64::from(channels) * width(encoding)),
+        )
+    }
+
     fn wave(&mut self, sample: Option<SampleFormat>, extensible: bool) -> io::Result<()> {
         let end = 8 + u64::from(le32(&self.bytes::<4>(4)?));
         ensure(end == self.len)?;
-        let (mut at, mut format, mut data) = (12, false, false);
+        let (mut at, mut format, mut data) = (12, None, None);
         for _ in 0..CHUNKS {
             if at >= end {
                 break;
             }
             let chunk = self.bytes::<8>(at)?;
             let size = u64::from(le32(&chunk[4..]));
-            ensure(size <= end - at - 8)?;
+            ensure(end - at >= 8 && size <= end - at - 8)?;
             match &chunk[..4] {
                 b"fmt " => {
-                    self.wave_format(at + 8, size, sample, extensible)?;
-                    format = true;
+                    ensure(format.is_none())?;
+                    format = Some(self.wave_format(at + 8, size, sample, extensible)?);
                 }
-                b"data" => data = size > 0,
+                b"data" => ensure(data.replace(size).is_none())?,
                 _ => {}
             }
             // A final odd chunk may omit its pad byte.
             at += 8 + size + size % 2;
         }
-        ensure(at >= end && format && data)
+        ensure(
+            at >= end
+                && format
+                    .zip(data)
+                    .is_some_and(|(align, bytes)| bytes > 0 && bytes % align == 0),
+        )
     }
 
     fn wave_format(
@@ -159,16 +191,20 @@ impl Audio<'_> {
         size: u64,
         sample: Option<SampleFormat>,
         extensible: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         ensure(size >= 16)?;
         let format = self.bytes::<16>(at)?;
         let (channels, rate) = (le16(&format[2..]), le32(&format[4..]));
         let (align, bits) = (le16(&format[12..]), le16(&format[14..]));
         ensure(channels > 0 && rate > 0 && align > 0)?;
+        ensure(rate.checked_mul(u32::from(align)) == Some(le32(&format[8..])))?;
         let mut tag = le16(&format);
         if tag == 0xfffe {
             ensure(size >= 40)?;
-            tag = le16(&self.bytes::<2>(at + 24)?);
+            let extension = self.bytes::<24>(at + 16)?;
+            ensure(le16(&extension) >= 22 && 18 + u64::from(le16(&extension)) <= size)?;
+            ensure(extension[10..] == [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113])?;
+            tag = le16(&extension[8..]);
         } else {
             ensure(!extensible)?;
         }
@@ -182,8 +218,11 @@ impl Audio<'_> {
                     SampleFormat::Bits24 => (1, 24),
                     SampleFormat::Long => (1, 32),
                     SampleFormat::Float => (3, 32),
+                    SampleFormat::Double => (3, 64),
                 }
-        }))
+        }))?;
+        ensure(bits > 0 && u64::from(align) == u64::from(channels) * u64::from(bits).div_ceil(8))?;
+        Ok(u64::from(align))
     }
 
     fn aiff(&mut self, sample: Option<SampleFormat>) -> io::Result<()> {
@@ -191,14 +230,14 @@ impl Audio<'_> {
         let end = 8 + u64::from(be32(&head[4..]));
         ensure(end == self.len)?;
         let compressed = &head[8..] == b"AIFC";
-        let (mut at, mut common, mut sound) = (12, false, false);
+        let (mut at, mut common, mut sound) = (12, None, None);
         for _ in 0..CHUNKS {
             if at >= end {
                 break;
             }
             let chunk = self.bytes::<8>(at)?;
             let size = u64::from(be32(&chunk[4..]));
-            ensure(size <= end - at - 8)?;
+            ensure(end - at >= 8 && size <= end - at - 8)?;
             match &chunk[..4] {
                 b"COMM" => {
                     ensure(size >= if compressed { 22 } else { 18 })?;
@@ -212,18 +251,38 @@ impl Audio<'_> {
                     ensure(
                         sample.is_none_or(|sample| aiff_sample(sample, &kind, be16(&comm[6..]))),
                     )?;
-                    common = true;
+                    let width = SampleFormat::ALL
+                        .into_iter()
+                        .chain([SampleFormat::Double])
+                        .find(|s| aiff_sample(*s, &kind, be16(&comm[6..])))
+                        .map(width)
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    let bytes = u64::from(be16(&comm)) * u64::from(be32(&comm[2..])) * width;
+                    ensure(common.replace(bytes).is_none())?;
                 }
                 b"SSND" => {
                     ensure(size >= 8)?;
                     let offset = u64::from(be32(&self.bytes::<4>(at + 8)?));
-                    sound = size - 8 > offset;
+                    ensure(
+                        size - 8 > offset
+                            && sound.replace((size - 8 - offset, at + 8 + size)).is_none(),
+                    )?;
                 }
                 _ => {}
             }
             at += 8 + size + size % 2;
         }
-        ensure(at >= end && common && sound)
+        let (bytes, after) = sound.ok_or(io::ErrorKind::InvalidData)?;
+        let expected = common.ok_or(io::ErrorKind::InvalidData)?;
+        // libsndfile includes the even-byte pad in the SSND length for
+        // odd-sized samples (e.g. a mono 24-bit render with 2,205 frames).
+        ensure(
+            at >= end
+                && (bytes == expected
+                    || (expected % 2 == 1
+                        && bytes == expected + 1
+                        && self.bytes::<1>(after - 1)? == [0])),
+        )
     }
 
     fn au(&mut self, sample: Option<SampleFormat>) -> io::Result<()> {
@@ -232,6 +291,15 @@ impl Audio<'_> {
         let (offset, size) = (word(&head[4..]), word(&head[8..]));
         ensure(offset >= 24 && size > 0 && word(&head[20..]) > 0)?;
         ensure(u64::from(offset) + u64::from(size) == self.len)?;
+        let width = match word(&head[12..]) {
+            1 | 2 | 27 => 1,
+            3 => 2,
+            4 => 3,
+            5 | 6 => 4,
+            7 => 8,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        ensure(u64::from(size) % (u64::from(word(&head[20..])) * width) == 0)?;
         ensure(sample.is_none_or(|sample| {
             word(&head[12..])
                 == match sample {
@@ -241,6 +309,7 @@ impl Audio<'_> {
                     SampleFormat::Bits24 => 4,
                     SampleFormat::Long => 5,
                     SampleFormat::Float => 6,
+                    SampleFormat::Double => 7,
                     SampleFormat::Alaw => 27,
                     SampleFormat::Uchar => 0,
                 }
@@ -251,7 +320,7 @@ impl Audio<'_> {
         let head = self.bytes::<40>(0)?;
         ensure(le64(&head[16..]) == self.len)?;
         ensure(&head[24..28] == b"wave" && &head[28..] == W64_TAIL)?;
-        let (mut at, mut format, mut data) = (40, false, false);
+        let (mut at, mut format, mut data) = (40, None, None);
         for _ in 0..CHUNKS {
             if at >= self.len {
                 break;
@@ -263,16 +332,21 @@ impl Audio<'_> {
             if &chunk[4..16] == W64_TAIL {
                 match &chunk[..4] {
                     b"fmt " => {
-                        self.wave_format(at + 24, size - 24, sample, false)?;
-                        format = true;
+                        ensure(format.is_none())?;
+                        format = Some(self.wave_format(at + 24, size - 24, sample, false)?);
                     }
-                    b"data" => data = size > 24,
+                    b"data" => ensure(data.replace(size - 24).is_none())?,
                     _ => {}
                 }
             }
             at = at.saturating_add(size.checked_next_multiple_of(8).unwrap_or(u64::MAX));
         }
-        ensure(at >= self.len && format && data)
+        ensure(
+            at >= self.len
+                && format
+                    .zip(data)
+                    .is_some_and(|(align, bytes)| bytes > 0 && bytes % align == 0),
+        )
     }
 
     fn flac(&mut self, sample: Option<SampleFormat>) -> io::Result<()> {
@@ -317,6 +391,7 @@ fn aiff_sample(sample: SampleFormat, kind: &[u8; 4], bits: u16) -> bool {
         SampleFormat::Alaw => kind.eq_ignore_ascii_case(b"alaw"),
         SampleFormat::Ulaw => kind.eq_ignore_ascii_case(b"ulaw"),
         SampleFormat::Float => kind.eq_ignore_ascii_case(b"fl32"),
+        SampleFormat::Double => kind.eq_ignore_ascii_case(b"fl64"),
         SampleFormat::Uchar => kind == b"raw ",
         SampleFormat::Schar => pcm && bits == 8,
         SampleFormat::Short => pcm && bits == 16,

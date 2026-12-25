@@ -562,14 +562,27 @@ fn private_peer_failure_never_advances_or_retries_mutation() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
-#[cfg(unix)]
+#[test]
+fn unchanged_staged_recording_is_cleaned_up() {
+    let mut private = Private::new().unwrap();
+    let path = private.dir.join("owned.wav");
+    private
+        .remember_recording(path.clone(), &File::create_new(&path).unwrap())
+        .unwrap();
+    drop(private);
+    assert!(!path.exists());
+}
+
 #[test]
 fn replaced_staged_recording_survives_private_cleanup() {
     let mut private = Private::new().unwrap();
     let path = private.dir.join("m.wav");
     let staged = File::create_new(&path).unwrap();
     private.remember_recording(path.clone(), &staged).unwrap();
+    drop(staged);
     fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    assert_eq!(private.track_copies[0].1.metadata().unwrap().nlink(), 0);
     fs::write(&path, b"replacement").unwrap();
     drop(private);
     assert_eq!(fs::read(&path).unwrap(), b"replacement");

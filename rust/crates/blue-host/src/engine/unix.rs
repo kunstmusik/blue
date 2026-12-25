@@ -13,6 +13,8 @@ pub(super) use mixer::{
 };
 mod orchestra;
 mod scheduled;
+#[cfg(windows)]
+mod staged_file;
 mod stock;
 mod track_media;
 use super::{
@@ -175,6 +177,8 @@ struct BoundPath {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(windows)]
+    identity: staged_file::Identity,
 }
 
 impl BoundPath {
@@ -184,16 +188,15 @@ impl BoundPath {
             .is_ok_and(|m| m.file_type().is_socket() && m.dev() == self.dev && m.ino() == self.ino)
     }
 
-    fn matches_file(&self) -> bool {
+    fn remove_staged(&self) {
         #[cfg(unix)]
+        if fs::symlink_metadata(&self.path)
+            .is_ok_and(|m| m.is_file() && m.dev() == self.dev && m.ino() == self.ino)
         {
-            fs::symlink_metadata(&self.path)
-                .is_ok_and(|m| m.is_file() && m.dev() == self.dev && m.ino() == self.ino)
+            let _ = fs::remove_file(&self.path);
         }
-        #[cfg(not(unix))]
-        {
-            fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file())
-        }
+        #[cfg(windows)]
+        let _ = self.identity.remove_if_same(&self.path);
     }
 }
 
@@ -213,33 +216,31 @@ struct Private {
     name: String,
     writer: [u8; 16],
     endpoints: EndpointKind,
-    track_copies: Vec<BoundPath>,
+    // Pin each file through removal so its ID cannot be reused after unlink.
+    track_copies: Vec<(BoundPath, File)>,
     child_reaped: bool,
     verified: bool,
 }
 
 impl Private {
     fn remember_recording(&mut self, path: PathBuf, file: &File) -> Result<(), EngineError> {
+        let inspect = |e| EngineError::Io("Inspect private Track file", e);
         #[cfg(unix)]
-        {
-            let metadata = file
-                .metadata()
-                .map_err(|e| EngineError::Io("Inspect private Track file", e))?;
-            self.track_copies.push(BoundPath {
-                path,
-                dev: metadata.dev(),
-                ino: metadata.ino(),
-            });
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            self.track_copies.push(BoundPath { path });
-        }
+        let staged = (
+            bound_path(path, file.metadata().map_err(inspect)?),
+            file.try_clone().map_err(inspect)?,
+        );
+        #[cfg(windows)]
+        let staged = {
+            let identity = staged_file::Identity::read(file).map_err(inspect)?;
+            let retained = identity.retain(&path).map_err(inspect)?;
+            (BoundPath { path, identity }, retained)
+        };
+        self.track_copies.push(staged);
         Ok(())
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     fn new() -> Result<Self, EngineError> {
         Self::with_transport(EngineTransport::PlatformDefault)
     }
@@ -407,10 +408,8 @@ impl Drop for Private {
         // Reader paths belong to the process lifetime, including admission
         // failure and releasing voices. Leave them in place on a reap error.
         if self.child_reaped {
-            for file in &self.track_copies {
-                if file.matches_file() {
-                    let _ = fs::remove_file(&file.path);
-                }
+            for (file, _original) in self.track_copies.drain(..) {
+                file.remove_staged();
             }
         }
         // In particular, never recursively remove a changed/foreign endpoint.

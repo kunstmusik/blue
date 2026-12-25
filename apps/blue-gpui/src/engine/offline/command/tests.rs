@@ -48,7 +48,7 @@ fn normal_mode_orders_flags_message_level_and_advanced_options() {
             "-b1024"
         ]
     );
-    assert_eq!(advanced.resolved, None);
+    assert_eq!(advanced.resolved, defaults.resolved);
 
     settings = DiskOutput {
         rewrite_header: false,
@@ -254,7 +254,7 @@ fn override_replaces_program_flags_and_takes_the_last_output() {
                 -osecond.wav --output=\"renders/final mix.flac\"";
     let (plan, destination) = plan_override(&properties(text), "", false).unwrap();
     assert_eq!(plan.args, ["--format=flac", "-m0", "-i", "in.wav"]);
-    assert_eq!(plan.resolved, None);
+    assert_eq!(plan.resolved.unwrap().container, Container::Flac);
     assert_eq!(destination, "renders/final mix.flac");
 
     let (plan, destination) =
@@ -418,4 +418,25 @@ fn project_advanced_text_may_span_lines() {
     let format = settings.output(Path::new("a.wav"), false).unwrap().1;
     let plan = |text| settings.plan(&properties(text), format, false).unwrap();
     assert_eq!(plan("-Z\n--limiter\r\n-3"), plan("-Z --limiter -3"));
+}
+
+#[test]
+fn advanced_encodings_preserve_double_and_vorbis() {
+    for (flag, container, sample) in [
+        (
+            "--format=wav:double",
+            Container::Wav,
+            Some(SampleFormat::Double),
+        ),
+        ("--format=ogg:vorbis", Container::Ogg, None),
+    ] {
+        let wanted = Some(Format { container, sample });
+        assert_eq!(
+            plan(&DiskOutput::default(), &properties(flag), "out.wav").resolved,
+            wanted
+        );
+        let (override_plan, _) =
+            plan_override(&properties(&format!("{flag} -o out.wav")), "", false).unwrap();
+        assert_eq!(override_plan.resolved, wanted);
+    }
 }

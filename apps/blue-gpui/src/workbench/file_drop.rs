@@ -10,6 +10,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[cfg(test)]
@@ -64,29 +68,110 @@ pub(super) fn on_files<V: 'static, E: InteractiveElement>(
     cx: &Context<V>,
     drop: impl Fn(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
 ) -> E {
+    on_files_at(
+        element,
+        cx,
+        |_, _, _, _| ((), None),
+        move |view, dragged, _, window, cx| drop(view, dragged, window, cx),
+    )
+}
+
+/// Resolve geometry and reserve any recording import at release. A later
+/// release can supersede it before the File Manager worker even replies.
+pub(super) type DropTarget<T> = (T, Option<Arc<AtomicBool>>);
+
+pub(super) fn on_files_at<V: 'static, E: InteractiveElement, T: 'static>(
+    element: E,
+    cx: &Context<V>,
+    capture: impl Fn(&mut V, &[PathBuf], &Window, &App) -> DropTarget<T> + Clone + 'static,
+    drop: impl Fn(&mut V, Vec<PathBuf>, DropTarget<T>, &mut Window, &mut Context<V>) + 'static,
+) -> E {
     let drop = Rc::new(drop);
     let external = drop.clone();
+    let listed_target = capture.clone();
     element
         .on_drop(cx.listener(move |view, drag: &FileDrag, window, cx| {
-            receive(view, vec![drag.0.path.clone()], &*drop, window, cx);
+            let target = listed_target(view, std::slice::from_ref(&drag.0.path), window, cx);
+            let drop = drop.clone();
+            receive_listed(
+                view,
+                drag,
+                target.1.clone(),
+                window,
+                cx,
+                move |view, path, window, cx| {
+                    drop(view, vec![path], target, window, cx);
+                },
+            );
         }))
         .on_drop(
             cx.listener(move |view, dropped: &ExternalPaths, window, cx| {
-                receive(view, dropped.paths().to_vec(), &*external, window, cx);
+                if !open_if_project(dropped.paths(), window, cx) {
+                    let target = capture(view, dropped.paths(), window, cx);
+                    external(view, dropped.paths().to_vec(), target, window, cx);
+                }
             }),
         )
 }
 
-fn receive<V>(
-    view: &mut V,
-    dragged: Vec<PathBuf>,
-    drop: &impl Fn(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>),
+/// A root listener already holds its Workbench or Frame mutably. Panel
+/// listeners can instead look the owner up through the window.
+fn drop_project(
+    view: &dyn Any,
+    window: &Window,
+    cx: &App,
+) -> Option<Entity<crate::project::ProjectEditor>> {
+    let project = |owner: &Workbench| match &owner.playback {
+        super::Playback::Project(project) => Some(project.clone()),
+        _ => None,
+    };
+    if let Some(owner) = view.downcast_ref::<Workbench>() {
+        return project(owner);
+    }
+    if let Some(frame) = view.downcast_ref::<Frame>() {
+        return project(frame.owner.upgrade()?.read(cx));
+    }
+    project(window_owner(window, cx)?.read(cx))
+}
+
+pub(super) fn receive_listed<V: 'static>(
+    view: &V,
+    drag: &FileDrag,
+    cancelled: Option<Arc<AtomicBool>>,
     window: &mut Window,
     cx: &mut Context<V>,
+    drop: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
 ) {
-    if !open_if_project(&dragged, window, cx) {
-        drop(view, dragged, window, cx);
-    }
+    let root = crate::window_content_id(window, cx);
+    let revision = |view: &V, window: &Window, cx: &App| {
+        let project = drop_project(view, window, cx)?;
+        let patch = &project.read(cx).transport()?.patch;
+        Some((patch.document.clone(), patch.revision))
+    };
+    let expected = revision(view, window, cx);
+    let entry = drag.0.clone();
+    let is_project = has_extension(&entry.path, &["blue"]);
+    let checked = cx.background_spawn(async move { entry.revalidate() });
+    cx.spawn_in(window, async move |view, cx| {
+        let result = checked.await;
+        let _ = view.update_in(cx, |view, window, cx| {
+            if cancelled.is_some_and(|token| token.load(Ordering::Acquire))
+                || crate::window_content_id(window, cx) != root
+            {
+                return;
+            }
+            if revision(view, window, cx) != expected {
+                return refuse(CHANGED, window, cx);
+            }
+            // Never follow the displayed symlink again after validation.
+            match result {
+                Err(error) => refuse(&format!("Cannot use the listed file: {error}"), window, cx),
+                Ok(path) if is_project => open_project(path, window, cx),
+                Ok(path) => drop(view, path, window, cx),
+            }
+        });
+    })
+    .detach();
 }
 
 /// GPUI hit-tests nothing while the last input was a key, and the platform's
@@ -117,18 +202,23 @@ pub(super) fn open_if_project(dragged: &[PathBuf], window: &mut Window, cx: &mut
     true
 }
 
-/// The window's Workbench, directly or through its detached frame. Deferred so
-/// the panel that received the drop is no longer borrowed.
+fn window_owner(window: &Window, cx: &App) -> Option<Entity<Workbench>> {
+    let root = window.root::<gpui_kit::component::Root>().flatten()?;
+    let view = crate::window_content(root.read(cx), cx);
+    view.clone().downcast::<Workbench>().ok().or_else(|| {
+        let frame = view.downcast::<Frame>().ok()?;
+        frame.read(cx).owner.upgrade()
+    })
+}
+
+/// Deferred so the panel that received the drop is no longer borrowed.
 fn open_project(path: PathBuf, window: &mut Window, cx: &mut App) {
+    let root = crate::window_content_id(window, cx);
     window.defer(cx, move |window, cx| {
-        let Some(root) = window.root::<gpui_kit::component::Root>().flatten() else {
+        if crate::window_content_id(window, cx) != root {
             return;
-        };
-        let view = crate::window_content(root.read(cx), cx);
-        let owner = view.clone().downcast::<Workbench>().ok().or_else(|| {
-            let frame = view.downcast::<Frame>().ok()?;
-            frame.read(cx).owner.upgrade()
-        });
+        }
+        let owner = window_owner(window, cx);
         if let Some(owner) = owner {
             owner.update(cx, |owner, cx| {
                 owner.open_dropped_project(path, window, cx);

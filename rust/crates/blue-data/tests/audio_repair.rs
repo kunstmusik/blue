@@ -257,3 +257,40 @@ fn phase169_repairs_frozen_sources_and_shared_definitions_without_rekeying() {
     doc.replay(&redo.inverse).unwrap();
     assert_eq!(save(&doc), post);
 }
+
+#[test]
+fn pattern_rows_repair_frozen_output_and_retained_original_together() {
+    let xml = XML.replace(
+        "  </score>",
+        r#"
+      <patternsLayerGroup name="Beats"><patternLayers>
+        <patternLayer name="Frozen"><soundObject type="FrozenSoundObject">
+          <subjectiveDuration>1</subjectiveDuration><numChannels>2</numChannels>
+          <frozenWaveFileName>pattern.wav</frozenWaveFileName>
+          <soundObject type="AudioFile"><subjectiveDuration>1</subjectiveDuration>
+          <soundFileName>inside.wav</soundFileName></soundObject>
+        </soundObject><patternData>1</patternData></patternLayer>
+      </patternLayers></patternsLayerGroup></score>"#,
+    );
+    let mut doc = load(&xml);
+    let before = save(&doc);
+    assert!(
+        doc.repairable_audio_paths()
+            .ends_with(&["pattern.wav".into(), "inside.wav".into()])
+    );
+    let op = repair(
+        &doc,
+        vec![
+            replacement("pattern.wav", 2.),
+            replacement("inside.wav", 2.),
+        ],
+    );
+    let changed = doc.submit(op).unwrap().unwrap();
+    let after = save(&doc);
+    assert_eq!(after.matches("media/replacement.wav").count(), 2);
+    assert_eq!(save(&load(&after)), after);
+    let undone = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    doc.replay(&undone.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}

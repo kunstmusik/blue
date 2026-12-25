@@ -130,7 +130,11 @@ impl ProjectDocument {
                         }
                     }
                 }
-                Group::Patterns(_) => {}
+                Group::Patterns(group) => {
+                    for row in &group.rows {
+                        collect(&row.object, &mut add);
+                    }
+                }
             }
         }
         for (_, object) in &project.score.library {
@@ -282,7 +286,11 @@ fn visit_slots(
                     }
                 }
             }
-            Group::Patterns(_) => {}
+            Group::Patterns(group) => {
+                for row in &mut group.rows {
+                    walk(&mut row.object, visit)?;
+                }
+            }
         }
     }
     for (_, object) in &mut project.score.library {

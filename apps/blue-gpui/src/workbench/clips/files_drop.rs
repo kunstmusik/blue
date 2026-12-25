@@ -24,9 +24,18 @@ impl Clips {
         slot: ClipsSlot,
         cx: &Context<Self>,
     ) -> E {
-        file_drop::on_files(element, cx, move |this, dragged, window, cx| {
-            this.drop_recording(&scope, slot.clone(), dragged, window, cx)
-        })
+        file_drop::on_files_at(
+            element,
+            cx,
+            |this: &mut Self, paths, window, _| {
+                let token = file_drop::offers(paths, RECORDING)
+                    .then(|| this.import.begin(window.window_handle()));
+                ((), token)
+            },
+            move |this, dragged, target, window, cx| {
+                this.drop_recording(&scope, slot.clone(), dragged, target, window, cx)
+            },
+        )
         .drag_over::<FileDrag>(|style, drag, _, _| {
             outline(style, std::slice::from_ref(&drag.0.path))
         })
@@ -66,6 +75,7 @@ impl Clips {
         scope: &Scope,
         slot: ClipsSlot,
         dragged: Vec<PathBuf>,
+        ((), token): file_drop::DropTarget<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -75,9 +85,9 @@ impl Clips {
         let Some(path) = file_drop::one_file(dragged, window, cx) else {
             return;
         };
-        if !file_drop::has_extension(&path, RECORDING) {
+        let Some(token) = token.filter(|_| file_drop::has_extension(&path, RECORDING)) else {
             return files::alert("Drop a WAV recording on a bin.", window, cx);
-        }
+        };
         let Some(grant) = ImportGrant::capture(self.project.read(cx)) else {
             return files::alert(
                 "Open the project with access to its audio folder before adding a recording.",
@@ -86,7 +96,6 @@ impl Clips {
             );
         };
         let expected = self.expected(&slot);
-        let token = self.import.begin(window.window_handle());
         let worker = cx.background_executor().clone();
         let mut scope = scope.clone();
         cx.spawn_in(window, async move |view, cx| {

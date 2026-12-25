@@ -103,8 +103,16 @@ impl SoundFontViewer {
             })
             .on_drop(cx.listener(
                 |viewer, drag: &crate::workbench::file_manager::FileDrag, window, cx| {
-                    let path = std::slice::from_ref(&drag.0.path);
-                    if !crate::workbench::file_drop::open_if_project(path, window, cx) {
+                    if crate::workbench::file_drop::has_extension(&drag.0.path, &["blue"]) {
+                        crate::workbench::file_drop::receive_listed(
+                            viewer,
+                            drag,
+                            None,
+                            window,
+                            cx,
+                            |_, _, _, _| {},
+                        );
+                    } else {
                         viewer.drop_listed(drag.0.clone(), cx);
                     }
                     cx.stop_propagation();

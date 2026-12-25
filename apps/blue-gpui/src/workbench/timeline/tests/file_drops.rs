@@ -12,10 +12,7 @@ use crate::{
 };
 use blue_data::project::{ProjectOperation, StructureEdit};
 use blue_host::libraries::LibraryType;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 const LANE: &str = "timeline-lane-0-0";
 
@@ -421,7 +418,7 @@ fn detached_score_window_takes_recordings_and_projects(cx: &mut TestAppContext) 
 fn timed(snap: bool) -> String {
     format!(
         "<timeState><snapEnabled>{snap}</snapEnabled><snapValue>BEAT</snapValue></timeState>\
-         <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"120\"/></tempoMap></timeContext>"
+         <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"120\" curve=\"CONSTANT\"/></tempoMap></timeContext>"
     )
 }
 
@@ -514,7 +511,11 @@ fn unsnapped_recording_lands_under_the_pointer_scrolled_and_zoomed(cx: &mut Test
 
 #[gpui::test]
 fn file_manager_drag_shows_the_recording_length_and_drops_it(cx: &mut TestAppContext) {
-    let (study, mut view) = study_from(cx, false, true, &timed(true));
+    let timing = timed(true).replace(
+        "</tempoMap>",
+        r#"<tempoPoint beat="4" tempo="60" curve="CONSTANT"/></tempoMap>"#,
+    );
+    let (study, mut view) = study_from(cx, false, true, &timing);
     let files = cx.read(|cx| {
         let shell = study.shell.read(cx);
         shell.media_tools.as_ref().unwrap().files().clone()
@@ -546,19 +547,50 @@ fn file_manager_drag_shows_the_recording_length_and_drops_it(cx: &mut TestAppCon
     let width = |view: &mut VisualTestContext| {
         f32::from(view.debug_bounds("score-file-ghost").unwrap().size.width)
     };
-    assert!((width(&mut view) - 2. * beat).abs() < 1.);
-    // A late answer about another file changes nothing.
+    // The measured callback lands after the tempo change. One second
+    // at 60 BPM spans one beat, even though the project starts at 120.
+    assert!((width(&mut view) - beat).abs() < 1.);
+    // The cached measurement must follow the start, including a tempo
+    // change inside the preview. At beat 3 one second spans 1.5 beats.
+    let earlier = point(lane.left() + px(beat * 3.5), lane.center().y);
+    view.simulate_mouse_move(earlier, held, Modifiers::default());
+    view.run_until_parked();
+    assert!((width(&mut view) - 1.5 * beat).abs() < 1.);
+    view.simulate_mouse_move(to, held, Modifiers::default());
+    view.run_until_parked();
     let timeline = cx.read(|cx| study.shell.read(cx).timeline.clone().unwrap());
+    let stale = std::rc::Rc::new(blue_host::file_manager::Entry {
+        path: study.recording.clone(),
+        canonical: study.recording.canonicalize().unwrap(),
+        kind: blue_host::file_manager::Kind::File,
+    });
     view.update(|_, cx| {
-        timeline.update(cx, |timeline, cx| {
-            timeline.measured(Path::new("/other.wav"), Some(30.), cx)
-        })
+        timeline.update(cx, |timeline, cx| timeline.measured(&stale, Some(30.), cx))
     });
     view.run_until_parked();
-    assert!((width(&mut view) - 2. * beat).abs() < 1.);
-    view.simulate_mouse_up(to, held, Modifiers::default());
+    assert!((width(&mut view) - beat).abs() < 1.);
+    // Scroll after release but before the validation worker replies.
+    // The old pointer now lies two beats farther into the score.
+    view.update(|window, cx| {
+        let release = gpui_kit::MouseUpEvent {
+            position: to,
+            button: held,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(gpui_kit::InputEvent::to_platform_input(release), cx);
+        assert!(!cx.has_active_drag());
+        timeline.update(cx, |timeline, cx| {
+            let before = timeline.scroll.offset();
+            timeline
+                .scroll
+                .set_offset(before - point(px(2. * beat), px(0.)));
+            assert!(timeline.scroll.offset().x < before.x);
+            cx.notify();
+        });
+    });
     view.run_until_parked();
-    assert_eq!(added_clip(&study, cx), (5., 2.));
+    assert_eq!(added_clip(&study, cx), (5., 1.));
     assert!(view.debug_bounds("score-file-ghost").is_none());
 }
 

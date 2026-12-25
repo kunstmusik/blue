@@ -2,11 +2,12 @@
 //! sound object on any layer. The ghost follows Electron's Track drop preview.
 use super::{structure::StructureScope, *};
 use crate::workbench::{file_drop, file_manager::FileDrag, library_transfer::Transfer};
-use blue_host::libraries::LibraryType;
 use blue_host::{Options, select_track_audio};
+use blue_host::{file_manager::Entry, libraries::LibraryType};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-const RECORDING: &[&str] = &["wav"];
+pub(super) const RECORDING: &[&str] = &["wav"];
 pub(super) const SOUND_OBJECT: &[&str] = &["blueObject", "xml"];
 /// Electron's preview length for a recording it has not measured. It measures
 /// File Manager drags while they hover; external drags are never read.
@@ -21,8 +22,16 @@ pub(super) struct FileGhost {
 
 /// The File Manager recording under the pointer and its length, once read.
 pub(super) struct FileLength {
-    path: PathBuf,
-    beats: Option<f64>,
+    entry: Rc<Entry>,
+    seconds: Option<f64>,
+}
+
+fn preview_beats(transport: Option<&Transport>, start: f64, seconds: Option<f64>) -> f64 {
+    seconds
+        .zip(transport)
+        .map(|(seconds, map)| map.project_beat_at(map.project_seconds_at(start) + seconds) - start)
+        .filter(|beats| beats.is_finite() && *beats > 0.)
+        .unwrap_or(GHOST_BEATS)
 }
 
 impl Timeline {
@@ -38,6 +47,7 @@ impl Timeline {
         element
             .on_drag_move(cx.listener(
                 move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    this.file_length = None;
                     let dragged = event.drag(cx).paths().to_vec();
                     let at = (event.bounds, event.event.position);
                     this.hover_file(&external, axis, at, &dragged, window, cx);
@@ -45,12 +55,13 @@ impl Timeline {
             ))
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<FileDrag>, window, cx| {
-                    let dragged = vec![event.drag(cx).0.path.clone()];
+                    let entry = event.drag(cx).0.clone();
+                    let dragged = std::slice::from_ref(&entry.path);
                     let at = (event.bounds, event.event.position);
                     if at.0.contains(&at.1) {
-                        this.measure_recording(&dragged[0], cx);
+                        this.measure_recording(&entry, window, cx);
                     }
-                    this.hover_file(&layer, axis, at, &dragged, window, cx);
+                    this.hover_file(&layer, axis, at, dragged, window, cx);
                 }),
             )
     }
@@ -73,12 +84,14 @@ impl Timeline {
             .map(|point| FileGhost {
                 layer: point.layer,
                 start: point.start,
-                beats: self
-                    .file_length
-                    .as_ref()
-                    .filter(|length| dragged == std::slice::from_ref(&length.path))
-                    .and_then(|length| length.beats)
-                    .unwrap_or(GHOST_BEATS),
+                beats: preview_beats(
+                    self.project.read(cx).transport(),
+                    point.start,
+                    self.file_length
+                        .as_ref()
+                        .filter(|length| dragged == std::slice::from_ref(&length.entry.path))
+                        .and_then(|length| length.seconds),
+                ),
             });
         // Each row reports every movement; only the hovered one may replace
         // another row's preview.
@@ -92,41 +105,62 @@ impl Timeline {
         }
     }
 
-    /// Read a dragged recording's length on a worker, once for each path.
-    fn measure_recording(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !file_drop::has_extension(path, RECORDING)
-            || self.file_length.as_ref().is_some_and(|l| l.path == path)
+    /// Only File Manager entries can be inspected before release. Keep a
+    /// distinct request for each drag, even when the same path is dragged again.
+    fn measure_recording(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if !file_drop::has_extension(&entry.path, RECORDING)
+            || self
+                .file_length
+                .as_ref()
+                .is_some_and(|l| *l.entry == *entry)
         {
             return;
         }
+        let Some(transport) = self.project.read(cx).transport() else {
+            return;
+        };
+        let expected = (transport.patch.document.clone(), transport.patch.revision);
+        let root = crate::window_content_id(window, cx);
+        let entry = Rc::new(entry.clone());
         self.file_length = Some(FileLength {
-            path: path.to_owned(),
-            beats: None,
+            entry: entry.clone(),
+            seconds: None,
         });
-        let path = path.to_owned();
-        let source = path.clone();
-        let worker = cx.background_executor().clone();
-        cx.spawn(async move |view, cx| {
-            let seconds = worker
-                .spawn(async move { recording_seconds(&source) })
-                .await;
-            let _ = view.update(cx, |view, cx| view.measured(&path, seconds, cx));
+        let source = (*entry).clone();
+        let worker =
+            cx.background_spawn(async move { recording_seconds(&source.revalidate().ok()?) });
+        cx.spawn_in(window, async move |view, cx| {
+            let seconds = worker.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if crate::window_content_id(window, cx) == root
+                    && view.curve_host(window, cx)
+                    && view.project.read(cx).transport().is_some_and(|t| {
+                        t.patch.document == expected.0 && t.patch.revision == expected.1
+                    })
+                {
+                    view.measured(&entry, seconds, cx);
+                }
+            });
         })
         .detach();
     }
 
-    /// An answer for a path the pointer no longer carries changes nothing.
-    pub(super) fn measured(&mut self, path: &Path, seconds: Option<f64>, cx: &mut Context<Self>) {
-        let beats = seconds
-            .zip(self.project.read(cx).transport())
-            .map(|(seconds, transport)| transport.project_beat_at(seconds))
-            .filter(|beats| beats.is_finite() && *beats > 0.);
-        let Some(length) = self.file_length.as_mut().filter(|l| l.path == path) else {
+    pub(super) fn measured(
+        &mut self,
+        entry: &Rc<Entry>,
+        seconds: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(length) = self
+            .file_length
+            .as_mut()
+            .filter(|l| Rc::ptr_eq(&l.entry, entry))
+        else {
             return;
         };
-        length.beats = beats;
-        if let Some((ghost, beats)) = self.file_ghost.as_mut().zip(beats) {
-            ghost.beats = beats;
+        length.seconds = seconds;
+        if let Some(ghost) = &mut self.file_ghost {
+            ghost.beats = preview_beats(self.project.read(cx).transport(), ghost.start, seconds);
             cx.notify();
         }
     }
@@ -186,12 +220,13 @@ impl Timeline {
     pub(super) fn drop_files(
         &mut self,
         scope: &StructureScope,
-        layer: String,
         dragged: Vec<PathBuf>,
+        (point, token): file_drop::DropTarget<Option<PastePoint>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.file_ghost = None;
+        self.file_length = None;
         cx.notify();
         if !self.accept_drop(scope, window, cx) {
             return;
@@ -199,12 +234,15 @@ impl Timeline {
         let Some(path) = file_drop::one_file(dragged, window, cx) else {
             return;
         };
-        let x = window.mouse_position().x;
-        let Some(point) = self.paste_point(scope.axis, layer, x, window, cx) else {
+        let Some(point) = point else {
             return;
         };
         if file_drop::has_extension(&path, RECORDING) {
-            self.drop_audio(scope.clone(), point.layer, point.start, path, window, cx);
+            if let Some(token) = token {
+                self.drop_audio(scope.clone(), point, path, token, window, cx);
+            } else {
+                crate::workbench::files::alert("Drop a WAV recording.", window, cx);
+            }
         } else if file_drop::has_extension(&path, SOUND_OBJECT) {
             let scope = scope.clone();
             file_drop::load(
@@ -243,7 +281,6 @@ impl Timeline {
 
 /// A preview reads only the header of the regular file being dragged.
 fn recording_seconds(path: &Path) -> Option<f64> {
-    let path = path.canonicalize().ok()?;
     if !path.is_file() {
         return None;
     }
@@ -251,6 +288,6 @@ fn recording_seconds(path: &Path) -> Option<f64> {
         audio_root: path.parent().map(Path::to_path_buf),
         ..Default::default()
     };
-    let media = select_track_audio(&path, None, &options).ok()?;
+    let media = select_track_audio(path, None, &options).ok()?;
     Some(media.duration_seconds)
 }

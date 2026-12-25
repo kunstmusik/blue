@@ -345,3 +345,203 @@ fn a_pipe_is_refused_without_waiting_for_a_writer() {
         .expect("the read waits on the pipe");
     assert!(error.contains("regular file"), "{error}");
 }
+
+fn listed_file(path: &std::path::Path) -> super::FileDrag {
+    super::FileDrag(blue_host::file_manager::Entry {
+        path: path.to_owned(),
+        canonical: path.canonicalize().unwrap(),
+        kind: blue_host::file_manager::Kind::File,
+    })
+}
+
+#[gpui::test]
+fn listed_drop_refuses_missing_files_and_stale_revisions_or_windows(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = test_support::open_score(cx, SINE, true);
+    let path = dir.path().join("voice.binstr");
+    fs::write(&path, "<x/>").unwrap();
+    let drag = listed_file(&path);
+    let release = |window: &mut Window, cx: &mut App| {
+        shell.update(cx, |owner, cx| {
+            super::receive_listed(owner, &drag, None, window, cx, |_, _, _, _| {
+                panic!("invalid drop reached a panel")
+            });
+        });
+    };
+    fs::remove_file(&path).unwrap();
+    view.update(release);
+    view.run_until_parked();
+    said(&mut view, cx, "Cannot use the listed file");
+
+    fs::write(&path, "<x/>").unwrap();
+    view.update(|window, cx| {
+        release(window, cx);
+        shell.update(cx, |owner, cx| {
+            let Playback::Project(project) = &owner.playback else {
+                panic!()
+            };
+            let document = project.read(cx).history().unwrap().document();
+            let patch = document.arrangement_patch(ArrangementEdit::Add {});
+            assert!(owner.apply_project_command(
+                ProjectOperation::Arrangement(patch).into(),
+                window,
+                cx,
+            ));
+        });
+    });
+    view.run_until_parked();
+    said(&mut view, cx, super::CHANGED);
+    view.update(|window, cx| {
+        release(window, cx);
+        crate::replace_project(crate::project::ProjectEditor::untitled(), window, cx);
+    });
+    view.run_until_parked();
+    assert!(cx.pending_prompt().is_none());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn listed_project_drop_never_opens_a_retargeted_symlink(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+
+    let (dir, shell, mut view) = test_support::open_score(cx, SINE, true);
+    let first = dir.path().join("first.blue");
+    let other = dir.path().join("other.blue");
+    let link = dir.path().join("alias.blue");
+    fs::write(&first, SINE).unwrap();
+    fs::write(&other, SINE).unwrap();
+    symlink(&first, &link).unwrap();
+    let drag = listed_file(&link);
+    fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    let before = cx.update(|cx| cx.windows().len());
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            super::receive_listed(owner, &drag, None, window, cx, |_, _, _, _| {
+                panic!("project reached a panel")
+            });
+        });
+    });
+    view.run_until_parked();
+    said(&mut view, cx, "Entry changed");
+    assert_eq!(cx.update(|cx| cx.windows().len()), before);
+}
+
+#[gpui::test]
+fn newer_recording_owns_the_track_and_bin_before_listed_validation_returns(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{FileDropEvent, InputEvent, MouseButton, MouseUpEvent, point, px};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("project.blue");
+    fs::write(&file, test_support::TRACK_MEDIA).unwrap();
+    write_track_wave(&root.join("source.wav"), 100, 200);
+    write_track_wave(&root.join("First.wav"), 3000, -2000);
+    let newer = root.join("Newer.wav");
+    write_track_wave(&newer, 4000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        crate::Input::from(crate::project::ProjectEditor::with_runtime(
+            file,
+            true,
+            None,
+            Some(root.clone()),
+        )),
+    );
+    view.simulate_resize(gpui_kit::size(px(1300.), px(920.)));
+    let project = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let files = owner.media_tools.as_ref().unwrap().files().clone();
+            files.update(cx, |files, _| files.use_home(root));
+            owner.activate_panel(PanelKey::FileManager, window, cx);
+            let Playback::Project(project) = &owner.playback else {
+                panic!()
+            };
+            project.clone()
+        })
+    });
+    view.run_until_parked();
+    let home = view.debug_bounds("file-manager-row-Home").unwrap().center();
+    view.simulate_click(home, Default::default());
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    for target in ["timeline-lane-0-0", "clips-slot-0-0"] {
+        if target == "clips-slot-0-0" {
+            view.update(|window, cx| {
+                shell.update(cx, |owner, cx| {
+                    owner.activate_panel(PanelKey::Clips, window, cx)
+                })
+            });
+            view.run_until_parked();
+            // TRACK_MEDIA already has a Track shared with the Score.
+            let at = view.debug_bounds("clips-create-scene").unwrap().center();
+            view.simulate_click(at, Default::default());
+            view.run_until_parked();
+            // Inserting the previous recording revealed its editor in the bottom dock.
+            view.update(|window, cx| {
+                shell.update(cx, |owner, cx| {
+                    owner.activate_panel(PanelKey::FileManager, window, cx)
+                })
+            });
+            view.run_until_parked();
+        }
+        let from = view
+            .debug_bounds("file-manager-row-First.wav")
+            .unwrap()
+            .center();
+        let bounds = view.debug_bounds(target).unwrap();
+        let mut position = bounds.center();
+        position.x = position.x.min(bounds.left() + px(300.));
+        let button = MouseButton::Left;
+        view.simulate_mouse_down(from, button, Default::default());
+        view.simulate_mouse_move(from + point(px(12.), px(0.)), button, Default::default());
+        view.simulate_mouse_move(position, button, Default::default());
+        view.run_until_parked();
+        view.update(|window, cx| {
+            assert!(cx.has_active_drag());
+            let up = MouseUpEvent {
+                position,
+                button,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(InputEvent::to_platform_input(up), cx);
+            assert!(!cx.has_active_drag());
+            // Neither worker can answer between the two releases.
+            for event in [
+                FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths([newer.clone()].into_iter().collect()),
+                },
+                FileDropEvent::Pending { position },
+                FileDropEvent::Submit { position },
+            ] {
+                window.dispatch_event(InputEvent::to_platform_input(event), cx);
+            }
+        });
+        view.run_until_parked();
+        assert!(cx.pending_prompt().is_none(), "{target}");
+        let xml = || {
+            cx.read(|cx| {
+                project
+                    .read(cx)
+                    .history()
+                    .unwrap()
+                    .document()
+                    .project()
+                    .unwrap()
+                    .save_xml()
+            })
+        };
+        let saved = xml();
+        assert!(
+            saved.contains("Newer.wav") && !saved.contains("First.wav"),
+            "{target}"
+        );
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert!(!xml().contains("Newer.wav"), "{target}");
+    }
+}

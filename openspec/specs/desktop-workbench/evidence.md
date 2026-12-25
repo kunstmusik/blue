@@ -1834,3 +1834,11 @@ The compiler and Electron arrangement lookup at 0fd4dfe00 prefer exact links the
 ### Playback publication and command ordering
 
 The Clips launcher tracks outstanding requests independently. A queued launch waits for the acknowledged graph, including an edit followed by undo. Stop can cancel it during a retry or in the same input batch. Tests exercise rejected publications, concurrent receipts, run replacement, pause admission and retaining or releasing held MIDI notes on device changes. Review exposed a Stop race and missing pending feedback, both covered by regressions. The desktop test run passed 1,777 tests with 110 ignored. These are simulated checks, with physical MIDI and audible playback still unverified.
+
+### Render, process and media ownership
+
+External generators retain supervision through pipe drain and reject nonregular output including a substituted FIFO or symlink. Staged recordings keep a file handle until cleanup. Unix process groups cover children that stay in the group. Windows job and file identity checks need [native qualification](../rust-development/platforms.md#file-identity-checks-to-qualify-on-windows).
+
+File Manager revalidates the listed entry before adoption. Score captures the layer and beat at release and calculates preview length from that beat to match the committed clip across tempo changes. This corrects the zero-origin conversion in Electron's TrackLayerGroupCanvas. Review added retargeted link, intervening scroll and competing drop cases for Score and Clips. Pattern rows repair both frozen output and the retained original with undo, redo and reload.
+
+The portable suite passed 1,027 blue-data integration tests plus native, Node and Chromium checks. All 38 offline tests with ignored cases enabled passed on macOS with Blue Engine and Csound 7.1.0, including advanced FLAC, double WAV and OGG Vorbis, override output and the container sweep. The real run exposed an odd-size 24-bit AIFF pad, now accepted only for a single zero byte following odd audio. Fixed-width checks use header frame alignment where available. Raw and SD2 data check sample alignment, with a separate SD2 resource fork check. Structural checks do not prove decoded PCM identity.

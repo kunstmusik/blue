@@ -343,9 +343,26 @@ impl Timeline {
         };
         let drop_project = drop.clone();
         let (file_scope, file_layer) = (clips_scope.clone(), drop_layer.clone());
-        let el = file_drop::on_files(el, cx, move |this, dragged, window, cx| {
-            this.drop_files(&file_scope, file_layer.clone(), dragged, window, cx)
-        })
+        let axis = file_scope.axis;
+        let el = file_drop::on_files_at(
+            el,
+            cx,
+            move |this: &mut Self, paths, window, cx| {
+                let point = this.paste_point(
+                    axis,
+                    file_layer.clone(),
+                    window.mouse_position().x,
+                    window,
+                    cx,
+                );
+                let token = file_drop::offers(paths, super::files::RECORDING)
+                    .then(|| this.audio_picker.begin(window.window_handle()));
+                (point, token)
+            },
+            move |this, dragged, target, window, cx| {
+                this.drop_files(&file_scope, dragged, target, window, cx)
+            },
+        )
         .drag_over::<FileDrag>(|style, drag, _, _| {
             let offered = std::slice::from_ref(&drag.0.path);
             library_drop_style(

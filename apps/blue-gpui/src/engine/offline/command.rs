@@ -109,6 +109,8 @@ pub(crate) enum SampleFormat {
     Schar,
     Uchar,
     Float,
+    // Supported in advanced options, outside the preferences list.
+    Double,
     Short,
     Long,
     #[serde(rename = "24BIT")]
@@ -134,6 +136,7 @@ impl SampleFormat {
             Self::Schar => "SCHAR",
             Self::Uchar => "UCHAR",
             Self::Float => "FLOAT",
+            Self::Double => "DOUBLE",
             Self::Short => "SHORT",
             Self::Long => "LONG",
             Self::Bits24 => "24BIT",
@@ -147,6 +150,7 @@ impl SampleFormat {
             Self::Schar => "schar",
             Self::Uchar => "uchar",
             Self::Float => "float",
+            Self::Double => "double",
             Self::Short => "short",
             Self::Long => "long",
             Self::Bits24 => "24bit",
@@ -175,7 +179,7 @@ impl Format {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RenderPlan {
     pub args: Vec<String>,
-    /// `None` when advanced options or an override may change the container.
+    /// The effective format after applying project and override options.
     pub resolved: Option<Format>,
 }
 
@@ -306,7 +310,7 @@ impl DiskOutput {
         if play {
             require_playable_options(&advanced, format.sample)?;
         }
-        let resolved = advanced.is_empty().then_some(format);
+        let resolved = Some(resolve_format(&advanced, format)?);
         args.extend(advanced);
         Ok(RenderPlan { args, resolved })
     }
@@ -333,32 +337,71 @@ fn require_playable_name(path: &Path) -> Result<(), String> {
 /// Csound, the last container and sample format win.
 fn require_playable_options(
     options: &[String],
-    mut sample: Option<SampleFormat>,
+    sample: Option<SampleFormat>,
 ) -> Result<(), String> {
     use SampleFormat::*;
-    let mut container = Some(Container::Wav);
+    let Format { container, sample } = resolve_format(
+        options,
+        Format {
+            container: Container::Wav,
+            sample,
+        },
+    )?;
+    if match container {
+        Container::Wav => !matches!(sample, Some(Alaw | Ulaw)),
+        Container::Wavex => sample == Some(Short),
+        _ => false,
+    } {
+        Ok(())
+    } else {
+        Err("Render and Play can only play PCM or float WAV, or 16-bit WAVEX. Change the format in the project's Disk Advanced Settings.".into())
+    }
+}
+
+// Resolve only output selectors. Buffer sizes, logging and other flags must
+// never weaken the checks on a staged render.
+fn resolve_format(options: &[String], initial: Format) -> Result<Format, String> {
+    use SampleFormat::*;
+    let Format {
+        mut container,
+        mut sample,
+    } = initial;
     for option in options {
         if let Some(formats) = option.strip_prefix("--format=") {
             for format in formats.split(':') {
-                if let Some(known) = SampleFormat::ALL.into_iter().find(|s| s.flag() == format) {
-                    sample = Some(known);
+                if format == "vorbis" {
+                    sample = None;
                 } else if format == "double" {
-                    sample = Some(Float);
+                    sample = Some(Double);
+                } else if let Some(known) =
+                    SampleFormat::ALL.into_iter().find(|s| s.flag() == format)
+                {
+                    sample = Some(known);
                 } else {
-                    container = Container::ALL.into_iter().find(|c| c.flag() == format);
+                    container = Container::ALL
+                        .into_iter()
+                        .find(|c| c.flag() == format)
+                        .ok_or_else(|| format!("Cannot verify disk format {format}."))?;
                 }
             }
             continue;
         }
         match option.as_str() {
-            "--wave" => container = Some(Container::Wav),
-            "--aiff" | "--au" | "--ircam" | "--ogg" | "--mpeg" | "--noheader" => container = None,
+            "--wave" => container = Container::Wav,
+            "--aiff" => container = Container::Aiff,
+            "--au" => container = Container::Au,
+            "--ircam" => container = Container::Ircam,
+            "--ogg" => container = Container::Ogg,
+            "--noheader" => container = Container::Raw,
+            "--mpeg" => return Err("Cannot verify MPEG disk output.".into()),
             _ => {}
         }
         for (_, flag) in short_flags(option) {
             match flag {
-                'W' => container = Some(Container::Wav),
-                'A' | 'J' | 'h' => container = None,
+                'W' => container = Container::Wav,
+                'A' => container = Container::Aiff,
+                'J' => container = Container::Ircam,
+                'h' => container = Container::Raw,
                 'a' => sample = Some(Alaw),
                 'u' => sample = Some(Ulaw),
                 'c' => sample = Some(Schar),
@@ -371,17 +414,13 @@ fn require_playable_options(
             }
         }
     }
-    let playable = match container {
-        Some(Container::Wav) => !matches!(sample, Some(Alaw | Ulaw)),
-        // The player reads the extensible header only for 16-bit audio.
-        Some(Container::Wavex) => sample == Some(Short),
-        _ => false,
-    };
-    if playable {
-        Ok(())
-    } else {
-        Err("Render and Play can only play PCM or float WAV, or 16-bit WAVEX. Change the format in the project's Disk Advanced Settings.".into())
+    if container == Container::Ogg {
+        sample = None;
+    } else if sample.is_none() {
+        return Err("Vorbis output requires OGG.".into());
     }
+    container.check_platform()?;
+    Ok(Format { container, sample })
 }
 
 /// Complete override mode. Also returns the destination as the project wrote it.
@@ -441,8 +480,14 @@ pub(crate) fn plan_override(
     }
     Ok((
         RenderPlan {
+            resolved: Some(resolve_format(
+                &args,
+                Format {
+                    container: Container::Wav,
+                    sample: Some(SampleFormat::Short),
+                },
+            )?),
             args,
-            resolved: None,
         },
         destination,
     ))
