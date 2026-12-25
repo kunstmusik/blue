@@ -394,7 +394,7 @@ impl BlueLive {
             id: cell.id.clone(),
             enabled: !enabled,
         });
-        let target = cell.map_or_else(|| Target::Empty(slot), |cell| Target::Cell(cell.id.clone()));
+        let target = cell.map_or(Target::Empty(slot), |cell| Target::Cell(cell.id.clone()));
         let right_target = target.clone();
         let menu_target = target.clone();
         let weak = cx.weak_entity();

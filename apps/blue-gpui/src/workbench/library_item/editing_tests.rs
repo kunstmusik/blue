@@ -794,7 +794,7 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
             payload,
             breadcrumb: vec![],
         };
-        let mut future = Box::pin(super::user_content(&event));
+        let mut future = std::pin::pin!(super::user_content(&event));
         match future
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))

@@ -154,8 +154,8 @@ impl Draft {
         } else {
             None
         };
-        let points = points.map_or_else(
-            || std::borrow::Cow::Borrowed(self.parameter.points.as_slice()),
+        let points = points.map_or(
+            std::borrow::Cow::Borrowed(self.parameter.points.as_slice()),
             std::borrow::Cow::Owned,
         );
         if self.enabled && points.len() < 2 {

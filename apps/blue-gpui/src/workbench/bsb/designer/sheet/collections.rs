@@ -216,7 +216,7 @@ fn dropdown_items(
                 })
             };
             let moves = [
-                index.checked_sub(1).map(&to),
+                index.checked_sub(1).map(to),
                 (index + 1 < items.len()).then(|| to(index + 1)),
             ];
             let remove = edit(BsbDropdownItemEdit::Remove {
@@ -411,7 +411,7 @@ fn line_row(
         })
     };
     let moves = [
-        index.checked_sub(1).map(&to),
+        index.checked_sub(1).map(to),
         (index + 1 < count).then(|| to(index + 1)),
     ];
     let remove = edit(BsbLineEdit::Remove {

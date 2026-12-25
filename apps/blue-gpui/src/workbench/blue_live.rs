@@ -227,22 +227,21 @@ impl BlueLive {
         }) {
             self.cancel(cx);
         }
-        self.target =
-            self.target.take().and_then(|target| {
-                let next = next.as_ref().filter(|_| same_document)?;
-                match target {
-                    Target::Empty(slot)
-                        if slot.column < next.data.columns && slot.row < next.data.rows =>
-                    {
-                        Some(next.cell(&slot).map_or_else(
-                            || Target::Empty(slot),
-                            |cell| Target::Cell(cell.id.clone()),
-                        ))
-                    }
-                    Target::Cell(ref id) if next.by_id(id).is_some() => Some(target),
-                    _ => None,
+        self.target = self.target.take().and_then(|target| {
+            let next = next.as_ref().filter(|_| same_document)?;
+            match target {
+                Target::Empty(slot)
+                    if slot.column < next.data.columns && slot.row < next.data.rows =>
+                {
+                    Some(
+                        next.cell(&slot)
+                            .map_or(Target::Empty(slot), |cell| Target::Cell(cell.id.clone())),
+                    )
                 }
-            });
+                Target::Cell(ref id) if next.by_id(id).is_some() => Some(target),
+                _ => None,
+            }
+        });
         self.selected_set = self.selected_set.filter(|&index| {
             same_document
                 && next
