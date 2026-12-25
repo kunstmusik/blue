@@ -616,3 +616,58 @@ fn a_quantized_line_ramps_from_its_extrapolated_start() {
     let points = &control.automation.as_ref().unwrap().points;
     assert_eq!(points, &[(0., control.value), (0.5, -8.), (1.5, -10.)]);
 }
+
+fn bsb_param_xml(min: &str, max: &str, value: &str, enabled: &str, points: &str) -> String {
+    let instrument = format!(
+        r#"<instrumentAssignment arrangementId="2">
+        <instrument type="blue.orchestra.BlueSynthBuilder">
+          <name>OutOfBounds</name>
+          <instrumentText>kGain = &lt;gain&gt;</instrumentText>
+          <parameterList><parameter name="gain" uniqueId="oob-gain" min="{min}" max="{max}" value="{value}" bdresolution="-1" automationEnabled="{enabled}">
+            <line min="{min}" max="{max}" version="2">{points}</line>
+          </parameter></parameterList>
+          <graphicInterface>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="oob-slider" version="2">
+                <objectName>gain</objectName><minimum>{min}</minimum><maximum>{max}</maximum><value>{value}</value>
+                <bdresolution>-1</bdresolution><automationAllowed>true</automationAllowed>
+              </bsbObject>
+            </bsbObject>
+          </graphicInterface>
+        </instrument>
+      </instrumentAssignment>"#
+    );
+    GAIN.replace("</arrangement>", &format!("{instrument}</arrangement>"))
+}
+
+#[test]
+fn non_automated_parameter_allows_historical_out_of_bounds_fixed_seed() {
+    let xml = bsb_param_xml(
+        "0",
+        "1",
+        "7.3536",
+        "false",
+        r#"<linePoint x="0.0" y="7.3536"/>"#,
+    );
+    let doc = load(&xml);
+
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let control = plan
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == "oob-gain")
+        .unwrap();
+    assert_eq!((control.min, control.max), (0.0, 1.0));
+    assert_eq!(control.value, 7.3536);
+    assert!(control.automation.is_none());
+
+    let (_score, live_plan) = doc.prepare_live_input_plan().unwrap();
+    let live_control = live_plan
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == "oob-gain")
+        .unwrap();
+    assert_eq!((live_control.min, live_control.max), (0.0, 1.0));
+    assert_eq!(live_control.value, 7.3536);
+    assert!(live_control.automation.is_none());
+}

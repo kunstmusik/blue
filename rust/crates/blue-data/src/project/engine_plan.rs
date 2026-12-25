@@ -551,8 +551,10 @@ impl ProjectDocument {
                 }
                 if !parameter.min.is_finite()
                     || !parameter.max.is_finite()
+                    || parameter.min > parameter.max
                     || !compiled.value.is_finite()
-                    || !(parameter.min..=parameter.max).contains(&compiled.value)
+                    || (parameter.enabled
+                        && !(parameter.min..=parameter.max).contains(&compiled.value))
                 {
                     return Err(invalid("invalid bounds or initial value"));
                 }
@@ -741,8 +743,9 @@ fn project_automation(
     let bounds = min..=max;
     if !min.is_finite()
         || !max.is_finite()
+        || min > max
         || !value.is_finite()
-        || !bounds.contains(&value)
+        || (line.enabled && !bounds.contains(&value))
         || line.points.iter().any(|&(beat, value)| {
             !beat.is_finite() || !value.is_finite() || !bounds.contains(&value)
         })
@@ -970,4 +973,183 @@ fn interpolate(
         .is_finite()
         .then_some(value)
         .ok_or("interpolation exceeds numeric range")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_clock() -> PassClock {
+        PassClock {
+            map: TempoMap::default(),
+            jumps: vec![],
+            ramps: vec![],
+        }
+    }
+
+    #[test]
+    fn project_automation_allows_non_automated_out_of_bounds_seed_only() {
+        let clock = empty_clock();
+
+        // Disabled parameter with finite value outside [min, max] succeeds with no curve.
+        let disabled = AutomationLine {
+            bounds: (0.0, 1.0),
+            enabled: false,
+            points: &[],
+        };
+        assert!(
+            project_automation(
+                disabled,
+                7.3536,
+                EngineCurve::Linear,
+                false,
+                &clock,
+                (0.0, 4.0)
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // Inverted bounds, non-finite values, and enabled out-of-bounds values/points fail.
+        for (line, value) in [
+            (
+                AutomationLine {
+                    bounds: (1.0, 0.0),
+                    enabled: false,
+                    points: &[],
+                },
+                0.5,
+            ),
+            (
+                AutomationLine {
+                    bounds: (0.0, 1.0),
+                    enabled: false,
+                    points: &[],
+                },
+                f64::NAN,
+            ),
+            (
+                AutomationLine {
+                    bounds: (0.0, 1.0),
+                    enabled: false,
+                    points: &[],
+                },
+                f64::INFINITY,
+            ),
+            (
+                AutomationLine {
+                    bounds: (f64::NEG_INFINITY, 1.0),
+                    enabled: false,
+                    points: &[],
+                },
+                0.5,
+            ),
+            (
+                AutomationLine {
+                    bounds: (0.0, 1.0),
+                    enabled: true,
+                    points: &[],
+                },
+                7.3536,
+            ),
+            (
+                AutomationLine {
+                    bounds: (0.0, 1.0),
+                    enabled: true,
+                    points: &[(0.0, 0.5), (1.0, 7.3536)],
+                },
+                0.5,
+            ),
+        ] {
+            let err =
+                project_automation(line, value, EngineCurve::Linear, false, &clock, (0.0, 4.0))
+                    .unwrap_err();
+            assert!(err.contains("invalid bounds"), "{err}");
+        }
+    }
+
+    #[test]
+    fn bind_live_input_plan_enforces_bounds_rules() {
+        let base_xml = include_str!("../../../../fixtures/automation-gain.blue");
+        let bsb = |min: &str, max: &str, value: &str, enabled: &str| {
+            let instrument = format!(
+                r#"<instrumentAssignment arrangementId="2">
+                  <instrument type="blue.orchestra.BlueSynthBuilder">
+                    <name>Bounds</name>
+                    <instrumentText>kGain = &lt;gain&gt;</instrumentText>
+                    <parameterList><parameter name="gain" uniqueId="oob-gain" min="{min}" max="{max}" value="{value}" bdresolution="-1" automationEnabled="{enabled}">
+                      <line min="{min}" max="{max}" version="2"/>
+                    </parameter></parameterList>
+                    <graphicInterface>
+                      <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+                        <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="oob-slider" version="2">
+                          <objectName>gain</objectName><minimum>{min}</minimum><maximum>{max}</maximum><value>{value}</value>
+                          <bdresolution>-1</bdresolution><automationAllowed>true</automationAllowed>
+                        </bsbObject>
+                      </bsbObject>
+                    </graphicInterface>
+                  </instrument>
+                </instrumentAssignment>"#
+            );
+            base_xml.replace("</arrangement>", &format!("{instrument}</arrangement>"))
+        };
+
+        let xml = bsb("0", "1", "7.3536", "false");
+        let mut doc = ProjectDocument::default();
+        let loaded = doc.load_xml(&xml, "bounds.blue", "test");
+        assert!(loaded.ok, "{loaded:?}");
+        let base = doc.to_blue_live_csd().unwrap();
+
+        // Non-automated out-of-bounds fixed value succeeds and preserves seed.
+        let plan = doc.bind_live_input_plan(base.clone()).unwrap();
+        let control = plan
+            .controls
+            .iter()
+            .find(|c| c.parameter_id == "oob-gain")
+            .unwrap();
+        assert_eq!((control.min, control.max), (0.0, 1.0));
+        assert_eq!(control.value, 7.3536);
+        assert!(control.automation.is_none());
+
+        // Non-finite value fails.
+        let mut non_finite = base.clone();
+        non_finite
+            .parameters
+            .iter_mut()
+            .find(|p| p.unique_id == "oob-gain")
+            .unwrap()
+            .value = f64::NAN;
+        let err = doc.bind_live_input_plan(non_finite).unwrap_err();
+        assert!(err.message.contains("invalid bounds"), "{err}");
+
+        // Automated parameter with out-of-bounds value fails.
+        let enabled_xml = bsb("0", "1", "7.3536", "true");
+        let mut enabled_doc = ProjectDocument::default();
+        let loaded = enabled_doc.load_xml(&enabled_xml, "enabled.blue", "test");
+        assert!(loaded.ok, "{loaded:?}");
+        let mut enabled_playback = enabled_doc.to_blue_live_csd().unwrap();
+        enabled_playback
+            .parameters
+            .iter_mut()
+            .find(|p| p.unique_id == "oob-gain")
+            .unwrap()
+            .value = 7.3536;
+        let err = enabled_doc
+            .bind_live_input_plan(enabled_playback)
+            .unwrap_err();
+        assert!(err.message.contains("invalid bounds"), "{err}");
+
+        // Inverted bounds (min > max) are rejected at load time.
+        let inverted_xml = bsb("1", "0", "0.5", "false");
+        let mut inverted_doc = ProjectDocument::default();
+        let loaded = inverted_doc.load_xml(&inverted_xml, "inverted.blue", "test");
+        assert!(!loaded.ok, "{loaded:?}");
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.issue.message.contains("bounds")),
+            "{loaded:?}"
+        );
+    }
 }
