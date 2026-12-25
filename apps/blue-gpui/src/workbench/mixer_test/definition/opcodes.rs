@@ -11,8 +11,8 @@ const CALLER: &str = "kLevel PreScale 1, <gain>\naout1 = ain1 * kLevel\naout2 = 
 fn effect_completion_stays_in_its_candidate(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx);
     for (selector, prefix, expected) in [
-        (PRE_GAIN, "Pre", "PreScale"),
-        (POST_GAIN, "Pre", "Pre\n"),
+        (PRE_GAIN, "PreS", "PreScale"),
+        (POST_GAIN, "PreS", "PreS\n"),
         (POST_GAIN, "Post", "PostScale"),
     ] {
         open_definition(&mut view, selector);
@@ -388,4 +388,121 @@ fn effect_udo_group_selection_stays_in_the_draft_until_ok(cx: &mut TestAppContex
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(cx.read(rows), original);
+}
+
+#[gpui::test]
+fn unsaved_effect_draft_widget_keys_reflect_live_edits_before_ok(cx: &mut TestAppContext) {
+    use blue_data::project::{BsbEdit, BsbWidgetType, EffectEdit};
+    let (_dir, _shell, p, mut v) = setup(cx);
+    let target = mixer(cx, &p).channels[2].pre[0].id.clone();
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, "effect-definition-tab-code");
+    let draft = cx
+        .read(crate::workbench::effects::definition::test_last_draft)
+        .expect("active effect draft");
+    let code = cx.read(|cx| draft.read(cx).code_editor_for_test(cx));
+    let keys = |v: &mut VisualTestContext| {
+        let provider = v.read(|cx| code.read(cx).lsp().completion_provider.clone().unwrap());
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        v.update(|window, cx| {
+            let task = provider.completions(
+                &gpui_kit::component::input::Rope::from("k = <"),
+                5,
+                lsp_types::CompletionContext {
+                    trigger_kind: lsp_types::CompletionTriggerKind::INVOKED,
+                    trigger_character: None,
+                },
+                window,
+                cx,
+            );
+            cx.spawn(async move |_| *out.borrow_mut() = Some(task.await))
+                .detach();
+        });
+        v.run_until_parked();
+        let lsp_types::CompletionResponse::Array(rows) = slot.borrow_mut().take().unwrap().unwrap()
+        else {
+            panic!("expected completion array");
+        };
+        rows.into_iter().map(|r| r.label).collect::<Vec<_>>()
+    };
+
+    // Baseline includes the existing <gain> key.
+    assert!(keys(&mut v).contains(&"<gain>".to_owned()));
+
+    // Add a knob inside the unsaved draft; Code tab immediately sees <liveKnob>.
+    v.update(|window, cx| {
+        draft.update(cx, |d, cx| {
+            assert!(d.apply_edit_for_test(
+                vec![
+                    EffectEdit::Widget {
+                        edit: BsbEdit::AddWidget {
+                            parent: None,
+                            widget: "live-w".into(),
+                            kind: BsbWidgetType::Knob,
+                            x: 0,
+                            y: 0,
+                        },
+                    },
+                    EffectEdit::Widget {
+                        edit: BsbEdit::RenameWidget {
+                            widget: "live-w".into(),
+                            name: "liveKnob".into(),
+                        },
+                    },
+                ],
+                window,
+                cx,
+            ));
+        });
+    });
+    assert!(keys(&mut v).contains(&"<liveKnob>".to_owned()));
+    // Project document is still untouched before OK.
+    assert!(
+        cx.read(|cx| {
+            p.read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .effect_replacement_keys(&target)
+                .unwrap()
+        })
+        .iter()
+        .all(|k| k.key != "liveKnob")
+    );
+
+    // Rename inside draft -> <renamedKnob> replaces <liveKnob>.
+    v.update(|window, cx| {
+        draft.update(cx, |d, cx| {
+            assert!(d.apply_edit_for_test(
+                vec![EffectEdit::Widget {
+                    edit: BsbEdit::RenameWidget {
+                        widget: "live-w".into(),
+                        name: "renamedKnob".into(),
+                    },
+                }],
+                window,
+                cx,
+            ));
+        });
+    });
+    let after_rename = keys(&mut v);
+    assert!(after_rename.contains(&"<renamedKnob>".to_owned()));
+    assert!(!after_rename.contains(&"<liveKnob>".to_owned()));
+
+    // Remove inside draft -> <renamedKnob> disappears.
+    v.update(|window, cx| {
+        draft.update(cx, |d, cx| {
+            assert!(d.apply_edit_for_test(
+                vec![EffectEdit::Widget {
+                    edit: BsbEdit::RemoveWidgets {
+                        widgets: vec!["live-w".into()],
+                    },
+                }],
+                window,
+                cx,
+            ));
+        });
+    });
+    assert!(!keys(&mut v).contains(&"<renamedKnob>".to_owned()));
 }

@@ -13,7 +13,7 @@ use super::ProjectEditor;
 use crate::{
     csound::{
         self,
-        completion::{self, Cache, Definition, Source},
+        completion::{self, Cache, Definition, Scope, Source},
     },
     project::InstrumentTab,
 };
@@ -485,7 +485,10 @@ impl OpcodePanel {
             let document = self.project.read(cx).history()?.document();
             definitions.extend(
                 self.global_completions
-                    .get(document.revision(), || completion::project(document)),
+                    .get(document.revision(), || {
+                        Scope::definitions_only(completion::project(document))
+                    })
+                    .definitions,
             );
         }
         Some(definitions)
@@ -1070,7 +1073,7 @@ impl Buffers {
                 })
                 .default_value(item.code.clone());
             let source = cx.entity_id();
-            completion::install(&mut editor, move |window, cx| {
+            completion::install(&mut editor, cx.weak_entity(), move |window, cx| {
                 let panel = panel.upgrade()?;
                 let panel = panel.read(cx);
                 if panel.tab != OpcodeTab::Code
@@ -1080,7 +1083,7 @@ impl Buffers {
                 {
                     return None;
                 }
-                panel.completion_scope(cx)
+                panel.completion_scope(cx).map(Scope::definitions_only)
             });
             editor
         });

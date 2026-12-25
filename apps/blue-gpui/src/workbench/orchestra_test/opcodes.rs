@@ -355,3 +355,143 @@ fn bsb_opcode_range_selection_settles_the_pending_single_row_body(cx: &mut TestA
     view.run_until_parked();
     assert_eq!(cx.read(rows), original);
 }
+
+#[gpui::test]
+fn bsb_widget_keys_are_scoped_per_instrument_and_include_global_sco(cx: &mut TestAppContext) {
+    use crate::project::InstrumentTab;
+    use blue_data::project::{ArrangementEdit, BsbEdit, BsbWidgetType, ProjectOperation};
+    use std::{cell::RefCell, rc::Rc};
+    let (study, mut view) = Study::open(cx);
+    let apply = |view: &mut VisualTestContext, op: ProjectOperation| {
+        view.update(|window, cx| {
+            study.shell.update(cx, |wb, cx| {
+                assert!(wb.apply_project_command(op.into(), window, cx));
+            });
+        });
+        view.run_until_parked();
+    };
+    let add_knob = |view: &mut VisualTestContext, target: &str, widget: &str, name: &str| {
+        let add = view.read(|cx| {
+            study
+                .project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .arrangement_patch(ArrangementEdit::Bsb {
+                    target: target.to_owned(),
+                    edit: BsbEdit::AddWidget {
+                        parent: None,
+                        widget: widget.to_owned(),
+                        kind: BsbWidgetType::Knob,
+                        x: 0,
+                        y: 0,
+                    },
+                })
+        });
+        apply(view, ProjectOperation::Arrangement(add));
+        let rename = view.read(|cx| {
+            study
+                .project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .arrangement_patch(ArrangementEdit::Bsb {
+                    target: target.to_owned(),
+                    edit: BsbEdit::RenameWidget {
+                        widget: widget.to_owned(),
+                        name: name.to_owned(),
+                    },
+                })
+        });
+        apply(view, ProjectOperation::Arrangement(rename));
+    };
+
+    // Add a second BSB instrument so we can verify cross-instrument isolation.
+    let add_bsb = view.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .arrangement_patch(ArrangementEdit::AddBsb {})
+    });
+    apply(&mut view, ProjectOperation::Arrangement(add_bsb));
+    let targets = cx.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .instrument_targets()
+            .into_iter()
+            .filter(|t| t.always_on.is_some())
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    });
+    assert!(targets.len() >= 2, "{targets:?}");
+    add_knob(&mut view, &targets[0], "wk-a", "onlyFirst");
+    add_knob(&mut view, &targets[1], "wk-b", "onlySecond");
+
+    let rows_for =
+        |view: &mut VisualTestContext,
+         editor: &gpui_kit::Entity<gpui_kit::component::input::EditorState>| {
+            let provider =
+                view.read(|cx| editor.read(cx).lsp().completion_provider.clone().unwrap());
+            let slot = Rc::new(RefCell::new(None));
+            let out = slot.clone();
+            view.update(|window, cx| {
+                let task = provider.completions(
+                    &gpui_kit::component::input::Rope::from("i1 = <only"),
+                    10,
+                    lsp_types::CompletionContext {
+                        trigger_kind: lsp_types::CompletionTriggerKind::INVOKED,
+                        trigger_character: None,
+                    },
+                    window,
+                    cx,
+                );
+                cx.spawn(async move |_| *out.borrow_mut() = Some(task.await))
+                    .detach();
+            });
+            view.run_until_parked();
+            let lsp_types::CompletionResponse::Array(rows) =
+                slot.borrow_mut().take().unwrap().unwrap()
+            else {
+                panic!("expected completion array");
+            };
+            rows.into_iter().map(|r| r.label).collect::<Vec<_>>()
+        };
+
+    // Select first BSB instrument and check Body and GlobalSco.
+    click(&mut view, "instrument-1");
+    click(&mut view, "orchestra-tab-code");
+    let body = cx.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .editor_of(&targets[0], InstrumentTab::Body)
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(rows_for(&mut view, &body), vec!["<onlyFirst>"]);
+
+    view.update(|window, cx| {
+        study.project.update(cx, |project, cx| {
+            project.set_tab_of(&targets[0], InstrumentTab::GlobalSco, window, cx);
+        });
+    });
+    view.run_until_parked();
+    let global_sco = cx.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .editor_of(&targets[0], InstrumentTab::GlobalSco)
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(rows_for(&mut view, &global_sco), vec!["<onlyFirst>"]);
+}

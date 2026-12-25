@@ -32,7 +32,9 @@ use crate::project::{
     operation::{named, named_patch},
     xml::{Writer, valid_text},
 };
-use crate::project::{BsbEdit, BsbInterface, ProjectOpcodeEdit, ProjectOpcodeState};
+use crate::project::{
+    BsbEdit, BsbInterface, BsbReplacementKey, ProjectOpcodeEdit, ProjectOpcodeState,
+};
 use references::{
     next_assignment, prepare_discard_instrument, prepare_enable, prepare_new_id, prepare_removal,
     prepare_renumber,
@@ -255,6 +257,19 @@ struct DetachedAssignment {
 }
 
 impl ProjectDocument {
+    /// Replacement keys for one instrument's graphic interface, in code-generation order.
+    pub fn instrument_replacement_keys(
+        &self,
+        target: &str,
+    ) -> Result<Vec<BsbReplacementKey>, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, _, voice) = locate_instrument(project, &self.document, &self.identities, target)?;
+        Ok(voice
+            .builder
+            .as_ref()
+            .map_or_else(Vec::new, |builder| builder.interface.replacement_keys()))
+    }
+
     /// Return only the requested interface. A hidden Orchestra never needs a
     /// complete set of widget trees for every assignment in the project.
     pub fn bsb_interface(&self, target: &str) -> Result<BsbInterface, EditError> {

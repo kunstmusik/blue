@@ -3,6 +3,7 @@ mod line;
 pub(super) use line::Line;
 mod preset;
 mod widget;
+pub use widget::BsbReplacementKey;
 pub use widget::projection::*;
 mod controls;
 mod design;
@@ -198,6 +199,10 @@ impl Interface {
 
     pub(super) fn expand(&self, text: &str) -> String {
         self.expand_controls(text, &[], 0)
+    }
+
+    pub(in crate::project) fn replacement_keys(&self) -> Vec<BsbReplacementKey> {
+        self.root.replacement_keys()
     }
 
     pub(super) fn expand_bound(

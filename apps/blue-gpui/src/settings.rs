@@ -16,7 +16,8 @@ pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use store::folder;
 pub(crate) use store::{
     Control, Defaults, SavedKey, current, follow_preferences, install, manual_url,
-    midi_preferences, observe_follow, observe_midi, runtime_preferences, save_control, save_follow,
+    midi_preferences, observe_follow, observe_midi, read_opcode_help_from_manual,
+    runtime_preferences, save_control, save_follow,
 };
 #[cfg(test)]
 pub(crate) use store::{install_at, install_disk_output};
@@ -210,6 +211,7 @@ struct Settings {
     focus: FocusHandle,
     saved: Defaults,
     manual_url: Entity<InputState>,
+    read_opcode_help_from_manual: bool,
     author: Entity<InputState>,
     mixer: bool,
     follow: bool,
@@ -310,6 +312,7 @@ impl Settings {
             midi,
             midi_import_sound_object: saved.midi_import_sound_object,
             manual_url,
+            read_opcode_help_from_manual: saved.read_opcode_help_from_manual,
             controls,
             saved,
             error: None,
@@ -335,6 +338,7 @@ impl Settings {
             osc: self.saved.osc,
             mcp: self.saved.mcp,
             manual_url: self.manual_url.read(cx).value().to_string(),
+            read_opcode_help_from_manual: self.read_opcode_help_from_manual,
         }
     }
 
@@ -381,6 +385,7 @@ impl Settings {
         match self.section {
             Section::General => {
                 reset_input(&self.manual_url, &defaults.manual_url, window, cx);
+                self.read_opcode_help_from_manual = defaults.read_opcode_help_from_manual;
             }
             Section::Project => {
                 reset_input(&self.author, &defaults.author, window, cx);
@@ -423,6 +428,7 @@ impl Settings {
         self.midi_import_sound_object = self.saved.midi_import_sound_object;
         reset_input(&self.java_helper, &self.saved.java_helper, window, cx);
         reset_input(&self.manual_url, &self.saved.manual_url, window, cx);
+        self.read_opcode_help_from_manual = self.saved.read_opcode_help_from_manual;
         self.changed(cx);
     }
 

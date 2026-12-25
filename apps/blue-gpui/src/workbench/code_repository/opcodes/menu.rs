@@ -110,8 +110,124 @@ fn form(opcode: &Opcode) -> String {
     .join(" ")
 }
 
-/// The menu for the opcodes of the installed Csound. The table only groups them.
-pub(in super::super) fn scanned(opcodes: &[Opcode]) -> Vec<Node> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CatalogEntry {
+    pub(crate) name: String,
+    pub(crate) name_lower: String,
+    pub(crate) forms: Vec<String>,
+    pub(crate) category: &'static str,
+    pub(crate) page: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OpcodeCatalog {
+    entries: Vec<CatalogEntry>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) scanned: bool,
+}
+
+impl OpcodeCatalog {
+    pub(crate) fn bundled() -> Arc<Self> {
+        static CATALOG: LazyLock<Arc<OpcodeCatalog>> = LazyLock::new(|| {
+            let mut entries: Vec<CatalogEntry> = super::all()
+                .iter()
+                .filter(|entry| opcode_entry(entry))
+                .map(|entry| CatalogEntry {
+                    name: entry.name.to_owned(),
+                    name_lower: entry.name.to_ascii_lowercase(),
+                    forms: Vec::new(),
+                    category: entry.category,
+                    page: Some(entry.page),
+                })
+                .collect();
+            entries.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then(a.name.cmp(&b.name)));
+            Arc::new(OpcodeCatalog {
+                entries,
+                scanned: false,
+            })
+        });
+        CATALOG.clone()
+    }
+
+    pub(crate) fn from_scanned(opcodes: &[Opcode]) -> Arc<Self> {
+        let forms = collect_scanned(opcodes);
+        let mut entries: Vec<CatalogEntry> = forms
+            .into_iter()
+            .map(|(name, forms)| {
+                let entry = super::find(name);
+                CatalogEntry {
+                    name: name.to_owned(),
+                    name_lower: name.to_ascii_lowercase(),
+                    forms: forms.into_iter().map(|form| form.to_string()).collect(),
+                    category: entry.map_or(OTHER, |entry| entry.category),
+                    page: entry.map(|entry| entry.page),
+                }
+            })
+            .collect();
+        entries.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then(a.name.cmp(&b.name)));
+        Arc::new(Self {
+            entries,
+            scanned: true,
+        })
+    }
+
+    pub(crate) fn prefix_matches(&self, lower_prefix: &str) -> &[CatalogEntry] {
+        let start = self
+            .entries
+            .partition_point(|entry| entry.name_lower.as_str() < lower_prefix);
+        let end = start
+            + self.entries[start..]
+                .partition_point(|entry| entry.name_lower.starts_with(lower_prefix));
+        &self.entries[start..end]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prefix_matches_counted(&self, lower_prefix: &str) -> (&[CatalogEntry], usize) {
+        let mut comparisons = 0usize;
+        let start = self.entries.partition_point(|entry| {
+            comparisons += 1;
+            entry.name_lower.as_str() < lower_prefix
+        });
+        let end = start
+            + self.entries[start..].partition_point(|entry| {
+                comparisons += 1;
+                entry.name_lower.starts_with(lower_prefix)
+            });
+        (&self.entries[start..end], comparisons)
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<&CatalogEntry> {
+        let lower = name.to_ascii_lowercase();
+        let idx = self
+            .entries
+            .binary_search_by(|entry| entry.name_lower.cmp(&lower))
+            .ok()?;
+        Some(&self.entries[idx])
+    }
+
+    pub(crate) fn contains_exact(&self, name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        let start = self
+            .entries
+            .partition_point(|entry| entry.name_lower.as_str() < lower.as_str());
+        self.entries[start..]
+            .iter()
+            .take_while(|entry| entry.name_lower == lower)
+            .any(|entry| entry.name == name)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn collect_scanned(opcodes: &[Opcode]) -> BTreeMap<&str, Vec<SharedString>> {
     let spelling = |name: &str| name.replace('_', "").to_ascii_lowercase();
     let current = || opcodes.iter().filter(|o| !o.deprecated);
     let names: HashSet<&str> = current().map(|o| o.name.as_str()).collect();
@@ -132,6 +248,12 @@ pub(in super::super) fn scanned(opcodes: &[Opcode]) -> Vec<Node> {
             forms.push(form);
         }
     }
+    forms
+}
+
+/// The menu for the opcodes of the installed Csound. The table only groups them.
+pub(in super::super) fn scanned(opcodes: &[Opcode]) -> Vec<Node> {
+    let forms = collect_scanned(opcodes);
     let mut root = Category::default();
     for (name, mut forms) in forms {
         let category = super::find(name).map_or(OTHER, |entry| entry.category);

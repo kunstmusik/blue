@@ -522,3 +522,35 @@ fn an_invalid_saved_manual_address_is_reported_on_the_general_page(cx: &mut Test
     click(&mut view, "settings-apply");
     assert!(view.debug_bounds("settings-manual-invalid").is_none());
 }
+
+#[gpui::test]
+fn read_opcode_help_from_manual_defaults_on_persists_off_and_resets(cx: &mut TestAppContext) {
+    use super::read_opcode_help_from_manual;
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    assert!(cx.read(read_opcode_help_from_manual));
+
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-general");
+    click(&mut view, "settings-manual-help");
+    assert!(!cx.read(|cx| settings.read(cx).draft(cx).read_opcode_help_from_manual));
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    assert!(!cx.read(read_opcode_help_from_manual));
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"read_opcode_help_from_manual\": false")
+    );
+
+    click(&mut view, "settings-reset");
+    click(&mut view, "settings-apply");
+    assert!(cx.read(read_opcode_help_from_manual));
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("read_opcode_help_from_manual")
+    );
+}

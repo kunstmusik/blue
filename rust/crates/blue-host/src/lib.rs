@@ -10,6 +10,8 @@ mod java;
 #[cfg(feature = "javascript")]
 mod javascript;
 pub mod libraries;
+#[cfg(feature = "unified-library")]
+pub mod manual;
 #[cfg(feature = "local-control")]
 pub mod mcp;
 mod media;

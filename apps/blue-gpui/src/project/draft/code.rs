@@ -2,7 +2,7 @@
 //! title, score, and instrument. A pane owns its own editor entity.
 use super::code_editor;
 use crate::{
-    csound::completion::{self, Cache},
+    csound::completion::{self, Cache, Scope},
     project::ProjectEditor,
 };
 use blue_data::project::{ProjectCodeField, ProjectCodePatch, ProjectDocument, ProjectPatch};
@@ -53,29 +53,31 @@ impl CodeDraft {
                                 editor = editor.placeholder("Enter global orchestra code");
                                 let cache = Cache::default();
                                 let source = cx.entity_id();
-                                completion::install(&mut editor, move |_, cx| {
+                                completion::install(&mut editor, cx.weak_entity(), move |_, cx| {
                                     let owner = owner.upgrade()?;
                                     let project = owner.read(cx);
                                     if project.project_code_editor(field)?.entity_id() != source {
                                         return None;
                                     }
                                     let document = project.history()?.document();
-                                    Some(
-                                        cache.get(document.revision(), || {
-                                            completion::project(document)
-                                        }),
-                                    )
+                                    Some(cache.get(document.revision(), || {
+                                        Scope::definitions_only(completion::project(document))
+                                    }))
                                 });
                             }
                             ProjectCodeField::GlobalScore => {
                                 editor = editor.placeholder("Enter global score code");
                                 let source = cx.entity_id();
-                                completion::install_score(&mut editor, move |_, cx| {
-                                    let owner = owner.upgrade()?;
-                                    let project = owner.read(cx);
-                                    (project.project_code_editor(field)?.entity_id() == source)
-                                        .then_some(())
-                                });
+                                completion::install_score(
+                                    &mut editor,
+                                    cx.weak_entity(),
+                                    move |_, cx| {
+                                        let owner = owner.upgrade()?;
+                                        let project = owner.read(cx);
+                                        (project.project_code_editor(field)?.entity_id() == source)
+                                            .then(Vec::new)
+                                    },
+                                );
                             }
                         }
                         editor.default_value(original.to_owned())

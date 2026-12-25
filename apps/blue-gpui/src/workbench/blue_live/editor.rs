@@ -46,7 +46,7 @@ impl Draft {
         window: &mut Window,
         cx: &mut Context<BlueLive>,
     ) -> Entity<EditorState> {
-        use crate::csound::completion::{self, Cache};
+        use crate::csound::completion::{self, Cache, Scope};
         let owner = cx.weak_entity();
         cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
@@ -59,7 +59,7 @@ impl Draft {
             if matches!(kind, Kind::LiveCode) {
                 let source = cx.entity_id();
                 let cache = Cache::default();
-                completion::install(&mut editor, move |window, cx| {
+                completion::install(&mut editor, cx.weak_entity(), move |window, cx| {
                     let panel = owner.upgrade()?;
                     let live = panel.read(cx);
                     let draft = live.code.as_ref()?;
@@ -71,7 +71,9 @@ impl Draft {
                     {
                         return None;
                     }
-                    Some(cache.get(doc.revision(), || completion::project(doc)))
+                    Some(cache.get(doc.revision(), || {
+                        Scope::definitions_only(completion::project(doc))
+                    }))
                 });
             }
             editor

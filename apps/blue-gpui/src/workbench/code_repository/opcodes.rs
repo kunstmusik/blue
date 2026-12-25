@@ -1,17 +1,19 @@
 //! Opcode names, categories and manual page names from the Csound manual, for
 //! menu grouping and manual lookup. See `assets/csound-opcodes-NOTICE.txt`.
 pub(super) mod menu;
-pub(super) mod scan;
+pub(crate) mod scan;
+
+pub(crate) use menu::{CatalogEntry, OpcodeCatalog};
 
 use std::{cmp::Ordering, sync::LazyLock};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Entry {
-    pub(super) name: &'static str,
+pub(crate) struct Entry {
+    pub(crate) name: &'static str,
     /// Manual category, with levels separated by `:`.
-    pub(super) category: &'static str,
+    pub(crate) category: &'static str,
     /// Page under `opcodes/` at the manual address.
-    pub(super) page: &'static str,
+    pub(crate) page: &'static str,
 }
 
 const TABLE: &str = include_str!("../../../assets/csound-opcodes.tsv");
@@ -41,7 +43,7 @@ fn order(a: &str, b: &str) -> Ordering {
 }
 
 /// The entry for a name, ignoring case.
-pub(super) fn find(name: &str) -> Option<&'static Entry> {
+pub(crate) fn find(name: &str) -> Option<&'static Entry> {
     let entries = all();
     let index = entries.binary_search_by(|entry| order(entry.name, name));
     Some(&entries[index.ok()?])

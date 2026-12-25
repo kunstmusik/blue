@@ -99,10 +99,11 @@ impl Draft {
                     }
                     if recursive {
                         let source = cx.entity_id();
-                        completion::install(&mut editor, move |window, cx| {
+                        completion::install(&mut editor, cx.weak_entity(), move |window, cx| {
                             item.upgrade()?
                                 .read(cx)
                                 .udo_completion_scope(source, window, cx)
+                                .map(completion::Scope::definitions_only)
                         });
                     }
                     editor

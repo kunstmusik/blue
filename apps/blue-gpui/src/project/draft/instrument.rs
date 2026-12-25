@@ -1,6 +1,6 @@
 use super::{Draft, code_editor};
 use crate::{
-    csound::completion::{self, Cache, Definition, Source},
+    csound::completion::{self, Cache, Definition, Scope, Source},
     project::{DraftReplaced, ProjectEditor},
 };
 use blue_data::project::{InstrumentEdit, InstrumentTarget};
@@ -93,31 +93,58 @@ impl InstrumentTab {
                     "Enter instrument Csound code"
                 })
             };
-            if self.is_code() && self != Self::GlobalSco && !python && !javascript {
+            if self.is_code() && !python && !javascript {
                 let source = cx.entity_id();
                 let target = edit.target.clone();
-                let cache = Cache::default();
-                completion::install(&mut editor, move |_, cx| {
-                    let owner = owner.upgrade()?;
-                    let project = owner.read(cx);
-                    if project.tab_of(&target) != self
-                        || project.editor_of(&target, self)?.entity_id() != source
-                    {
-                        return None;
-                    }
-                    let document = project.history()?.document();
-                    Some(cache.get(document.revision(), || {
-                        let mut definitions = completion::project(document);
-                        if let Ok(state) = document.instrument_opcode_state(&target) {
-                            definitions.extend(
-                                state.opcodes.iter().filter_map(|udo| {
-                                    Definition::snapshot(udo, Source::Instrument)
-                                }),
-                            );
+                if self == Self::GlobalSco {
+                    let cache = Cache::default();
+                    completion::install_score(&mut editor, cx.weak_entity(), move |_, cx| {
+                        let owner = owner.upgrade()?;
+                        let project = owner.read(cx);
+                        if project.tab_of(&target) != self
+                            || project.editor_of(&target, self)?.entity_id() != source
+                        {
+                            return None;
                         }
-                        definitions
-                    }))
-                });
+                        let document = project.history()?.document();
+                        Some(
+                            cache
+                                .get(document.revision(), || Scope {
+                                    definitions: Vec::new(),
+                                    widget_keys: document
+                                        .instrument_replacement_keys(&target)
+                                        .unwrap_or_default(),
+                                })
+                                .widget_keys,
+                        )
+                    });
+                } else {
+                    let cache = Cache::default();
+                    completion::install(&mut editor, cx.weak_entity(), move |_, cx| {
+                        let owner = owner.upgrade()?;
+                        let project = owner.read(cx);
+                        if project.tab_of(&target) != self
+                            || project.editor_of(&target, self)?.entity_id() != source
+                        {
+                            return None;
+                        }
+                        let document = project.history()?.document();
+                        Some(cache.get(document.revision(), || {
+                            let mut definitions = completion::project(document);
+                            if let Ok(state) = document.instrument_opcode_state(&target) {
+                                definitions.extend(state.opcodes.iter().filter_map(|udo| {
+                                    Definition::snapshot(udo, Source::Instrument)
+                                }));
+                            }
+                            Scope {
+                                definitions,
+                                widget_keys: document
+                                    .instrument_replacement_keys(&target)
+                                    .unwrap_or_default(),
+                            }
+                        }))
+                    });
+                }
             }
             // Electron instrument editors group typing for 500 ms.
             editor

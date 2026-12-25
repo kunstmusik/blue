@@ -72,7 +72,12 @@ impl Lines {
         })
     }
 
-    pub(super) fn collect_replacements(&self, replacements: &mut Replacements, name: &str) {
+    pub(super) fn collect_replacements(
+        &self,
+        replacements: &mut Replacements,
+        name: &str,
+        kind: &'static str,
+    ) {
         let sep = match self.separator {
             Separator::Space => " ",
             Separator::Comma => ", ",
@@ -95,7 +100,7 @@ impl Lines {
                 }));
                 values.push(blue_number(pair[1].1));
             }
-            replacements.record(format!("{name}_{}", line.name), values.join(sep));
+            replacements.record(format!("{name}_{}", line.name), values.join(sep), kind);
         }
     }
     pub fn write(&self, w: &mut Writer) {

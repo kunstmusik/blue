@@ -200,7 +200,21 @@ impl Settings {
                                 .child(format!("The saved address is not used. {reason}")),
                         )
                     },
-                ),
+                )
+                .child(
+                    checkbox(
+                        "settings-manual-help",
+                        "Read Opcode Help from the Manual",
+                        self.read_opcode_help_from_manual,
+                    )
+                    .on_click(cx.listener(|this, value, _, cx| {
+                        this.read_opcode_help_from_manual = *value;
+                        this.changed(cx);
+                    })),
+                )
+                .child(div().text_color(rgb(palette::MUTED)).child(
+                    "Reads opcode manual pages when help is requested. When off, only generated information is shown.",
+                )),
             Section::Project => panel
                 .child(text_field(
                     "settings-author",

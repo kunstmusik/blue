@@ -116,8 +116,14 @@ fn library_udo_style_and_completion_follow_the_detached_draft(cx: &mut TestAppCo
     cx.read(|cx| {
         let menu = code.read(cx).completion_menu_state();
         assert!(menu.open);
-        assert_eq!(menu.items.len(), 1);
         assert_eq!(menu.items[0].label, "AudibleDraft");
+        assert_eq!(menu.items[0].detail.as_deref(), Some("a → a · Code UDO"));
+        assert!(
+            menu.items
+                .iter()
+                .skip(1)
+                .all(|item| item.label != "AudibleDraft")
+        );
     });
     view.simulate_keystrokes("escape");
     view.run_until_parked();

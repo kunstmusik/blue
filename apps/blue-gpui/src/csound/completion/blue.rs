@@ -1,7 +1,8 @@
 use super::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation, LspRange, TextEdit,
-    plain_text,
+    markdown_content,
 };
+use crate::csound::manual_help;
 
 pub(super) struct Entry {
     pub(super) name: &'static str,
@@ -65,11 +66,14 @@ pub(super) fn entries(score: bool) -> impl Iterator<Item = &'static Entry> {
 
 impl Entry {
     pub(super) fn help(&self) -> String {
-        if self.syntax.is_empty() {
-            format!("{}\n\n{}", self.name, self.summary)
+        let head = if self.syntax.is_empty() {
+            manual_help::inline_code(self.name)
         } else {
-            format!("{}\n\n{}", self.syntax, self.summary)
-        }
+            let body = self.syntax;
+            let fence = "`".repeat(3);
+            format!("{fence}\n{body}\n{fence}")
+        };
+        format!("{head}\n\n{}", manual_help::escape_markdown(self.summary))
     }
 
     pub(super) fn item(&self, range: LspRange) -> CompletionItem {
@@ -82,7 +86,7 @@ impl Entry {
             label: self.name.into(),
             kind: Some(kind),
             detail: Some(detail.into()),
-            documentation: Some(Documentation::MarkupContent(plain_text(self.help()))),
+            documentation: Some(Documentation::MarkupContent(markdown_content(self.help()))),
             text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                 range,
                 new_text: self.name.into(),

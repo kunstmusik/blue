@@ -1,4 +1,5 @@
 pub(crate) mod completion;
+pub(crate) mod manual_help;
 
 use gpui_kit::component::highlighter::{GrammarConfig, LanguageRegistry};
 use tree_sitter::Tree;

@@ -1,5 +1,6 @@
 //! The dialog fields own transient input buffers. Only the dialog owner can
 //! turn an accepted definition and the staged widget changes into a command.
+use super::Draft;
 use crate::workbench::code_repository;
 use crate::{
     csound,
@@ -65,6 +66,7 @@ impl EventEmitter<Action> for Fields {}
 impl Fields {
     pub(super) fn new(
         initial: EffectSnapshot,
+        draft: WeakEntity<Draft>,
         surface: Entity<BsbSurface>,
         opcodes: Entity<OpcodePanel>,
         title: &'static str,
@@ -76,14 +78,28 @@ impl Fields {
         let outputs = header_buffer(initial.outputs.to_string(), window, cx);
         let code = editor_buffer(initial.code, true, window, cx);
         let completion_fields = cx.weak_entity();
+        let code_ref = code.downgrade();
         code.update(cx, |code, _| {
-            csound::completion::install(code, move |window, cx| {
+            csound::completion::install(code, code_ref, move |window, cx| {
                 let fields = completion_fields.upgrade()?;
                 let fields = fields.read(cx);
-                if fields.tab != Tab::Code {
+                let draft = draft.upgrade()?;
+                let draft = draft.read(cx);
+                if fields.tab != Tab::Code || !draft.current(window, cx) {
                     return None;
                 }
-                fields.opcodes.read(cx).effect_completion_scope(window, cx)
+                let definitions = fields
+                    .opcodes
+                    .read(cx)
+                    .effect_completion_scope(window, cx)?;
+                let widget_keys = draft
+                    .document()
+                    .effect_replacement_keys(draft.target())
+                    .unwrap_or_default();
+                Some(csound::completion::Scope {
+                    definitions,
+                    widget_keys,
+                })
             });
         });
         let comments = editor_buffer(initial.comments, false, window, cx);
@@ -266,6 +282,11 @@ impl Fields {
         }
         let code = editor.value();
         (code.as_str() != original).then(|| code.to_string())
+    }
+
+    #[cfg(test)]
+    pub(super) fn code_for_test(&self) -> Entity<EditorState> {
+        self.code.clone()
     }
 
     fn focused_header(&self, window: &Window, cx: &App) -> Option<&Entity<TextareaState>> {

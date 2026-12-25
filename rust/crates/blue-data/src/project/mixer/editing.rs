@@ -10,7 +10,8 @@ use super::{
     send_editing::SendAction,
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument, ProjectOpcodeState, ProjectOperation,
+    BsbReplacementKey, ChangeKind, EditError, ProjectDocument, ProjectOpcodeState,
+    ProjectOperation,
     editing::{
         document_id,
         identity::{MixerEntryLocation, NodeId, allocate_id},
@@ -711,6 +712,18 @@ impl ProjectDocument {
             pan_off_center_boost: mixer.boost,
             channels,
         }
+    }
+
+    /// Replacement keys for one effect's graphic interface, in code-generation order.
+    pub fn effect_replacement_keys(
+        &self,
+        target: &str,
+    ) -> Result<Vec<BsbReplacementKey>, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, location) = self.resolve_mixer_entry(target)?;
+        Ok(effect_at(&project.mixer, location)?
+            .interface
+            .replacement_keys())
     }
 
     pub fn effect_snapshot(&self, target: &str) -> Result<EffectSnapshot, EditError> {

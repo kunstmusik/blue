@@ -174,8 +174,17 @@ fn open_draft(
     let surface = cx.new(|cx| {
         BsbSurface::definition(project, owner, target, host, draft.clone(), creating, cx)
     });
-    let fields =
-        cx.new(|cx| Fields::new(initial, surface.clone(), opcodes.clone(), title, window, cx));
+    let fields = cx.new(|cx| {
+        Fields::new(
+            initial,
+            draft.downgrade(),
+            surface.clone(),
+            opcodes.clone(),
+            title,
+            window,
+            cx,
+        )
+    });
     draft.update(cx, |this, cx| {
         this.bind(surface, fields.clone(), opcodes, window, cx)
     });
@@ -222,12 +231,18 @@ fn open_draft(
     });
     draft.update(cx, |this, _| this.dialog = Some(id));
     #[cfg(test)]
+    cx.set_global(TestLastDraft(draft.downgrade()));
+    #[cfg(test)]
     paint_measurement::finish_draft(started);
 }
 
 impl Draft {
     pub(in crate::workbench) fn document(&self) -> &ProjectDocument {
         &self.candidate
+    }
+
+    pub(in crate::workbench) fn target(&self) -> &str {
+        &self.target
     }
 
     pub(in crate::workbench) fn current(&self, window: &Window, cx: &App) -> bool {
@@ -563,5 +578,45 @@ impl Draft {
         self.content
             .as_ref()
             .is_some_and(|content| content.opcodes.read(cx).preview_visible())
+    }
+}
+
+#[cfg(test)]
+pub(in crate::workbench) fn test_last_draft(cx: &App) -> Option<Entity<Draft>> {
+    cx.try_global::<TestLastDraft>()
+        .and_then(|last| last.0.upgrade())
+}
+
+#[cfg(test)]
+struct TestLastDraft(WeakEntity<Draft>);
+
+#[cfg(test)]
+impl Global for TestLastDraft {}
+
+#[cfg(test)]
+impl Draft {
+    pub(in crate::workbench) fn code_editor_for_test(
+        &self,
+        cx: &App,
+    ) -> Entity<gpui_kit::component::input::EditorState> {
+        self.content
+            .as_ref()
+            .unwrap()
+            .fields
+            .read(cx)
+            .code_for_test()
+    }
+
+    pub(in crate::workbench) fn apply_edit_for_test(
+        &mut self,
+        edits: Vec<EffectEdit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let op = ProjectOperation::Mixer(self.candidate.mixer_patch(MixerEdit::EditEffect {
+            target: self.target.clone(),
+            edits,
+        }));
+        self.edit(&op, window, cx)
     }
 }

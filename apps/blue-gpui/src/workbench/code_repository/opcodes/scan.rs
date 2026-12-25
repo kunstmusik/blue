@@ -1,6 +1,6 @@
 //! One opcode listing for the application, keyed by the engine and library
 //! paths in Program Settings. A menu takes what is there and never waits.
-use super::menu::{self, Node};
+use super::menu::{self, Node, OpcodeCatalog};
 use crate::{
     csound,
     engine::runtime::{RuntimePreferences, list_opcodes},
@@ -23,7 +23,7 @@ struct Scan {
     /// The engine and library of the running or finished listing.
     paths: Option<(String, String)>,
     /// Set when the listing succeeds. A failure is not repeated for its paths.
-    menu: Option<Arc<Vec<Node>>>,
+    result: Option<(Arc<Vec<Node>>, Arc<OpcodeCatalog>)>,
     cancelled: Arc<AtomicBool>,
 }
 impl Global for Scan {}
@@ -34,11 +34,21 @@ pub(crate) fn install(cx: &mut App) {
     install_with(list_opcodes, cx);
 }
 
-pub(in super::super) fn install_with(lister: Lister, cx: &mut App) {
+#[cfg(test)]
+pub(crate) fn install_with(lister: Lister, cx: &mut App) {
+    install_inner(lister, cx);
+}
+
+#[cfg(not(test))]
+fn install_with(lister: Lister, cx: &mut App) {
+    install_inner(lister, cx);
+}
+
+fn install_inner(lister: Lister, cx: &mut App) {
     cx.set_global(Scan {
         lister,
         paths: None,
-        menu: None,
+        result: None,
         cancelled: Arc::default(),
     });
     cx.observe_new::<EditorState>(|_, _, cx| {
@@ -59,7 +69,7 @@ fn paths(preferences: &RuntimePreferences) -> (String, String) {
 }
 
 /// Starts a listing unless one was already made for the current paths.
-pub(in super::super) fn request(cx: &mut App) {
+pub(crate) fn request(cx: &mut App) {
     let preferences = settings::runtime_preferences(cx);
     let wanted = paths(&preferences);
     if !cx.has_global::<Scan>() || cx.global::<Scan>().paths.as_ref() == Some(&wanted) {
@@ -70,11 +80,16 @@ pub(in super::super) fn request(cx: &mut App) {
     let cancelled = Arc::<AtomicBool>::default();
     scan.cancelled = cancelled.clone();
     scan.paths = Some(wanted);
-    scan.menu = None;
+    scan.result = None;
     let lister = scan.lister;
     let token = cancelled.clone();
     let listing = cx.background_executor().spawn(async move {
-        lister(preferences, &token).map(|opcodes| Arc::new(menu::scanned(&opcodes)))
+        lister(preferences, &token).map(|opcodes| {
+            (
+                Arc::new(menu::scanned(&opcodes)),
+                OpcodeCatalog::from_scanned(&opcodes),
+            )
+        })
     });
     cx.spawn(async move |cx| {
         let listed = listing.await;
@@ -82,7 +97,7 @@ pub(in super::super) fn request(cx: &mut App) {
             let scan = cx.global_mut::<Scan>();
             // A later request owns the result now.
             if Arc::ptr_eq(&scan.cancelled, &cancelled) {
-                scan.menu = listed.ok();
+                scan.result = listed.ok();
             }
         });
     })
@@ -94,8 +109,18 @@ pub(in super::super) fn current(cx: &App) -> Arc<Vec<Node>> {
     let wanted = paths(&settings::runtime_preferences(cx));
     cx.try_global::<Scan>()
         .filter(|scan| scan.paths.as_ref() == Some(&wanted))
-        .and_then(|scan| scan.menu.clone())
+        .and_then(|scan| scan.result.as_ref().map(|(menu, _)| menu.clone()))
         .unwrap_or_else(menu::bundled)
+}
+
+/// The completion catalog of the current paths, or the bundled names.
+/// Never starts or waits for a scan.
+pub(crate) fn catalog(cx: &App) -> Arc<OpcodeCatalog> {
+    let wanted = paths(&settings::runtime_preferences(cx));
+    cx.try_global::<Scan>()
+        .filter(|scan| scan.paths.as_ref() == Some(&wanted))
+        .and_then(|scan| scan.result.as_ref().map(|(_, catalog)| catalog.clone()))
+        .unwrap_or_else(OpcodeCatalog::bundled)
 }
 
 #[cfg(test)]

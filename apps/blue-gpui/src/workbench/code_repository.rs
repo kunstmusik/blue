@@ -3,7 +3,7 @@ mod capture;
 mod exchange;
 mod files;
 mod insert;
-mod opcodes;
+pub(crate) mod opcodes;
 mod tree;
 mod view;
 

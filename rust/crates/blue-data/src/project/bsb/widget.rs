@@ -116,6 +116,12 @@ fn color(node: &Element, name: &str, default: &str) -> Result<String> {
     Ok(value.to_ascii_lowercase())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsbReplacementKey {
+    pub key: String,
+    pub widget_kind: &'static str,
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::project) struct Widget {
     kind: String,
@@ -751,6 +757,36 @@ impl Widget {
         replacements.entries
     }
 
+    pub(in crate::project) fn replacement_keys(&self) -> Vec<BsbReplacementKey> {
+        let mut replacements = Replacements::default();
+        self.collect_replacements(&mut replacements, &|_| None, Some(&mut 0));
+        replacements
+            .entries
+            .into_iter()
+            .zip(replacements.kinds)
+            .map(|((key, _), widget_kind)| BsbReplacementKey { key, widget_kind })
+            .collect()
+    }
+
+    fn widget_kind(&self) -> &'static str {
+        match self.kind.strip_prefix(PREFIX).unwrap_or(&self.kind) {
+            "Knob" => "Knob",
+            "HSlider" => "HSlider",
+            "VSlider" => "VSlider",
+            "HSliderBank" => "HSliderBank",
+            "VSliderBank" => "VSliderBank",
+            "XYController" => "XYController",
+            "CheckBox" => "CheckBox",
+            "Dropdown" => "Dropdown",
+            "TextField" => "TextField",
+            "Value" => "ValueDisplay",
+            "LineObject" => "LineObject",
+            "FileSelector" => "FileSelector",
+            "SubChannelDropdown" => "SubChannelDropdown",
+            _ => "Widget",
+        }
+    }
+
     fn collect_replacements(
         &self,
         replacements: &mut Replacements,
@@ -758,6 +794,7 @@ impl Widget {
         mut next_string_channel: Option<&mut usize>,
     ) {
         let name = &self.meta.name;
+        let kind = self.widget_kind();
         let replacement = match &self.settings {
             Settings::Group { children, .. } => {
                 for c in children {
@@ -770,11 +807,11 @@ impl Widget {
                 return;
             }
             Settings::SliderBank(bank) => {
-                replacements.multi(bank.controls(name), binding);
+                replacements.multi(bank.controls(name), binding, kind);
                 return;
             }
             Settings::XyController(xy) => {
-                replacements.multi(xy.controls(name), binding);
+                replacements.multi(xy.controls(name), binding, kind);
                 return;
             }
             Settings::Number { value, .. } | Settings::Dial { value, .. } => number(*value),
@@ -782,7 +819,7 @@ impl Widget {
             Settings::Check { selected, .. } => u8::from(*selected).to_string(),
             Settings::Dropdown(d) => d.value(self.meta.automate),
             Settings::Lines(lines) => {
-                lines.collect_replacements(replacements, name);
+                lines.collect_replacements(replacements, name, kind);
                 return;
             }
             Settings::File { path, channel, .. } => {
@@ -790,7 +827,7 @@ impl Widget {
                     let channel_name = format!("gS_blue_str{}", *next);
                     *next += 1;
                     if !name.is_empty() {
-                        replacements.record(name.clone(), channel_name);
+                        replacements.record(name.clone(), channel_name, kind);
                     }
                     return;
                 }
@@ -808,7 +845,7 @@ impl Widget {
             } else {
                 binding(name).unwrap_or(replacement)
             };
-            replacements.record(name.clone(), value);
+            replacements.record(name.clone(), value, kind);
         }
     }
     pub(super) fn write(&self, w: &mut Writer) {
@@ -962,18 +999,21 @@ fn apply_replacements(text: &mut String, replacements: Vec<(String, String)>) {
 #[derive(Default)]
 struct Replacements {
     entries: Vec<(String, String)>,
+    kinds: Vec<&'static str>,
     positions: HashMap<String, usize>,
 }
 
 impl Replacements {
-    fn record(&mut self, key: String, value: String) {
+    fn record(&mut self, key: String, value: String, kind: &'static str) {
         // TypeScript's compilation unit keeps the final value at the key's
         // original insertion position.
         if let Some(&index) = self.positions.get(&key) {
             self.entries[index].1 = value;
+            self.kinds[index] = kind;
         } else {
             self.positions.insert(key.clone(), self.entries.len());
             self.entries.push((key, value));
+            self.kinds.push(kind);
         }
     }
 
@@ -981,10 +1021,11 @@ impl Replacements {
         &mut self,
         controls: impl IntoIterator<Item = Control<'a>>,
         binding: &impl Fn(&str) -> Option<String>,
+        kind: &'static str,
     ) {
         for control in controls {
             let value = binding(&control.name).unwrap_or_else(|| blue_number(control.value));
-            self.record(control.name, value);
+            self.record(control.name, value, kind);
         }
     }
 }

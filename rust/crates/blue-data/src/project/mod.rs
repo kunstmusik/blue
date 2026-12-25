@@ -22,7 +22,7 @@ pub use bsb::{
     BsbAxis, BsbBankSlider, BsbBinding, BsbBindingLock, BsbDropdownItem, BsbDropdownItemEdit,
     BsbEdit, BsbFont, BsbGrid, BsbGridStyle, BsbInterface, BsbKind, BsbLine, BsbLineEdit,
     BsbLineSeparator, BsbOrientation, BsbPosition, BsbPreset, BsbPresetEdit, BsbPresetNode,
-    BsbProperty, BsbResolution, BsbWidget, BsbWidgetType,
+    BsbProperty, BsbReplacementKey, BsbResolution, BsbWidget, BsbWidgetType,
 };
 mod clips;
 pub use clips::{

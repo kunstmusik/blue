@@ -101,6 +101,8 @@ pub(crate) struct Defaults {
         skip_serializing_if = "is_default_manual_url"
     )]
     pub manual_url: String,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub read_opcode_help_from_manual: bool,
 }
 
 /// The saved state of a local control service. It never holds the access key.
@@ -144,6 +146,14 @@ fn is_default_manual_url(url: &String) -> bool {
     url == DEFAULT_MANUAL_URL
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 const fn follow_on_start_default() -> bool {
     true
 }
@@ -165,6 +175,7 @@ impl Default for Defaults {
             osc: Control::default(),
             mcp: Control::default(),
             manual_url: default_manual_url(),
+            read_opcode_help_from_manual: true,
         }
     }
 }
@@ -368,6 +379,11 @@ pub(crate) fn runtime_preferences(cx: &App) -> RuntimePreferences {
 pub(crate) fn manual_url(cx: &App) -> String {
     cx.try_global::<Store>()
         .map_or_else(default_manual_url, |s| s.defaults.manual_url.clone())
+}
+
+pub(crate) fn read_opcode_help_from_manual(cx: &App) -> bool {
+    cx.try_global::<Store>()
+        .is_none_or(|s| s.defaults.read_opcode_help_from_manual)
 }
 
 pub(crate) fn midi_preferences(cx: &App) -> MidiPreferences {
