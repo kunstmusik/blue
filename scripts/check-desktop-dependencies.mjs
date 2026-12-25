@@ -19,6 +19,10 @@ const electronSource = /@blue\/[\w-]+|packages[/\\]+blue-[\w-]+/;
 // Desktop production code has zero Node.js helper exceptions. Only the
 // checked-in developer/build wrapper scripts remain listed below.
 const reviewedSites = {
+  // Debug discovery of the standalone Java distribution, never a JS input.
+  [app + '/src/script_permission/helper.rs']: [
+    '.join("../../packages/blue-java/target/distribution/blue-java.jar"),',
+  ],
   [app + '/macos.sh']: [
     'node ../../rust/toolchain.mjs gpui build --locked',
     'echo "Missing executable $engine. Build @blue/engine-native or set BLUE_ENGINE_PATH to the executable" >&2',

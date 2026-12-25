@@ -110,10 +110,10 @@ fn lock_for_replacement(db: &Connection, sql: &str) -> Result<(), Error> {
 fn retain_read_lock(lease: &Connection) -> Result<(), Error> {
     lease.execute_batch("BEGIN").map_err(super::db_err)?;
     // Reading the schema acquires the shared file lock even when the database has no tables.
-    let mut stmt = lease
-        .prepare("SELECT rootpage FROM sqlite_schema LIMIT 1")
+    // Preparing a statement or creating lazy Rows alone does not step SQLite.
+    lease
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
         .map_err(super::db_err)?;
-    let _ = stmt.query([]).map_err(super::db_err)?;
     Ok(())
 }
 

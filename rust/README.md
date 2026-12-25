@@ -111,8 +111,11 @@ Only `applyPatch()` and `applyTransport()` return public inverses bound to the d
 
 Run `pnpm rust:libraries:test` to run the native Rust `blue-host` Unified
 Library and Blue Share integration tests (using disposable SQLite profiles and
-an in-process loopback HTTP server). No Node runtime or external helper is
-required. The [desktop guide](../apps/blue-gpui/README.md#library-storage)
+an in-process loopback HTTP server), then exercise both clients against
+the same disposable profiles. The comparison uses Node and the installed
+workspace packages to run the Electron beta repository and XML codec.
+The Rust application needs neither at runtime. For just the native tests,
+run `cargo test --locked --manifest-path rust/Cargo.toml -p blue-host --features unified-library --test libraries`. The [desktop guide](../apps/blue-gpui/README.md#library-storage)
 describes profile overrides and recovery.
 
 ### Standalone resources

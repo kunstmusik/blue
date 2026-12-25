@@ -95,8 +95,8 @@ impl Repository {
         self.lease = Some(lease);
     }
 
-    pub(super) fn close(mut self) -> Result<(), Error> {
-        self.lease.take();
+    pub(super) fn close(self) -> Result<(), Error> {
+        // Keep self.lease alive until SQLite finishes closing and checkpointing the WAL.
         self.db.close().map_err(|(_, err)| super::db_err(err))
     }
 

@@ -1736,7 +1736,7 @@ mod tests {
             write_bundle(
                 &electron,
                 &[
-                    ("current/content/a.blue", "electron"),
+                    ("current/content/a.blue", "beta example"),
                     ("backup-123456/a.blue", "backup"),
                     ("backup-mine.blue", "user"),
                     ("staging-mine.files/input.wav", "recording"),
@@ -1755,7 +1755,7 @@ mod tests {
             assert!(!lib.join("operation.json").exists());
             assert_eq!(
                 fs::read(electron.join("current/content/a.blue")).unwrap(),
-                b"electron"
+                b"beta example"
             );
             if old != "none" {
                 assert_eq!(fs::read(lib.join("a.blue")).unwrap(), b"edited");

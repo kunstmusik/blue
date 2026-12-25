@@ -1,0 +1,369 @@
+// Live comparison only. No repository worker or test executable ships with the desktop.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync, backup } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const { build } = createRequire(join(root, 'packages/blue-cli/package.json'))('esbuild');
+const library = 'packages/blue-app/src/main/unified-library';
+const project = readFileSync(join(root, 'rust/fixtures/structured-bsb-two-copy-rust.blue'), 'utf8');
+const instruments = project.match(
+  /<instrument type="blue\.orchestra\.BlueSynthBuilder"[^]*?<\/instrument>/g,
+);
+assert.equal(instruments.length, 2);
+assert.notEqual(instruments[0], instruments[1]);
+
+// Ask Cargo for this build's test binary, never pick a stale hash from target/.
+const artifacts = execFileSync(
+  'cargo',
+  [
+    'test',
+    '--locked',
+    '--manifest-path',
+    'rust/Cargo.toml',
+    '-p',
+    'blue-host',
+    '--features',
+    'unified-library',
+    '--test',
+    'library_interop',
+    '--no-run',
+    '--message-format=json-render-diagnostics',
+  ],
+  { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+);
+const { executable } = artifacts
+  .trim()
+  .split('\n')
+  .map((line) => JSON.parse(line))
+  .find((record) => record.target?.name === 'library_interop' && record.executable);
+
+const directory = mkdtempSync(join(tmpdir(), 'blue-library-interop-'));
+try {
+  const options = {
+    absWorkingDir: root,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    keepNames: true,
+    alias: { '@blue/data': join(root, 'packages/blue-data/src/index.ts') },
+  };
+  await build({
+    ...options,
+    entryPoints: [library + '/repository-worker.ts'],
+    outfile: join(directory, 'repository-worker.js'),
+  });
+  const entry = join(directory, 'repository.cjs');
+  await build({
+    ...options,
+    stdin: {
+      contents: `
+    export { UnifiedLibraryRepositoryClient } from './${library}/repository-client';
+    export { openUnifiedLibraryRepository } from './${library}/startup';
+    export { classifyLibraryPayload, parseRawXmlDocument, readProjectXml } from '@blue/data';
+  `,
+      resolveDir: root,
+      loader: 'ts',
+    },
+    outfile: entry,
+  });
+  const electron = createRequire(import.meta.url)(entry);
+  const loaded = electron.readProjectXml(project, { kind: 'project', label: 'nested.blue' });
+  assert.ok(loaded.ok, JSON.stringify(loaded.diagnostics));
+  const saved = loaded.value.saveToString();
+  for (const xml of instruments) assert.ok(saved.includes(xml), 'changed nested instrument XML');
+  await electronFirst(electron);
+  await rustFirst(electron);
+  await legacy(electron);
+  await migration(electron);
+  await unknown(electron);
+  console.log('Live Electron ↔ Rust SQLite comparison passed');
+} finally {
+  rmSync(directory, { recursive: true, force: true });
+}
+
+function profile() {
+  const home = mkdtempSync(join(directory, 'profile-'));
+  const legacyConfigurationDirectory = join(home, '.blue');
+  mkdirSync(legacyConfigurationDirectory);
+
+  return {
+    home,
+    legacyConfigurationDirectory,
+    databasePath: join(home, 'blue_libraries.sqlite'),
+    migrationStatePath: join(home, 'blue-libraries-state.json'),
+  };
+}
+
+async function open(electron, paths, replacement) {
+  const { client } = await electron.openUnifiedLibraryRepository(
+    paths.databasePath,
+    { ...paths, replacement },
+    electron.UnifiedLibraryRepositoryClient.open,
+  );
+  return client;
+}
+
+function run(paths, test, error = '') {
+  const result = execFileSync(executable, ['--ignored', '--exact', test], {
+    env: { ...process.env, BLUE_INTEROP_TEMP: paths.home, BLUE_INTEROP_ERROR: error },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.match(result, /1 passed/);
+}
+
+function payload(electron, kind, payloadXml) {
+  const classified = electron.classifyLibraryPayload(
+    kind,
+    electron.parseRawXmlDocument(payloadXml).root,
+  );
+  assert.equal(classified.supportStatus, 'supported');
+  return { ...classified, payloadXml, serializerRevision: '1', metadataRevision: 1 };
+}
+
+function instrumentProfile(electron) {
+  const paths = profile();
+  instruments.forEach((xml, i) => {
+    const expected = payload(electron, 'instrument', xml);
+    writeFileSync(join(paths.home, `instrument-${i}.json`), JSON.stringify(expected));
+  });
+  return paths;
+}
+
+async function checkPayload(electron, client, id, index, displayName) {
+  const expected = payload(electron, 'instrument', instruments[index]);
+  const node = await client.getNode(id);
+  assert.equal(node.displayName, displayName);
+  assert.equal(node.searchName, displayName.normalize('NFKC').toLocaleLowerCase());
+  assert.equal(node.revision, index + 1);
+  const stored = await client.getItemPayload(id);
+  assert.equal(stored.nodeId, id);
+  for (const key of [
+    'payloadXml',
+    'embeddedName',
+    'serializerRevision',
+    'metadataRevision',
+    'objectType',
+    'rawHash',
+    'canonicalContentHash',
+    'supportStatus',
+    'preview',
+    'dependencies',
+  ]) {
+    assert.deepEqual(stored[key], expected[key], key);
+  }
+}
+
+async function electronFirst(electron) {
+  const paths = instrumentProfile(electron);
+  const client = await open(electron, paths);
+  try {
+    const root = await client.getRoot('instrument');
+    const item = await client.createItem({
+      libraryType: 'instrument',
+      parentId: root.id,
+      displayName: 'Ｅlectron PaD 𝄞',
+      payload: payload(electron, 'instrument', instruments[0]),
+    });
+    run(paths, 'edit_electron_item');
+    await assert.rejects(
+      client.updateItem(
+        item.id,
+        item.revision,
+        'stale',
+        payload(electron, 'instrument', instruments[0]),
+      ),
+      /stale revision/i,
+    );
+    assert.equal((await client.getSnapshot()).contentRevision, 2);
+    await checkPayload(electron, client, item.id, 1, 'Rust EdiT 𝄞');
+  } finally {
+    await client.close();
+  }
+  await snapshot(paths, join(paths.home, 'backup.sqlite'));
+  writeFileSync(paths.databasePath, 'damaged');
+  run(paths, 'restore_backup');
+  const recovered = await open(electron, paths);
+  try {
+    const [item] = await recovered.listChildren((await recovered.getRoot('instrument')).id);
+    await checkPayload(electron, recovered, item.id, 1, 'Rust EdiT 𝄞');
+  } finally {
+    await recovered.close();
+  }
+}
+
+async function rustFirst(electron) {
+  const paths = instrumentProfile(electron);
+  const child = spawn(executable, ['--ignored', '--exact', 'create_and_observe', '--nocapture'], {
+    env: { ...process.env, BLUE_INTEROP_TEMP: paths.home },
+    stdio: ['pipe', 'pipe', 'inherit'],
+    timeout: 30000,
+  });
+  const done = once(child, 'close');
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let line;
+    do {
+      line = await lines.next();
+      assert.equal(line.done, false);
+    } while (!line.value.includes('peer-ready'));
+    await assert.rejects(
+      open(electron, paths, {}).then((client) => client.close()),
+      /recovery is locked/,
+    );
+    const client = await open(electron, paths);
+    try {
+      const [item] = await client.listChildren((await client.getRoot('instrument')).id);
+      await checkPayload(electron, client, item.id, 0, 'Rust PaD 𝄞');
+      await client.updateItem(
+        item.id,
+        item.revision,
+        'Ｅlectron EdiT 𝄞',
+        payload(electron, 'instrument', instruments[1]),
+      );
+    } finally {
+      await client.close();
+    }
+    child.stdin.end('edited\n');
+    assert.deepEqual(await done, [0, null]);
+  } finally {
+    child.kill();
+    await done;
+  }
+}
+
+async function snapshot(paths, target) {
+  const db = new DatabaseSync(paths.databasePath);
+  try {
+    await backup(db, target);
+  } finally {
+    db.close();
+  }
+}
+
+function database(paths, action) {
+  const db = new DatabaseSync(paths.databasePath);
+  try {
+    action(db);
+  } finally {
+    db.close();
+  }
+}
+
+async function legacy(electron) {
+  for (const rustStarts of [true, false]) {
+    const paths = instrumentProfile(electron);
+    const file = join(paths.legacyConfigurationDirectory, 'userInstrumentLibrary.xml');
+    const xml =
+      '<instrumentLibrary><instrumentCategory categoryName="Instrument Library" isRoot="true">' +
+      instruments[0] +
+      '</instrumentCategory></instrumentLibrary>';
+    writeFileSync(file, xml);
+    if (rustStarts) run(paths, 'read_import');
+    const client = await open(electron, paths);
+    try {
+      if (!rustStarts) run(paths, 'read_import');
+      const items = await client.listChildren((await client.getRoot('instrument')).id);
+      assert.equal(items.length, 1);
+      assert.equal((await client.listImportHistory()).length, 1);
+      await checkPayload(electron, client, items[0].id, 0, 'Nested Synth');
+    } finally {
+      await client.close();
+    }
+    assert.equal(readFileSync(file, 'utf8'), xml);
+    assert.equal(
+      JSON.parse(readFileSync(paths.migrationStatePath, 'utf8')).legacyMigrationState,
+      'completed',
+    );
+  }
+}
+
+async function migration(electron) {
+  const paths = profile();
+  const xml =
+    '<soundObject type="blue.soundObject.Sound"><name>Old Sound</name><instrumentText>out 0.1</instrumentText></soundObject>';
+  const expected = payload(electron, 'soundObject', xml);
+  const client = await open(electron, paths);
+  let item;
+  try {
+    item = await client.createItem({
+      libraryType: 'soundObject',
+      parentId: (await client.getRoot('soundObject')).id,
+      displayName: 'Old Sound',
+      payload: {
+        ...expected,
+        objectType: 'blue.soundObject.Sound',
+        canonicalContentHash: 'legacy',
+        preview: {},
+      },
+    });
+  } finally {
+    await client.close();
+  }
+  database(paths, (db) =>
+    db.exec(`PRAGMA user_version=1;
+    CREATE TRIGGER deny_revision BEFORE UPDATE ON library_store_state BEGIN SELECT RAISE(ABORT,'injected failure'); END;`),
+  );
+  run(paths, 'reject_open', 'injected failure');
+  database(paths, (db) => {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+    assert.equal(
+      db
+        .prepare('SELECT canonical_content_hash AS hash FROM library_item_payloads WHERE node_id=?')
+        .get(item.id).hash,
+      'legacy',
+    );
+    db.exec('DROP TRIGGER deny_revision');
+  });
+  // Upgrade copies of the same v1 store independently. Neither client can
+  // silently repair the other's metadata before the v2 assertion.
+  const reference = profile();
+  await snapshot(paths, reference.databasePath);
+  const upgraded = await open(electron, reference);
+  let expectedRow;
+  try {
+    expectedRow = await upgraded.getItemPayload(item.id);
+    assert.equal(expectedRow.metadataRevision, 2);
+    assert.deepEqual(expectedRow.preview.duration, { state: 'available', value: 4 });
+    assert.equal((await upgraded.getSnapshot()).contentRevision, 2);
+  } finally {
+    await upgraded.close();
+  }
+  run(paths, 'upgrade_machine');
+  database(paths, (db) => assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2));
+  const reopened = await open(electron, paths);
+  try {
+    assert.deepEqual(await reopened.getNode(item.id), item);
+    assert.deepEqual(await reopened.getItemPayload(item.id), expectedRow);
+  } finally {
+    await reopened.close();
+  }
+}
+
+async function unknown(electron) {
+  for (const [version, reason] of [
+    [2, 'Unrecognized or incomplete'],
+    [999, 'Unsupported newer'],
+  ]) {
+    const paths = profile();
+    database(paths, (db) =>
+      db.exec(`PRAGMA user_version=${version}; CREATE TABLE foreign_data(value TEXT);`),
+    );
+    const original = readFileSync(paths.databasePath);
+    run(paths, 'reject_open', reason);
+    assert.deepEqual(readFileSync(paths.databasePath), original);
+    await assert.rejects(
+      open(electron, paths).then((client) => client.close()),
+      new RegExp(reason),
+    );
+    assert.deepEqual(readFileSync(paths.databasePath), original);
+  }
+}

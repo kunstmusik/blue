@@ -36,7 +36,7 @@ derived from `mixer-insert-study.blue` by pasting two independent copies of
 `VoiceTone` body to multiply frequency by `2`. Two score events target
 the copied instruments. The portable
 `library_instruments_effects` test asserts byte-for-byte equality with
-`blue-data`'s canonical serializer, and `rust/libraries/storage.test.mjs` loads
+`blue-data`'s canonical serializer, and `rust/parity/library-interop.mjs` loads
 and re-saves it through live Electron `@blue/data`. SHA-256
 `841c267a210ed67eb5b7c655ea9a4e9cd73ef5bb59fb47d57598403110ec0a7f`.
 

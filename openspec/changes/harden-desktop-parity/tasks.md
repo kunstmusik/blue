@@ -4,7 +4,7 @@
 - [x] 1.2 Protect mixer ownership and UDO dependencies on removal and renumber.
 - [x] 1.3 Reconcile playback, immediate launches, pause and held MIDI.
 - [x] 1.4 Supervise child processes and validate staged render and media ownership.
-- [ ] 1.5 Exercise independent clients on a shared disposable library.
+- [x] 1.5 Exercise independent clients on a shared disposable library.
 - [ ] 1.6 Fix Score, window and transport interactions.
 
 ## Delivery

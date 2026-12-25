@@ -77,6 +77,16 @@ test('Electron imports and unexpected JavaScript assets in desktop code are reje
   assert.match(problems().join('\n'), /service\.rs:1: desktop Node or JavaScript dependency/);
 });
 
+test('the developer Java distribution allowance is exact and scoped', (t) => {
+  const { write, problems } = sourceFixture(t);
+  const jar = '.join("../../packages/blue-java/target/distribution/blue-java.jar"),';
+  write(app + '/src/script_permission/helper.rs', jar);
+  assert.deepEqual(problems(), []);
+  write(app + '/src/script_permission/helper.rs', jar.replace('.jar', '.js'));
+  write(app + '/src/other.rs', jar);
+  assert.equal(problems().length, 2);
+});
+
 test('a build-only Node dependency fails even without a shipped script', (t) => {
   const { write, problems } = sourceFixture(t);
   write(

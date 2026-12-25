@@ -67,6 +67,7 @@ switch (task) {
   case 'libraries':
     if (args.length) throw new Error('Library verification does not accept filters');
     cargo('test', '-p', 'blue-host', '--features', 'unified-library', '--test', 'libraries');
+    run(node, 'rust/parity/library-interop.mjs');
     break;
   case 'ui':
     run('cargo', 'run', '--locked', '--manifest-path', 'apps/blue-gpui/Cargo.toml', '--', ...args);

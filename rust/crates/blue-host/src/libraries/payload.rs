@@ -249,6 +249,19 @@ fn extract_beat_duration(canonical_xml: &str) -> Option<f64> {
     let sd = root
         .children()
         .find(|c| c.is_element() && c.tag_name().name() == "subjectiveDuration")?;
+    if let Some(unit) = sd.attribute("type") {
+        if unit != "BEATS" {
+            return None;
+        }
+        return sd
+            .children()
+            .find(|child| child.has_tag_name("csoundBeats"))?
+            .text()?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite());
+    }
     if let Some(tb) = sd
         .children()
         .find(|c| c.is_element() && c.tag_name().name() == "timeBase")
@@ -457,4 +470,21 @@ pub(super) fn validate_library_item_xml(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::extract_beat_duration;
+
+    #[test]
+    fn canonical_duration_preview_only_exposes_beats() {
+        let preview = |unit: &str, field: &str| {
+            extract_beat_duration(&format!(
+                r#"<soundObject><subjectiveDuration type="{unit}"><{field}>7.5</{field}></subjectiveDuration></soundObject>"#
+            ))
+        };
+        assert_eq!(preview("BEATS", "csoundBeats"), Some(7.5));
+        assert_eq!(preview("SECONDS", "totalSeconds"), None);
+        assert_eq!(preview("SECONDS", "csoundBeats"), None);
+    }
 }
