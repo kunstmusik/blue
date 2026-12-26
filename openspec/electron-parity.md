@@ -56,7 +56,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Channel and Send labels](specs/project-xml/evidence.md#phase-210h-mixer-parameter-labels) survive XML, editing and history. [Early mixer controls](specs/project-xml/evidence.md#phase-223-early-automation) recover proven unquantized forms. Retired quantizers and ambiguous active curves remain incompatible.
 
-[Legacy Track points](specs/project-xml/evidence.md#phase-210i-historical-track-automation) and [early mixer switches](specs/project-xml/evidence.md#phase-210j-historical-mixer-switches) have focused coverage. Java re-save covers two adapted Audio Layer cases. General class-loader, real library import and Blue Share compatibility remain open.
+[Legacy Track points](specs/project-xml/evidence.md#phase-210i-historical-track-automation) and [early mixer switches](specs/project-xml/evidence.md#phase-210j-historical-mixer-switches) have focused coverage. Java re-save covers two adapted Audio Layer cases. [Nested folder exchange](specs/project-xml/evidence.md#phase-224-nested-library-xml) covers synthetic Java reader aliases, canonical output and shared SQLite node identities. General class-loader, real user-library import and Blue Share compatibility remain open.
 
 [Live mixer projection](specs/csd-generation/evidence.md#phase-214e1-live-mixer-projection) checks rejected projections and disabled Sends across ordinary and routed writers.
 

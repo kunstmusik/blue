@@ -62,6 +62,48 @@ describe('legacy export compatibility', () => {
     },
   );
 
+  it('restores mixed SoundObject order at each level while browsing folders first', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-export-order-'));
+    const source = path.join(directory, 'source.xml');
+    const output = path.join(directory, 'output.xml');
+    const xml = [
+      '<soundObjectLibrary><category categoryName="SoundObject Library">',
+      '<soundObject type="future.Unknown"><name>First</name></soundObject>',
+      '<category categoryName="Z">',
+      '<soundObject type="future.Unknown"><name>Inside</name></soundObject>',
+      '<category categoryName="Nested"></category></category>',
+      '<soundObject type="future.Unknown"><name>Between</name></soundObject>',
+      '<category categoryName="A"></category>',
+      '<category categoryName="Z"></category>',
+      '</category></soundObjectLibrary>',
+    ].join('');
+    const client = UnifiedLibraryRepositoryClient.openForTesting(':memory:');
+    const service = new UnifiedLibraryImportExportService(client);
+    try {
+      fs.writeFileSync(source, xml);
+      const { previewToken } = await service.previewManualImport([source]);
+      expect((await service.executeManualImport(previewToken)).status).toBe('completed');
+      const root = await client.getRoot('soundObject');
+      const rows = await client.listChildren(root.id);
+      expect(rows.map((row) => row.displayName)).toEqual(['Z', 'A', 'Z', 'First', 'Between']);
+      const again = await service.previewManualImport([source]);
+      const conflicts = again.sources[0]!.folderConflicts;
+      expect(new Set(conflicts.map((item) => item.conflictId)).size).toBe(2);
+      const result = await service.executeManualImport(again.previewToken, {
+        [conflicts[0]!.conflictId]: rows[0]!.id,
+        [conflicts[1]!.conflictId]: rows[2]!.id,
+      });
+      expect(result.status).toBe('completed');
+      await service.exportCurrent('soundObject', output);
+      expect(fs.readFileSync(output, 'utf8')).toBe(xml);
+      expect(await client.listChildren(root.id)).toEqual(rows);
+    } finally {
+      service.dispose();
+      await client.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('exports all four roots and preserves unsupported payload XML exactly', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-export-compat-'));
     const sourcePath = path.join(directory, 'soundObjectLibrary.xml');

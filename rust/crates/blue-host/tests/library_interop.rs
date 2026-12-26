@@ -7,7 +7,7 @@ mod fixtures {
 
 use blue_data::project::ResourceKind;
 use blue_host::libraries::{
-    Client, Error, ItemPayload, LibraryType, Profile, RecoveryAction, SupportStatus,
+    Client, Error, ExportScope, ItemPayload, LibraryType, Profile, RecoveryAction, SupportStatus,
 };
 use fixtures::historical_resources::{EFFECT, ROLL, SYNTH, UDO, canonical};
 use sha2::{Digest, Sha256};
@@ -154,6 +154,22 @@ fn read_import() {
     assert_eq!(snapshot.item_counts.instrument, 1);
     assert!(snapshot.migration_warning.is_none());
     check_instrument(&mut client, 0, "Nested Synth", "nested synth");
+    client.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn export_sound_objects() {
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.migration_warning, None);
+    assert_eq!(snapshot.item_counts.sound_object, 3);
+    let preview = client
+        .preview_export(
+            ExportScope::Current(LibraryType::SoundObject),
+            &home().join("export.xml"),
+        )
+        .unwrap();
+    client.apply_export(&preview.preview_token).unwrap();
     client.close().unwrap();
 }
 

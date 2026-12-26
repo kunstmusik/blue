@@ -47,6 +47,7 @@ describe('legacy library envelope codec', () => {
     const plan = parseLegacyLibraryDocument(fixture.xml);
 
     expect(plan.root.children.map((child) => child.kind)).toEqual(['item', 'folder', 'item']);
+    expect(plan.root.children.map((child) => child.sourceIndex)).toEqual([0, 1, 2]);
     expect(plan.unsupportedCount).toBe(1);
 
     const unsupported = plan.root.children[2];

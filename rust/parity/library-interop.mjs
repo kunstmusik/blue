@@ -68,6 +68,8 @@ try {
       contents: `
     export { UnifiedLibraryRepositoryClient } from './${library}/repository-client';
     export { openUnifiedLibraryRepository } from './${library}/startup';
+    export { UnifiedLibraryImportExportService } from './${library}/import-export-service';
+    export { parseLegacyLibraryDocument, exportLegacyLibraryDocument } from '@blue/data';
     export { classifyLibraryPayload, parseRawXmlDocument, readProjectXml, readResourceXml } from '@blue/data';
   `,
       resolveDir: root,
@@ -83,6 +85,7 @@ try {
   await electronFirst(electron);
   await rustFirst(electron);
   await legacy(electron);
+  await nestedSoundObjects(electron);
   await historicalResources(electron);
   await migration(electron);
   await unknown(electron);
@@ -292,6 +295,106 @@ async function legacy(electron) {
       'completed',
     );
   }
+}
+
+// Compare the mixed XML order separately from the desktop's folder-first browser.
+async function nestedSoundObjects(electron) {
+  const score = (name) =>
+    `<soundObject type="blue.soundObject.GenericScore"><name>${name}</name>` +
+    '<subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject>';
+  const archive =
+    '<soundObject type="future.Sound"><name>Archive</name><!--keep-->' +
+    '<data><![CDATA[a < b]]></data></soundObject>';
+  const folder = (tag, name, body) => `<${tag} categoryName="${name}">${body}</${tag}>`;
+  const tree = (tags) => {
+    const inner = folder(tags[2], 'Inner', archive);
+    const branch = folder(tags[0], 'A &amp; B', folder(tags[1], 'Inside', inner));
+    const body = score('Intro') + branch + score('Outro') + folder('category', 'After', '');
+    return (
+      '<soundObjectLibrary>' +
+      folder('category', 'SoundObject Library', body) +
+      '</soundObjectLibrary>'
+    );
+  };
+  const original = tree(['instrumentCategory', 'effectCategory', 'udoCategory']);
+  const canonical = tree(['category', 'category', 'category']);
+  assert.throws(() => electron.parseLegacyLibraryDocument(original));
+
+  function rustTransfer(xml, paths = profile()) {
+    const source = join(paths.legacyConfigurationDirectory, 'soundObjectLibrary.xml');
+    writeFileSync(source, xml);
+    run(paths, 'export_sound_objects');
+    assert.equal(readFileSync(source, 'utf8'), xml);
+    return readFileSync(join(paths.home, 'export.xml'), 'utf8');
+  }
+
+  const shared = profile();
+  const exported = rustTransfer(original, shared);
+  assert.equal(exported, canonical);
+  // Reopen the same migrated database in both clients without another import.
+  const peer = await open(electron, shared);
+  try {
+    const root = await peer.getRoot('soundObject');
+    const treeRows = async (id) => {
+      const rows = [];
+      for (const child of await peer.listChildren(id)) {
+        rows.push(child);
+        if (child.nodeKind === 'folder') rows.push(...(await treeRows(child.id)));
+      }
+      return rows;
+    };
+    const before = await treeRows(root.id);
+    assert.equal(before.length, 7);
+    assert.equal(new Set(before.map((row) => row.id)).size, 7);
+    const archived = before.find((row) => row.displayName === 'Archive');
+    assert.equal((await peer.getItemPayload(archived.id)).payloadXml, archive);
+    const revision = (await peer.getSnapshot()).contentRevision;
+    run(shared, 'export_sound_objects');
+    assert.deepEqual(await treeRows(root.id), before);
+    assert.equal((await peer.getSnapshot()).contentRevision, revision);
+    assert.equal((await peer.listImportHistory()).length, 1);
+    assert.equal(readFileSync(join(shared.home, 'export.xml'), 'utf8'), canonical);
+  } finally {
+    await peer.close();
+  }
+  const plan = electron.parseLegacyLibraryDocument(exported);
+  assert.equal(plan.libraryType, 'soundObject');
+  assert.equal(plan.folderCount, 4);
+  assert.equal(plan.itemCount, 3);
+  assert.equal(plan.unsupportedCount, 1);
+  const serialized = electron.exportLegacyLibraryDocument(plan);
+  assert.equal(serialized, canonical);
+  assert.equal(rustTransfer(serialized), canonical);
+
+  // Test Electron's actual SQLite migration and export separately from the codec.
+  const paths = profile();
+  const source = join(paths.legacyConfigurationDirectory, 'soundObjectLibrary.xml');
+  writeFileSync(source, exported);
+  const client = await open(electron, paths);
+  const service = new electron.UnifiedLibraryImportExportService(client);
+  const output = join(paths.home, 'electron.xml');
+  try {
+    const root = await client.getRoot('soundObject');
+    const rows = await client.listChildren(root.id);
+    assert.deepEqual(
+      rows.map((row) => [row.displayName, row.sortIndex]),
+      [
+        ['A & B', 1],
+        ['After', 3],
+        ['Intro', 0],
+        ['Outro', 2],
+      ],
+    );
+    assert.equal((await client.listImportHistory()).length, 1);
+    assert.equal(await service.exportCurrent('soundObject', output), true);
+  } finally {
+    service.dispose();
+    await client.close();
+  }
+  assert.equal(readFileSync(source, 'utf8'), canonical);
+  const transferred = readFileSync(output, 'utf8');
+  assert.equal(transferred, canonical);
+  assert.equal(rustTransfer(transferred), canonical);
 }
 
 // Rust stores original class-local forms. Electron checks the persisted

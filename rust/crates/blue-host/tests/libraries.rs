@@ -339,6 +339,182 @@ fn legacy_containers_accept_trimmed_boolean_tokens_and_reject_direct_text() {
 }
 
 #[test]
+fn java_sound_object_folders_preserve_order_and_archive_paths_on_round_trip() {
+    let temp = TempProfile::new();
+    let path = temp.0.join("nested.xml");
+    let first = r#"<soundObject type="blue.soundObject.GenericScore"><name>Intro</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject>"#;
+    let last = first.replace("Intro", "Outro");
+    let archived = r#"<soundObject type="future.Sound"><name>Old</name><!--keep--><data><![CDATA[a < b]]></data></soundObject>"#;
+    let original = format!(
+        r#"<soundObjectLibrary><category categoryName="SoundObject Library">{first}<category categoryName="Empty"></category><instrumentCategory categoryName="A &amp; B"><effectCategory categoryName="Inside"><udoCategory categoryName="Inner">{archived}</udoCategory></effectCategory></instrumentCategory>{last}<udoCategory categoryName="A &amp; B"></udoCategory></category></soundObjectLibrary>"#
+    );
+    fs::write(&path, &original).unwrap();
+    let (mut client, before) = Client::open(&temp.paths(), Arc::default()).unwrap();
+    let preview = client.preview_import(std::slice::from_ref(&path)).unwrap();
+    let source = &preview.sources[0];
+    assert_eq!(source.error, None);
+    assert_eq!(source.library_type, Some(LibraryType::SoundObject));
+    assert_eq!(
+        (
+            source.folder_count,
+            source.item_count,
+            source.unsupported_count
+        ),
+        (5, 3, 1)
+    );
+    assert!(source.diagnostics.iter().any(|d| d.code == "L-ARCHIVE" && d.path.starts_with(
+        "/soundObjectLibrary/category[1]/instrumentCategory[1]/effectCategory[1]/udoCategory[1]/soundObject[1]"
+    )));
+    let result = client
+        .apply_import(&preview.preview_token, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(result.status, ImportStatus::Completed);
+    assert_eq!(result.created_node_count, 8);
+    assert_eq!(
+        client.get_snapshot().unwrap().content_revision,
+        before.content_revision + 1
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    let root = client.get_root(LibraryType::SoundObject).unwrap();
+    let nodes = client.list_children(&root.id).unwrap();
+    let repeated = client.preview_import(std::slice::from_ref(&path)).unwrap();
+    let conflicts = &repeated.sources[0].folder_conflicts;
+    assert_eq!(conflicts.len(), 2);
+    let choices: BTreeMap<_, _> = conflicts
+        .iter()
+        .zip(nodes.iter().filter(|n| n.display_name == "A & B"))
+        .map(|(conflict, folder)| (conflict.conflict_id.clone(), folder.id.clone()))
+        .collect();
+    assert_eq!(choices.len(), 2);
+    let applied = client
+        .apply_import(&repeated.preview_token, &choices)
+        .unwrap();
+    assert_eq!(applied.status, ImportStatus::Completed);
+    assert_eq!(applied.created_node_count, 0);
+    assert_eq!(client.list_children(&root.id).unwrap(), nodes);
+
+    let canonical = original
+        .replace("instrumentCategory", "category")
+        .replace("effectCategory", "category")
+        .replace("udoCategory", "category");
+    let fresh = TempProfile::new();
+    let profile = fresh.paths();
+    fs::create_dir(&profile.legacy).unwrap();
+    let output = profile.legacy.join("soundObjectLibrary.xml");
+    let export = client
+        .preview_export(ExportScope::Current(LibraryType::SoundObject), &output)
+        .unwrap();
+    client.apply_export(&export.preview_token).unwrap();
+    assert_eq!(fs::read_to_string(&output).unwrap(), canonical);
+
+    // Automatic migration and a second startup must retain the same tree exactly once.
+    let (reader, imported) = Client::open(&profile, Arc::default()).unwrap();
+    assert_eq!(imported.migration_warning, None);
+    assert_eq!(imported.item_counts.sound_object, 3);
+    reader.close().unwrap();
+    let (mut reopened, snapshot) = Client::open(&profile, Arc::default()).unwrap();
+    assert_eq!(snapshot, imported);
+    let again = fresh.0.join("again.xml");
+    let export = reopened
+        .preview_export(ExportScope::Current(LibraryType::SoundObject), &again)
+        .unwrap();
+    reopened.apply_export(&export.preview_token).unwrap();
+    assert_eq!(fs::read_to_string(again).unwrap(), canonical);
+}
+
+#[test]
+fn invalid_java_folders_refuse_the_entire_source_without_touching_existing_items() {
+    let temp = TempProfile::new();
+    let path = temp.0.join("invalid.xml");
+    let (mut client, _) = Client::open(&temp.paths(), Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::SoundObject).unwrap();
+    let existing = client
+        .create_folder(LibraryType::SoundObject, &root.id, "Keep")
+        .unwrap();
+    let before = client.get_snapshot().unwrap();
+    let wrap = |child: &str| {
+        format!(
+            r#"<soundObjectLibrary><category categoryName="Root"><category categoryName="Valid"/>{child}</category></soundObjectLibrary>"#
+        )
+    };
+    for xml in [
+        r#"<soundObjectLibrary><instrumentCategory categoryName="Root"/></soundObjectLibrary>"#.to_owned(),
+        r#"<effectsLibrary><effectCategory categoryName="Root"><udoCategory categoryName="Wrong"/></effectCategory></effectsLibrary>"#.to_owned(),
+        wrap(r#"<effectCategory categoryName=" " />"#),
+        wrap(r#"<udoCategory categoryName=" A "/>"#),
+        wrap(r#"<category categoryName="&#xFEFF;A"/>"#),
+        wrap(r#"<instrumentCategory categoryName="A"><xml:soundObject type="future.Sound"/></instrumentCategory>"#),
+        wrap(r#"<instrumentCategory categoryName="A"><soundObject xmlns="urn:alien" type="future.Sound"/></instrumentCategory>"#),
+        wrap(r#"<instrumentCategory categoryName="A" isRoot="false"/>"#),
+        wrap(r#"<udoCategory categoryName="A">lost</udoCategory>"#),
+        wrap(r#"<effectCategory xmlns="urn:alien" categoryName="A"/>"#),
+        wrap(r#"<xml:effectCategory categoryName="A"/>"#),
+        wrap(r#"<unknownCategory categoryName="A"/>"#),
+        wrap(&format!(r#"<instrumentCategory categoryName="A">{INSTRUMENT}</instrumentCategory>"#)),
+    ] {
+        fs::write(&path, &xml).unwrap();
+        let preview = client.preview_import(std::slice::from_ref(&path)).unwrap();
+        assert!(preview.sources[0].error.is_some(), "{xml}");
+        let result = client.apply_import(&preview.preview_token, &BTreeMap::new()).unwrap();
+        assert_eq!(result.status, ImportStatus::Failed);
+        assert_eq!(result.created_node_count, 0);
+        assert_eq!(client.get_snapshot().unwrap(), before);
+        assert_eq!(client.list_children(&root.id).unwrap(), std::slice::from_ref(&existing));
+        assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+    }
+}
+
+#[test]
+fn sound_object_folder_depth_counts_aliases_and_canonical_categories_together() {
+    let temp = TempProfile::new();
+    let path = temp.0.join("nested.xml");
+    let (mut client, before) = Client::open(&temp.paths(), Arc::default()).unwrap();
+    for count in [128, 127] {
+        let xml = format!(
+            r#"<soundObjectLibrary><category categoryName="Root">{}<udoCategory categoryName="End"/>{}</category></soundObjectLibrary>"#,
+            r#"<category categoryName="A">"#.repeat(count - 1),
+            "</category>".repeat(count - 1)
+        );
+        fs::write(&path, xml).unwrap();
+        let preview = client.preview_import(std::slice::from_ref(&path)).unwrap();
+        let source = &preview.sources[0];
+        if count == 127 {
+            assert_eq!(source.error, None);
+            assert_eq!(source.folder_count, 127);
+            let result = client
+                .apply_import(&preview.preview_token, &BTreeMap::new())
+                .unwrap();
+            assert_eq!(result.status, ImportStatus::Completed);
+            let target = temp.0.join("deep.xml");
+            let scope = ExportScope::Current(LibraryType::SoundObject);
+            let plan = client.preview_export(scope, &target).unwrap();
+            client.apply_export(&plan.preview_token).unwrap();
+            let saved = fs::read_to_string(&target).unwrap();
+            assert_eq!(saved.matches("<category ").count(), 128);
+            let mut folder = client.get_root(LibraryType::SoundObject).unwrap();
+            for _ in 0..127 {
+                folder = client.list_children(&folder.id).unwrap().remove(0);
+            }
+            client
+                .create_folder(LibraryType::SoundObject, &folder.id, "Too deep")
+                .unwrap();
+            assert!(
+                client
+                    .preview_export(scope, &target)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("depth")
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), saved);
+        } else {
+            assert!(source.error.as_deref().unwrap().contains("depth"));
+            assert_eq!(client.get_snapshot().unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn export_rejects_changed_xml_even_when_revision_and_counts_still_match() {
     let temp = TempProfile::new();
     let profile = temp.paths();

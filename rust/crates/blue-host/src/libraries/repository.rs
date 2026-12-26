@@ -842,7 +842,12 @@ impl Repository {
             )
             .map_err(super::db_err)?;
 
-            let mut created_node_ids = Vec::new();
+            #[derive(Default)]
+            struct CreatedNodes {
+                ids: Vec<String>,
+                mixed_folders: HashSet<String>,
+            }
+            let mut created = CreatedNodes::default();
             let mut exact_duplicate_count = 0u64;
             let mut alias_count = 0u64;
 
@@ -856,7 +861,7 @@ impl Repository {
                 parent_id: &str,
                 child: &LegacyTreeNode,
                 indices: &[usize],
-                created_node_ids: &mut Vec<String>,
+                created: &mut CreatedNodes,
                 exact_duplicate_count: &mut u64,
                 alias_count: &mut u64,
             ) -> Result<(), Error> {
@@ -869,7 +874,12 @@ impl Repository {
                         if merge {
                             let matches: Vec<Node> = list_children(db, parent_id)?
                                 .into_iter()
-                                .filter(|c| c.node_kind == NodeKind::Folder && c.display_name == *name)
+                                // Two equal names in this source are distinct siblings.
+                                // Only merge into folders that existed before this source.
+                                .filter(|c| {
+                                    c.node_kind == NodeKind::Folder && c.display_name == *name
+                                        && !created.mixed_folders.contains(&c.id)
+                                })
                                 .collect();
                             if matches.len() == 1 {
                                 for (idx, nested) in children.iter().enumerate() {
@@ -885,7 +895,7 @@ impl Repository {
                                         &matches[0].id,
                                         nested,
                                         &next,
-                                        created_node_ids,
+                                        created,
                                         exact_duplicate_count,
                                         alias_count,
                                     )?;
@@ -921,7 +931,7 @@ impl Repository {
                                         &selected.id,
                                         nested,
                                         &next,
-                                        created_node_ids,
+                                        created,
                                         exact_duplicate_count,
                                         alias_count,
                                     )?;
@@ -938,7 +948,10 @@ impl Repository {
                             Some(*source_index),
                             Some(batch_id),
                         )?;
-                        created_node_ids.push(folder.id.clone());
+                        if merge && library_type == LibraryType::SoundObject {
+                            created.mixed_folders.insert(folder.id.clone());
+                        }
+                        created.ids.push(folder.id.clone());
                         db.execute(
                             "INSERT INTO import_changes (source_id, node_id, action, recorded_revision, detail_json)
                              VALUES (?1, ?2, 'created', 1, '{}')",
@@ -958,7 +971,7 @@ impl Repository {
                                 &folder.id,
                                 nested,
                                 &next,
-                                created_node_ids,
+                                created,
                                 exact_duplicate_count,
                                 alias_count,
                             )?;
@@ -1035,7 +1048,7 @@ impl Repository {
                             metadata_revision: 1,
                         };
                         insert_payload(db, &item.id, &input)?;
-                        created_node_ids.push(item.id.clone());
+                        created.ids.push(item.id.clone());
                         let (action, detail) = if display_name == *base_name {
                             ("created", "{}".to_owned())
                         } else {
@@ -1070,7 +1083,7 @@ impl Repository {
                     &root.id,
                     child,
                     &[idx],
-                    &mut created_node_ids,
+                    &mut created,
                     &mut exact_duplicate_count,
                     &mut alias_count,
                 )?;
@@ -1089,7 +1102,7 @@ impl Repository {
             .map_err(super::db_err)?;
             increment_content_revision(db)?;
             Ok(ImportSourceResult {
-                created_node_ids,
+                created_node_ids: created.ids,
                 folder_count: plan.folder_count,
                 item_count: plan.item_count,
                 unsupported_count: plan.unsupported_count,

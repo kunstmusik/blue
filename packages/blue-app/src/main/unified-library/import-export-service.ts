@@ -1012,6 +1012,9 @@ export class UnifiedLibraryImportExportService {
           });
         }
       }
+      // Browsing groups folders first. Restore mixed XML order at each level,
+      // keeping browse order for ties in previously stored indices.
+      if (descriptor.ordering === 'mixed') result.sort((a, b) => a.sourceIndex - b.sourceIndex);
       return result;
     };
     const root: LegacyLibraryFolderPlan = {

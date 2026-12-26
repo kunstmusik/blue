@@ -128,7 +128,10 @@ fn trim_xml_token(text: &str) -> &str {
 }
 
 fn validate_container_text(node: roxmltree::Node<'_, '_>) -> Result<(), Error> {
-    if node.namespaces().next().is_some() || node.attributes().any(|a| a.namespace().is_some()) {
+    if node.tag_name().namespace().is_some()
+        || node.namespaces().next().is_some()
+        || node.attributes().any(|a| a.namespace().is_some())
+    {
         return Err(Error::Rejected(
             "Unexpected library container namespace.".into(),
         ));
@@ -160,11 +163,31 @@ fn parse_xml_bool(value: &str) -> Result<bool, Error> {
     }
 }
 
+// Java Library.loadLibrary requires a category root. Only its recursive
+// loadLibraryItem accepts these alternate folder names (3ca3f405).
+fn nested_category(desc: FormatDescriptor, tag: &str) -> bool {
+    tag == desc.category_element
+        || (desc.library_type == LibraryType::SoundObject
+            && matches!(tag, "instrumentCategory" | "effectCategory" | "udoCategory"))
+}
+
+fn check_category_depth(desc: FormatDescriptor, depth: usize) -> Result<(), Error> {
+    // The XML node budget alone still permits a very deep chain. Keep the
+    // import plan and export walk within the same recursive call budget.
+    if desc.library_type == LibraryType::SoundObject && depth > 128 {
+        return Err(Error::Rejected(
+            "SoundObject category depth exceeds 128.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_category(
     node: roxmltree::Node<'_, '_>,
     desc: FormatDescriptor,
-    is_root: bool,
+    depth: usize,
 ) -> Result<(), Error> {
+    check_category_depth(desc, depth)?;
     for attr in node.attributes() {
         let name = attr.name();
         let allowed = if desc.library_type == LibraryType::SoundObject {
@@ -175,16 +198,27 @@ fn validate_category(
         if !allowed {
             return Err(Error::Rejected(format!(
                 "Unexpected attribute @{name} on <{}>.",
-                desc.category_element
+                node.tag_name().name()
             )));
         }
     }
     validate_container_text(node)?;
-    node.attribute("categoryName")
+    let name = node
+        .attribute("categoryName")
         .filter(|s| !trim_xml_token(s).is_empty())
         .ok_or_else(|| Error::Rejected("Library category requires a nonempty name.".into()))?;
+    // SQLite display names trim whitespace. Refuse names either client
+    // would change, before comparing them with existing merge targets.
+    if depth > 1
+        && desc.library_type == LibraryType::SoundObject
+        && (super::payload::validate_display_name(name)? != name || trim_xml_token(name) != name)
+    {
+        return Err(Error::Rejected(
+            "SoundObject folder name would change during import.".into(),
+        ));
+    }
     if let Some(flag) = node.attribute("isRoot")
-        && parse_xml_bool(flag)? != is_root
+        && parse_xml_bool(flag)? != (depth == 1)
     {
         return Err(Error::Rejected(
             "Category root flag disagrees with its structural position.".into(),
@@ -192,14 +226,14 @@ fn validate_category(
     }
     for child in node.children().filter(|c| c.is_element()) {
         let name = child.tag_name().name();
-        if name == desc.category_element {
-            validate_category(child, desc, false)?;
-        } else if name == desc.leaf_element {
+        if nested_category(desc, name) {
+            validate_category(child, desc, depth + 1)?;
+        } else if name == desc.leaf_element && child.tag_name().namespace().is_none() {
             // Leaf contents are owned by classify_element / retained verbatim.
         } else {
             return Err(Error::Rejected(format!(
                 "Unexpected element <{name}> inside <{}>.",
-                desc.category_element
+                node.tag_name().name()
             )));
         }
     }
@@ -272,7 +306,7 @@ fn parse_legacy_xml(
             desc.root_element
         )));
     }
-    validate_category(category, desc, true)?;
+    validate_category(category, desc, 1)?;
 
     let mut diagnostics = Vec::new();
     let mut folder_count = 0u64;
@@ -299,7 +333,7 @@ fn parse_legacy_xml(
             let count = counts.entry(tag).or_insert(0);
             *count += 1;
             let child_path = format!("{path}/{tag}[{count}]");
-            if tag == desc.category_element {
+            if nested_category(desc, tag) {
                 *folder_count += 1;
                 let name = child
                     .attribute("categoryName")
@@ -1148,7 +1182,7 @@ fn validate_export_fragment(xml: &str, expected_root: &str) -> Result<(), Error>
     )
     .map_err(|err| Error::Rejected(format!("Invalid library item XML: {err}")))?;
     let root = doc.root_element();
-    if root.tag_name().name() != expected_root {
+    if root.tag_name().name() != expected_root || root.tag_name().namespace().is_some() {
         return Err(Error::Rejected(format!(
             "Expected an XML library item named {expected_root}"
         )));
@@ -1183,13 +1217,14 @@ fn serialize_export(
         desc: FormatDescriptor,
         folder_id: &str,
         name: &str,
-        is_root: bool,
+        depth: usize,
         item_count: &mut u64,
         unsupported_count: &mut u64,
     ) -> Result<String, Error> {
+        check_category_depth(desc, depth)?;
         let escaped = escape_xml_attr(name)?;
         let root_attr = if desc.categories_first {
-            if is_root {
+            if depth == 1 {
                 r#" isRoot="true""#
             } else {
                 r#" isRoot="false""#
@@ -1201,24 +1236,20 @@ fn serialize_export(
             "<{} categoryName=\"{escaped}\"{root_attr}>",
             desc.category_element
         );
-        let children = repo.list_children(folder_id)?;
-        let ordered: Vec<_> = if desc.categories_first {
-            children
-                .iter()
-                .filter(|c| c.node_kind == NodeKind::Folder)
-                .chain(children.iter().filter(|c| c.node_kind == NodeKind::Item))
-                .collect()
-        } else {
-            children.iter().collect()
-        };
-        for child in ordered {
+        // Browsing groups folders first. SoundObject XML interleaves folders
+        // and leaves by source index. Keep browse order when indices tie.
+        let mut children = repo.list_children(folder_id)?;
+        if !desc.categories_first {
+            children.sort_by_key(|child| child.sort_index);
+        }
+        for child in children {
             if child.node_kind == NodeKind::Folder {
                 out.push_str(&write_folder(
                     repo,
                     desc,
                     &child.id,
                     &child.display_name,
-                    false,
+                    depth + 1,
                     item_count,
                     unsupported_count,
                 )?);
@@ -1241,7 +1272,7 @@ fn serialize_export(
         desc,
         &root.id,
         &root.display_name,
-        true,
+        1,
         &mut item_count,
         &mut unsupported_count,
     )

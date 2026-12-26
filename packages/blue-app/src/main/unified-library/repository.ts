@@ -902,6 +902,7 @@ export class UnifiedLibraryRepository {
       this.requireContentRevision(input.expectedContentRevision);
       const root = this.getRoot(input.plan.libraryType);
       const createdNodeIds: string[] = [];
+      const newMixedFolders = new Set<string>();
       let exactDuplicateCount = 0;
       let aliasCount = 0;
       this.readStatement(
@@ -933,7 +934,10 @@ export class UnifiedLibraryRepository {
           if (input.conflictPolicy === 'merge') {
             const matches = this.listChildren(parentId).filter(
               (candidate) =>
-                candidate.nodeKind === 'folder' && candidate.displayName === child.name,
+                candidate.nodeKind === 'folder' &&
+                candidate.displayName === child.name &&
+                // The first same-name sibling in a mixed document was not a preview target.
+                !newMixedFolders.has(candidate.id),
             );
             if (matches.length === 1) {
               child.children.forEach((nested, index) =>
@@ -960,6 +964,8 @@ export class UnifiedLibraryRepository {
             sortIndex: child.sourceIndex,
             createdByImportBatchId: input.batchId,
           });
+          if (input.conflictPolicy === 'merge' && input.plan.libraryType === 'soundObject')
+            newMixedFolders.add(folder.id);
           createdNodeIds.push(folder.id);
           recordChange.run(input.sourceId, folder.id, 'created', 1, '{}');
           child.children.forEach((nested, index) =>
