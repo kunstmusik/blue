@@ -573,3 +573,60 @@ fn ignored_fifo_slots_are_bounded_and_cleared_on_reset_or_disconnect() {
     );
     assert_eq!(held.lock().unwrap().count, 0);
 }
+
+#[test]
+fn track_focus_change_releases_the_original_note_before_routing_the_next_attack() {
+    use crate::engine::input::routing::{FocusedTarget, Routing, test_track_input};
+    let (doc, port, _worker) = test_track_input();
+    let groups = doc.keyed_score_timeline();
+    let target = |i: usize| FocusedTarget::Track(groups[0].layers[i].key.clone());
+    let routing = Routing::default();
+    routing.focus(target(0));
+    let targets = port.live_only_targets().unwrap();
+    let (first, second) = (targets.tracks["one"], targets.tracks["two"]);
+    assert_ne!(first, second);
+    let on = Message::NoteOn {
+        channel: 7,
+        key: 60,
+        velocity: 64,
+    };
+    let off = Message::NoteOff {
+        channel: 7,
+        key: 60,
+    };
+    let mut reader = Fake(VecDeque::from([
+        Ok(vec![on]),
+        Ok(vec![off, on, off]),
+        Err("Disconnected."),
+    ]));
+    let sink = FakeSink::default();
+    let mut blocks = 0;
+    let result = run(
+        &mut reader,
+        &sink,
+        &doc,
+        |channel| routing.resolve_active(&doc, &port, channel).ok(),
+        &AtomicBool::new(false),
+        &Mutex::new(Voices::default()),
+        || {
+            blocks += 1;
+            if blocks == 1 {
+                assert!(routing.focus(target(1)));
+            } else {
+                // Check before disconnect cleanup could mask a missed note-off.
+                let (pitch, velocity) = doc.map_midi_input(60, 64).unwrap();
+                assert_eq!(
+                    *sink.0.lock().unwrap(),
+                    [
+                        Received::Attack(0, first, pitch, velocity),
+                        Received::Release(0),
+                        Received::Attack(2, second, pitch, velocity),
+                        Received::Release(2),
+                    ]
+                );
+            }
+        },
+    );
+    assert_eq!(blocks, 2);
+    assert_eq!(result.unwrap_err(), "Disconnected.");
+}

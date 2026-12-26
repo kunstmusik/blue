@@ -327,8 +327,54 @@ impl Routing {
 }
 
 #[cfg(test)]
+pub(crate) fn test_track_input() -> (ProjectDocument, super::Port, super::Performer) {
+    let mut doc = ProjectDocument::default();
+    assert!(
+        doc.load_xml(
+            &crate::test_support::midi_tracks(),
+            "same.blue",
+            "track-focus"
+        )
+        .ok
+    );
+    let score = doc.prepare_live_input().unwrap();
+    let targets = LiveTargets::from_startup(&score.startup.midi_instrument_targets);
+    let port = super::Port::default();
+    let worker = super::Performer::live_only(port.clone(), targets);
+    (doc, port, worker)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_focus_routes_future_attacks_without_retargeting_a_held_key() {
+        use std::sync::atomic::Ordering;
+        let (doc, port, _worker) = test_track_input();
+        let groups = doc.keyed_score_timeline();
+        let target = |i: usize| FocusedTarget::Track(groups[0].layers[i].key.clone());
+        let routing = Routing::default();
+        let targets = port.live_only_targets().unwrap();
+        let (first, second) = (targets.tracks["one"], targets.tracks["two"]);
+        assert_ne!(first, second);
+        let attack = |number| {
+            let resolved = routing.resolve_active(&doc, &port, 1).unwrap();
+            assert_eq!(resolved, MidiTarget::Number(number));
+            port.press_midi(resolved, 60, 440., 0.2).unwrap()
+        };
+        assert!(routing.focus(target(0)));
+        let held = attack(first);
+        let live = held.0.clone();
+        assert!(routing.focus(target(1)));
+        assert!(!routing.focus(target(1)));
+        assert!(held.active());
+        drop(held);
+        assert!(!live.load(Ordering::Acquire));
+        let next = attack(second);
+        assert!(next.active());
+        assert_eq!(port.queued_notes().len(), 2);
+    }
 
     #[test]
     fn physical_status_distinguishes_no_focus_from_an_out_of_range_direct_instrument() {

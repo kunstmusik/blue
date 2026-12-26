@@ -853,6 +853,12 @@ A refused drop, or a project change while a file is still being read, changes
 nothing. To give a Track an instrument, drag it from a library onto the note
 icon in the Track header, or use **Paste** in that icon's menu.
 
+In Focused MIDI mode, click the Track name, header background, lane or
+instrument button to direct future notes to that Track. Shift-clicking
+another name extends the selection and directs future notes there.
+Mute, Solo, automation, resizing and keyboard layer navigation leave
+the MIDI target alone. A held note releases on its original instrument.
+
 ### Use Scratch Pad and Undo History
 
 Open **Window → Properties → Scratch Pad** with F5 for multiline project notes.

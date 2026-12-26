@@ -63,10 +63,11 @@ impl Timeline {
         &self,
         position: LayerPosition,
         layer: &TimelineLayer,
-        scope: &LayerScope,
+        press: TrackPress,
         width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let scope = &press.scope;
         let track = scope.target.to_opaque_id();
         // An unnamed instrument goes by its type.
         let shown = layer.instrument.as_ref().map(|name| {
@@ -85,7 +86,6 @@ impl Timeline {
             Some(name) => format!("Track Instrument: {name}"),
             None => "Track Instrument: None".into(),
         };
-        let midi = scope.target.clone();
         let edited = track.clone();
         let assigned = layer.instrument.is_some();
         let document = scope.document.clone();
@@ -112,7 +112,9 @@ impl Timeline {
             .border_color(rgb(palette::BORDER).opacity(0.3))
             .when(assigned, |el| el.bg(rgb(palette::PRIMARY).opacity(0.2)))
             .child(
-                header_button("layer-instrument-button", width - 2.)
+                // GPUI retains a pending mouse-down by element ID across redraws.
+                // An edit must not deliver its release to the new revision's listener.
+                header_button(("layer-instrument-button", scope.revision), width - 2.)
                     .h(unit(14.))
                     .accessibility_label(label.clone())
                     .tooltip(label)
@@ -123,19 +125,9 @@ impl Timeline {
                             palette::MUTED
                         },
                     )))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        // Using the control routes MIDI input to its Track.
-                        this.project.update(cx, |project, cx| {
-                            if project.can_set_range(cx)
-                                && project
-                                    .midi_routing
-                                    .focus(FocusedTarget::Track(midi.clone()))
-                            {
-                                cx.notify();
-                            }
-                        });
-                        if assigned && event.click_count() == 2 {
+                        if press.focus(this, w, cx) && assigned && event.click_count() == 2 {
                             cx.emit(TrackInstrumentRequest::Open(edited.clone()));
                         }
                     })),

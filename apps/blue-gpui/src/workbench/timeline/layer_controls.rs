@@ -23,6 +23,62 @@ pub(super) struct LayerScope {
     path: Vec<PlacementKey>,
 }
 
+/// A rendered Track can outlive its frame or revision between press and click.
+#[derive(Clone)]
+pub(super) struct TrackPress {
+    scope: LayerScope,
+    host: AnyWindowHandle,
+    root: Option<EntityId>,
+}
+
+impl TrackPress {
+    pub(super) fn capture(self, element: Stateful<Div>, cx: &Context<Timeline>) -> Stateful<Div> {
+        element.capture_any_mouse_down(cx.listener(
+            move |timeline, event: &MouseDownEvent, w, cx| {
+                if event.button == MouseButton::Left {
+                    self.focus(timeline, w, cx);
+                }
+            },
+        ))
+    }
+
+    /// Return whether the press still belongs to this Track, including repeat clicks.
+    pub(super) fn focus(&self, timeline: &Timeline, window: &mut Window, cx: &mut App) -> bool {
+        if self.host != window.window_handle()
+            || self.root.is_none()
+            || crate::window_content_id(window, cx) != self.root
+            || !timeline.curve_host(window, cx)
+            || window.has_active_dialog(cx)
+            || timeline.path != self.scope.path
+            || !timeline.project.read(cx).document().is_some_and(|doc| {
+                doc.document_id() == self.scope.document
+                    && doc.revision() == self.scope.revision
+                    && doc.midi_track_details(&self.scope.target).is_some()
+            })
+        {
+            return false;
+        }
+        // A header press can settle drafts in this very event. The timeline's
+        // observer flags still describe the previous frame until it returns.
+        let editing = timeline.owner.upgrade().is_none_or(|owner| {
+            let shell = owner.read(cx);
+            shell.mixer_editing(cx) || shell.score_editor_draft(cx)
+        });
+        // Double-click can still bring an open instrument draft forward.
+        timeline.project.update(cx, |project, cx| {
+            if !editing
+                && project.can_set_range(cx)
+                && project
+                    .midi_routing
+                    .focus(FocusedTarget::Track(self.scope.target.clone()))
+            {
+                cx.notify();
+            }
+        });
+        true
+    }
+}
+
 /// The field stays on the clicked row, even if the batch targets other rows.
 #[derive(Clone)]
 pub(super) struct HeightBatch {
@@ -142,6 +198,20 @@ fn set_color(rgb: u32) -> LayerEdit {
 }
 
 impl Timeline {
+    pub(super) fn track_press(
+        &self,
+        layer: &TimelineLayer,
+        host: AnyWindowHandle,
+        root: Option<EntityId>,
+        cx: &App,
+    ) -> Option<TrackPress> {
+        Some(TrackPress {
+            scope: self.layer_identity(layer, cx)?,
+            host,
+            root,
+        })
+    }
+
     pub(super) fn scope_for_layer(&self, layer: &TimelineLayer, cx: &App) -> Option<LayerScope> {
         self.layer_identity(layer, cx)
             .filter(|_| self.project.read(cx).can_set_range(cx))

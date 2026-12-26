@@ -1165,59 +1165,25 @@ impl Timeline {
         let midi_focused = midi_target.as_ref().is_some_and(|target| {
             self.project.read(cx).midi_routing.target().as_ref() == Some(target)
         });
-        let (host, root) = (paint.host, paint.root);
         let file_marks = self.file_ghost_marks(section, &layer.key.to_opaque_id(), axis);
         let hovers_files = section.kind == "tracks" && self.path.is_empty() && scope.is_some();
         let hover_layer = layer.key.to_opaque_id();
-        let row_focus = |row: Stateful<Div>, target: &Option<FocusedTarget>| {
-            let row = row.when_some(self.scope_for_layer(layer, cx), |row, scope| {
+        let row_wheel = |row: Stateful<Div>| {
+            row.when_some(self.scope_for_layer(layer, cx), |row, scope| {
                 let track = section.kind == "tracks";
                 row.on_scroll(
                     cx.listener(move |s, event, w, cx| s.layer_wheel(&scope, track, event, w, cx)),
                 )
-            });
-            row.when_some(target.clone(), |row, target| {
-                row.capture_any_mouse_down(cx.listener(
-                    move |timeline, event: &MouseDownEvent, window, cx| {
-                        if event.button != MouseButton::Left
-                            || host != window.window_handle()
-                            || root.is_none()
-                            || crate::window_content_id(window, cx) != root
-                            || timeline
-                                .owner
-                                .upgrade()
-                                .and_then(|owner| owner.read(cx).timeline_host(cx))
-                                != Some(host)
-                            || window.has_active_dialog(cx)
-                            || timeline.roll_draft
-                            || timeline.mixer_draft
-                        {
-                            return;
-                        }
-                        let FocusedTarget::Track(key) = &target else {
-                            return;
-                        };
-                        timeline.project.update(cx, |project, cx| {
-                            if project.can_set_range(cx)
-                                && project
-                                    .history()
-                                    .and_then(|history| history.document().midi_track_details(key))
-                                    .is_some()
-                                && project.midi_routing.focus(target.clone())
-                            {
-                                cx.notify();
-                            }
-                        });
-                    },
-                ))
             })
         };
+        let track_press =
+            midi_target.and_then(|_| self.track_press(layer, paint.host, paint.root, cx));
         let border_color = rgb(if midi_focused {
             palette::FOCUS
         } else {
             palette::LAYER_EDGE
         });
-        let left_row = row_focus(
+        let left_row = row_wheel(
             div()
                 .id(SharedString::from(format!(
                     "header-{}",
@@ -1230,7 +1196,6 @@ impl Timeline {
                 .flex_none()
                 .border_b_1()
                 .border_color(border_color),
-            &midi_target,
         )
         .child(self.layer_header(
             LayerHeader {
@@ -1238,6 +1203,7 @@ impl Timeline {
                 context: LayerContext::from_kind(section.kind),
                 minimum,
                 height: row_height,
+                track_press: track_press.clone(),
             },
             layer,
             paint,
@@ -1431,7 +1397,7 @@ impl Timeline {
         } else {
             lane
         };
-        let right_row = row_focus(
+        let right_row = row_wheel(
             div()
                 .id(SharedString::from(layer.key.to_opaque_id()))
                 .flex()
@@ -1440,8 +1406,9 @@ impl Timeline {
                 .flex_none()
                 .border_b_1()
                 .border_color(border_color),
-            &midi_target,
         )
+        // Children on the canvas (objects and clips) also focus the Track.
+        .when_some(track_press, |row, press| press.capture(row, cx))
         .child(lane);
         (left_row, right_row)
     }

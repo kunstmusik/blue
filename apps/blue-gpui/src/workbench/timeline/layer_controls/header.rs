@@ -40,6 +40,7 @@ pub(in crate::workbench::timeline) struct LayerHeader {
     pub(in crate::workbench::timeline) context: LayerContext,
     pub(in crate::workbench::timeline) minimum: u64,
     pub(in crate::workbench::timeline) height: f32,
+    pub(in crate::workbench::timeline) track_press: Option<TrackPress>,
 }
 
 struct LayerControls<'a> {
@@ -51,7 +52,7 @@ struct LayerControls<'a> {
     rem: Pixels,
 }
 
-pub(super) fn header_button(id: &'static str, width: f32) -> Button {
+pub(super) fn header_button(id: impl Into<ElementId>, width: f32) -> Button {
     Button::new(id)
         .ghost()
         .compact()
@@ -76,6 +77,7 @@ impl Timeline {
             context,
             minimum,
             height,
+            track_press,
         } = header;
         let scope = self.scope_for_layer(layer, cx);
         let name = if layer.name.is_empty() {
@@ -106,6 +108,7 @@ impl Timeline {
         let selected = self.layer_selection.contains(&layer.key);
         let focused = self.layer_selection.focused(&layer.key);
         let select = || {
+            let press = track_press.clone();
             let target = self.layer_identity(layer, cx);
             let timeline = cx.weak_entity();
             move |e: &MouseDownEvent, w: &mut Window, cx: &mut App| {
@@ -138,6 +141,14 @@ impl Timeline {
                 target.revision = revision;
                 entity.update(cx, |s, cx| {
                     if s.layer_in_scope(&target, cx).is_some() && s.prepare_layer_input(w, cx) {
+                        // Only this press may follow the revision from settling
+                        // a previous field. Route and select the same current key.
+                        if let Some(mut press) = press.clone() {
+                            press.scope.revision = revision;
+                            if !press.focus(s, w, cx) {
+                                return;
+                            }
+                        }
                         s.select_layer(&target.target, e.modifiers.shift);
                         w.focus(&s.layer_focus, cx);
                         cx.notify();
@@ -156,13 +167,15 @@ impl Timeline {
             .line_height(unit(18.))
             .text_color(rgb(palette::LAYER_TEXT))
             .when_some(inline, |el, (input, label)| {
-                el.child(
-                    Input::new(input)
-                        .h(unit(18.))
-                        .appearance(false)
-                        .aria_label(label)
-                        .blue_text(TextRole::Body),
-                )
+                // Inline presses focus MIDI but do not select the layer.
+                el.when_some(track_press.clone(), |el, press| press.capture(el, cx))
+                    .child(
+                        Input::new(input)
+                            .h(unit(18.))
+                            .appearance(false)
+                            .aria_label(label)
+                            .blue_text(TextRole::Body),
+                    )
             })
             .when(inline.is_none(), |el| {
                 el.on_mouse_down(MouseButton::Left, select())
@@ -173,6 +186,7 @@ impl Timeline {
                     })
                     .when_some(scope.clone(), |el, target| {
                         let key_target = target.clone();
+                        let double_press = track_press.clone();
                         el.tab_index(0)
                             .aria_label(format!("Layer name: {name}"))
                             .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
@@ -187,7 +201,12 @@ impl Timeline {
                                     if e.click_count == 2 {
                                         w.prevent_default();
                                         cx.stop_propagation();
-                                        s.start_layer_draft(&target, DraftKind::Name, w, cx);
+                                        if double_press
+                                            .as_ref()
+                                            .is_none_or(|press| press.focus(s, w, cx))
+                                        {
+                                            s.start_layer_draft(&target, DraftKind::Name, w, cx);
+                                        }
                                     }
                                 }),
                             )
@@ -231,14 +250,10 @@ impl Timeline {
                     .when(!paged || more, |el| {
                         el.when_some(
                             // Stays while text is unapplied. Its menu says what can run.
-                            self.layer_identity(layer, cx).filter(|scope| {
-                                matches!(context, LayerContext::Track) && scope.path.is_empty()
-                            }),
-                            |el, scope| {
+                            track_press,
+                            |el, press| {
                                 let width = if compact { 14. } else { 20. };
-                                el.child(
-                                    self.instrument_control(position, layer, &scope, width, cx),
-                                )
+                                el.child(self.instrument_control(position, layer, press, width, cx))
                             },
                         )
                         .child(self.layer_color(&controls, cx))

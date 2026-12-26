@@ -2172,3 +2172,26 @@ verification passed 1,889 tests with 110 ignored, both Clippy checks
 and build. [Model evidence](../project-editing/evidence.md#phase-202b-frozen-wrapper-color)
 covers replay and wire comparisons. Independent review confirmed
 the wrapper boundary. Dependencies, notices and Node use are unchanged.
+
+## Phase 202c Track header MIDI focus
+
+Compared two Same Tracks containing Tone 1 and Tone 2 on macOS, dark
+1200×768 at 100% and 900×650 at 120%, 2× display. Running Electron
+selected the first Track and set its data-midi-focused attribute on
+press. Muting the second left both attributes alone. Shift-press then
+selected the range and moved the MIDI target. The GPUI offscreen captures
+show the first selection, second mute and extended range under the same
+actions. GPUI retains its group title strip. Confirmed routing separately
+in headless tests. Neither run used a physical input device.
+
+Twelve layer selection checks and two additional synthetic routing cases
+passed. Checked right and double clicks, inline naming, empty header space,
+selection keys, gates, automation, a resize drag, instrument activation,
+canvas press, removal, undo and frame moves. The simulated device sends a
+note-off after a focus change and the next attack uses the new instrument.
+Focus alone leaves project revision unchanged. Adversarial review caught
+a same-key press spanning a revision change and stale focus after a valid
+draft settled. Confirmed the latter with a Mixer field and a Shift press,
+then read the current draft owners during that event. The macOS desktop
+suite passed 1,897 tests with 110 ignored, both Clippy passes and build.
+Original edits, no changes to licensing, Node use or dependencies.

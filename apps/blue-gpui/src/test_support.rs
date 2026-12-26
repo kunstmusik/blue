@@ -10,6 +10,26 @@ pub(crate) const UNTITLED: &str = include_str!("../samples/Untitled.blue");
 pub(crate) const TRACK_MEDIA: &str =
     include_str!("../../../rust/fixtures/scheduled-track-media.blue");
 
+/// Same display names, distinct Track identities and runtime instruments.
+pub(crate) fn midi_tracks() -> String {
+    SINE.replacen(
+        "<score>",
+        r#"<score><trackLayerGroup uniqueId="tracks"><tracks>
+        <track name="Same" uniqueId="one" heightIndex="2">
+            <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                <name>Left</name><instrumentText>outs p5, 0</instrumentText>
+            </instrument>
+        </track>
+        <track name="Same" uniqueId="two" heightIndex="2">
+            <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                <name>Right</name><instrumentText>outs 0, p5</instrumentText>
+            </instrument>
+        </track>
+    </tracks></trackLayerGroup>"#,
+        1,
+    )
+}
+
 pub(crate) fn write_track_wave(path: &std::path::Path, left: i16, right: i16) {
     const RATE: u32 = 48_000;
     const DATA_BYTES: u32 = RATE * 4;
