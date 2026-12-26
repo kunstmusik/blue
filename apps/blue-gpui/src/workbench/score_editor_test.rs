@@ -706,8 +706,13 @@ fn picking_the_same_score_reveals_a_caret_resized_while_unfocused(cx: &mut TestA
     );
     view.run_until_parked();
     view.update(|window, cx| {
-        assert!(editor.focus_handle(cx).is_focused(window));
-        let state = editor.read(cx);
+        // The initial press commits the draft and retires its input history.
+        // Selection and focus must follow the live editor for the same phrase.
+        let current = p.read(cx).draft.as_ref().unwrap().score.clone();
+        assert_ne!(editor, current);
+        assert!(!p.read(cx).pending(cx));
+        assert!(current.focus_handle(cx).is_focused(window));
+        let state = current.read(cx);
         assert_eq!(state.cursor(), end);
         let frame = state.prepaint_caret_geometry().unwrap();
         let caret = frame.cursor_bounds();

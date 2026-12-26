@@ -176,7 +176,7 @@ impl ProjectEditor {
     pub(crate) fn project_code_composing(&self, cx: &App) -> bool {
         self.draft
             .as_ref()
-            .is_some_and(|draft| draft.code.composing(cx))
+            .is_some_and(|draft| draft.editors().any(|editor| editor.read(cx).is_composing()))
     }
 
     pub(crate) fn selected_instrument(&self) -> Option<&str> {

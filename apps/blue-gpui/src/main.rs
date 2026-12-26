@@ -207,8 +207,8 @@ fn bind_actions(cx: &mut App) {
             "cmd-s",
             "cmd-shift-s",
             "cmd-enter",
-            "cmd-alt-z",
-            "cmd-alt-shift-z",
+            "cmd-z",
+            "cmd-shift-z",
         ]
     } else {
         [
@@ -218,8 +218,8 @@ fn bind_actions(cx: &mut App) {
             "ctrl-s",
             "ctrl-shift-s",
             "ctrl-enter",
-            "ctrl-alt-z",
-            "ctrl-alt-shift-z",
+            "ctrl-z",
+            "ctrl-shift-z",
         ]
     };
     cx.bind_keys([
@@ -299,8 +299,11 @@ fn bind_actions(cx: &mut App) {
             EvaluateCsound,
             Some("CsoundEvaluation > Input"),
         ),
-        KeyBinding::new(undo, UndoProject, None),
-        KeyBinding::new(redo, RedoProject, None),
+        // Keep the conventional Windows alias on the same action.
+        #[cfg(target_os = "windows")]
+        KeyBinding::new("ctrl-y", gpui::component::input::Redo, None),
+        KeyBinding::new(undo, gpui::component::input::Undo, None),
+        KeyBinding::new(redo, gpui::component::input::Redo, None),
     ]);
     let (render, export) = if cfg!(target_os = "macos") {
         ("cmd-shift-f9", "cmd-g")

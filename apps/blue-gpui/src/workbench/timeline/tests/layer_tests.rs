@@ -333,3 +333,50 @@ fn overlapping_phrases_retain_a_readable_lane_without_writing_extra_height(
     assert_eq!(cx.read(|cx| row(&project, cx).height), 22);
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
+
+#[gpui::test]
+fn one_mute_click_commits_score_text_then_mutes(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    edit(&mut view, &project, "i1 0 2 660 0.2");
+    click(&mut view, "timeline-mute-0-0");
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.read(|cx| row(&project, cx).muted));
+    assert!(cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .project()
+            .unwrap()
+            .save_xml()
+            .contains("660 0.2")
+    }));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| row(&project, cx).muted));
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn mute_click_applies_an_inline_name_and_targets_the_same_layer(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    let original = cx.read(|cx| row(&project, cx));
+    double_click(&mut view, NAME);
+    view.simulate_input("Lead");
+    click(&mut view, "timeline-mute-0-0");
+    let changed = cx.read(|cx| row(&project, cx));
+    assert_eq!(changed.key, original.key);
+    assert_eq!(changed.name, "Lead");
+    assert!(changed.muted);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| row(&project, cx).muted));
+    assert_eq!(cx.read(|cx| row(&project, cx).name), "Lead");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| row(&project, cx)), original);
+}

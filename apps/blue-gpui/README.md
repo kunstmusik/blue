@@ -861,7 +861,7 @@ Use **Snap** to switch the grid on or off. The adjacent arrow selects a grid
 value. Hold Shift during a move to bypass snapping. Time and sample grids use
 the initial tempo. Frame snapping follows the project clock. Marker edits,
 row visibility and grid changes are saved in the project and support undo.
-Apply or discard a pending project draft before editing the timeline.
+Starting a drag on the edited object, using Mute, Solo or the time ruler, and starting ordinary Score playback apply pending project text first. Invalid text stays available for correction.
 
 Use **Edit Tempo Map** for beat positions, BPM and ramps, and **Edit Time Signature Map** for changes by bar. The Score tempo line also supports direct edits. Undo and redo apply to the project.
 
@@ -1206,8 +1206,9 @@ for the new pitch on the next attack. Output reports confirmed definitions
 or a refusal. This requires one eligible numeric GenericInstrument and a
 scheduled score with fixed dependencies. Use Apply before saving if you
 want to hear a change during playback. When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
-values. Apply or discard drafts before using **Undo Project Edit** or
-**Redo Project Edit** in the same menu.
+values. **Edit → Undo** and **Redo** operate on the focused text buffer
+or the owning project. An empty local input history protects the project.
+Applying several project text buffers together makes one history entry.
 **Save** applies pending edits and writes the project. It refuses symlinks,
 read-only files and detected external changes. Failed saves retain history.
 Closing with unsaved work asks for confirmation.
@@ -1225,8 +1226,9 @@ There are no fixed pixel dimensions or new hairlines in the selector.
 The headless selection test changes the theme baseline from 14 to 18 px
 and clicks the rendered row centers without adjusting editor zoom.
 
-On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Option+Z to undo and
-Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option.
+On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Z to undo and
+Cmd+Shift+Z to redo. Elsewhere substitute Ctrl for Cmd. Windows also
+accepts Ctrl+Y for Redo.
 
 ### Author scenes and clips
 
@@ -1393,7 +1395,7 @@ Only play trusted files. Csound runs options and opcodes with your
 permissions. Opening a file leaves audio stopped. Choose **Play** or press
 Cmd+R on macOS or Ctrl+R elsewhere. Press the same shortcut or choose
 **Stop** to end playback. **View → Output** shows the last 32 KiB of
-diagnostics and opens on playback failure unless doing so would hide a pending Mixer edit.
+diagnostics and opens on playback failure unless doing so would hide an editor with pending changes.
 
 **Project Play** uses the committed range and enabled Score automation.
 Changes to curves, controls or the Score take effect on a fresh Play.

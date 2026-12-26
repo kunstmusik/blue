@@ -126,10 +126,10 @@ fn relative_level_preview_keeps_original_precision_and_release_outside_commits_o
     expected.channels[0].level = preview;
     assert_eq!(after, expected);
     assert_history(cx, &project, true, Some(EDIT));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), after);
 }
 
@@ -255,7 +255,7 @@ fn level_drag_cancellation_never_publishes_or_overwrites_a_competing_edit(cx: &m
     release(&mut view, moved);
     assert_eq!(mixer(cx, &project).channels[1].level, -12.);
     assert_history(cx, &project, true, Some(EDIT));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
 }
@@ -311,7 +311,7 @@ fn fader_keys_and_accessibility_allow_bypassed_gain_and_protect_automation(
         assert_eq!(slider(&mut view, "Gain for Bus")["numeric_value"], expected);
         assert_history(cx, &project, true, Some(EDIT));
     }
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).channels[1].level, 11.);
     let reset = view.debug_bounds(BUS).unwrap().origin + point(px(2.), px(3.));
     double_click_at(&mut view, reset);
@@ -365,9 +365,9 @@ fn fader_press_settles_valid_text_then_drags_and_rejects_invalid_or_composing_te
     release(&mut view, moved);
     assert!(mixer(cx, &project).channels[1].level < -12.);
     assert_history(cx, &project, true, Some(EDIT));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).channels[1].level, -12.);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
 }

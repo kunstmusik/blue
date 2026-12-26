@@ -1,10 +1,7 @@
 //! A fitted, non-modal GPUI window. Forward project actions through the
 //! workbench root after the callback releases this frame.
 use super::{BsbSurface, Workbench};
-use crate::{
-    project::ProjectEditor,
-    workbench::frame_actions::{FrameRoute, project_actions},
-};
+use crate::{project::ProjectEditor, workbench::frame_actions::FrameRoute};
 use gpui_kit::*;
 
 pub(super) const MIN_EFFECT_SIZE: [f32; 2] = [32., 32.];
@@ -233,26 +230,14 @@ impl Render for EffectFrame {
                 }
             });
         }
-        if let Some(owner) = self.owner.upgrade() {
-            let wb = owner.read(cx);
-            for action in project_actions(wb, cx) {
-                let route = FrameRoute {
-                    owner: self.owner.clone(),
-                    frame: window.window_handle(),
-                    root: cx.entity_id(),
-                };
-                body = body.on_boxed_action(&*action, move |action, win, cx| {
-                    if win.window_handle() == route.frame {
-                        route.defer(action.boxed_clone(), cx);
-                    }
-                });
-            }
-        }
         let route = FrameRoute {
             owner: self.owner.clone(),
             frame: window.window_handle(),
             root: cx.entity_id(),
         };
+        if let Some(owner) = self.owner.upgrade() {
+            body = route.bind(body, owner.read(cx), cx);
+        }
         crate::window_frame::frame(
             body.child(self.surface.clone()),
             move |window, cx| route.close(window, cx),

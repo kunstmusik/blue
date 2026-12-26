@@ -48,7 +48,18 @@ fn exercise_history(
     view.dispatch_action(input::Redo);
     view.run_until_parked();
     assert_draft(view, "7");
-    project_key(view, "alt-z");
+    // Exhausting the local stack must never settle or undo a project edit.
+    for _ in 0..2 {
+        project_key(view, "z");
+        assert_draft(view, "0");
+        assert_eq!(mixer(cx, project), initial);
+        assert_history(cx, project, false, None);
+    }
+    project_key(view, "shift-z");
+    assert_draft(view, "7");
+    key(view, "enter");
+    assert_history(cx, project, true, Some("Set Channel Level"));
+    project_key(view, "z");
     assert!(view.debug_bounds("mixer-level-input-1").is_none());
     assert_eq!(mixer(cx, project), initial);
     assert_history(cx, project, false, None);
@@ -56,14 +67,14 @@ fn exercise_history(
 
     enter_level(view, "-7");
     assert_actions(view, true, false);
-    project_key(view, "alt-shift-z");
+    project_key(view, "shift-z");
     assert_draft(view, "-7");
     assert_eq!(mixer(cx, project), initial);
     assert_history(cx, project, false, None);
 
     key(view, "escape");
     assert_actions(view, false, true);
-    project_key(view, "alt-shift-z");
+    project_key(view, "shift-z");
     let mut expected = initial;
     expected.channels[1].level = 7.;
     assert_eq!(mixer(cx, project), expected);

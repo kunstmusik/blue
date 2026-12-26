@@ -299,7 +299,10 @@ impl Timeline {
         let path = self.path.clone();
         let layout = layout.clone();
         let Geometry { start, duration } = hit.geometry;
-        let can_drag = project.can_set_range(cx)
+        let timeline = cx.weak_entity();
+        let selected = project.score_selection().contains(&hit.target)
+            || project.selected_score() == Some(hit.target.as_str());
+        let can_drag = project.can_prepare_edit()
             && start >= 0.
             && start + duration > start
             && (start + duration).is_finite();
@@ -317,11 +320,27 @@ impl Timeline {
                             .cursor_ew_resize()
                     }))
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                let mut base = base.clone();
+                if selected
+                    && can_drag
+                    && let Some(patch) = &mut base
+                {
+                    let Some(revision) = Timeline::prepare_press(
+                        &timeline,
+                        crate::workbench::timeline::PressTarget::Geometry,
+                        &patch.document,
+                        patch.revision,
+                        window,
+                        cx,
+                    ) else {
+                        return;
+                    };
+                    patch.revision = revision;
+                }
+                let _ = timeline.update(cx, |s, cx| {
                     s.cancel_placement(cx);
                     if !s.placement_mode()
                         || prev
@@ -377,8 +396,8 @@ impl Timeline {
                         window,
                         cx,
                     );
-                }),
-            )
+                });
+            })
     }
 
     pub(super) fn background_input(

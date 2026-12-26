@@ -3,8 +3,9 @@ use super::{Playback, ProjectEditor, Workbench, frames::Frame};
 use crate::{menus, window_content_id};
 use gpui_kit::{
     component::{
-        ActiveTheme,
+        ActiveTheme, WindowExt,
         dock::{DockPlacement, NodeId, PaneRef},
+        input,
     },
     *,
 };
@@ -133,14 +134,7 @@ impl Render for Frame {
                 frame: window.window_handle(),
                 root: cx.entity_id(),
             };
-            for action in project_actions(workbench, cx) {
-                let route = route.clone();
-                body = body.on_boxed_action(&*action, move |action, window, cx| {
-                    if window.window_handle() == route.frame {
-                        route.defer(action.boxed_clone(), cx);
-                    }
-                });
-            }
+            body = route.bind(body, workbench, cx);
             body = body.on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
                 this.toggle_local_zoom(window, cx)
             }));
@@ -167,7 +161,55 @@ pub(super) struct FrameRoute {
     pub(super) root: EntityId,
 }
 
+/// Kit consumes edits in the focused buffer first, but bubbles an exhausted
+/// stack (also read-only inputs). Never turn that into a project edit. Resolve
+/// scope in the source window before forwarding to the owning workbench.
+pub(super) fn history_bindings(mut body: Div, can_undo: bool, can_redo: bool) -> Div {
+    fn replay(action: &dyn Action, window: &mut Window, cx: &mut App) {
+        if window.has_active_prompt()
+            || window.has_active_dialog(cx)
+            || window.has_focused_input(cx)
+            || window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input"))
+        {
+            return;
+        }
+        if let Some(focus) = window.focused(cx) {
+            focus.dispatch_action(action, window, cx);
+        }
+    }
+    if can_undo {
+        body =
+            body.on_action(|_: &input::Undo, window, cx| replay(&crate::UndoProject, window, cx));
+    }
+    if can_redo {
+        body =
+            body.on_action(|_: &input::Redo, window, cx| replay(&crate::RedoProject, window, cx));
+    }
+    body
+}
+
 impl FrameRoute {
+    pub(super) fn bind(&self, mut body: Div, owner: &Workbench, cx: &App) -> Div {
+        let project = match &owner.playback {
+            Playback::Project(project) => Some(project.read(cx)),
+            _ => None,
+        };
+        let (undo, redo) = owner.history_actions(project, cx);
+        body = history_bindings(body, undo, redo);
+        for action in project_actions(owner, project, undo, redo, cx) {
+            let route = self.clone();
+            body = body.on_boxed_action(&*action, move |action, window, cx| {
+                if window.window_handle() == route.frame {
+                    route.defer(action.boxed_clone(), cx);
+                }
+            });
+        }
+        body
+    }
+
     /// The close button of this window's title bar.
     pub(super) fn close(&self, window: &mut Window, cx: &mut App) {
         if self.owner.upgrade().is_none() {
@@ -259,7 +301,13 @@ impl FrameRoute {
     }
 }
 
-pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action>> {
+fn project_actions(
+    owner: &Workbench,
+    project: Option<&ProjectEditor>,
+    can_undo: bool,
+    can_redo: bool,
+    cx: &App,
+) -> Vec<Box<dyn Action>> {
     use crate::{
         ApplyProject, CloseWindow, DiscardProject, NextMarker, OpenProject, PreviousMarker,
         RedoProject, ResetLayout, Rewind, SaveAsProject, SaveProject, ToggleBottomDock, ToggleCsd,
@@ -268,17 +316,12 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
 
     // Keep the frame's enabled commands aligned with the workbench. The
     // workbench still rechecks availability on dispatch.
-    let project = match &owner.playback {
-        Playback::Project(project) => Some(project.read(cx)),
-        _ => None,
-    };
     let history = project.and_then(ProjectEditor::history);
     let pending = project.is_some_and(|p| p.pending(cx))
         || owner.opcode_draft(cx)
         || owner.midi_dirty(cx)
         || owner.auxiliary_draft(cx);
-    let (can_undo, can_redo) = owner.history_actions(project, cx);
-    let can_cue = project.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
+    let can_cue = project.is_some_and(|p| p.transport().is_some() && p.can_prepare_edit());
     let area = owner.area.read(cx);
     let mut actions: Vec<Box<dyn Action>> = vec![
         Box::new(OpenProject),
@@ -370,4 +413,73 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
     }
     actions.extend(owner.panes().map(|pane| pane.read(cx).key.action()));
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_bindings;
+    use gpui_kit::{
+        self as gpui, AppContext, Context, Entity, EntityInputHandler, Focusable,
+        InteractiveElement, IntoElement, ParentElement, Render, TestAppContext, Window,
+        component::{
+            self,
+            input::{Input, InputState},
+        },
+        div,
+    };
+
+    struct Fields {
+        search: Entity<InputState>,
+        preview: Entity<InputState>,
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            history_bindings(div(), true, true)
+                .on_action(|_: &crate::UndoProject, _, _| panic!("input undid project"))
+                .on_action(|_: &crate::RedoProject, _, _| panic!("input redid project"))
+                .child(Input::new(&self.search))
+                .child(Input::new(&self.preview).readonly(true))
+        }
+    }
+
+    #[gpui::test]
+    fn empty_search_readonly_and_composing_inputs_never_reach_project_history(
+        cx: &mut TestAppContext,
+    ) {
+        crate::test_support::init(cx);
+        let mut fields = None;
+        let (_, view) = cx.add_window_view(|window, cx| {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+            let preview = cx.new(|cx| InputState::new(window, cx).default_value("Preview"));
+            fields = Some([preview.clone(), search.clone()]);
+            let host = cx.new(|_| Fields { search, preview });
+            component::Root::new(host, window, cx)
+        });
+        let [preview, search] = fields.unwrap();
+        let shortcuts = if cfg!(target_os = "macos") {
+            "cmd-z cmd-shift-z"
+        } else {
+            "ctrl-z ctrl-shift-z"
+        };
+        for field in [&preview, &search] {
+            view.update(|window, cx| field.update(cx, |input, cx| input.focus(window, cx)));
+            view.run_until_parked();
+            view.update(|window, cx| {
+                assert!(field.focus_handle(cx).is_focused(window));
+                assert!(window.is_action_available(&crate::UndoProject, cx));
+                assert!(window.is_action_available(&crate::RedoProject, cx));
+            });
+            view.simulate_keystrokes(shortcuts);
+            view.run_until_parked();
+        }
+        view.update(|window, cx| {
+            search.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "あ", None, window, cx);
+                assert!(input.is_composing());
+            })
+        });
+        view.simulate_keystrokes(shortcuts);
+        view.run_until_parked();
+    }
 }

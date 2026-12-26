@@ -109,10 +109,6 @@ impl CodeDraft {
             .any(|buffer| buffer.input.read(cx).text() != buffer.original.as_str())
     }
 
-    pub(super) fn composing(&self, cx: &App) -> bool {
-        self.editors().any(|editor| editor.read(cx).is_composing())
-    }
-
     pub(super) fn changes(&self, base: &ProjectPatch, cx: &App) -> Vec<ProjectCodePatch> {
         self.0
             .iter()

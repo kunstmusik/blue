@@ -380,6 +380,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn edit_menu_and_standard_shortcuts_replay_one_project_step(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        view.dispatch_action(crate::ShowUndoHistory);
+        view.run_until_parked();
+        for title in ["First", "Second"] {
+            view.update(|window, cx| rename(&shell, title, window, cx));
+            view.run_until_parked();
+        }
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let cursor = |cx: &App| {
+            project(&shell, cx)
+                .read(cx)
+                .history()
+                .unwrap()
+                .position()
+                .cursor
+        };
+        for (keys, expected) in [("alt-z", 2), ("z", 1), ("alt-shift-z", 1), ("shift-z", 2)] {
+            view.simulate_keystrokes(&format!("{modifier}-{keys}"));
+            view.run_until_parked();
+            assert_eq!(view.update(|_, cx| cursor(cx)), expected, "{keys}");
+        }
+        let menus = crate::menus::application();
+        let edit = menus.iter().find(|menu| menu.name == "Edit").unwrap();
+        let mut steps = Vec::new();
+        for item in &edit.items {
+            if let gpui::MenuItem::Action { name, action, .. } = item
+                && (name.starts_with("Undo") || name.starts_with("Redo"))
+            {
+                view.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+                view.run_until_parked();
+                steps.push((name.to_string(), view.update(|_, cx| cursor(cx))));
+            }
+        }
+        assert_eq!(steps, [("Undo".to_string(), 1), ("Redo".to_string(), 2)]);
+    }
+
+    #[gpui::test]
     fn undo_history_buttons_replay_through_the_workbench(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
         assert!(view.debug_bounds("undo-history").is_none());

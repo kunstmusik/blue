@@ -73,6 +73,37 @@ impl Workbench {
             && self.settle_timeline_edits(window, cx)
     }
 
+    /// Called before taking a new transport snapshot or arming a Score
+    /// gesture. Never rebase an operation that has already been prepared.
+    pub(super) fn settle_project_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Playback::Project(project) = &self.playback else {
+            return true;
+        };
+        if project.read(cx).project_code_composing(cx) {
+            files::alert("Finish composing text before continuing.", window, cx);
+            return false;
+        }
+        if !project.read(cx).pending(cx) {
+            return true;
+        }
+        if !self.owns_project_window(window, cx) || !project.read(cx).can_prepare_edit() {
+            return false;
+        }
+        if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
+            files::alert(
+                "Finish the pending panel edit or cancel it with Escape before applying project text.",
+                window,
+                cx,
+            );
+            return false;
+        }
+        self.run_project_command(Command::Apply, window, cx)
+    }
+
     // Take a snapshot outside Timeline's update so the document command can
     // complete synchronously before a pending save, history move or close.
     pub(super) fn settle_timeline_edits(

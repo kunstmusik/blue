@@ -105,9 +105,9 @@ fn add_send_waits_for_a_target_and_close_keeps_accepted_edits(cx: &mut TestAppCo
     click(&mut view, CLOSE);
     assert!(view.debug_bounds(EDITOR).is_none());
     assert_eq!(amount(cx, &project), 0.99);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(entry(cx, &project), created);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
 }
@@ -159,14 +159,14 @@ fn repeated_send_keys_publish_once_and_editor_can_apply_again_after_retarget(
         0.71
     );
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(amount(cx, &project), 0.70);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(entry(cx, &project).name, "Bus");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(entry(cx, &project), original);
     for _ in 0..3 {
-        project_key(&mut view, "alt-shift-z");
+        project_key(&mut view, "shift-z");
     }
     assert_history(cx, &project, false, Some(LABEL));
 }
@@ -201,7 +201,7 @@ fn live_send_preview_follows_the_held_keys_and_clears_on_escape(cx: &mut TestApp
     assert_ne!(entry(cx, &project), original);
     assert_history(cx, &project, true, Some(LABEL));
     click(&mut view, CLOSE);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(entry(cx, &project), original);
     assert_history(cx, &project, false, None);
 }
@@ -239,10 +239,10 @@ fn send_pointer_preview_survives_no_durable_change_until_one_release(cx: &mut Te
     assert_history(cx, &project, true, Some(LABEL));
     release(&mut view, moved);
     click(&mut view, CLOSE);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(amount(cx, &project), original);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(amount(cx, &project), final_amount);
 }
 
@@ -360,8 +360,8 @@ fn orphan_is_repairable_and_an_external_revision_retires_the_editor(cx: &mut Tes
     release(&mut view, moved);
     assert_eq!(entry(cx, &project), repaired);
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
-    project_key(&mut view, "alt-z");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
+    project_key(&mut view, "z");
     assert_eq!(entry(cx, &project), orphan);
     assert_history(cx, &project, false, None);
 }

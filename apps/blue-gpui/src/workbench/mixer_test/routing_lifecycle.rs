@@ -78,7 +78,7 @@ fn an_unchanged_legacy_return_name_keeps_the_original_tabs_on_submit_and_save(
     project_key(&mut view, "s");
     assert_eq!(mixer(cx, &project).channels[0].output, "A\tB!");
     assert_history(cx, &project, false, Some("Rename Subchannel"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
 }
 
@@ -154,11 +154,11 @@ fn removing_a_return_retires_its_frame_only_on_publication_and_undo_keeps_the_sa
     assert_eq!(std::fs::read(&file).unwrap(), b"another edit");
     assert_eq!(mixer(cx, &project), removed);
     assert_history(cx, &project, true, Some("Remove Subchannel"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, Some("Paste Project Effect"));
     assert!(cx.read(|cx| shell.read(cx).effect_handle(target).is_none()));
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), removed);
 
     click(&mut view, "mixer-add-subchannel");
@@ -250,9 +250,9 @@ fn offline_mixer_route_through_a_quarter_gain_survives_rename_and_replays_after_
     );
     remove(cx, &mut view);
     assert_eq!(current(cx), dry);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, false, Some("Rename Subchannel"));
     assert_eq!(current(cx), wet);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(current(cx), dry);
 }

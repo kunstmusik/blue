@@ -284,6 +284,11 @@ impl ProjectEditor {
     }
 
     pub fn identify(&self, window: &mut Window, cx: &mut App) {
+        crate::window_frame::set_title(window, cx, &self.window_title(false));
+        window.set_document_path(self.path());
+    }
+
+    pub(crate) fn window_title(&self, edited: bool) -> String {
         let name = self
             .path()
             .and_then(Path::file_name)
@@ -294,8 +299,12 @@ impl ProjectEditor {
         } else {
             "  ·  Read only"
         };
-        crate::window_frame::set_title(window, cx, &format!("{name}{mode}  —  Blue"));
-        window.set_document_path(self.path());
+        let mark = if edited && self.history().is_some() {
+            " *"
+        } else {
+            ""
+        };
+        format!("{name}{mark}{mode}  —  Blue")
     }
 
     pub(crate) fn with_javascript(mut self) -> Self {
@@ -559,10 +568,13 @@ impl ProjectEditor {
     }
 
     pub(crate) fn can_set_range(&self, cx: &App) -> bool {
-        self.history().is_some()
-            && self.draft.is_some()
-            && self.prompt.is_none()
-            && !self.pending(cx)
+        self.can_prepare_edit() && !self.pending(cx)
+    }
+
+    /// A fresh interaction can settle shared text before building its patch.
+    /// Already prepared operations still require can_set_range.
+    pub(crate) fn can_prepare_edit(&self) -> bool {
+        self.history().is_some() && self.draft.is_some() && self.prompt.is_none()
     }
 
     #[cfg(test)]

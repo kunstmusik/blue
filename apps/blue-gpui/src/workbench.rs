@@ -368,7 +368,9 @@ impl Workbench {
                     // A background failure must not displace a sibling tab
                     // that still owns unsaved text. Output remains available.
                     if (player.read(cx).failed || player.read(cx).new_notice)
-                        && !this.mixer_editing(cx)
+                        && !this.competing_project_draft(cx)
+                        && !this.timeline_renaming(cx)
+                        && !matches!(&this.playback, Playback::Project(p) if p.read(cx).pending(cx))
                     {
                         this.show_output(window, cx);
                     }
@@ -1646,7 +1648,18 @@ impl Workbench {
             self.control_runtime_pause(request, window, cx);
             return;
         }
-        self.play_or_join(window, cx);
+        self.user_play_or_stop(window, cx);
+    }
+
+    // Only a fresh user Play may apply local text. A permission reply, a
+    // remote request, Stop and joining an existing clock must never do so.
+    fn user_play_or_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player.read(cx).active()
+            || self.joinable_run(cx).is_some()
+            || self.settle_project_text(window, cx)
+        {
+            self.play_or_join(window, cx);
+        }
     }
 
     /// Whether an unapplied edit keeps the Score from joining a Clips run.
@@ -2117,13 +2130,13 @@ impl Render for Workbench {
             || self.auxiliary_draft(cx);
         let editable = history.is_some();
         let can_revert = p.is_some_and(|editor| Self::can_revert(editor, cx));
-        let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
+        let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_prepare_edit());
         let (can_undo, can_redo) = self.history_actions(p, cx);
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
         // Panels take their own files. Elsewhere only a project opens.
         file_drop::follow_external_drags(file_drop::on_files(
-            self.window_commands(div(), cx),
+            self.window_commands(frame_actions::history_bindings(div(), can_undo, can_redo), cx),
             cx,
             |_, _, _, _| {},
         ))

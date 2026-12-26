@@ -127,13 +127,13 @@ fn definition_ok_commits_text_and_gain_together_and_saves_only_the_target(cx: &m
     assert_eq!(document.effect_snapshot(&master.post[0].id).unwrap(), other);
     assert_eq!(saved.csd(), Some(changed_csd.clone()));
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, true, None);
     assert_eq!(mixer(cx, &project), mixer_before);
     assert_eq!(effect(cx, &project, pre), original);
     assert_eq!(effect(cx, &project, post), other);
     assert_eq!(cx.read(|cx| project.read(cx).csd()), Some(original_csd));
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_history(cx, &project, false, Some(EDIT));
     assert_eq!(mixer(cx, &project), mixer_expected);
     assert_eq!(effect(cx, &project, pre), changed);
@@ -179,7 +179,7 @@ fn definition_cancel_and_invalid_ports_leave_the_project_untouched(cx: &mut Test
     assert_eq!(effect(cx, &project, pre), expected);
     assert_eq!(effect(cx, &project, post), other);
     assert_history(cx, &project, true, Some(EDIT));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, false, None);
     assert_eq!(effect(cx, &project, pre), original);
 }
@@ -246,10 +246,10 @@ fn definition_designer_stages_widget_position_until_ok(cx: &mut TestAppContext) 
     assert_eq!(effect(cx, &project, post), other);
     assert_history(cx, &project, true, Some(EDIT));
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(effect(cx, &project, pre), original);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(effect(cx, &project, pre), expected);
 }
 
@@ -284,10 +284,10 @@ fn definition_can_restore_an_original_legacy_port_after_editing_gain(cx: &mut Te
     assert_eq!(effect(cx, &project, post), other);
     assert_history(cx, &project, true, Some(EDIT));
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(effect(cx, &project, pre), original);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(effect(cx, &project, pre), changed);
     assert_history(cx, &project, true, Some(EDIT));
 }
@@ -554,10 +554,10 @@ fn new_effect_is_detached_until_valid_ok_and_replays_at_the_same_entry(cx: &mut 
         added
     );
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, true, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), after);
     assert_eq!(effect(cx, &project, &entry.id), added);
     assert_history(cx, &project, false, Some(ADD));

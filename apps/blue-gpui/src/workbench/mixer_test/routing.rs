@@ -62,16 +62,16 @@ fn subchannel_keyboard_and_context_actions_follow_stable_strips(cx: &mut TestApp
     assert!(view.debug_bounds("mixer-subchannel-name-input-1").is_some());
     key(&mut view, "escape");
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), renamed);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), added);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
-    project_key(&mut view, "alt-shift-z");
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
+    project_key(&mut view, "shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, true, Some("Remove Subchannel"));
 }
@@ -127,10 +127,10 @@ fn output_menu_repairs_a_missing_destination_and_leaves_playback_on_no_op(cx: &m
     key(&mut view, "enter");
     assert!(!new_run.load(Ordering::Acquire));
     assert_eq!(mixer(cx, &project), repaired);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), repaired);
 }
 
@@ -196,7 +196,7 @@ fn selecting_the_current_alias_repairs_the_authored_destination_in_one_edit(
     assert!(view.debug_bounds("mixer-output-warning-0").is_none());
     assert_history(cx, &project, true, Some("Set Channel Output"));
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
 }

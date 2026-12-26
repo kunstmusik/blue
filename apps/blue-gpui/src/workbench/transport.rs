@@ -369,7 +369,7 @@ impl Workbench {
             return;
         }
         match request.action {
-            RenderStopAction::PlayOrJoin => self.play_or_join(window, cx),
+            RenderStopAction::PlayOrJoin => self.user_play_or_stop(window, cx),
             RenderStopAction::Resume(resume) => self.control_runtime_pause(resume, window, cx),
             RenderStopAction::Stop => self.stop_transport(cx),
         }
@@ -377,7 +377,9 @@ impl Workbench {
 
     pub(super) fn cue(&mut self, cue: Cue, window: &mut Window, cx: &mut Context<Self>) {
         if cue != Cue::Follow
-            && (self.project_has_modal(window, cx) || !self.settle_timeline_edits(window, cx))
+            && (self.project_has_modal(window, cx)
+                || !self.settle_project_text(window, cx)
+                || !self.settle_timeline_edits(window, cx))
         {
             return;
         }
@@ -477,7 +479,7 @@ impl Workbench {
             project.is_some_and(|p| cue.selected(p, self.follow(cx)))
         };
         let enabled = project.is_some_and(|p| {
-            cue.enabled(p, cx)
+            (cue.enabled(p, cx) || (p.transport().is_some() && p.can_prepare_edit()))
                 && (cue == Cue::Follow
                     || launcher.is_none_or(|status| {
                         LiveScore::from_status(status)
@@ -492,8 +494,6 @@ impl Workbench {
             } else {
                 "Follow playback (Ctrl+Shift+F)"
             }
-        } else if project.is_some_and(|p| p.pending(cx)) {
-            "Apply or discard your draft first"
         } else {
             name
         };

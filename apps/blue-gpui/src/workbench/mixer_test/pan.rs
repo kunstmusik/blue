@@ -99,20 +99,20 @@ fn panning_settings_commit_and_replay_without_losing_inactive_controls(cx: &mut 
     assert_eq!(stored.channels[1].pan_mode, MixerPanMode::StereoPan);
     assert_eq!(stored.pan_law_db, -4.5);
     assert!(stored.pan_off_center_boost);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, true, Some("Set Channel Pan Mode"));
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.5);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), stereo);
     assert_history(cx, &project, false, Some("Set Channel Pan Position"));
     key(&mut view, "home");
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), stereo);
 
     choose(&mut view, "mixer-pan-choice-Dual Pan");
     assert_history(cx, &project, true, Some("Set Channel Pan Mode"));
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(
         mixer(cx, &project).channels[1].pan_mode,
         MixerPanMode::DualPan
@@ -130,7 +130,7 @@ fn panning_settings_commit_and_replay_without_losing_inactive_controls(cx: &mut 
     click(&mut view, ENABLED);
     click(&mut view, "mixer-settings-close");
     assert!(view.debug_bounds(BUS_LEFT).is_none());
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert!(view.debug_bounds(BUS_LEFT).is_some());
     let restored = mixer(cx, &project);
     assert_eq!(restored.channels[1].dual_pan_left, 1.);
@@ -191,7 +191,7 @@ fn pan_drag_previews_once_and_cancels_on_escape_resize_revision_and_reparent(
     let value = mixer(cx, &project).channels[1].pan;
     assert!(value > 0.5 && value < 1.);
     assert_history(cx, &project, true, Some("Set Channel Pan Position"));
-    project_key(&mut main, "alt-z");
+    project_key(&mut main, "z");
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.5);
     assert_history(cx, &project, true, Some("Set Mixer Pan Law"));
 
@@ -391,7 +391,7 @@ fn stepping_during_a_repainted_pan_drag_uses_the_committed_value(cx: &mut TestAp
     release(&mut view, moved);
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.51);
     assert_history(cx, &project, true, Some("Set Channel Pan Position"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.5);
     assert_history(cx, &project, true, Some("Enable Mixer Panning"));
 }
@@ -495,6 +495,6 @@ fn a_full_off_thumb_double_click_seeks_then_resets(cx: &mut TestAppContext) {
     });
     view.run_until_parked();
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.5);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).channels[1].pan, sought);
 }

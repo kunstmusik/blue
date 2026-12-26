@@ -168,7 +168,7 @@ fn effect_definition_paint_probe(cx: &mut TestAppContext) {
             assert_eq!(snapshot(cx, &project, post), other);
             assert_history(cx, &project, true, Some("Edit Project Effect"));
 
-            project_key(&mut view, "alt-z");
+            project_key(&mut view, "z");
             assert_eq!(snapshot(cx, &project, pre), before);
             assert_history(cx, &project, false, None);
             if sample >= WARMUPS {

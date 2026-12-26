@@ -207,7 +207,7 @@ fn interrupted_placement_discards_the_preview_and_consumes_no_history(cx: &mut T
 }
 
 #[gpui::test]
-fn drag_with_pending_text_or_after_an_undo_does_not_publish(cx: &mut TestAppContext) {
+fn drag_settles_selected_text_and_an_undo_cancels_the_gesture(cx: &mut TestAppContext) {
     let (_dir, _, p, mut view) = setup_snapped(cx);
     let base = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     let before = cx.read(base);
@@ -215,15 +215,9 @@ fn drag_with_pending_text_or_after_an_undo_does_not_publish(cx: &mut TestAppCont
     let mods = Modifiers::default();
     edit(&mut view, &p, "i1 0 2 660 0.2");
     let release = drag(&mut view, first.center(), 100., mods);
-    assert_eq!(block(&mut view), first);
-    view.simulate_mouse_up(release, Left, mods);
-    view.run_until_parked();
     assert!(!cx.has_pending_prompt());
-    assert_eq!(cx.read(base), before);
-    assert!(cx.read(|cx| p.read(cx).pending(cx)));
-    view.dispatch_action(crate::ApplyProject);
-    view.run_until_parked();
-    let release = drag(&mut view, first.center(), 100., mods);
+    assert_eq!(cx.read(base).revision, before.revision + 1);
+    assert!(!cx.read(|cx| p.read(cx).pending(cx)));
     assert_ne!(block(&mut view), first);
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();

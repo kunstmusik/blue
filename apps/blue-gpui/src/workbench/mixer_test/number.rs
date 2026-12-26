@@ -55,16 +55,16 @@ fn precise_level_commit_cancel_invalid_and_undo_keep_the_correct_owner(cx: &mut 
     // The two-decimal readout never rounds the number in the document.
     double_click(&mut view, BUS);
     key(&mut view, "enter");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), changed);
     click(&mut view, "mixer-enabled");
     enter_text(&mut view, "99");
     click(&mut view, "mixer-entry-2-pre-0");
     assert_eq!(mixer(cx, &project).channels[1].level, 12.);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, true, Some("Disable Mixer"));
     enter_text(&mut view, "-120");
     key(&mut view, "enter");
@@ -130,7 +130,7 @@ fn detached_level_field_saves_and_failed_publish_preserves_the_saved_undo_point(
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("OK");
     child.run_until_parked();
-    project_key(&mut child, "alt-z");
+    project_key(&mut child, "z");
     assert_eq!(mixer(cx, &project), authored);
     assert_history(cx, &project, false, Some("Set Channel Level"));
 }
@@ -190,7 +190,7 @@ fn showing_output_settles_the_visible_level_before_replacing_its_tab(cx: &mut Te
     view.dispatch_action(crate::ShowMixer);
     view.run_until_parked();
     assert!(view.debug_bounds(BUS).is_some());
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, false, None);
 }
 

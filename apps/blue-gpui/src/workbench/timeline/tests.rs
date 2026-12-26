@@ -1426,3 +1426,54 @@ mod note_processors_tests;
 mod machine_interface_tests;
 
 mod split_scroll_tests;
+
+#[test]
+fn fractional_spacing_respects_shared_endpoints_and_visible_markers() {
+    let mut axis = Axis::new(std::iter::empty(), 0, None);
+    axis.interval = 1.;
+    axis.first = 0.;
+    axis.ticks = 128;
+    axis.spacing = 4.;
+    assert_eq!(axis.lanes([(0.1, 0.2), (0.3, 1.)].into_iter()).1, 1);
+    for i in 1..=2000 {
+        axis.spacing = 1. + i as f32 / 333.;
+        assert_eq!(axis.lanes([(11., 2.), (13., 2.)].into_iter()).1, 1);
+        assert_eq!(axis.lanes((0..101).map(|i| (f64::from(i), 1.))).1, 1);
+        assert_eq!(axis.lanes([(0., 1.00000001), (1., 1.)].into_iter()).1, 2);
+        assert_eq!(axis.lanes([(0., 0.), (0., 0.)].into_iter()).1, 2);
+        assert_eq!(
+            axis.lanes([(0., 2.), (1., 1.), (2., 1.)].into_iter()).0,
+            [0, 1, 0]
+        );
+    }
+}
+
+#[gpui::test]
+fn ruler_commits_pending_text_and_preserves_saved_title_on_undo(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    let clean = cx.read(|cx| project.read(cx).window_title(false));
+    edit(&mut view, &project, "i1 0 2 660 0.2");
+    let check_title = |view: &mut VisualTestContext, dirty| {
+        view.update(|window, cx| {
+            let p = project.read(cx);
+            assert_ne!(p.window_title(true), clean);
+            assert_eq!(
+                crate::window_frame::title(window, cx).as_ref(),
+                p.window_title(dirty && !cfg!(target_os = "macos")).as_str()
+            );
+        })
+    };
+    check_title(&mut view, true);
+    click(&mut view, "timeline-tick-2");
+    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
+    assert!(cx.read(|cx| project.read(cx).transport().unwrap().patch.range.start > 0.));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    check_title(&mut view, false);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    check_title(&mut view, true);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    check_title(&mut view, false);
+}

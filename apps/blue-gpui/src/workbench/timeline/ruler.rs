@@ -287,7 +287,26 @@ impl Timeline {
     }
 
     pub(super) fn ruler(&self, el: Div, axis: Axis, cx: &Context<Self>) -> Div {
+        let timeline = cx.weak_entity();
+        let base = self.project.read(cx).transport().map(|t| t.patch.clone());
         el.debug_selector(|| "timeline-ruler".into())
+            .capture_any_mouse_down(move |e, window, cx| {
+                if e.button == MouseButton::Left
+                    && let Some(patch) = &base
+                    && Timeline::prepare_press(
+                        &timeline,
+                        crate::workbench::timeline::PressTarget::Geometry,
+                        &patch.document,
+                        patch.revision,
+                        window,
+                        cx,
+                    )
+                    .is_none()
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
             .track_focus(&self.focus)
             .cursor_crosshair()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {

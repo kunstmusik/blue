@@ -182,7 +182,7 @@ fn send_shortcuts_and_short_dock_follow_the_real_destination(cx: &mut TestAppCon
     assert_eq!(mixer(cx, &project), before);
     key(&mut view, "space");
     assert!(!mixer(cx, &project).channels[0].pre[0].enabled);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     menu(&mut view, send);
     click(&mut view, "mixer-move-send");
@@ -193,7 +193,7 @@ fn send_shortcuts_and_short_dock_follow_the_real_destination(cx: &mut TestAppCon
         destination.top() >= viewport.top() && destination.bottom() <= viewport.bottom(),
         "{destination:?} in {viewport:?}"
     );
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     key(&mut view, "space");
     assert!(!mixer(cx, &project).channels[0].pre[0].enabled);
 }
@@ -266,12 +266,12 @@ fn mixer_activation_and_bypass_replay_and_save(cx: &mut TestAppContext) {
         assert!(!disabled_ch.reaches_audible_output);
     }
     assert_history(cx, &project, true, Some("Disable Mixer"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), disabled);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
 
     menu(&mut view, POST_GAIN);
     click(&mut view, "mixer-toggle-entry");
@@ -292,11 +292,11 @@ fn mixer_activation_and_bypass_replay_and_save(cx: &mut TestAppContext) {
     assert!(!reopened.channels[2].post[0].enabled);
     assert_eq!(saved.csd(), Some(changed_csd.clone()));
 
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, true, None);
     assert_eq!(cx.read(|cx| project.read(cx).csd()), Some(original_csd));
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), bypassed);
     assert_history(cx, &project, false, Some("Bypass Mixer Entry"));
     assert_eq!(cx.read(|cx| project.read(cx).csd()), Some(changed_csd));
@@ -328,14 +328,14 @@ fn mixer_selection_tracks_same_name_entry_across_move_and_replay(cx: &mut TestAp
     assert_eq!(reordered.channels[2].post, [pre.clone(), post.clone()]);
     assert!(view.debug_bounds("mixer-entry-selected-2-post-0").is_some());
     key(&mut view, "alt-up"); // At the boundary, this adds no history entry.
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), moved);
     assert!(view.debug_bounds("mixer-entry-selected-2-post-1").is_some());
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert!(view.debug_bounds("mixer-entry-selected-2-pre-0").is_some());
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), moved);
     assert!(view.debug_bounds("mixer-entry-selected-2-post-1").is_some());
     key(&mut view, "alt-up");
@@ -401,7 +401,7 @@ fn mixer_remove_requires_confirmation_and_preserves_a_new_draft(cx: &mut TestApp
     assert_eq!(removed.channels[2].pre, before.channels[2].pre);
     assert!(removed.channels[2].post.is_empty());
     assert_history(cx, &project, true, Some("Remove Mixer Chain Entry"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
 }
@@ -500,9 +500,9 @@ fn gate_buttons_master_solo_absence_bypass_and_audio_header_sync(cx: &mut TestAp
 
     // Use the actual header and its cached projection. A second Mute
     // instead of Unmute would be a no-op against the document.
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert!(!mixer(cx, &project).channels[0].muted);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     key(&mut view, "shift-escape");
     click(&mut view, "timeline-mute-1-0");
     assert!(!mixer(cx, &project).channels[0].muted);
@@ -611,7 +611,7 @@ fn group_rename_extra_render_time_composition_cancel_and_stale_float(cx: &mut Te
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
 
     // Undo restores 0.0 cleanly.
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
     assert_history(cx, &project, false, None);
 
@@ -622,7 +622,7 @@ fn group_rename_extra_render_time_composition_cancel_and_stale_float(cx: &mut Te
     click(&mut view, "mixer-entry-4-pre-0");
     assert_eq!(mixer(cx, &project).extra_render_time, 0.5);
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
     assert_history(cx, &project, false, None);
 
@@ -676,7 +676,7 @@ fn group_rename_extra_render_time_composition_cancel_and_stale_float(cx: &mut Te
     assert_eq!(renamed.channels[0].group, "Percussion");
     assert_eq!(renamed.channels[1].group, "Old Mixer");
     assert_history(cx, &project, true, Some("Rename Channel List Group"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     let restored_xml = cx.read(|cx| {
         project
@@ -717,10 +717,10 @@ fn pending_tail_is_settled_once_before_gate_and_save_and_survives_failed_publica
     assert!(edited.channels[0].muted);
     assert_eq!(edited.extra_render_time, 2.);
     assert_history(cx, &project, true, Some("Mute Channel"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
     assert!(!mixer(cx, &project).channels[0].muted);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
 
@@ -756,7 +756,7 @@ fn pending_tail_is_settled_once_before_gate_and_save_and_survives_failed_publica
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), saved);
     assert_history(cx, &project, false, Some("Set Extra Render Time"));
 }

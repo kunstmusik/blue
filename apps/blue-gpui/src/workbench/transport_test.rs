@@ -217,7 +217,7 @@ fn cancelled_save_as_restores_loop_after_redraw(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppContext) {
+fn stale_range_is_ignored_and_fresh_cues_apply_text_before_preparation(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx);
     let patch = |cx: &App| project.read(cx).transport().unwrap().patch.clone();
     let old = cx.read(patch);
@@ -246,16 +246,20 @@ fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppConte
         token
     });
     view.run_until_parked();
-    click(&mut view, "blue-loop");
-    click(&mut view, "blue-rewind");
-    click(&mut view, "timeline-tick-2");
     assert_eq!(cx.read(patch), current);
     assert!(!token.load(Ordering::Acquire));
     assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    click(&mut view, "blue-loop");
+    // Editing does not stop the active pass.
+    assert!(!token.load(Ordering::Acquire));
+    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
     click(&mut view, "blue-stop");
     assert!(token.load(Ordering::Acquire));
-    view.dispatch_action(crate::ApplyProject);
+    assert!(cx.read(patch).range.looping);
+    assert_eq!(cx.read(patch).revision, current.revision + 2);
+    view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
+    assert_eq!(cx.read(patch).range, current.range);
     cx.read(|cx| {
         let preview = project.read(cx);
         let csd = preview.csd().unwrap();
@@ -633,16 +637,20 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
         editor.update(cx, |e, cx| e.set_value("i1 0 1 222", window, cx));
     });
     view.run_until_parked();
-    for label in ["Navigate to Next Marker", "Toggle Loop Rendering"] {
-        menu(&mut view, "Project", label);
-        assert_eq!(cx.read(patch), initial);
-        assert!(cx.read(|cx| project.read(cx).pending(cx)));
-        assert!(!token.load(Ordering::Acquire));
-    }
-    menu(&mut view, "Edit", "Discard Draft");
-    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
-    assert!(!token.load(Ordering::Acquire));
     menu(&mut view, "Project", "Navigate to Next Marker");
+    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
+    // The marker starts after the note, so inspect the authored text.
+    assert!(cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .score_targets()[0]
+            .text
+            .contains("222")
+    }));
+    assert_eq!(cx.read(patch).revision, initial.revision + 2);
     assert_eq!(cx.read(patch).range.start, 1.);
     assert!(token.load(Ordering::Acquire));
     menu(&mut view, "Project", "Rewind to Start");
@@ -653,7 +661,25 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
 fn add_marker_uses_the_render_start_or_displayed_clock(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx);
     menu(&mut view, "Project", "Navigate to Next Marker");
+    view.update(|window, cx| {
+        let editor = project.read(cx).draft.as_ref().unwrap().score.clone();
+        editor.update(cx, |editor, cx| editor.set_value("i1 0 2 222", window, cx));
+    });
+    view.run_until_parked();
     menu(&mut view, "Project", "Add Marker");
+    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
+    // A render starting at marker A can trim the first note from the CSD.
+    assert_eq!(
+        cx.read(|cx| project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .score_targets()[0]
+            .text
+            .clone()),
+        "i1 0 2 222"
+    );
     let last = || {
         cx.read(|cx| {
             project
@@ -1157,4 +1183,54 @@ fn score_defaults_docks_menu_and_shortcuts_phase_162(cx: &mut TestAppContext) {
         view.debug_bounds("score-note-processor-dialog").is_some(),
         "expected group note processor dialog from Root menu"
     );
+}
+
+#[gpui::test]
+fn failed_background_playback_keeps_unapplied_score_text_visible(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    view.update(|window, cx| {
+        let score = project.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |state, cx| state.set_value("i1 0 2 660", window, cx));
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    view.update(|_, cx| {
+        shell.read(cx).player.clone().update(cx, |player, cx| {
+            let token = player.prepare();
+            assert!(player.finish_preparation(&token, &Err::<(), _>("Playback failure".into())));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("output-status").is_none());
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    assert!(cx.read(|cx| shell.read(cx).score_panel_visible(cx)));
+}
+
+#[gpui::test]
+fn play_compiles_the_new_score_and_refuses_invalid_xml_without_losing_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    for text in ["i1 0 \u{1}", "i1 0 invalid"] {
+        view.update(|window, cx| {
+            let score = project.read(cx).draft.as_ref().unwrap().score.clone();
+            score.update(cx, |e, cx| e.set_value(text, window, cx));
+        });
+        view.run_until_parked();
+        view.dispatch_action(crate::ToggleCsd);
+        view.run_until_parked();
+        assert!(!cx.read(|cx| shell.read(cx).player.read(cx).active()));
+        if text.contains('\u{1}') {
+            assert!(cx.read(|cx| project.read(cx).pending(cx)));
+            assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer("OK");
+            view.run_until_parked();
+        } else {
+            assert!(!cx.read(|cx| project.read(cx).pending(cx)));
+            assert!(cx.read(|cx| project.read(cx).csd().is_none()));
+            assert!(cx.read(|cx| shell.read(cx).player.read(cx).failed));
+        }
+    }
 }

@@ -57,9 +57,9 @@ fn moving_a_send_in_a_detached_mixer_keeps_its_key_parameter_and_selection(
     assert!(moved.channels[0].pre.is_empty());
     assert!(child.debug_bounds(BUS_POST_SEND).is_some());
     assert_history(cx, &project, true, Some("Move Send"));
-    project_key(&mut child, "alt-z");
+    project_key(&mut child, "z");
     assert_eq!(mixer(cx, &project), original);
-    project_key(&mut child, "alt-shift-z");
+    project_key(&mut child, "shift-z");
     assert_eq!(mixer(cx, &project), moved);
     assert!(child.debug_bounds(BUS_POST_SEND).is_some());
 }
@@ -102,7 +102,7 @@ fn a_send_copy_replaces_an_effect_only_after_success_and_cut_is_unavailable(
         0.27
     );
     assert_history(cx, &project, true, Some("Paste Send"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     for target in [BUS_PRE, PRE_GAIN] {
         click(&mut view, target);
@@ -114,7 +114,7 @@ fn a_send_copy_replaces_an_effect_only_after_success_and_cut_is_unavailable(
         assert_eq!(mixer(cx, &project), before);
         assert_eq!(buffer(cx, &project), send);
     }
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), pasted);
     click(&mut view, SOURCE_PRE);
     project_key(&mut view, "d");
@@ -179,14 +179,14 @@ fn invalid_send_copy_preserves_the_good_buffer_and_a_failed_save_can_be_undone(
     view.run_until_parked();
     assert_eq!(std::fs::read(&file).unwrap(), b"external change");
     assert_eq!(mixer(cx, &project), repaired);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
     click(&mut view, SOURCE_PRE);
     key(&mut view, "space");
     let branched = mixer(cx, &project);
     assert!(!branched.channels[0].pre[0].enabled);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), branched);
 }
 #[gpui::test]
@@ -203,8 +203,8 @@ fn a_cross_strip_move_scrolls_the_selected_chain_into_view_on_replay(cx: &mut Te
     click(&mut view, "mixer-send-choice-5");
     for (operation, selector) in [
         (None, "mixer-entry-selected-3-pre-0"),
-        (Some("alt-z"), "mixer-entry-selected-0-pre-0"),
-        (Some("alt-shift-z"), "mixer-entry-selected-3-pre-0"),
+        (Some("z"), "mixer-entry-selected-0-pre-0"),
+        (Some("shift-z"), "mixer-entry-selected-3-pre-0"),
     ] {
         if let Some(op) = operation {
             project_key(&mut view, op);

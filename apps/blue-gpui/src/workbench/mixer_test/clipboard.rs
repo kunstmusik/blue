@@ -70,9 +70,9 @@ fn chain_transfer_moves_across_frames_and_keeps_a_detached_snapshot(cx: &mut Tes
     assert_eq!(third.channels[1].pre[2], twice.channels[1].pre[1]);
     assert!(child.debug_bounds("mixer-entry-selected-1-pre-1").is_some());
     assert_history(cx, &project, true, Some("Duplicate Project Effect"));
-    project_key(&mut child, "alt-z");
+    project_key(&mut child, "z");
     assert_eq!(mixer(cx, &project), twice);
-    project_key(&mut child, "alt-shift-z");
+    project_key(&mut child, "shift-z");
     assert_eq!(mixer(cx, &project), third);
 
     click(&mut child, SOURCE_POST);
@@ -121,15 +121,15 @@ fn cut_retires_only_the_removed_window_and_history_restores_the_entry(cx: &mut T
             .pre
             .is_empty()
     );
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), initial);
     assert!(view.debug_bounds("mixer-entry-selected-2-pre-0").is_some());
     assert_history(cx, &project, true, None);
     assert!(cx.read(|cx| shell.read(cx).effect_handle(target).is_none()));
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), after);
     assert_history(cx, &project, false, Some("Cut Project Effect"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     click(&mut view, POST_GAIN);
     project_key(&mut view, "v");
     let branched = mixer(cx, &project);
@@ -151,7 +151,7 @@ fn referenced_cut_preserves_previous_buffer_playback_and_redo(cx: &mut TestAppCo
     click(&mut view, "mixer-duplicate");
     let twice = mixer(cx, &project);
     assert_eq!(twice.channels[2].post.len(), 2);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     click(&mut view, POST_GAIN);
     project_key(&mut view, "c");
     let saved = clipboard(cx, &project);
@@ -172,7 +172,7 @@ fn referenced_cut_preserves_previous_buffer_playback_and_redo(cx: &mut TestAppCo
     assert_eq!(clipboard(cx, &project), saved);
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), twice);
 }
 
@@ -262,9 +262,9 @@ fn library_effect_paste_rejects_ineligible_and_stale_clipboards(cx: &mut TestApp
     assert_eq!(after.channels[1].pre.len(), 1);
     assert_eq!(after.channels[1].pre[0].name, "Library Gain");
     assert_history(cx, &project, true, Some("Paste Project Effect"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(mixer(cx, &project), after);
 }
 
@@ -360,11 +360,11 @@ fn effect_files_dropped_on_a_chain_paste_a_copy_or_change_nothing(cx: &mut TestA
     drop_files_then_edit(&mut view, &_shell, BUS_PRE, std::slice::from_ref(&effect));
     said(&mut view, cx, CHANGED);
     assert_eq!(mixer(cx, &project).channels[1].pre.len(), 0);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     crate::test_support::drop_files(&mut view, BUS_PRE, std::slice::from_ref(&effect));
     assert_eq!(mixer(cx, &project).channels[1].pre.len(), 1);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), before);
     // A project prompt blocks the edit although nothing changed.
     let kept = mixer(cx, &project);

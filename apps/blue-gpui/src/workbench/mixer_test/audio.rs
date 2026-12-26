@@ -59,16 +59,16 @@ fn offline_mixer_gates_and_tempo_tail_survive_project_history(cx: &mut TestAppCo
     click(&mut view, "mixer-mute-1");
     let muted_solo_csd = disk_csd(cx);
     assert_eq!(render(&muted_solo_csd, 0.5).peak(), 0, "muted solo");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(disk_csd(cx), wet_csd);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_eq!(disk_csd(cx), muted_solo_csd);
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
 
     // Master mute must silence the same wet path with the return unmuted.
     click(&mut view, "mixer-mute-2");
     assert_eq!(render(&disk_csd(cx), 0.5).peak(), 0, "Master mute");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_eq!(disk_csd(cx), wet_csd);
 
     click(&mut view, "mixer-extra-render-time");

@@ -429,7 +429,7 @@ impl Workbench {
         );
         // Settling a draft can stop the player. Keep the beat seen when
         // the command was invoked, then bind the edit to the new revision.
-        if !self.settle_timeline_edits(window, cx) {
+        if !self.settle_project_text(window, cx) || !self.settle_timeline_edits(window, cx) {
             return;
         }
         let Some(stamp) = Stamp::new(project.read(cx)) else {

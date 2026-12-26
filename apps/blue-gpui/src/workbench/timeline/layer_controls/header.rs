@@ -300,7 +300,11 @@ impl Timeline {
             LayerMuteSoloAuthority::Audio => format!("{action} mixer channel for {name}"),
             LayerMuteSoloAuthority::UnlinkedAudio => format!("No mixer channel for {name}"),
         };
-        let target = scope.cloned();
+        let timeline = cx.weak_entity();
+        let target = scope.cloned().or_else(|| {
+            self.layer_identity(layer, cx)
+                .filter(|_| self.project.read(cx).can_prepare_edit())
+        });
         let enabled = target.is_some() && !matches!(audio, LayerMuteSoloAuthority::UnlinkedAudio);
         div()
             .debug_selector(move || position.selector(id))
@@ -332,14 +336,28 @@ impl Timeline {
                             }))
                             .child(mark),
                     )
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_click(move |_, w, cx| {
                         cx.stop_propagation();
-                        if let Some(target) = &target
-                            && s.prepare_layer_input(w, cx)
-                        {
-                            s.commit_layer(target, edit.clone(), cx);
-                        }
-                    })),
+                        let Some(mut target) = target.clone() else {
+                            return;
+                        };
+                        let Some(revision) = Timeline::prepare_press(
+                            &timeline,
+                            crate::workbench::timeline::PressTarget::LayerToggle,
+                            &target.document,
+                            target.revision,
+                            w,
+                            cx,
+                        ) else {
+                            return;
+                        };
+                        target.revision = revision;
+                        let _ = timeline.update(cx, |s, cx| {
+                            if s.prepare_layer_input(w, cx) {
+                                s.commit_layer(&target, edit.clone(), cx);
+                            }
+                        });
+                    }),
             )
     }
 

@@ -54,9 +54,9 @@ fn effect_opcodes_paste_then_rename_a_fresh_row_across_drafts(cx: &mut TestAppCo
     let changed = effect(cx, &p, second);
     assert!(changed.udo_code.contains("CopiedGain"));
     assert!(changed.udo_code.contains("PostScale"));
-    project_key(&mut v, "alt-z");
+    project_key(&mut v, "z");
     assert_eq!(effect(cx, &p, second), destination);
-    project_key(&mut v, "alt-shift-z");
+    project_key(&mut v, "shift-z");
     assert_eq!(effect(cx, &p, second), changed);
 }
 
@@ -116,11 +116,11 @@ fn edit_gain(cx: &mut TestAppContext) -> [String; 2] {
             .unwrap()),
         csd
     );
-    project_key(&mut v, "alt-z");
+    project_key(&mut v, "z");
     assert_history(cx, &p, true, None);
     assert_eq!(effect(cx, &p, pre), first);
     assert_eq!(effect(cx, &p, post), second);
-    project_key(&mut v, "alt-shift-z");
+    project_key(&mut v, "shift-z");
     assert_history(cx, &p, false, Some(EDIT));
     assert_eq!(effect(cx, &p, pre), changed);
     [original, csd]
@@ -255,7 +255,7 @@ fn effect_opcodes_rename_and_update_the_existing_caller_together(cx: &mut TestAp
     assert!(effect(cx, &p, target).udo_code.contains("StageGain"));
     assert!(effect(cx, &p, target).code.contains("StageGain"));
     assert_history(cx, &p, true, Some(EDIT));
-    project_key(&mut v, "alt-z");
+    project_key(&mut v, "z");
     assert_eq!(effect(cx, &p, target), original);
 }
 
@@ -301,9 +301,9 @@ fn effect_opcodes_new_dialog_replays_fresh_row_handles(cx: &mut TestAppContext) 
     let rows = cx.read(state);
     assert_eq!(rows[0].name, "StageOnly");
     assert_eq!(rows[0].code, "; staged in another namespace");
-    project_key(&mut v, "alt-z");
+    project_key(&mut v, "z");
     assert!(mixer(cx, &p).channels[1].pre.is_empty());
-    project_key(&mut v, "alt-shift-z");
+    project_key(&mut v, "shift-z");
     assert_eq!(cx.read(state), rows);
 }
 

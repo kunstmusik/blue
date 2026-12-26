@@ -122,14 +122,14 @@ fn settings_and_context_menu_replay_and_publish_without_touching_strip_identity(
     let stored = reopened.history().unwrap().document().mixer_snapshot();
     assert!(!stored.meters_enabled);
     assert_eq!(stored.meter_profile, "k14-rms-peak");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, true, Some(PROFILE));
     assert_eq!(mixer(cx, &project), selected);
-    project_key(&mut view, "alt-shift-z");
+    project_key(&mut view, "shift-z");
     assert_history(cx, &project, false, Some("Disable Mixer Meters"));
     assert_eq!(mixer(cx, &project), saved);
-    project_key(&mut view, "alt-z");
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
+    project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project).meter_profile, before.meter_profile);
     menu(&mut view, METER);
     click(&mut view, "mixer-meter-profile-k20-rms-peak");
@@ -190,7 +190,7 @@ fn moving_the_mixer_and_unchanged_polls_do_not_duplicate_repaints(cx: &mut TestA
     menu(&mut child, METER);
     click(&mut child, "mixer-meter-profile-k12-rms-peak");
     assert_history(cx, &project, true, Some(PROFILE));
-    project_key(&mut child, "alt-z");
+    project_key(&mut child, "z");
     assert_history(cx, &project, false, None);
 }
 
@@ -230,9 +230,9 @@ fn meter_settings_preserve_competing_tail_drafts(cx: &mut TestAppContext) {
     click(&mut view, "mixer-meter-profile-k20-rms-peak");
     assert_eq!(mixer(cx, &project).extra_render_time, 2.);
     assert_history(cx, &project, true, Some(PROFILE));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
-    project_key(&mut view, "alt-z");
+    project_key(&mut view, "z");
     assert_history(cx, &project, false, None);
 }
 

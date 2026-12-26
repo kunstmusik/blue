@@ -232,23 +232,32 @@ impl Axis {
         let mut len = 0;
         for (index, (start, duration)) in items.enumerate() {
             len = index + 1;
-            let (left, width) = self.bounds_at(start, duration);
+            // Project each shared endpoint once in f64. Adding rounded
+            // screen widths makes adjacent objects collide at fractional zoom.
+            let position = |beat: f64| {
+                ((beat / self.interval - self.first) * f64::from(self.spacing))
+                    .clamp(0., f64::from(self.width()))
+            };
+            let left = position(start);
+            // Round a shared decimal endpoint (e.g. 0.1 + 0.2) down
+            // by one representable beat. Keep the sort comparator exact.
+            let right = position((start + duration).next_down()).max(left + 0.5);
             edges.push((left, true, index));
-            edges.push((left + width, false, index));
+            edges.push((right, false, index));
         }
         // Release ending lanes before reusing them for adjacent objects.
         edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut lanes = vec![0; len];
-        let mut free = Vec::new();
+        let mut free = std::collections::BTreeSet::new();
         let mut count = 0;
         for (_, start, i) in edges {
             if start {
-                lanes[i] = free.pop().unwrap_or_else(|| {
+                lanes[i] = free.pop_first().unwrap_or_else(|| {
                     count += 1;
                     count - 1
                 });
             } else {
-                free.push(lanes[i]);
+                free.insert(lanes[i]);
             }
         }
         (lanes, count.max(1))
@@ -391,7 +400,53 @@ fn score_follow_change(
     previous.take().map(|_| follow)
 }
 
+enum PressTarget {
+    Geometry,
+    LayerToggle,
+}
+
 impl Timeline {
+    // Settle before borrowing the Timeline mutably. Only shared text can
+    // advance the revision for geometry-dependent gestures. A discrete
+    // mute/solo action rechecks the stable layer key after field settlement.
+    fn prepare_press(
+        timeline: &WeakEntity<Self>,
+        target: PressTarget,
+        document: &str,
+        revision: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<u32> {
+        let entity = timeline.upgrade()?;
+        let timeline = entity.read(cx);
+        let project = timeline.project.clone();
+        let current = &project.read(cx).transport()?.patch;
+        if current.document != document
+            || current.revision != revision
+            || !project.read(cx).can_prepare_edit()
+            || window.has_active_dialog(cx)
+        {
+            return None;
+        }
+        let owner = entity.read(cx).owner.upgrade()?;
+        if owner.read(cx).timeline_host(cx) != Some(window.window_handle()) {
+            return None;
+        }
+        if project.read(cx).pending(cx)
+            && !owner.update(cx, |s, cx| s.settle_project_text(window, cx))
+        {
+            return None;
+        }
+        if matches!(target, PressTarget::LayerToggle)
+            && (owner.read(cx).competing_project_draft(cx) || owner.read(cx).timeline_renaming(cx))
+            && !owner.update(cx, |s, cx| s.settle_timeline_edits(window, cx))
+        {
+            return None;
+        }
+        let current = &project.read(cx).transport()?.patch;
+        (current.document == document).then_some(current.revision)
+    }
+
     pub(super) fn set_follow_playhead(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
         if self.follow_playhead == enabled {
             return false;
@@ -1549,7 +1604,13 @@ impl Render for Timeline {
             .when_some(marker_state.filter(|_| markers_visible), |el, state| {
                 el.child(self.marker_row(axis, state, editable, cx))
             })
-            .child(self.time_row_track(axis, transport, false, editable, cx));
+            .child(self.time_row_track(
+                axis,
+                transport,
+                false,
+                transport.is_some() && project.can_prepare_edit(),
+                cx,
+            ));
         if secondary {
             right_header =
                 right_header.child(self.time_row_track(axis, transport, true, false, cx));

@@ -268,14 +268,25 @@ fn a_floated_panel_has_no_menu_bar_and_keeps_its_shortcuts(cx: &mut TestAppConte
     });
     child.run_until_parked();
     let (command, undo) = if cfg!(target_os = "macos") {
-        ("cmd-s", "cmd-alt-z")
+        ("cmd-s", "cmd-z")
     } else {
-        ("ctrl-s", "ctrl-alt-z")
+        ("ctrl-s", "ctrl-z")
     };
     child.simulate_keystrokes(command);
     child.run_until_parked();
     let saved = || std::fs::read_to_string(dir.path().join("score.blue")).unwrap();
     assert!(saved().contains("831.12"));
+    // A saved editor with no local steps cannot consume project history.
+    child.update(|window, cx| {
+        let score = project.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |editor, cx| editor.focus(window, cx));
+    });
+    child.run_until_parked();
+    child.simulate_keystrokes(undo);
+    child.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    child.update(|window, cx| window.blur(cx));
+    child.run_until_parked();
     child.simulate_keystrokes(undo);
     child.run_until_parked();
     assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));

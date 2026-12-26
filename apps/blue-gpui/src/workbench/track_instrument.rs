@@ -3,7 +3,7 @@
 //! the restorable dock layout.
 use super::{
     Orchestra, Playback, Workbench,
-    frame_actions::{FrameRoute, project_actions},
+    frame_actions::FrameRoute,
     frames,
     library_transfer::{self, Transfer},
     listeners,
@@ -790,26 +790,14 @@ impl Render for TrackInstrumentFrame {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .debug_selector(|| "track-instrument-editor".into());
-        if let Some(owner) = self.owner.upgrade() {
-            let wb = owner.read(cx);
-            for action in project_actions(wb, cx) {
-                let route = FrameRoute {
-                    owner: self.owner.clone(),
-                    frame: window.window_handle(),
-                    root: cx.entity_id(),
-                };
-                body = body.on_boxed_action(&*action, move |action, win, cx| {
-                    if win.window_handle() == route.frame {
-                        route.defer(action.boxed_clone(), cx);
-                    }
-                });
-            }
-        }
         let route = FrameRoute {
             owner: self.owner.clone(),
             frame: window.window_handle(),
             root: cx.entity_id(),
         };
+        if let Some(owner) = self.owner.upgrade() {
+            body = route.bind(body, owner.read(cx), cx);
+        }
         crate::window_frame::frame(
             body.child(div().flex_1().min_w_0().min_h_0().child(self.view.clone())),
             move |window, cx| route.close(window, cx),

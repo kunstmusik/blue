@@ -235,7 +235,7 @@ fn effect_frame_follows_moved_entry_and_retires_on_removal_and_parent_close(
     );
     assert_eq!(snapshot(cx, &project, post), post_before);
 
-    project_key(&mut main, "alt-z");
+    project_key(&mut main, "z");
     assert_eq!(mixer(cx, &project), moved);
     assert_eq!(snapshot(cx, &project, pre), edited);
     assert_history(cx, &project, true, Some("Edit Project Effect"));
