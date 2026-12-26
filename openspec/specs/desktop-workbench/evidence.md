@@ -2225,3 +2225,33 @@ passed 1,900 tests with 110 ignored, both Clippy checks and build. No
 claims about physical dialogs, live replacement or audio. Independent
 review covered cancellation and owner replacement. Existing dependencies,
 licenses, Node use and distribution are unchanged.
+
+## Phase 203a Nested BSB banks
+
+Derived a study from rust/fixtures/bsb-controls.blue using nested_banks
+in the desktop test support. Two 20×20 authored groups enclose two
+sliders in each orientation with a long missing-font bold italic title.
+Compared dark macOS Electron and GPUI at 1200×768 / 100% and 900×650 /
+120%, on a 2× display, after scrolling to the bottom in performance and
+design modes. Electron measured 347×170 and 367×210 logical pixels for
+the inner and outer frames. The title used Roboto Bold with synthesized
+italic. GPUI's native text check resolved regular and bold italic Roboto
+including the fallback. Compared title clearance, rail edges, number
+fields and the narrow Properties panel. Both canvases require horizontal
+scroll to see the far bank in narrow design mode.
+
+Simulated presses at all four centers produced 0.5 in both apps. Loud
+recalled 0.75, 0.25, 0.875 and 0.125 in order at both sizes. Independent
+review prompted distinct values and direct checks that zoom drops the
+captured drag before mouse-up, followed by fresh scrolled presses on
+both last members at 120%. Verified clipping, gaps, one undo per drag,
+undo and redo of recall, saved XML, reloaded CSD and substitution in
+both generation profiles. These are replacement values in a Csound
+comment. No audible comparison or physical input claim.
+
+Nine bank-filtered tests on macOS and eight on Linux passed including
+the strengthened case. The Linux run used an isolated source copy with
+the pinned desktop toolchain. The macOS suite passed 1,904 tests with
+110 ignored, both Clippy checks and build. No paint or gesture correction
+was indicated by the study. Test coverage and visibility of the existing
+drag query changed. Original code, unchanged licensing and Node boundary.

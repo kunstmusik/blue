@@ -461,7 +461,7 @@ impl BsbSurface {
         }
     }
 
-    fn dragging(&self) -> bool {
+    pub(in crate::workbench) fn dragging(&self) -> bool {
         self.drag.is_some() || self.designer.dragging()
     }
 

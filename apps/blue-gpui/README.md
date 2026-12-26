@@ -1057,6 +1057,8 @@ The assignment, instrument name, comment and parameter bindings stay in place.
 Undo restores the prior voice. An import during playback does not stop it.
 
 For an existing BlueSynthBuilder, **Interface** opens in performance mode.
+Dragging a bank slider keeps control of that member until release, even if
+you move across another slider. Changing app zoom cancels the drag.
 Try the [control study](../../rust/fixtures/bsb-controls.blue)
 on a copy. Drag Gain around the dial or use Tab and the arrow keys. Escape
 cancels an active drag. Choose **Presets → Dynamics → Loud** to change several

@@ -11,6 +11,19 @@ fn open(
     cx: &mut TestAppContext,
     xml: &str,
 ) -> (tempfile::TempDir, Entity<ProjectEditor>, VisualTestContext) {
+    let (dir, project, view, _) = open_with_shell(cx, xml);
+    (dir, project, view)
+}
+
+fn open_with_shell(
+    cx: &mut TestAppContext,
+    xml: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+    Entity<crate::workbench::Workbench>,
+) {
     let (dir, shell, mut view) = open_score(cx, xml, true);
     view.update(|window, cx| {
         window.activate_window();
@@ -26,7 +39,7 @@ fn open(
         };
         p.clone()
     });
-    (dir, project, view)
+    (dir, project, view, shell)
 }
 
 fn xml(project: &Entity<ProjectEditor>, cx: &App) -> String {
@@ -215,4 +228,125 @@ fn a_later_bank_covers_the_menu_beneath_it(cx: &mut TestAppContext) {
                 .contains("; other controls 0.5 ")
         )
     });
+}
+
+#[gpui::test]
+fn nested_banks_keep_drag_ownership_and_cancel_before_recall(cx: &mut TestAppContext) {
+    let (dir, project, mut view, shell) = open_with_shell(cx, &crate::test_support::nested_banks());
+    let dragging = |cx: &App| {
+        shell
+            .read(cx)
+            .orchestra
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .surface
+            .read(cx)
+            .dragging()
+    };
+    view.simulate_resize(gpui::size(px(1200.), px(768.)));
+    view.run_until_parked();
+    let scroll = |view: &mut VisualTestContext| {
+        let origin = view.debug_bounds("bsb-performance").unwrap().origin;
+        view.simulate_event(gpui::ScrollEvent {
+            position: origin + point(px(60.), px(90.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+            ..Default::default()
+        });
+        view.run_until_parked();
+        view.debug_bounds("bsb-performance").unwrap().origin
+    };
+    let start = view.debug_bounds("bsb-performance").unwrap().origin;
+    let origin = scroll(&mut view);
+    assert!(origin.y < start.y);
+    let initial = cx.read(|cx| xml(&project, cx));
+    let verify = |cx: &App, values: &str, undo, dirty| {
+        let p = project.read(cx);
+        let h = p.history().unwrap();
+        assert_eq!(h.undo_label(), undo);
+        assert_eq!(h.dirty(), dirty);
+        let expected = format!("; other controls {values} ");
+        assert!(p.csd().unwrap().contains(&expected));
+        assert!(h.document().to_disk_csd().unwrap().contains(&expected));
+    };
+    const ORIGINAL: &str = "0.25 0.75 0.25 0.75";
+    const LOUD: &str = "0.75 0.25 0.875 0.125";
+    const RECALL: &str = "Recall BlueSynthBuilder preset";
+    let mods = Modifiers::none();
+    let left = MouseButton::Left;
+    // Gaps and the clipped far edge of each bank must not acquire a drag.
+    for (x, y) in [(85., 485.), (252., 503.), (85., 516.), (303., 503.)] {
+        tap(&mut view, x, y);
+    }
+    cx.read(|cx| verify(cx, ORIGINAL, None, false));
+    // Start in one rail and move over its neighbor. Only the captured
+    // member should change, even when the pointer ends in another rail.
+    for (x, y, dx, dy, expected) in [
+        (60., 468., 85., 503., "0.5 0.75 0.25 0.75"),
+        (110., 503., 85., 468., "0.25 0.5 0.25 0.75"),
+        (225., 525., 280., 503., "0.25 0.75 0.5 0.75"),
+        (280., 480., 225., 503., "0.25 0.75 0.25 0.5"),
+    ] {
+        let end = origin + point(px(dx), px(dy));
+        view.simulate_mouse_down(origin + point(px(x), px(y)), left, mods);
+        view.simulate_mouse_move(end, Some(left), mods);
+        view.run_until_parked();
+        cx.read(|cx| verify(cx, ORIGINAL, None, false));
+        view.simulate_mouse_up(end, left, mods);
+        view.run_until_parked();
+        cx.read(|cx| verify(cx, expected, Some("Change BlueSynthBuilder control"), true));
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(|cx| xml(&project, cx)), initial);
+    }
+
+    let last = origin + point(px(280.), px(503.));
+    view.simulate_mouse_down(last, left, mods);
+    view.run_until_parked();
+    assert!(cx.read(dragging));
+    for _ in 0..2 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(crate::zoom::percent), 120);
+    assert!(!cx.read(dragging));
+    view.simulate_mouse_up(last, left, mods);
+    view.run_until_parked();
+    cx.read(|cx| verify(cx, ORIGINAL, None, false));
+    view.simulate_resize(gpui::size(px(1300.), px(920.)));
+    view.run_until_parked();
+    click(&mut view, "bsb-presets");
+    click(&mut view, "bsb-preset-manage");
+    click(&mut view, "bsb-preset-row-0-1");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    click(&mut view, "bsb-presets-manager-close");
+    cx.read(|cx| verify(cx, LOUD, Some(RECALL), true));
+    // Use the new scrolled origin and physical offsets at 120%, including
+    // after Undo rebuilds the controls from the recalled preset.
+    for (x, expected) in [
+        (102., "0.75 0.5 0.875 0.125"),
+        (336., "0.75 0.25 0.875 0.5"),
+    ] {
+        let origin = scroll(&mut view);
+        view.simulate_click(origin + point(px(x), px(603.6)), mods);
+        view.run_until_parked();
+        cx.read(|cx| verify(cx, expected, Some("Change BlueSynthBuilder control"), true));
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        cx.read(|cx| verify(cx, LOUD, Some(RECALL), true));
+    }
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(
+        reopened.csd().unwrap(),
+        cx.read(|cx| project.read(cx).csd().unwrap())
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| verify(cx, ORIGINAL, None, true));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| verify(cx, LOUD, Some(RECALL), false));
 }

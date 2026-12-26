@@ -206,3 +206,31 @@ pub(crate) fn hover_files(
     view.run_until_parked();
     position
 }
+
+/// The control study with its two banks inside undersized titled groups.
+pub(crate) fn nested_banks() -> String {
+    const STUDY: &str = include_str!("../../../rust/fixtures/bsb-controls.blue");
+    const H: &str = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSliderBank""#;
+    const NEXT: &str = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBValue""#;
+    let (head, tail) = STUDY.split_once(H).unwrap();
+    let (banks, tail) = tail.split_once(NEXT).unwrap();
+    let banks = banks
+        .replace("<x>274</x><y>158</y>", "<x>10</x><y>10</y>")
+        .replace("<x>479</x><y>12</y>", "<x>175</x><y>10</y>");
+    format!(r#"{head}
+        <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="outer">
+          <x>12</x><y>390</y><width>20</width><height>20</height>
+          <groupName>Spectrum</groupName><titleEnabled>true</titleEnabled>
+          <font><name>Roboto</name><size>16</size><style>0</style></font>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="inner">
+            <x>10</x><y>10</y><width>20</width><height>20</height>
+            <groupName>Harmonic distribution and spectral weighting</groupName><titleEnabled>true</titleEnabled>
+            <font><name>Missing Blue Font</name><size>16</size><style>3</style></font>
+            {H}{banks}
+          </bsbObject>
+        </bsbObject>
+        {NEXT}{tail}"#)
+    .replace("&lt;partials_0&gt; &lt;weights_1&gt;", "&lt;partials_0&gt; &lt;partials_1&gt; &lt;weights_0&gt; &lt;weights_1&gt;")
+    .replace(r#"<setting name="partials">0.75:0.25</setting>"#, r#"<setting name="partials">0.75:0.25</setting><setting name="weights">0.875:0.125</setting>"#)
+    .replace(r#"<setting name="wave">id:sine</setting>"#, r#"<setting name="wave">id:sine</setting><setting name="partials">0.25:0.75</setting><setting name="weights">0.25:0.75</setting>"#)
+}

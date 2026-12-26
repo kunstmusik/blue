@@ -133,6 +133,41 @@ mod tests {
     use blue_data::project::{BsbKind, ProjectDocument};
     use gpui_kit::{self as gpui, TestAppContext};
 
+    #[gpui::test]
+    fn bank_members_in_design_mode_target_the_current_sibling(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(&crate::test_support::nested_banks(), "banks.blue", "design")
+                .ok
+        );
+        let interface = doc.bsb_interface(&doc.instrument_targets()[0].id).unwrap();
+        cx.update(|cx| {
+            let mut designer = super::super::Designer::new(cx);
+            designer.active = true;
+            let mut siblings = interface.widgets.as_slice();
+            for (group, dx, dy) in [("outer", 35., 453.), ("inner", 22., 42.)] {
+                designer.refresh(&interface, cx);
+                for (x, y) in [(50., 15.), (50., 50.), (190., 50.), (245., 50.)] {
+                    let hit = designer.hit(siblings, (dx + x, dy + y)).unwrap();
+                    assert_eq!(hit.widget.id, group);
+                }
+                designer.path.push(group.into());
+                siblings = super::super::group(siblings, group).unwrap().1;
+            }
+            designer.refresh(&interface, cx);
+            for (x, y, id) in [
+                (61., 26., "H-bank"),
+                (61., 61., "H-bank"),
+                (201., 61., "V-bank"),
+                (256., 61., "V-bank"),
+            ] {
+                assert_eq!(designer.hit(siblings, (x, y)).unwrap().widget.id, id);
+            }
+            assert!(designer.hit(siblings, (168., 61.)).is_none());
+        });
+    }
+
     #[test]
     fn marquee_threshold_and_reverse_direction() {
         assert!(marquee((1., 1.), (4., 3.)).is_none());

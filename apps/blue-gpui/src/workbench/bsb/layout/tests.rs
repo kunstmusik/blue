@@ -512,3 +512,98 @@ fn nested_groups_fit_the_authored_knob_caption_at_every_zoom() {
         assert!(inner.body.contains(padding));
     }
 }
+
+fn check_nested_banks(layout: &Layout) {
+    use super::super::{gesture::canvas_point, numeric};
+    use gpui::{point, px};
+
+    let group = |id: &str| layout.items.iter().find(|i| i.widget.id == id).unwrap();
+    let outer = group("outer");
+    let inner = group("inner");
+    assert_eq!(outer.outer, Rect::new(12., 390., inner.outer.w + 20., 210.));
+    assert_eq!(
+        inner.outer,
+        Rect::new(23., 421., (text_size(&inner.text).0 + 2.).max(290.), 170.)
+    );
+    let h = by_name(layout, "partials");
+    let v = by_name(layout, "weights");
+    assert_eq!(h.outer, Rect::new(34., 452., 150., 65.));
+    assert_eq!(v.outer, Rect::new(199., 452., 105., 130.));
+    // The painted rails use full length, clipped to the bank's inset.
+    // Two units of the last member lie outside that mask.
+    for (item, expected) in [
+        (
+            h,
+            [
+                Rect::new(35., 453., 100., 30.),
+                Rect::new(35., 488., 100., 28.),
+            ],
+        ),
+        (
+            v,
+            [
+                Rect::new(200., 453., 50., 100.),
+                Rect::new(255., 453., 48., 100.),
+            ],
+        ),
+    ] {
+        let regions = numeric::regions(item);
+        assert_eq!(regions, [(0, expected[0]), (1, expected[1])]);
+        for (zoom, scroll) in [(1., 86.), (1.2, 356.25)] {
+            let origin = point(px(312.), px(207. - scroll * zoom));
+            let hit = |x, y| {
+                let p = canvas_point(origin + point(px(x * zoom), px(y * zoom)), origin, zoom);
+                regions.iter().find(|(_, r)| r.contains(p)).map(|(i, _)| *i)
+            };
+            for (index, rect) in expected.into_iter().enumerate() {
+                let rail = item.sliders[index].body;
+                assert_eq!(rail.clipped_to(item.body), rect);
+                assert_eq!(hit(rect.x, rect.y), Some(index));
+                assert_eq!(hit(rect.right() - 0.01, rect.bottom() - 0.01), Some(index));
+                assert_eq!(hit(rect.right(), rect.y), None);
+                assert_eq!(hit(rect.x, rect.bottom()), None);
+                assert_eq!(hit(rect.x - 1., rect.y), None);
+                assert_eq!(hit(rect.x, rect.y - 1.), None);
+            }
+            assert_eq!(hit(item.outer.right() + 2., item.outer.y + 5.), None);
+        }
+    }
+}
+
+#[gpui::test]
+fn scrolled_nested_banks_hit_only_visible_rails(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        check_nested_banks(&Layout::new(
+            &fixture(&crate::test_support::nested_banks()),
+            cx,
+        ));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_bank_titles_keep_the_same_targets_after_font_substitution() {
+    let measure = native_measure();
+    for (name, style) in [("Roboto", 0), ("Roboto", 3), ("Missing Blue Font", 3)] {
+        let xml = crate::test_support::nested_banks()
+            .replace("Missing Blue Font", name)
+            .replace("<style>3</style>", &format!("<style>{style}</style>"));
+        let layout = Layout::measure(&fixture(&xml), &measure);
+        check_nested_banks(&layout);
+        let title = layout
+            .items
+            .iter()
+            .find(|i| i.widget.id == "inner")
+            .unwrap();
+        let run = &title.text[0].runs[0];
+        let regular = gpui::font("Roboto");
+        let expected = if style == 0 {
+            regular
+        } else {
+            regular.bold().italic()
+        };
+        assert_eq!(run.font, expected);
+        assert!(run.width > 290.);
+    }
+}
