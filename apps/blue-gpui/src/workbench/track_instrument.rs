@@ -18,6 +18,9 @@ use gpui_kit::{
 };
 use std::collections::BTreeMap;
 
+mod apply;
+pub(super) use apply::Apply;
+
 /// What the Track header asks of the Workbench.
 pub(super) enum TrackInstrumentRequest {
     Open(String),
@@ -86,6 +89,7 @@ impl Interfaces {
 
 fn release(view: &Entity<Orchestra>, cx: &mut App) {
     view.update(cx, |view, cx| {
+        view.cancel_track_apply(cx);
         view.cancel_blue_x7_gesture(cx);
         view.python_test_host_changed(None, cx);
     });
@@ -639,6 +643,7 @@ impl Workbench {
                 }
             }),
         ];
+        listeners.extend(self.bind_track_apply(view, handle, cx));
         listeners.extend(self.bind_track_opcodes(&opcodes, track, handle, window, cx));
         listeners
     }

@@ -17,19 +17,33 @@ impl Score {
         identities: &IdentityIndex,
         target: u32,
         required_fields: usize,
+        track_window: Option<std::ops::Range<f64>>,
     ) -> Result<Vec<ScheduledScoreEvent>, CompileError> {
         let invalid = |reason| CompileError::new(PATH, reason);
-        let [Group::Poly(root)] = self.groups.as_slice() else {
-            return Err(invalid(
-                "Scheduled Score requires one direct PianoRoll and no Tracks or pattern groups.",
-            ));
+        let track = track_window.is_some();
+        let (layers, offset) = match (self.groups.as_slice(), track) {
+            ([Group::Tracks { layers, .. }], true) => (layers.as_slice(), 0.),
+            ([Group::Poly(root)], false)
+                if root.basic.chain.0.is_empty()
+                    && root.basic.behavior == TimeBehavior::None
+                    && [root.basic.start, root.basic.duration].iter().all(|point| {
+                        matches!(point.authored, crate::time::TimeValue::Beats(_))
+                    }) =>
+            {
+                let Content::Poly(poly) = &root.content else {
+                    return Err(invalid(
+                        "Scheduled Score requires an ordinary SoundObject layer group.",
+                    ));
+                };
+                (poly.layers.as_slice(), root.basic.start.beats)
+            }
+            _ => {
+                return Err(invalid(
+                    "Scheduled Score requires one direct PianoRoll without group transforms.",
+                ));
+            }
         };
-        let Content::Poly(poly) = &root.content else {
-            return Err(invalid(
-                "Scheduled Score requires an ordinary SoundObject layer group.",
-            ));
-        };
-        let [layer] = poly.layers.as_slice() else {
+        let [layer] = layers else {
             return Err(invalid(
                 "Scheduled Score requires one unprocessed PianoRoll layer.",
             ));
@@ -45,19 +59,12 @@ impl Score {
             ));
         };
         if !self.chain.0.is_empty()
-            || !root.basic.chain.0.is_empty()
             || !layer.chain.0.is_empty()
             || !object.basic.chain.0.is_empty()
-            || root.basic.behavior != TimeBehavior::None
             || object.basic.behavior != TimeBehavior::None
-            || [
-                root.basic.start,
-                root.basic.duration,
-                object.basic.start,
-                object.basic.duration,
-            ]
-            .iter()
-            .any(|point| !matches!(point.authored, crate::time::TimeValue::Beats(_)))
+            || [object.basic.start, object.basic.duration]
+                .iter()
+                .any(|point| !matches!(point.authored, crate::time::TimeValue::Beats(_)))
             || !layer.audio.is_empty()
             || layer.muted
             || !layer.automation_ids.is_empty()
@@ -66,12 +73,22 @@ impl Score {
                 "Scheduled Score requires an audible PianoRoll without transforms, processors, media or automation.",
             ));
         }
+        // Mirror layer_notes before inspecting individual attacks. A NONE
+        // PianoRoll may contain notes beyond its placement, but the full
+        // source schedule cannot revive a placement outside the render window.
+        if let Some(window) = track_window {
+            let at = object.basic.start.beats;
+            let end = super::finite(at + object.basic.duration.beats)?;
+            if end <= window.start || at >= window.end {
+                return Err(invalid("Track PianoRoll is outside the selected range."));
+            }
+        }
         if piano.note_count() == 0 || piano.note_count() > MAX_REPEAT_EVENTS {
             return Err(invalid(
                 "Scheduled Score is empty or exceeds the available event capacity.",
             ));
         }
-        if !piano.qualifies_scheduled_template(target) {
+        if !piano.qualifies_scheduled_template(target, track) {
             return Err(invalid(
                 "Scheduled Score requires one finite numeric event template per PianoRoll note.",
             ));
@@ -96,6 +113,9 @@ impl Score {
         let mut events = Vec::with_capacity(keys.len());
         for (&key, line) in keys.iter().zip(piano.lines()) {
             let mut parsed = budget.parse_score(&line?, InstrumentSyntax::PianoRoll)?;
+            if track {
+                super::retarget_track_events(&mut parsed, Some(&target_text));
+            }
             let [note] = parsed.as_mut_slice() else {
                 return Err(invalid(
                     "Scheduled Score requires exactly one expansion per PianoRoll note.",
@@ -115,7 +135,7 @@ impl Score {
                 .ok_or_else(|| {
                     invalid("Scheduled Score requires a positive finite rendered duration.")
                 })?;
-            let start = (note.start + object.basic.start.beats) + root.basic.start.beats;
+            let start = (note.start + object.basic.start.beats) + offset;
             let end = start + duration;
             if note.instrument != target_text
                 || note.tied

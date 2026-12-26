@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 mod launcher;
 mod live_orchestra;
-pub use live_orchestra::LiveOrchestraPlan;
+pub use live_orchestra::{LiveOrchestraOwner, LiveOrchestraPlan};
 mod scheduled;
 pub(in crate::project) use launcher::clip_requirements;
 pub use launcher::{
@@ -52,6 +52,7 @@ enum RuntimeScoreProfile {
     Stock,
     Shared,
     QualifiedScheduled,
+    ScheduledTrack,
     LiveOnly,
     /// The launcher graph. The host schedules every note.
     Clips,
@@ -94,7 +95,8 @@ impl BlueData {
         let clips = profile == RuntimeScoreProfile::Clips;
         // Whole projects: Track instruments, effects and no events of its own.
         let graph = live_only || clips;
-        let qualified = profile == RuntimeScoreProfile::QualifiedScheduled || graph;
+        let track = profile == RuntimeScoreProfile::ScheduledTrack;
+        let qualified = track || profile == RuntimeScoreProfile::QualifiedScheduled || graph;
         if self.mixer.enabled && !qualified {
             return Err(CompileError::new(
                 "/blueData/mixer",
@@ -102,6 +104,7 @@ impl BlueData {
             ));
         }
         if !graph
+            && !track
             && self
                 .score
                 .track_instruments()
@@ -122,9 +125,28 @@ impl BlueData {
             ));
         }
         let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);
-        if graph {
+        if graph || track {
             self.prepare_track_instruments(&mut arrangement)?;
         }
+        // Ordinary timeline generation resolves Track instrument numbers
+        // from the expanded arrangement. Keep the independent event check.
+        let track_events = if track {
+            let tables = self.timeline_table_numbers(&arrangement);
+            Some(
+                self.score
+                    .render_timeline(
+                        0.,
+                        -1.,
+                        None,
+                        Some((&mut arrangement, tables)),
+                        &mut crate::project::host::Session::default(),
+                        (count, 0.),
+                    )?
+                    .lines,
+            )
+        } else {
+            None
+        };
         let (arrangement, opcodes) = self.compile_opcodes(arrangement, session)?;
         self.validate_automation_bindings(&arrangement)?;
         let render = |opcodes, stub| {
@@ -215,7 +237,9 @@ impl BlueData {
             )?;
             launcher::qualify_statements("Tables", &self.tables, false)?;
         }
-        let events = if graph {
+        let events = if let Some(events) = track_events {
+            events
+        } else if graph {
             vec![]
         } else {
             self.score.render_notes(0., -1.)?.lines

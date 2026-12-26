@@ -121,6 +121,7 @@ mod structure;
 mod targets;
 mod time;
 mod timeline;
+mod track_apply;
 mod track_instrument_editing;
 mod track_instruments;
 mod tracker9;

@@ -4,7 +4,7 @@
 use super::orchestra::{SHARED_VOICE_PREFIX, SHARED_VOICE_SUFFIX};
 use super::scheduled::{ScheduledScore, orchestra::statements};
 use crate::project::{
-    AssignmentKey, CompileError, ProjectDocument,
+    AssignmentKey, CompileError, LayerKey, ProjectDocument,
     instrument::{BSB, GENERIC, GenericInstrument},
 };
 use std::{ops::Range, sync::Arc};
@@ -18,11 +18,27 @@ const VOICE_START: &str = concat!(
 const VOICE_END: &str =
     "p1, p2, p3 blueOrchestraTime iBlueSharedTarget, iBlueSharedClock, iBlueSharedDuration\n";
 
+/// The identity of the voice compiled for one replaceable target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveOrchestraOwner {
+    Assignment(AssignmentKey),
+    Track { id: String, replacement: u64 },
+}
+
+impl LiveOrchestraOwner {
+    pub fn to_opaque_id(&self) -> String {
+        match self {
+            Self::Assignment(key) => key.to_opaque_id(),
+            Self::Track { id, .. } => id.clone(),
+        }
+    }
+}
+
 /// Detached native projection. Its stable owner, source and dependencies
 /// describe the same revision. It adds no fields to ordinary CSD or WASM.
 #[derive(Clone, Debug)]
 pub struct LiveOrchestraPlan {
-    owner: AssignmentKey,
+    owner: LiveOrchestraOwner,
     target: u32,
     authored: String,
     authored_name: String,
@@ -57,7 +73,10 @@ impl ProjectDocument {
         metering: bool,
     ) -> Result<LiveOrchestraPlan, CompileError> {
         let (owner, authored) = self.live_orchestra_owner()?;
-        let score = self.prepare_scheduled_score_with(metering)?;
+        let score = match owner {
+            LiveOrchestraOwner::Assignment(_) => self.prepare_scheduled_score_with(metering)?,
+            LiveOrchestraOwner::Track { .. } => self.scheduled_track_score(metering)?,
+        };
         let builder = if authored.kind == BSB {
             Some(BuilderDependencies {
                 // A literal widget value may appear only inside the voice
@@ -122,8 +141,28 @@ impl ProjectDocument {
         })
     }
 
-    fn live_orchestra_owner(&self) -> Result<(AssignmentKey, &GenericInstrument), CompileError> {
+    fn live_orchestra_owner(
+        &self,
+    ) -> Result<(LiveOrchestraOwner, &GenericInstrument), CompileError> {
         let data = self.compilable()?;
+        if data.assignment.iter().next().is_none() && !data.mixer.enabled {
+            // The event collector independently requires exactly this Track,
+            // one direct PianoRoll and no other group or layer.
+            let voice = data
+                .score
+                .track_instrument(0, 0)
+                .filter(|voice| voice.enabled() && voice.kind == GENERIC)
+                .ok_or_else(unavailable)?;
+            let layer = data
+                .score
+                .keyed_groups(&self.identities)
+                .next()
+                .and_then(|group| group.children().next())
+                .ok_or_else(unavailable)?;
+            let id = LayerKey::new(&Arc::from(self.document.as_str()), layer.key).to_opaque_id();
+            let replacement = self.track_instrument_revision(&id);
+            return Ok((LiveOrchestraOwner::Track { id, replacement }, voice));
+        }
         let mut enabled = data
             .assignment
             .iter()
@@ -142,15 +181,27 @@ impl ProjectDocument {
             .get(slot)
             .ok_or_else(unavailable)?;
         let owner = AssignmentKey::new(&Arc::from(self.document.as_str()), *key);
-        Ok((owner, &assignment.instrument))
+        Ok((
+            LiveOrchestraOwner::Assignment(owner),
+            &assignment.instrument,
+        ))
     }
 }
 
 impl LiveOrchestraPlan {
-    pub fn owner(&self) -> &AssignmentKey {
+    pub fn owner(&self) -> &LiveOrchestraOwner {
         &self.owner
     }
 
+    pub fn track_owner(&self) -> Option<(&str, u64)> {
+        match &self.owner {
+            LiveOrchestraOwner::Track { id, replacement } => Some((id, *replacement)),
+            LiveOrchestraOwner::Assignment(_) => None,
+        }
+    }
+    pub fn authored_body(&self) -> &str {
+        &self.authored
+    }
     pub fn target(&self) -> u32 {
         self.target
     }
@@ -183,7 +234,7 @@ impl LiveOrchestraPlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<ScheduledScore, CompileError> {
-        if document.live_orchestra_owner()?.0 != self.owner {
+        if self.track_owner().is_some() || document.live_orchestra_owner()?.0 != self.owner {
             return Err(unavailable());
         }
         let mut snapshot = document.clone();

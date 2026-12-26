@@ -1,0 +1,62 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Scheduled Piano Roll study</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+    <completeOverride>true</completeOverride><advancedSettings>-+rtaudio=null -odac -d -m0</advancedSettings>
+  </projectProperties>
+  <arrangement/>
+  <score>
+    <trackLayerGroup name="Tracks" uniqueId="group">
+      <tracks>
+        <track name="Sine" uniqueId="sine-track">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0
+aTone poscil aEnv * p5, p4
+outs aTone, aTone</instrumentText>
+      </instrument>
+        <soundObject type="blue.soundObject.PianoRoll">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>32</csoundBeats></subjectiveDuration>
+          <name>Scheduled notes</name><timeBehavior>2</timeBehavior>
+          <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; 0.12</noteTemplate>
+          <instrumentId>9</instrumentId>
+          <scale>
+            <scaleName>12-TET</scaleName><baseFrequency>261.6255653005986</baseFrequency><octave>2</octave>
+            <ratios>
+              <ratio>1</ratio>
+              <ratio>1.059463094359295</ratio>
+              <ratio>1.122462048309373</ratio>
+              <ratio>1.189207115002721</ratio>
+              <ratio>1.259921049894873</ratio>
+              <ratio>1.334839854170034</ratio>
+              <ratio>1.414213562373095</ratio>
+              <ratio>1.498307076876682</ratio>
+              <ratio>1.587401051968199</ratio>
+              <ratio>1.681792830507429</ratio>
+              <ratio>1.781797436280679</ratio>
+              <ratio>1.887748625363387</ratio>
+            </ratios>
+          </scale>
+          <pixelSecond>48</pixelSecond><noteHeight>14</noteHeight>
+          <snapEnabled>true</snapEnabled><snapValueEnum>BEAT</snapValueEnum>
+          <pchGenerationMethod>0</pchGenerationMethod><transposition>0</transposition>
+          <pianoNote>
+            <start>0</start><duration>30</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+          </pianoNote>
+          <pianoNote>
+            <start>9</start><duration>0.5</duration><octave>8</octave><scaleDegree>4</scaleDegree>
+          </pianoNote>
+          <pianoNote>
+            <start>16</start><duration>0.5</duration><octave>8</octave><scaleDegree>7</scaleDegree>
+          </pianoNote>
+          <pianoNote>
+            <start>16</start><duration>0.75</duration><octave>8</octave><scaleDegree>2</scaleDegree>
+          </pianoNote>
+        </soundObject>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+</blueData>

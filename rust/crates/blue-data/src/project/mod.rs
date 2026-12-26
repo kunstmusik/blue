@@ -176,12 +176,12 @@ use auxiliary::LiveData;
 pub use csd::{
     BlueX7Binding, ChannelPannerBinding, ClipHost, ClipUpdateBatch, ClipUpdateRefusal,
     CompileError, CompiledClipGraph, CompiledInstrument, CompiledTrackInstrument, CsdOptions,
-    EFFECT_FAILED, GateLocator, LiveOrchestraPlan, MeterBindingMap, MeterChannelBinding,
-    MeterChannelKind, MidiInstrumentTarget, MixerGate, MixerGateBindings, PannerBindings,
-    PlaybackParameter, PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedClipUpdate,
-    PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd,
-    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
-    StringChannelBinding,
+    EFFECT_FAILED, GateLocator, LiveOrchestraOwner, LiveOrchestraPlan, MeterBindingMap,
+    MeterChannelBinding, MeterChannelKind, MidiInstrumentTarget, MixerGate, MixerGateBindings,
+    PannerBindings, PlaybackParameter, PreparedClip, PreparedClipEvent, PreparedClipScore,
+    PreparedClipUpdate, PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch,
+    RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent,
+    ScheduledTempoPoint, StringChannelBinding,
 };
 use format::blue_number;
 pub use format::java_double;

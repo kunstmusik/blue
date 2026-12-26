@@ -434,7 +434,7 @@ impl Piano {
         }
     }
 
-    pub(super) fn qualifies_scheduled_template(&self, target: u32) -> bool {
+    pub(super) fn qualifies_scheduled_template(&self, target: u32, track: bool) -> bool {
         let target = target.to_string();
         let qualified = |template: &str| {
             let template = template.trim();
@@ -446,8 +446,13 @@ impl Piano {
             };
             let mut fields = body.split_whitespace();
             let instrument = fields.next();
-            let matches_target = instrument == Some(target.as_str())
-                || (instrument == Some("<INSTR_ID>") && self.instrument.trim() == target);
+            let instrument = match instrument {
+                Some("<INSTR_ID>") => self.instrument.trim(),
+                Some(id) => id,
+                None => return false,
+            };
+            let matches_target =
+                instrument == target || (track && instrument.parse::<u32>().is_ok_and(|id| id > 0));
             matches_target
                 && fields.next() == Some("<START>")
                 && fields.next() == Some("<DUR>")

@@ -83,10 +83,14 @@ pub(super) struct ScheduledGraph {
 
 impl ProjectDocument {
     pub(super) fn scheduled_graph(&self) -> Result<ScheduledGraph, CompileError> {
-        self.scheduled_graph_with(true)
+        self.scheduled_graph_with(true, false)
     }
 
-    fn scheduled_graph_with(&self, exact_seeds: bool) -> Result<ScheduledGraph, CompileError> {
+    fn scheduled_graph_with(
+        &self,
+        exact_seeds: bool,
+        track: bool,
+    ) -> Result<ScheduledGraph, CompileError> {
         let data = self.compilable()?;
         if !data.automation_ids().is_empty() {
             return Err(CompileError::new(
@@ -109,10 +113,11 @@ impl ProjectDocument {
                 "Scheduled Score does not admit custom opcodes.",
             ));
         }
-        let mut enabled = data
-            .assignment
-            .iter()
-            .filter(|assignment| assignment.enabled);
+        let mut arrangement = std::borrow::Cow::Borrowed(&data.assignment);
+        if track {
+            data.prepare_track_instruments(&mut arrangement)?;
+        }
+        let mut enabled = arrangement.iter().filter(|assignment| assignment.enabled);
         let assignment = enabled
             .next()
             .filter(|_| enabled.next().is_none())
@@ -241,7 +246,7 @@ impl ProjectDocument {
         &self,
         metering: bool,
     ) -> Result<ScheduledScore, CompileError> {
-        self.scheduled_score(metering, true)
+        self.scheduled_score(metering, true, RuntimeScoreProfile::QualifiedScheduled)
     }
 
     /// Prepare a note move for a running startup. Its performer already holds
@@ -251,29 +256,45 @@ impl ProjectDocument {
         applied: &ScheduledScore,
         metering: bool,
     ) -> Result<ScheduledScore, CompileError> {
-        self.scheduled_score(metering, false)?
+        self.scheduled_score(metering, false, RuntimeScoreProfile::QualifiedScheduled)?
             .retaining_startup(applied)
+    }
+
+    pub(super) fn scheduled_track_score(
+        &self,
+        metering: bool,
+    ) -> Result<ScheduledScore, CompileError> {
+        self.scheduled_score(metering, true, RuntimeScoreProfile::ScheduledTrack)
     }
 
     fn scheduled_score(
         &self,
         metering: bool,
         exact_seeds: bool,
+        profile: RuntimeScoreProfile,
     ) -> Result<ScheduledScore, CompileError> {
         let data = self.compilable()?;
+        let track = profile == RuntimeScoreProfile::ScheduledTrack;
         let ScheduledGraph {
             target,
             required_fields,
             start_beat,
             bounded,
             tempo,
-        } = self.scheduled_graph_with(exact_seeds)?;
+        } = self.scheduled_graph_with(exact_seeds, track)?;
         let document = Arc::from(self.document.as_str());
         let events = data.score.scheduled_piano_events(
             &document,
             &self.identities,
             target,
             required_fields,
+            track.then_some(
+                start_beat..if bounded {
+                    data.render_end
+                } else {
+                    f64::INFINITY
+                },
+            ),
         )?;
         let extent = events
             .iter()
@@ -318,8 +339,7 @@ impl ProjectDocument {
                 "Scheduled Score exceeds the candidate byte limit.",
             ));
         }
-        let prepared =
-            data.runtime_score_csd(RuntimeScoreProfile::QualifiedScheduled, metering, None)?;
+        let prepared = data.runtime_score_csd(profile, metering, None)?;
         let attributed = events.iter().zip(&prepared.events).all(|(event, score)| {
             score.strip_prefix('i').is_some_and(|line| {
                 let fields = line.split_ascii_whitespace();

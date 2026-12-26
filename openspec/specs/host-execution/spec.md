@@ -816,3 +816,12 @@ The engine worker SHALL provide bounded read-only observations of confirmed expo
 
 - **WHEN** a cancelled observation completes after the pass changes
 - **THEN** its response cannot satisfy a later command or appear in the current observation
+
+### Requirement: Confirmed Track body replacement
+
+The managed pass SHALL accept an eligible replacement only against the current run and confirmed base and preserve unrelated sound.
+
+#### Scenario: Bad opcode
+
+- **WHEN** compilation fails and the user corrects the body
+- **THEN** the previous body remains audible until confirmed retry and subsequent notes use the correction

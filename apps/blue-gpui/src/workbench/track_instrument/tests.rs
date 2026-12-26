@@ -30,7 +30,11 @@ fn study(cx: &mut TestAppContext) -> (Study, VisualTestContext) {
         &SINE[..start],
         &SINE[end..]
     );
-    let (dir, shell, view) = open_score(cx, &xml, true);
+    study_from(cx, &xml)
+}
+
+fn study_from(cx: &mut TestAppContext, xml: &str) -> (Study, VisualTestContext) {
+    let (dir, shell, view) = open_score(cx, xml, true);
     let project = cx.read(|cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
             panic!("expected a project");
@@ -479,7 +483,11 @@ fn right_click(view: &mut VisualTestContext, selector: &'static str, keys: &str)
 
 fn type_body(child: &mut VisualTestContext, text: &str) {
     click(child, "instrument-body");
-    child.simulate_keystrokes("cmd-a");
+    child.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
     child.simulate_input(text);
     child.run_until_parked();
 }
@@ -951,3 +959,5 @@ fn an_old_close_reply_releases_the_prompt_without_closing_the_reopened_editor(
     assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 1, 1");
     assert_eq!(xml(&study, cx), saved);
 }
+
+mod apply;

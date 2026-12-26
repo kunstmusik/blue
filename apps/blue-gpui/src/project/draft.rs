@@ -465,16 +465,27 @@ impl ProjectEditor {
         self.draft
             .as_ref()
             .and_then(|draft| draft.tracks.get(target))
-            .is_some_and(|track| track.pending(cx))
+            .is_some_and(|track| track.pending_except(None, cx))
     }
 
     pub fn pending(&self, cx: &App) -> bool {
+        self.pending_except_track_body(None, cx)
+    }
+
+    /// Apply to Audio may settle its own Track body only. Check the same
+    /// buffers as the normal project-wide Apply before allowing settlement.
+    pub(crate) fn pending_except_track_body(&self, target: Option<&str>, cx: &App) -> bool {
         let Some(d) = &self.draft else { return false };
         d.title.read(cx).text() != d.base.edit.title.as_deref().unwrap()
             || d.score.read(cx).text() != d.base.edit.score_text.as_deref().unwrap()
             || d.code.pending(cx)
             || d.instrument_pending(cx)
-            || d.tracks.values().any(|track| track.pending(cx))
+            || d.tracks.iter().any(|(key, track)| {
+                track.pending_except(
+                    (target == Some(key.as_str())).then_some(InstrumentTab::Body),
+                    cx,
+                )
+            })
     }
 
     pub(crate) fn begin_prompt(&mut self, cx: &mut Context<Self>) -> Option<EditSnapshot> {

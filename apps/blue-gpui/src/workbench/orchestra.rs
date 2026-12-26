@@ -64,6 +64,7 @@ pub(super) struct Orchestra {
     /// The Track whose instrument this view edits, or `None` for the
     /// Orchestra, which follows its selection.
     pub(super) track: Option<String>,
+    pub(super) track_apply: Option<super::track_instrument::Apply>,
     viewport: CodeViewport,
     pub(super) surface: Entity<super::bsb::BsbSurface>,
     pub(super) opcodes: Entity<OpcodePanel>,
@@ -148,6 +149,7 @@ impl Orchestra {
             track,
             project,
             owner,
+            track_apply: None,
             viewport: Default::default(),
             surface,
             opcodes,
@@ -330,8 +332,12 @@ impl Orchestra {
                 InstrumentTab::Comments,
             ),
         ];
-        let panel =
-            panel.child(self.tabs("orchestra-editor-tabs", &item.id, &outer, active, false, cx));
+        let tabs = self.tabs("orchestra-editor-tabs", &item.id, &outer, active, false, cx);
+        let panel = if self.track.is_some() && item.kind == "blue.orchestra.GenericInstrument" {
+            self.track_apply_header(panel, tabs, project, active, cx)
+        } else {
+            panel.child(tabs)
+        };
         let input = project.editor_of(&item.id, active);
         if in_comments {
             return panel.children(input.map(|input| comments_view(input, cx)));

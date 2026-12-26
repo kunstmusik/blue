@@ -20,7 +20,7 @@ Keep multi-source and mixer-enabled replacement, BSB Track bodies and shared Cli
 
 At 9478e224f inspect packages/blue-app/src/renderer/components/track-instrument-editor/TrackInstrumentEditorPage.tsx. Use the GenericInstrument body, trailing 28px Apply button with 16px RotateCw, tooltip, busy and failed states, then diagnostic, Csound Output and dismiss actions. Compare renderer/browser/track-instrument-apply.browser.test.tsx and the Orchestra use-live-orchestra-apply.tsx control.
 
-Source observations only. Before editing, capture Electron on macOS at 2× display scale, dark theme, 1200×768 at 100% and 900×650 at 120%. Record actual window and content sizes, focus, icon, disabled state, spacing, zoom and typography against DESIGN.md and docs/typography.md. Use the same disposable project and interaction states in GPUI. Record unavailable Electron states explicitly.
+Before editing GPUI, captured Electron on macOS at 2× display scale, dark theme, 1200×768 at 100% and 900×650 at 120%. A disposable Sine Track in layers.blue opened in the detached editor. Focused the body, clicked its last line and hovered the disabled 28-unit circular Apply button beside Instrument Editor and Comments. The tooltip showed the shortcut and unavailable project audio. The macOS title bar adds 32 logical units above the content. Compare the same states offscreen in GPUI. No Electron active-engine capture.
 
 ## Constitution and license review
 

@@ -276,13 +276,14 @@ impl TrackDraft {
             && self.row.always_on.is_some() == other.row.always_on.is_some()
     }
 
-    pub(super) fn pending(&self, cx: &App) -> bool {
+    pub(super) fn pending_except(&self, except: Option<InstrumentTab>, cx: &App) -> bool {
         let Some(baseline) = &self.edit else {
             return false;
         };
         InstrumentTab::EDITABLE
             .into_iter()
             .zip(&self.editors)
+            .filter(|(tab, _)| Some(*tab) != except)
             .any(|(tab, editor)| {
                 match (
                     editor.as_ref().map(|editor| editor.read(cx).text()),

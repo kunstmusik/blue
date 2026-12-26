@@ -575,7 +575,7 @@ enum Command {
     ReplaceOrchestra(
         Box<blue_data::project::LiveOrchestraPlan>,
         Arc<AtomicU32>,
-        SyncSender<Result<OrchestraApplied, DeliveryError>>,
+        SyncSender<Result<(OrchestraApplied, u64), DeliveryError>>,
     ),
     PublishRouting(
         u32,
@@ -1571,6 +1571,18 @@ impl EngineSession {
         candidate: blue_data::project::LiveOrchestraPlan,
         desired: Arc<AtomicU32>,
     ) -> Result<OrchestraApplied, DeliveryError> {
+        self.replace_orchestra_with_base(candidate, desired)
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// Also return the sounding request immediately before the confirmed
+    /// change (or during an unchanged Apply). Zero denotes startup. The
+    /// performer may have rolled back since the last clock observation.
+    pub fn replace_orchestra_with_base(
+        &mut self,
+        candidate: blue_data::project::LiveOrchestraPlan,
+        desired: Arc<AtomicU32>,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands

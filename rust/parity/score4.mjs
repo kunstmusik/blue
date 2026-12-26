@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { jmaskCases } from './jmask.mjs';
 
 // Small authored cases probe independent stages of placement and generation.
@@ -13,6 +14,15 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
   const layer = (body, flags = '') => `<soundLayer name="two"${flags}>${body}</soundLayer>`;
   const extra = (body) => replace(canonical, '</soundLayer>', '</soundLayer>' + body);
   const group = (body) => replace(canonical, '  </score>', body + '  </score>');
+  // Keep the suite's editable GenericScore as the first layer. The Track
+  // resolves its own runtime number alongside the existing assignment.
+  const track = readFileSync(
+    new URL('../fixtures/scheduled-track-piano.blue', import.meta.url),
+    'utf8',
+  )
+    .split('<score>')[1]
+    .split('</score>')[0];
+  add('scheduled Track ordinary Piano Roll', group(track));
   const chain = (kind, v) =>
     `<noteProcessorChain><noteProcessor type="blue.noteProcessor.${kind}Processor"><pfield>4</pfield><value>${v}</value></noteProcessor></noteProcessorChain>`;
   const params =

@@ -643,3 +643,12 @@ The compiler SHALL schedule direct controlled Audio and Both Machine sources for
 
 - **WHEN** a step length is changed and the project is rendered then reopened
 - **THEN** the trigger times follow the new length and the saved source start remains intact
+
+### Requirement: Stable target for a scheduled Track body
+
+The compiler SHALL identify one eligible Track voice by document, Track and replacement identity and allow only its body to change.
+
+#### Scenario: Reused instrument number
+
+- **WHEN** a replacement has the same name and target number
+- **THEN** the prior plan rejects the new owner even after a positional reorder

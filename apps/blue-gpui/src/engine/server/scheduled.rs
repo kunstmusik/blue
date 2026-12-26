@@ -1,5 +1,6 @@
 //! A scheduled Score has one worker, a bounded FIFO of committed snapshots
 //! and its own publication receipts. Only the worker can advance applied.
+mod track;
 use super::{
     Log, OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available,
 };
@@ -38,6 +39,7 @@ struct State {
     pending: VecDeque<(LiveEdit, ProjectDocument)>,
     reveal: bool,
     orchestra_reveal: bool,
+    track: track::Track,
 }
 
 #[derive(Clone, Default)]
@@ -66,6 +68,9 @@ impl Schedule {
             (state.plan.clone(), state.metering)
         };
         plan.is_some_and(|plan| {
+            if plan.track_owner().is_some() {
+                return false;
+            }
             document
                 .prepare_live_orchestra_with(metering)
                 .and_then(|next| plan.check_replacement(&next, next.score()))
@@ -80,8 +85,9 @@ impl Schedule {
 
     pub(super) fn catch_up(&self, doc: &ProjectDocument) {
         let mut state = self.lock();
-        if state.document == doc.document_id() {
-            state.observed = state.observed.max(doc.revision());
+        if state.document == doc.document_id() && state.observed < doc.revision() {
+            state.cancel_track();
+            state.observed = doc.revision();
         }
     }
 
@@ -135,6 +141,9 @@ impl Schedule {
         log: &Log,
     ) -> Result<(), String> {
         let mut state = self.lock();
+        if state.plan.as_ref().and_then(|p| p.track_owner()).is_some() {
+            return Err("Track edits require explicit Apply or replay.".into());
+        }
         if !state.active || !state.observe(document) {
             return Err("Scheduled Score is no longer current.".into());
         }
@@ -299,6 +308,11 @@ impl Schedule {
                     }
                     report(log, &state);
                 }
+                if orchestra.is_some_and(|plan| plan.track_owner().is_some())
+                    && let Some(voice) = snapshot.orchestra
+                {
+                    state.reconcile_track(voice.sounding_request)?;
+                }
                 if let Some(event) = snapshot.orchestra.and_then(|status| status.last_rollback)
                     && rollback != Some(event)
                 {
@@ -325,6 +339,12 @@ impl Schedule {
             // Every edit older than the move popped above reaches the engine
             // before its publication. A newer one may too.
             reporting.flush_edits(&mut delivery, &mut session)?;
+            if !paused
+                && orchestra.is_some_and(|plan| plan.track_owner().is_some())
+                && self.publish_track(&mut session, cancelled, log)?
+            {
+                continue;
+            }
             if let Some((kind, document)) = next {
                 if kind == LiveEdit::Orchestra {
                     let desired = self.lock().desired_body.clone();

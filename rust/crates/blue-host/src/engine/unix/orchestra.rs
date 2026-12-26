@@ -27,6 +27,7 @@ pub(super) struct Session {
     previous: Option<Version>,
     last_request: u64,
     requested_revision: u32,
+    requested_track_source: Option<String>,
     revision: u64,
     failure_cursor: u64,
     last_rollback: Option<OrchestraRollback>,
@@ -62,6 +63,50 @@ impl Stage {
     }
 }
 
+impl Session {
+    fn new(plan: LiveOrchestraPlan) -> Self {
+        Self {
+            sounding: Version {
+                source: plan.source().into(),
+                request: 0,
+            },
+            requested_revision: plan.score().revision,
+            requested_track_source: None,
+            startup: plan,
+            previous: None,
+            last_request: 0,
+            revision: 0,
+            failure_cursor: 0,
+            last_rollback: None,
+        }
+    }
+
+    // Pin even an idempotent Track Apply. A later initialization failure
+    // can restore a different sounding request without changing the document.
+    fn confirm_unchanged(
+        &mut self,
+        candidate: &LiveOrchestraPlan,
+        score: u32,
+    ) -> Result<bool, DeliveryError> {
+        let revision = candidate.score().revision;
+        let unchanged = candidate.source() == self.sounding.source;
+        let conflicts = match &self.requested_track_source {
+            Some(source) => candidate.track_owner().is_none() || source != candidate.source(),
+            None => !unchanged,
+        };
+        if (revision == self.requested_revision && conflicts) || (revision == score && !unchanged) {
+            return Err(DeliveryError::InvalidInput(
+                "This project revision already belongs to another edit.".into(),
+            ));
+        }
+        self.requested_revision = revision;
+        self.requested_track_source = candidate
+            .track_owner()
+            .map(|_| candidate.source().to_owned());
+        Ok(unchanged)
+    }
+}
+
 impl Peer<'_> {
     pub(super) fn admit_orchestra(
         &mut self,
@@ -79,19 +124,7 @@ impl Peer<'_> {
         if status.applied != 0 || status.score != score || status.failure.is_some() {
             return Err(unexpected_map());
         }
-        Ok(Session {
-            sounding: Version {
-                source: plan.source().into(),
-                request: 0,
-            },
-            requested_revision: plan.score().revision,
-            startup: plan,
-            previous: None,
-            last_request: 0,
-            revision: 0,
-            failure_cursor: 0,
-            last_rollback: None,
-        })
+        Ok(Session::new(plan))
     }
 
     fn orchestra_status(
@@ -173,7 +206,7 @@ impl Peer<'_> {
         candidate: LiveOrchestraPlan,
         desired: &AtomicU32,
         deadline: Instant,
-    ) -> Result<OrchestraApplied, DeliveryError> {
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         let mut session = self.scheduled.take().ok_or(DeliveryError::Unsupported)?;
         let result = match session.orchestra.as_mut() {
             Some(live) => self.apply_orchestra(
@@ -198,7 +231,7 @@ impl Peer<'_> {
         candidate: LiveOrchestraPlan,
         desired: &AtomicU32,
         deadline: Instant,
-    ) -> Result<OrchestraApplied, DeliveryError> {
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         let revision = candidate.score().revision;
         let current = || desired.load(Ordering::Acquire) == revision;
         if !current() {
@@ -224,18 +257,10 @@ impl Peer<'_> {
         if !current() {
             return Err(DeliveryError::Fenced);
         }
-        if candidate.source() == live.sounding.source {
-            live.requested_revision = revision;
-            return Ok(OrchestraApplied::Unchanged);
+        let base_request = live.sounding.request;
+        if live.confirm_unchanged(&candidate, scheduled.revision)? {
+            return Ok((OrchestraApplied::Unchanged, base_request));
         }
-        // Independent document branches can share an owner and revision
-        // number. A different body needs a genuinely new project revision.
-        if revision == live.requested_revision || revision == scheduled.revision {
-            return Err(DeliveryError::InvalidInput(
-                "This project revision already belongs to another edit.".into(),
-            ));
-        }
-        live.requested_revision = revision;
         let fence = Fence {
             owner,
             request: live.last_request + 1,
@@ -292,12 +317,15 @@ impl Peer<'_> {
                 "A note failed initialization. The previous Orchestra body was restored.".into(),
             ));
         }
-        Ok(OrchestraApplied::Applied {
-            request: fence.request,
-            revision: status.applied,
-            frame: status.frame,
-            order: status.order,
-        })
+        Ok((
+            OrchestraApplied::Applied {
+                request: fence.request,
+                revision: status.applied,
+                frame: status.frame,
+                order: status.order,
+            },
+            base_request,
+        ))
     }
 
     fn orchestra_command(
@@ -406,5 +434,53 @@ mod tests {
             Stage::Published.next(Outcome::Ready, false),
             Some(Request::OrchestraCancel)
         ));
+    }
+    #[test]
+    fn track_apply_unchanged_then_rollback_preserves_only_the_same_retry() {
+        use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation};
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../fixtures/scheduled-track-piano.blue"),
+                "study.blue",
+                "project"
+            )
+            .ok
+        );
+        let plan = doc.prepare_live_orchestra().unwrap();
+        let revision = plan.score().revision;
+        let mut live = super::Session::new(plan.clone());
+        let edit = |mut doc: ProjectDocument, shift: &str| {
+            let instrument = InstrumentEdit {
+                target: plan.track_owner().unwrap().0.into(),
+                text: plan.authored_body().replace(", p4", shift),
+                ..Default::default()
+            };
+            let patch = doc.patch(
+                None,
+                ProjectEdit {
+                    instrument: Some(instrument),
+                    ..Default::default()
+                },
+            );
+            doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+            doc.prepare_live_orchestra().unwrap()
+        };
+        let b = edit(doc.clone(), ", p4 + 10");
+        let c = edit(doc.clone(), ", p4 + 20");
+        let a = edit(doc, ", p4  ");
+        assert!(!live.confirm_unchanged(&b, revision).unwrap());
+        let startup = std::mem::replace(
+            &mut live.sounding,
+            super::Version {
+                source: b.source().into(),
+                request: 1,
+            },
+        );
+        assert!(live.confirm_unchanged(&b, revision).unwrap());
+        live.sounding = startup;
+        assert!(live.confirm_unchanged(&c, revision).is_err());
+        assert!(live.confirm_unchanged(&a, revision).is_err());
+        assert!(!live.confirm_unchanged(&b, revision).unwrap());
     }
 }

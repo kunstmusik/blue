@@ -860,6 +860,7 @@ Mute, Solo, automation, resizing and keyboard layer navigation leave
 the MIDI target alone. A held note releases on its original instrument.
 
 Double-click the instrument button to edit the Track in a separate window.
+During ordinary Play with a single GenericInstrument Track, one direct PianoRoll, fixed tempo, no Orchestra assignments and the mixer off, use **Apply to Audio** or press Cmd/Ctrl+Shift+Enter in the instrument body. Confirmed edits affect later notes. Held notes keep their original voice. If Blue refuses the change, correct the code and try again. The button is unavailable on unsupported passes. Use Play again for other project changes.
 Replacing the instrument updates that window. When closing with pending text,
 **Cancel** keeps editing, **Discard** drops this Track’s draft, and **Apply**
 commits all pending project text, including edits in other panels.
