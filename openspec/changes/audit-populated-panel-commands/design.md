@@ -15,3 +15,11 @@ Capture Window before reveal, the active menu checkmark and focus destination af
 ## Constitution and license review
 
 Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance and existing notices under LICENSING.md. No new runtime, build or packaging dependencies, native integration, Node requirement, bundled assets or helper operations. Preserve Principle IV. Hosts own grants and execution, GPUI Project Play uses a committed snapshot and its private qualified server. Keep standalone execution separate.
+
+## Recorded baseline
+
+Before instrumenting GPUI, captured the existing Electron 3.0.0-beta.7 desktop in an isolated profile at checkout `88ddfe8d2`. The project was Exchange study with Pulse selected. Dark macOS at 2× gave 1200×768 and 900×650 content inside 1200×800 and 900×682 windows. At 100% and 120% the renderer reported 1200×768 and 750×541 CSS pixels respectively. The transport sits above the editor tabs. The constrained transport wraps. Properties tools open on the right, Output and REPL below. Mixer and Output started on the bottom rail.
+
+Inspected the application Menu model before reveal and after each command. Editors, Properties, Output and REPL contained 9, 9, 5 and 3 items in registry order. All were visible enabled normal text items with no accelerator or active checkmark. A constrained tab strip showed a double-chevron overflow control. Its dropdown listed hidden tabs. This was a workbench dropdown, separate from the native menu. The Score tab used 13 px Roboto with 16 px line height and about 27 px height. CodeMirror used a 13 px SFMono-Regular stack at 18.2 px line height. Stop playback and All Notes Off were disabled. Focus usually reached the dock group before Tab.
+
+Use the [paired audit](../../specs/desktop-workbench/visual-audit.md#phase-212a-populated-panel-commands) to distinguish keyboard routing from content parity. Keep the existing GPUI shortcuts and dock defaults visible as differences. No UI change was made.
