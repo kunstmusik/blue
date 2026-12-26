@@ -159,9 +159,18 @@ can change its share of the phrase while the overall length stays fixed.
 On macOS, use **File** in the system menu bar. On Windows and Linux, use
 **File** in the menu row above the transport. In very narrow windows the
 row collapses to **Menu**.
-From an open document, New and Open each create a separate window.
+From an open document, New and Open create separate windows. Opening
+an already edited project brings its window forward unless you request another copy.
+You can launch Blue with several local paths or file URIs. Relative paths start
+in the caller’s working directory. Supply runtime options for one project at a time.
 Opening a positional `.blue` path from the command line remains read-only unless you add
 `--edit-project`. The File menu opens projects for editing without allowing any scripts.
+
+To generate the full project's disk CSD without opening a window, use
+`Blue --compile piece.blue --output piece.csd` or `Blue -c piece.blue -o piece.csd`.
+Omit the output option for a sibling `.csd`. Choose a new file in an existing
+directory. This command will not replace a previous export. Script and media
+access still require explicit options on this invocation.
 
 **Close Project** returns to Welcome if this is the last project. **Close
 Window** closes the window. When a project has edits, choose **Save**,

@@ -9,6 +9,7 @@ mod engine;
 mod file_dialog;
 mod fonts;
 mod history;
+mod launch;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menus;
@@ -35,10 +36,9 @@ use gpui_kit::{
     component::{Theme, ThemeMode, WindowExt},
     *,
 };
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+#[cfg(test)]
+use launch::{parse_input, startup_input};
+use std::path::{Path, PathBuf};
 use workbench::Workbench;
 
 gpui::actions!(
@@ -412,6 +412,12 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
         return Ok(Input::from(project::ProjectEditor::untitled()));
     };
     let path = path.canonicalize()?;
+    if !path.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Expected a regular CSD file",
+        ));
+    }
     Ok(Input::Editor {
         name: path
             .file_name()
@@ -421,73 +427,6 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
         text: std::fs::read_to_string(&path)?,
         directory: path.parent().map(Path::to_path_buf),
     })
-}
-
-fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Input> {
-    let usage = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Usage: [--edit-project] [--java-jar PATH] [--javascript] [--audio-root PATH] FILE.blue or FILE.csd. Only enable scripts for a trusted .blue project.",
-        )
-    };
-    let mut edit = false;
-    let mut java = None;
-    let mut javascript = false;
-    let mut audio_root = None;
-    let mut path = None;
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--edit-project") if !edit => edit = true,
-            Some("--javascript") if !javascript => javascript = true,
-            Some("--java-jar") if java.is_none() => {
-                let jar = args.next().ok_or_else(usage)?;
-                if jar.is_empty() || jar.to_string_lossy().starts_with("--") {
-                    return Err(usage());
-                }
-                java = Some(std::path::absolute(jar)?);
-            }
-            Some("--audio-root") if audio_root.is_none() => {
-                let root = args.next().ok_or_else(usage)?;
-                if root.is_empty() || root.to_string_lossy().starts_with("--") {
-                    return Err(usage());
-                }
-                // Bind the grant once to the directory selected at launch.
-                let root = PathBuf::from(root).canonicalize()?;
-                if !root.is_dir() {
-                    return Err(usage());
-                }
-                audio_root = Some(root);
-            }
-            Some(flag) if flag.starts_with("--") => return Err(usage()),
-            _ if path.is_none() => path = Some(PathBuf::from(arg)),
-            _ => return Err(usage()),
-        }
-    }
-    if !edit && !javascript && java.is_none() && audio_root.is_none() {
-        return open_input(path);
-    }
-    let path = path.ok_or_else(usage)?;
-    if !path
-        .extension()
-        .is_some_and(|s| s.eq_ignore_ascii_case("blue"))
-    {
-        return Err(usage());
-    }
-    let editor =
-        project::ProjectEditor::with_runtime(std::path::absolute(path)?, edit, java, audio_root);
-    Ok(Input::from(if javascript {
-        editor.with_javascript()
-    } else {
-        editor
-    }))
-}
-
-fn startup_input(args: impl Iterator<Item = OsString>) -> std::io::Result<Option<Input>> {
-    let mut args = args.peekable();
-    if args.peek().is_none() {
-        return Ok(None);
-    }
-    parse_input(args).map(Some)
 }
 
 fn configure(cx: &mut App) {
@@ -679,7 +618,30 @@ fn open_workbench(input: Input, cx: &mut App) {
     });
 }
 
+fn launch_welcome(
+    backups: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<welcome::Welcome> {
+    let welcome = cx.new(|cx| welcome::Welcome::new(window, cx));
+    let owner = welcome.entity_id();
+    if backups.is_empty() {
+        recovery::discover(None, owner, window, cx);
+        return welcome;
+    }
+    recovery::discover_then(None, false, owner, window, cx, move |window, cx| {
+        if window_content_id(window, cx) == Some(owner) {
+            workbench::files::open_projects(backups, false, window, cx);
+        }
+    });
+    welcome
+}
+
 fn main() -> std::io::Result<()> {
+    if std::env::args_os().skip(1).eq(["--blue-package-probe"]) {
+        println!("blue-package-probe-v1");
+        return Ok(());
+    }
     #[cfg(all(feature = "visual-audit", target_os = "macos"))]
     if workbench::visual_audit::run_if_requested()? {
         return Ok(());
@@ -692,13 +654,15 @@ fn main() -> std::io::Result<()> {
     if blue_host::midi::run_input_worker()? {
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
-    macos::install()?;
     #[cfg(feature = "zoom-probe")]
     if zoom_probe::run_if_requested()? {
         return Ok(());
     }
-    let input = startup_input(std::env::args_os().skip(1))?;
+    let Some(inputs) = launch::prepare(std::env::args_os().skip(1))? else {
+        return Ok(());
+    };
+    #[cfg(target_os = "macos")]
+    macos::install()?;
     gpui::application()
         // The last-window observer waits for render workers to clean up.
         // Platform auto-quit could otherwise interrupt an in-flight write.
@@ -724,14 +688,7 @@ fn main() -> std::io::Result<()> {
                 }
             })
             .detach();
-            match input {
-                Some(input) => open_workbench(input, cx),
-                None => open_app_window(cx, |window, cx| {
-                    let welcome = cx.new(|cx| welcome::Welcome::new(window, cx));
-                    recovery::discover(None, welcome.entity_id(), window, cx);
-                    welcome
-                }),
-            }
+            launch::present(inputs, cx);
             cx.activate(true);
         });
     Ok(())

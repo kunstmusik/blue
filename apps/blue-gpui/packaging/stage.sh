@@ -68,6 +68,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 target, folder, library = sys.argv[1:]
 def require(ok, message):
@@ -116,10 +117,16 @@ if "libsodium" in report(*inspect[platform], client).lower():
     require(os.getenv("BLUE_PACKAGE_BINARY"), "libzmq must link libsodium statically")
     print("Local rehearsal only: libzmq depends on external libsodium", file=sys.stderr)
 
-# An unknown option reaches the Rust argument parser before GPUI opens a window.
-startup = subprocess.run([app, "--blue-package-probe"], capture_output=True, timeout=15)
-require(startup.returncode == 1 and b"Usage: [--edit-project]" in startup.stderr,
-        f"Desktop argument probe failed ({startup.returncode}): {startup.stderr[:512]!r}")
+# Verify the staged executable without a display or an existing user profile.
+with tempfile.TemporaryDirectory() as profile:
+    env = os.environ.copy()
+    env.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+                              "XDG_DATA_HOME", "XDG_CACHE_HOME"), profile))
+    startup = subprocess.run([app, "--blue-package-probe"], capture_output=True, timeout=15,
+                             cwd=profile, env=env)
+    require(startup.returncode == 0 and startup.stdout == b"blue-package-probe-v1\n",
+            f"Desktop probe failed ({startup.returncode}): {startup.stdout[:512]!r} {startup.stderr[:512]!r}")
+    require(not any(Path(profile).iterdir()), "Desktop probe wrote to the profile")
 
 zmq = ctypes.CDLL(str(client))
 parts = [ctypes.c_int() for _ in range(3)]

@@ -5,7 +5,7 @@ mod close;
 mod examples;
 mod navigation;
 pub(super) use navigation::Startup;
-pub(crate) use navigation::open_projects;
+pub(crate) use navigation::{open_prepared, open_projects, project_target};
 mod sources;
 use gpui_kit::{component::WindowExt, *};
 #[cfg(test)]
