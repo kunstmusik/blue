@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-const GROUP_TYPES: [(ScoreGroupType, &str, &str); 3] = [
+pub(in crate::workbench::timeline) const GROUP_TYPES: [(ScoreGroupType, &str, &str); 3] = [
     (
         ScoreGroupType::PolyObject,
         "Add SoundObject Layer Group",
@@ -208,7 +208,7 @@ impl Manager {
                 } else {
                     format!("Delete layer group “{}”?", g.name)
                 },
-                empty_group: None,
+                empty: EmptyGroups::None,
             })
         });
         let scope = self.scope.clone();
@@ -308,8 +308,6 @@ impl Manager {
             )
         });
         let remove = selected.zip(layer).map(|(group, layer)| {
-            let empty_group = (group.layers.len() == 1)
-                .then(|| (group.key.clone(), self.group_index().unwrap_or(0)));
             Action::Remove(Removal {
                 edit: StructureEdit::RemoveLayer { layer },
                 after: After::ClearLayer,
@@ -319,7 +317,11 @@ impl Manager {
                 } else {
                     "Delete 1 layer?".into()
                 },
-                empty_group,
+                empty: if group.layers.len() == 1 {
+                    EmptyGroups::Single(group.key.clone(), self.group_index().unwrap_or(0))
+                } else {
+                    EmptyGroups::None
+                },
             })
         });
         controls()
@@ -450,6 +452,7 @@ impl Manager {
                     .flex_col()
                     .gap(unit(12.))
                     .w(unit(416.))
+                    .max_h(relative(0.95))
                     .max_w(relative(0.92))
                     .p(unit(16.))
                     .rounded(unit(8.))
@@ -465,26 +468,32 @@ impl Manager {
                     )
                     .child(
                         div()
+                            .id("removal-summary")
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .text_color(rgb(palette::MUTED))
                             .child(confirmation.removal.text.clone()),
                     )
-                    .when(confirmation.removal.empty_group.is_some(), |el| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "score-manager-delete-empty".into())
-                                .child(
-                                    Checkbox::new("score-manager-delete-empty")
-                                        .label("Delete empty Layer Groups")
-                                        .checked(confirmation.delete_empty)
-                                        .on_click(cx.listener(|s, checked, _, cx| {
-                                            if let Some(c) = &mut s.confirmation {
-                                                c.delete_empty = *checked;
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        )
-                    })
+                    .when(
+                        !matches!(confirmation.removal.empty, EmptyGroups::None),
+                        |el| {
+                            el.child(
+                                div()
+                                    .debug_selector(|| "score-manager-delete-empty".into())
+                                    .child(
+                                        Checkbox::new("score-manager-delete-empty")
+                                            .label("Delete empty Layer Groups")
+                                            .checked(confirmation.delete_empty)
+                                            .on_click(cx.listener(|s, checked, _, cx| {
+                                                if let Some(c) = &mut s.confirmation {
+                                                    c.delete_empty = *checked;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .flex()

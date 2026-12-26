@@ -801,3 +801,106 @@ fn renumbering_keeps_the_export_called_by_a_third_strip() {
     let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
     protects_strip_gain(&mut doc, op);
 }
+
+#[test]
+fn selected_tracks_share_one_departure_set_for_opcode_and_automation_checks() {
+    let xml = track_voices("")
+        .replace(&USED.replace("level-id", "two-level"), PROVIDER)
+        .replacen("aout1 = ain1", "aout1 stripGain ain1", 1)
+        .replacen("Gain</name>", "Caller</name>", 1)
+        .replace(
+            r#"<track name="Two" uniqueId="two"/>"#,
+            r#"<track name="Two" uniqueId="two"><parameterId>voice-gain</parameterId></track>"#,
+        )
+        .replace(
+            "<parameterId>voice-gain</parameterId><instrument",
+            "<instrument",
+        );
+    for reversed in [false, true] {
+        let mut doc = load(&xml);
+        let provider = doc.keyed_score_timeline()[1].layers[1].key.to_opaque_id();
+        if reversed {
+            let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::MoveLayer {
+                layer: provider.clone(),
+                index: 0,
+            }));
+            step(&mut doc, op);
+        }
+        let before = save(&doc);
+        let initial = doc.keyed_score_timeline();
+        let remove = |doc: &ProjectDocument, layers| {
+            ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveLayers {
+                layers,
+                remove_empty_groups: false,
+            }))
+        };
+        let op = remove(&doc, vec![provider.clone()]);
+        protects_strip_gain(&mut doc, op);
+        let op = remove(
+            &doc,
+            initial[1]
+                .layers
+                .iter()
+                .map(|row| row.key.to_opaque_id())
+                .collect(),
+        );
+        let removed = doc.submit(op).unwrap().unwrap();
+        assert!(doc.keyed_score_timeline()[1].layers.is_empty());
+        assert!(!save(&doc).contains("stripGain"));
+        assert!(!save(&doc).contains("voice-gain"));
+        let undo = doc.replay(&removed.inverse).unwrap();
+        assert_eq!(doc.keyed_score_timeline(), initial);
+        assert_eq!(save(&doc), before);
+        doc.replay(&undo.inverse).unwrap();
+        assert!(doc.keyed_score_timeline()[1].layers.is_empty());
+    }
+}
+
+#[test]
+fn track_removal_preserves_surviving_generated_voice_routes_across_groups() {
+    let voice = r#"<instrument type="blue.orchestra.GenericInstrument"><name>Voice</name>
+        <instrumentText>aTone poscil 0.1, 440
+blueMixerOut aTone, aTone</instrumentText></instrument>"#;
+    let fixture = |first: &str, strips: String| {
+        project("", &strips, "").replace("</score>", &format!(r#"
+        <trackLayerGroup uniqueId="left"><tracks><track uniqueId="b">{first}</track></tracks></trackLayerGroup>
+        <trackLayerGroup uniqueId="right"><tracks><track uniqueId="a">{voice}</track></tracks></trackLayerGroup>
+        </score>"#))
+    };
+    for (first, strips) in [
+        ("", channel("1", "b", "")),
+        (voice, channel("2", "other", "")),
+        (voice, channel("1", "other", "")),
+    ] {
+        let mut doc = load(&fixture(first, strips));
+        let group = &doc.keyed_score_timeline()[1];
+        let layer = group.layers[0].key.to_opaque_id();
+        let group = group.key.to_opaque_id();
+        assert!(doc.to_csd().unwrap().contains("ga_bluemix_0_0 +=  aTone"));
+        for edit in [
+            StructureEdit::RemoveLayers {
+                layers: vec![layer.clone()],
+                remove_empty_groups: false,
+            },
+            StructureEdit::RemoveLayers {
+                layers: vec![layer.clone()],
+                remove_empty_groups: true,
+            },
+            StructureEdit::RemoveLayer { layer },
+            StructureEdit::RemoveGroup { group },
+        ] {
+            let op = ProjectOperation::Structure(doc.structure_patch(edit));
+            refuses_route_loss(&mut doc, op, EditError::LinkedScoreStructure);
+        }
+    }
+    // An explicit surviving association wins over the fallback name, even
+    // when both the generated number and source slot shift.
+    let mut doc = load(&fixture(
+        voice,
+        channel("2", "b", "") + &channel("Lead", "a", ""),
+    ));
+    let group = doc.keyed_score_timeline()[1].key.to_opaque_id();
+    let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveGroup { group }));
+    step(&mut doc, op);
+    assert!(doc.to_csd().unwrap().contains("ga_bluemix_0_0 +=  aTone"));
+}

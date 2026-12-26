@@ -893,9 +893,11 @@ export type StructureEdit =
   | { type: 'moveGroup'; group: string; index: number }
   | { type: 'renameGroup'; group: string; name: string }
   | { type: 'removeGroup'; group: string }
+  /** The owner is either a root group key or a nested PolyObject placement key. */
   | { type: 'addLayer'; group: string; index: number }
   | { type: 'moveLayer'; layer: string; index: number }
-  | { type: 'removeLayer'; layer: string };
+  | { type: 'removeLayer'; layer: string }
+  | { type: 'removeLayers'; layers: string[]; removeEmptyGroups: boolean };
 
 export interface StructurePatch {
   document: string;
@@ -925,6 +927,7 @@ export type LayerEdit =
   | { type: 'setSolo'; solo: boolean }
   | { type: 'setHeight'; height: number }
   | { type: 'resetHeight' }
+  | { type: 'applyColorToAllClips' }
   | { type: 'setColor'; color: number };
 
 export interface LayerPatch {

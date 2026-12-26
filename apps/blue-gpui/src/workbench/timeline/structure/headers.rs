@@ -1,0 +1,378 @@
+//! Header menus share the canvas popup's owner, revision and dismissal checks.
+//! The selected range belongs to the press. An outside press never selects it.
+use super::super::layer_controls::{DraftKind, LayerScope, MIN_HEIGHT};
+use super::*;
+use blue_data::project::LayerEdit;
+
+#[derive(Clone)]
+pub(super) struct Menu {
+    timeline: WeakEntity<Timeline>,
+    scope: StructureScope,
+    generation: u64,
+}
+
+impl Menu {
+    pub(super) fn new(
+        timeline: WeakEntity<Timeline>,
+        scope: StructureScope,
+        generation: u64,
+    ) -> Self {
+        Self {
+            timeline,
+            scope,
+            generation,
+        }
+    }
+
+    fn item(
+        &self,
+        item: PopupMenuItem,
+        run: impl Fn(&mut Timeline, &mut Window, &mut Context<Timeline>) + 'static,
+    ) -> PopupMenuItem {
+        let guard = self.clone();
+        item.on_click(move |_, w, cx| {
+            let _ = guard.timeline.update(cx, |s, cx| {
+                if s.structure_generation == guard.generation
+                    && s.structure_current(&guard.scope, w, cx)
+                    && !w.has_active_dialog(cx)
+                    && w.is_window_active()
+                    && s.audio_gesture.is_none()
+                    && s.timing_rows.drag_axis().is_none()
+                {
+                    s.structure_generation += 1;
+                    run(s, w, cx);
+                }
+            });
+        })
+    }
+
+    fn edit(&self, label: &'static str, edit: Option<StructureEdit>) -> PopupMenuItem {
+        self.item(command(label).disabled(edit.is_none()), move |s, _, cx| {
+            if let Some(op) = &edit
+                && let Some(history) = s.project.read(cx).history()
+            {
+                if matches!(op, StructureEdit::MoveLayer { .. }) {
+                    s.layer_selection.reveal = true;
+                }
+                cx.emit(ProjectOperation::Structure(
+                    history.document().structure_patch(op.clone()),
+                ));
+            }
+        })
+    }
+
+    fn removal(
+        &self,
+        cx: &App,
+        label: String,
+        edit: StructureEdit,
+        summary: String,
+        empty: bool,
+    ) -> PopupMenuItem {
+        // Ask the same validator used at commit. Never publish or retain this
+        // candidate. In particular, a Track may have hidden mixer dependencies.
+        let Some(timeline) = self.timeline.upgrade() else {
+            return PopupMenuItem::new(label).disabled(true);
+        };
+        let Some(history) = timeline.read(cx).project.read(cx).history() else {
+            return PopupMenuItem::new(label).disabled(true);
+        };
+        let document = history.document();
+        let request = document.structure_patch(edit.clone());
+        if document
+            .clone()
+            .submit(ProjectOperation::Structure(request))
+            .is_err()
+        {
+            return PopupMenuItem::new(format!("{label} (linked content)")).disabled(true);
+        }
+        let scope = self.scope.clone();
+        self.item(
+            PopupMenuItem::element(move |_, _| {
+                div()
+                    .debug_selector(|| "score-header-remove".into())
+                    .blue_text(TextRole::Body)
+                    .child(label.clone())
+            })
+            .accessibility_label("Remove"),
+            move |s, w, cx| {
+                s.confirm_header_removal(scope.clone(), edit.clone(), summary.clone(), empty, w, cx)
+            },
+        )
+    }
+
+    pub(super) fn spacer(
+        &self,
+        menu: PopupMenu,
+        owner: String,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(timeline) = self.timeline.upgrade() else {
+            return menu;
+        };
+        let s = timeline.read(cx);
+        if let Some(key) = s.path.last() {
+            let Some(section) = s.sections().into_iter().next().filter(|section| {
+                key.to_opaque_id() == owner && section.kind == "nested" && section.placement_enabled
+            }) else {
+                return menu;
+            };
+            return menu.item(self.edit(
+                "Add Layer",
+                Some(StructureEdit::AddLayer {
+                    group: owner,
+                    index: section.layers.len(),
+                }),
+            ));
+        }
+        let Some(index) = s.groups.iter().position(|g| g.key.to_opaque_id() == owner) else {
+            return menu;
+        };
+        let group = &s.groups[index];
+        let key = group.key.clone();
+        let add = self.edit(
+            "Add Layer",
+            Some(StructureEdit::AddLayer {
+                group: owner.clone(),
+                index: group.layers.len(),
+            }),
+        );
+        let remove = self.removal(
+            cx,
+            "Delete Layer Group".into(),
+            StructureEdit::RemoveGroup {
+                group: owner.clone(),
+            },
+            summary(
+                index,
+                &group.name,
+                &group.layers.iter().collect::<Vec<_>>(),
+                false,
+                group.kind,
+            ),
+            false,
+        );
+        let shift = |index| StructureEdit::MoveGroup {
+            group: owner.clone(),
+            index,
+        };
+        let up = self.edit("Move Group Up", index.checked_sub(1).map(shift));
+        let down = self.edit(
+            "Move Group Down",
+            (index + 1 < s.groups.len()).then(|| shift(index + 1)),
+        );
+        let guard = self.clone();
+        menu.item(add)
+            .separator()
+            .submenu("Add Layer Group", window, cx, move |menu, _, _| {
+                manager::GROUP_TYPES
+                    .into_iter()
+                    .fold(menu, |menu, (group_type, label, _)| {
+                        menu.item(guard.edit(
+                            label,
+                            Some(StructureEdit::AddGroup {
+                                group_type,
+                                index: index + 1,
+                            }),
+                        ))
+                    })
+            })
+            .item(self.item(command("Rename Layer Group"), move |s, w, cx| {
+                s.rename_group(key.clone(), w, cx)
+            }))
+            .item(up)
+            .item(down)
+            .separator()
+            .item(remove)
+    }
+
+    pub(super) fn row(
+        &self,
+        mut menu: PopupMenu,
+        key: LayerKey,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(timeline) = self.timeline.upgrade() else {
+            return menu;
+        };
+        let s = timeline.read(cx);
+        let sections = s.sections();
+        let Some((g, section, index)) = sections.iter().enumerate().find_map(|(g, section)| {
+            section
+                .layers
+                .iter()
+                .position(|l| l.key == key)
+                .map(|i| (g, section, i))
+        }) else {
+            return menu;
+        };
+        let layer = &section.layers[index];
+        let Some(scope) = s.scope_for_layer(layer, cx) else {
+            return menu;
+        };
+        if !s.placement_mode() || section.kind == "nested" && !section.placement_enabled {
+            return if layer.default_height.is_some() {
+                self.heights(menu, &scope, layer.height, section.kind == "tracks")
+            } else {
+                menu
+            };
+        }
+        let selection = s.layer_selection.context(&key);
+        let n = selection.keys.len();
+        let group = s
+            .path
+            .last()
+            .map(PlacementKey::to_opaque_id)
+            .unwrap_or_else(|| s.groups[g].key.to_opaque_id());
+        let pattern = section.kind == "patterns";
+        let source = layer
+            .objects
+            .first()
+            .map(|o| (o.key.clone(), o.target.clone(), o.kind));
+        let source_item = |label| {
+            let source = source.clone();
+            self.item(
+                command(label).disabled(source.is_none()),
+                move |_, w, cx| {
+                    if let Some((key, target, kind)) = &source {
+                        if let Some(target) = target {
+                            cx.emit(PickScore(target.clone()));
+                        } else if kind.ends_with("PolyObject") {
+                            cx.emit(Navigate::Enter(key.clone()));
+                        } else {
+                            file_drop::refuse(
+                                &format!(
+                                    "The {} editor does not support embedded Pattern sources yet.",
+                                    kind.rsplit('.').next().unwrap_or(kind)
+                                ),
+                                w,
+                                cx,
+                            );
+                        }
+                    }
+                },
+            )
+        };
+        if pattern {
+            menu = menu.item(source_item("Edit Sound Object")).separator();
+        }
+        let add = |index| {
+            (n == 1).then(|| StructureEdit::AddLayer {
+                group: group.clone(),
+                index,
+            })
+        };
+        let mut layers = Vec::new();
+        let mut summaries = Vec::new();
+        let mut empty = false;
+        for (group, section) in sections.iter().enumerate() {
+            let rows: Vec<_> = section
+                .layers
+                .iter()
+                .filter(|row| selection.contains(&row.key))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let empties = rows.len() == section.layers.len();
+            empty |= empties && s.path.is_empty();
+            summaries.push(summary(group, section.name, &rows, empties, section.kind));
+            layers.extend(rows.iter().map(|row| row.key.to_opaque_id()));
+        }
+        let remove = StructureEdit::RemoveLayers {
+            layers,
+            remove_empty_groups: false,
+        };
+        menu = menu
+            .item(self.edit("Add Layer Above", add(index)))
+            .item(self.edit("Add Layer Below", add(index + 1)))
+            .item(self.removal(
+                cx,
+                if n == 1 {
+                    "Remove Layer".into()
+                } else {
+                    format!("Remove {n} Layers")
+                },
+                remove,
+                summaries.join("\n"),
+                empty,
+            ))
+            .item(self.edit("Push Up", selection.push(&sections, false)))
+            .item(self.edit("Push Down", selection.push(&sections, true)))
+            .separator();
+        let height = layer.height;
+        let track = section.kind == "tracks";
+        if pattern {
+            menu = menu.item(source_item("Properties")).separator();
+        } else if layer.default_height.is_some() {
+            let guard = self.clone();
+            let target = scope.clone();
+            menu = menu.submenu("Layer Height", window, cx, move |menu, _, _| {
+                guard.heights(menu, &target, height, track)
+            });
+        }
+        menu.item(self.item(
+            command("Apply Layer Color to All Clips"),
+            move |s, _, cx| s.commit_layer(&scope, LayerEdit::ApplyColorToAllClips, cx),
+        ))
+    }
+
+    fn heights(
+        &self,
+        mut menu: PopupMenu,
+        scope: &LayerScope,
+        current: u64,
+        track: bool,
+    ) -> PopupMenu {
+        let item = |item, edit: LayerEdit| {
+            let target = scope.clone();
+            self.item(item, move |s, _, cx| {
+                s.commit_layer(&target, edit.clone(), cx)
+            })
+        };
+        for step in 1..=if track { 10 } else { 9 } {
+            let height = step * MIN_HEIGHT;
+            menu = menu.item(item(
+                PopupMenuItem::new(format!("{height}px")).checked(height as u64 == current),
+                LayerEdit::SetHeight { height },
+            ));
+        }
+        let target = scope.clone();
+        menu.separator()
+            .item(self.item(command("Set Custom Height…"), move |s, w, cx| {
+                s.start_layer_draft(&target, DraftKind::Height, w, cx)
+            }))
+            .item(item(
+                command("Reset Height to Default"),
+                LayerEdit::ResetHeight,
+            ))
+    }
+}
+
+fn command(label: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .debug_selector(move || format!("score-header-{label}"))
+            .blue_text(TextRole::Body)
+            .child(label)
+    })
+    .accessibility_label(label)
+}
+
+fn summary(index: usize, name: &str, rows: &[&TimelineLayer], empty: bool, kind: &str) -> String {
+    let objects: usize = rows.iter().map(|row| row.objects.len()).sum();
+    let clips: usize = rows.iter().map(|row| row.clips.len()).sum();
+    let status = if empty { " (will be empty)" } else { "" };
+    let linked = if kind == "tracks" {
+        ". This may remove linked Clips cells, Mixer strips and automation assignments, including assignments on surviving rows."
+    } else {
+        ""
+    };
+    format!(
+        "{}. {name}{status} — {} layers, {objects} objects, {clips} audio clips{linked}",
+        index + 1,
+        rows.len()
+    )
+}

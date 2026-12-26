@@ -845,7 +845,7 @@ fn stale_invalid_and_protected_operations_leave_redo_available() {
         ),
         (
             StructureEdit::RemoveLayer { layer: nested },
-            EditError::MissingLayerTarget,
+            EditError::LinkedScoreStructure,
         ),
         (
             StructureEdit::AddLayer {
@@ -918,3 +918,5 @@ fn rename_linked_track_groups_preserves_the_two_authored_names_in_history() {
     document.replay(&redo.inverse).unwrap();
     assert_eq!(xml(&document), renamed);
 }
+
+mod context;

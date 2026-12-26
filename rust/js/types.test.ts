@@ -878,6 +878,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         { type: 'addLayer', group: group.key, index: 0 },
         { type: 'moveLayer', layer: layer.key, index: 1 },
         { type: 'removeLayer', layer: layer.key },
+        { type: 'addLayer', group: object.key, index: 0 },
+        { type: 'removeLayers', layers: [layer.key], removeEmptyGroups: false },
         { type: 'delete', target: object.key },
       ];
       for (const op of ops) project.applyStructure({ document, revision, op });
@@ -892,6 +894,12 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         revision,
         // @ts-expect-error Layer insertion uses a named group key
         op: { type: 'addLayer', layer: layer.key, index: 1 },
+      });
+      project.applyStructure({
+        document,
+        revision,
+        // @ts-expect-error Removing a range requires an explicit empty-group choice
+        op: { type: 'removeLayers', layers: [layer.key] },
       });
       project.applyStructure({
         document,
@@ -913,6 +921,9 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       if (muteSoloAuthority !== 'unlinkedAudio') {
         project.applyLayer({ ...patch, op: { type: 'setSolo', solo: true } });
       }
+      project.applyLayer({ ...patch, op: { type: 'applyColorToAllClips' } });
+      // @ts-expect-error Propagation uses the current layer color
+      project.applyLayer({ ...patch, op: { type: 'applyColorToAllClips', color: 123 } });
       // @ts-expect-error the height must be in logical pixels
       project.applyLayer({ ...patch, op: { type: 'setHeight', height: '44' } });
       // @ts-expect-error layer operations cannot restore history records

@@ -94,7 +94,20 @@ fn default_group_processor_opens_without_inserting_a_layer(cx: &mut TestAppConte
     click(&mut view, "processors-cancel");
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
     double_click(&mut view, SECOND);
-    assert!(view.debug_bounds("timeline-add-layer-0").is_none());
+    double_click(&mut view, "timeline-add-layer-0");
+    let groups = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()
+    });
+    assert_eq!(groups[0].layers.len(), 1);
+    let nested = &groups[0].layers[0].objects[1].layers;
+    assert_eq!(nested.len(), 2);
+    assert_eq!(nested[0].name, "Inner");
+    assert!(nested[1].objects.is_empty());
 }
 
 #[gpui::test]

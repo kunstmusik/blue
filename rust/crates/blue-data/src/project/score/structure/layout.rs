@@ -1,4 +1,4 @@
-//! Score Manager operations on root layer groups and their layer rows.
+//! Score Manager operations on root groups and root or nested layer rows.
 use super::{StructureAction, StructureChange, StructureEdit};
 use crate::project::{
     BlueData, ChangeKind, EditError, GroupKey, LayerKey, ProjectDocument,
@@ -16,7 +16,7 @@ use crate::project::{
     opcode::{OpcodeList, guard_removed_track_opcodes},
     score::{
         Content, DEFAULT_GENERIC_SCORE, Group, MuteSoloMode, Object, PolyObject, Score, SoundLayer,
-        nodes::{ScoreNode, ScoreNodeKind},
+        nodes::{ScoreNode, ScoreNodeKind, ScoreNodeMut},
         patterns::{Patterns, Row},
         placement::{Coordinate, SoundObjectFields, TimeBehavior},
     },
@@ -57,6 +57,11 @@ struct DetachMixerRef {
 
 #[derive(Debug)]
 enum Detached {
+    Layers {
+        rows: Vec<Arc<DetachedLayout>>,
+        channels: Vec<ChannelChange>,
+        redo: StructureEdit,
+    },
     Group {
         slot: usize,
         group: Group,
@@ -98,6 +103,13 @@ enum AuthoredLayer {
 
 type Transition = (StructureAction, StructureChange);
 
+fn detached((action, _): Transition) -> Arc<DetachedLayout> {
+    let StructureAction::RestoreLayout(row) = action else {
+        unreachable!("a removal always retains the detached structure")
+    };
+    row
+}
+
 impl ProjectDocument {
     pub(super) fn swap_layout_structure(
         &mut self,
@@ -138,6 +150,10 @@ impl Layout<'_> {
             StructureEdit::AddLayer { group, index } => self.add_layer(group, *index)?,
             StructureEdit::MoveLayer { layer, index } => return self.move_layer(layer, *index),
             StructureEdit::RemoveLayer { layer } => self.remove_layer(layer)?,
+            StructureEdit::RemoveLayers {
+                layers,
+                remove_empty_groups,
+            } => self.remove_layers(layers, *remove_empty_groups)?,
             _ => unreachable!("placement edits use their own splice"),
         };
         Ok(Some(change))
@@ -211,6 +227,24 @@ impl Layout<'_> {
     }
 
     fn add_layer(&mut self, group: &str, slot: usize) -> Result<Transition, EditError> {
+        if let Some(id) = group.strip_prefix("placement:") {
+            let parent = target_key(self.document, id).ok_or(EditError::InvalidGroupTarget)?;
+            let path = self.nested_path(parent)?;
+            let Some(Object {
+                content: Content::Poly(poly),
+                ..
+            }) = self.project.score.placed_object(&path)
+            else {
+                return Err(EditError::InvalidGroupTarget);
+            };
+            insertion_slot(slot, poly.layers.len())?;
+            let height = preset(poly.default_height_index, 8);
+            let layer = AuthoredLayer::Sound(SoundLayer::authored(None, height));
+            let (keys, _) = self
+                .index
+                .allocate_score_branch_with_mixer_channel(layer.node(), false)?;
+            return self.attach_layer(parent, slot, layer, keys, None);
+        }
         let (parent, group_slot) = self.group(group)?;
         let group = &self.project.score.groups[group_slot];
         insertion_slot(slot, ScoreNode(ScoreNodeKind::Group(group)).child_count())?;
@@ -285,25 +319,25 @@ impl Layout<'_> {
                 keys: mixer_keys.expect("allocated mixer channel key"),
             }
         });
-        self.attach_layer(parent, group_slot, slot, layer, keys, mixer)
+        self.attach_layer(parent, slot, layer, keys, mixer)
     }
 
     fn remove_group(&mut self, target: &str) -> Result<Transition, EditError> {
         let (key, slot) = self.group(target)?;
-        let group = &self.project.score.groups[slot];
-        let (removal, cells) = if let Group::Tracks { id, layers, .. } = group {
-            let removal = self.plan_track_removal(Some(id), layers)?;
-            let cells = self
-                .project
-                .clips
-                .as_mut()
-                .map_or_else(DetachedCells::default, |clips| {
-                    clips.detach_track_cells(id, None)
-                });
-            (removal, cells)
-        } else {
-            check_removal(ScoreNode(ScoreNodeKind::Group(group)))?;
-            (vec![], DetachedCells::default())
+        let removal = self.plan_removal(&[key])?;
+        self.detach_group(key, slot, removal)
+    }
+
+    fn detach_group(
+        &mut self,
+        key: NodeId,
+        slot: usize,
+        removal: Vec<ChannelChange>,
+    ) -> Result<Transition, EditError> {
+        let target = GroupKey::new(&Arc::from(self.document), key).to_opaque_id();
+        let cells = match (&mut self.project.clips, &self.project.score.groups[slot]) {
+            (Some(clips), Group::Tracks { id, .. }) => clips.detach_track_cells(id, None),
+            _ => DetachedCells::default(),
         };
         let group = self.project.score.groups.remove(slot);
         let keys = self.index.remove(key).expect("resolved group");
@@ -317,39 +351,118 @@ impl Layout<'_> {
                 mixer: None,
                 channels,
             }))),
-            StructureChange::GroupRemoved {
-                target: target.into(),
-            },
+            StructureChange::GroupRemoved { target },
         ))
     }
 
+    // Stage the multi-splice on a private candidate so no failure during
+    // mixer reconciliation can publish a partial edit. History keeps only
+    // detached rows, channels and displaced automation.
+    fn atomic<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Layout<'_>) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        let mut project = self.project.clone();
+        let mut index = self.index.clone();
+        let value = edit(&mut Layout {
+            document: self.document,
+            project: &mut project,
+            index: &mut index,
+        })?;
+        *self.project = project;
+        *self.index = index;
+        Ok(value)
+    }
+
+    fn remove_layers(
+        &mut self,
+        layers: &[String],
+        remove_empty_groups: bool,
+    ) -> Result<Transition, EditError> {
+        let mut targets = Vec::with_capacity(layers.len());
+        let mut seen = HashSet::new();
+        let mut scope = None;
+        for layer in layers {
+            let (key, parent, slot) = self.layer(layer)?;
+            let path = self.parent_path(parent)?;
+            let nested = (path.len() > 1).then_some(parent);
+            if !seen.insert(key)
+                || (nested.is_some() && remove_empty_groups)
+                || *scope.get_or_insert(nested) != nested
+            {
+                return Err(EditError::InvalidLayerTarget);
+            }
+            targets.push((path[0], parent, slot, key));
+        }
+        if targets.is_empty() {
+            return Err(EditError::InvalidLayerTarget);
+        }
+        targets.sort_unstable_by_key(|&(group, _, row, _)| std::cmp::Reverse((group, row)));
+        let mut selected = Vec::new();
+        for group in targets.chunk_by(|a, b| a.1 == b.1) {
+            let parent = group[0].1;
+            if remove_empty_groups && group.len() == self.index.children(parent).len() {
+                selected.push(parent);
+            } else {
+                selected.extend(group.iter().map(|target| target.3));
+            }
+        }
+        let removal = self.plan_removal(&selected)?;
+        self.atomic(|candidate| {
+            let mut rows = Vec::new();
+            for key in selected {
+                let transition = if let Some((parent, slot)) = candidate.index.layer_slot(key) {
+                    candidate.detach_layer(key, parent, slot, vec![])?
+                } else {
+                    candidate.detach_group(key, candidate.group_slot(key)?, vec![])?
+                };
+                rows.push(detached(transition));
+            }
+            let channels = linked::swap(removal, candidate.project, candidate.index)?;
+            let redo = StructureEdit::RemoveLayers {
+                layers: layers.to_vec(),
+                remove_empty_groups,
+            };
+            Ok((
+                StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::Layers {
+                    rows,
+                    channels,
+                    redo,
+                }))),
+                StructureChange::LayersRemoved,
+            ))
+        })
+    }
+
     fn remove_layer(&mut self, target: &str) -> Result<Transition, EditError> {
-        let (key, group_slot, slot) = self.layer(target)?;
-        let parent = self.index.groups()[group_slot];
-        let group = &self.project.score.groups[group_slot];
-        let layer = ScoreNode(ScoreNodeKind::Group(group))
-            .children()
-            .nth(slot)
-            .ok_or(EditError::MissingLayerTarget)?;
-        let (removal, cells) = if let Group::Tracks { id, layers, .. } = group {
-            let removal = self.plan_track_removal(None, &layers[slot..=slot])?;
-            let track = layers[slot]
-                .id
-                .as_deref()
-                .expect("Track has an XML identity");
-            let cells = self
-                .project
-                .clips
-                .as_mut()
-                .map_or_else(DetachedCells::default, |clips| {
-                    clips.detach_track_cells(id, Some(track))
-                });
-            (removal, cells)
-        } else {
-            check_removal(layer)?;
-            (vec![], DetachedCells::default())
+        let (key, parent, slot) = self.layer(target)?;
+        let removal = self.plan_removal(&[key])?;
+        self.detach_layer(key, parent, slot, removal)
+    }
+
+    fn detach_layer(
+        &mut self,
+        key: NodeId,
+        parent: NodeId,
+        slot: usize,
+        removal: Vec<ChannelChange>,
+    ) -> Result<Transition, EditError> {
+        let target = LayerKey::new(&Arc::from(self.document), key).to_opaque_id();
+        let path = self.parent_path(parent)?;
+        let cells = match (&mut self.project.clips, self.project.score.node(&path)) {
+            (
+                Some(clips),
+                Some(ScoreNode(ScoreNodeKind::Group(Group::Tracks { id, layers, .. }))),
+            ) => {
+                let track = layers[slot]
+                    .id
+                    .as_deref()
+                    .ok_or(EditError::InvalidLayerTarget)?;
+                clips.detach_track_cells(id, Some(track))
+            }
+            _ => DetachedCells::default(),
         };
-        let layer = match Rows::of(&mut self.project.score.groups[group_slot]) {
+        let layer = match Rows::at(&mut self.project.score, &path)? {
             Rows::Sound(layers) => AuthoredLayer::Sound(layers.remove(slot)),
             Rows::Pattern(rows) => AuthoredLayer::Pattern(rows.remove(slot)),
         };
@@ -365,18 +478,51 @@ impl Layout<'_> {
                 mixer: None,
                 channels,
             }))),
-            StructureChange::LayerRemoved {
-                target: target.into(),
-            },
+            StructureChange::LayerRemoved { target },
         ))
     }
 
-    /// The channels and channel list that leave with these Tracks, or the
-    /// reason that something else still needs them.
+    // Check every departing owner against the original score. A UDO or
+    // parameter shared by two departing Tracks has no surviving caller on
+    // either of them, regardless of their position or the empty-group choice.
+    fn plan_removal(&self, selected: &[NodeId]) -> Result<Vec<ChannelChange>, EditError> {
+        let mut groups = Vec::new();
+        let mut layers = Vec::new();
+        for &key in selected {
+            let path = self
+                .index
+                .score_path(key, Kind::Group)
+                .or_else(|| self.index.score_path(key, Kind::Layer))
+                .ok_or(EditError::MissingLayerTarget)?;
+            if path.len() > 2 && self.project.score.in_pattern_group(&path) {
+                return Err(EditError::PatternPlacement);
+            }
+            let node = self
+                .project
+                .score
+                .node(&path)
+                .ok_or(EditError::MissingLayerTarget)?;
+            match node.0 {
+                ScoreNodeKind::Group(Group::Tracks {
+                    id, layers: tracks, ..
+                }) => {
+                    groups.push(id.as_str());
+                    layers.extend(tracks);
+                }
+                ScoreNodeKind::Layer(track) if track.id.is_some() => layers.push(track),
+                _ => check_removal(node)?,
+            }
+        }
+        if groups.is_empty() && layers.is_empty() {
+            return Ok(vec![]);
+        }
+        self.plan_track_removal(&groups, &layers)
+    }
+
     fn plan_track_removal(
         &self,
-        group: Option<&str>,
-        layers: &[SoundLayer],
+        groups: &[&str],
+        layers: &[&SoundLayer],
     ) -> Result<Vec<ChannelChange>, EditError> {
         const NEEDED: EditError = EditError::LinkedScoreStructure;
         let mixer = &self.project.mixer;
@@ -388,15 +534,15 @@ impl Layout<'_> {
         let mut sources: HashSet<usize> = (0..mixer.sources.len())
             .filter(|&slot| tracks.contains(mixer.sources[slot].association.as_str()))
             .collect();
-        let mut list = None;
-        if let Some(group) = group {
+        let mut lists = Vec::new();
+        for &group in groups {
             if mixer.links_beyond_sources(group) {
                 return Err(NEEDED);
             }
             match mixer.channel_lists(group).as_slice() {
                 [] => {}
                 [(index, members)] => {
-                    list = Some(*index);
+                    lists.push(*index);
                     let surviving: HashSet<_> = self
                         .project
                         .score
@@ -424,6 +570,7 @@ impl Layout<'_> {
         }) {
             return Err(NEEDED);
         }
+        self.check_surviving_track_routes(&tracks, &sources)?;
         // Lines on the removed layers stay on them for Undo. Each of their
         // parameters has to leave as well.
         let mut ids = mixer.source_control_ids(sources.iter().copied());
@@ -451,11 +598,70 @@ impl Layout<'_> {
             .into_iter()
             .map(|slot| ChannelChange::Remove { slot })
             .collect();
-        changes.extend(list.map(|index| ChannelChange::RemoveGroup { index }));
+        lists.sort_unstable_by(|a, b| b.cmp(a));
+        changes.extend(
+            lists
+                .into_iter()
+                .map(|index| ChannelChange::RemoveGroup { index }),
+        );
         if !ids.is_empty() {
             changes.push(ChannelChange::StripLines(ids));
         }
         Ok(changes)
+    }
+
+    // Match prepare_track_instruments and rewrite_bus. A surviving voice can
+    // lose a named strip or acquire a different one when its number changes.
+    // Compare original source slots, ignoring shifts caused by the removal.
+    fn check_surviving_track_routes(
+        &self,
+        tracks: &HashSet<&str>,
+        sources: &HashSet<usize>,
+    ) -> Result<(), EditError> {
+        let mixer = &self.project.mixer;
+        if mixer.sources.is_empty() {
+            return Ok(());
+        }
+        let mut before = self
+            .project
+            .assignment
+            .iter()
+            .filter_map(|a| a.number())
+            .max()
+            .unwrap_or(0);
+        let mut after = before;
+        for (track, voice) in self.project.score.track_instruments() {
+            if !voice.enabled() {
+                continue;
+            }
+            before = before
+                .checked_add(1)
+                .filter(|&id| id < u32::MAX)
+                .ok_or(EditError::LinkedScoreStructure)?;
+            if tracks.contains(track) {
+                continue;
+            }
+            after += 1;
+            if let Some(slot) = mixer.source_slot(track) {
+                if sources.contains(&slot) {
+                    return Err(EditError::LinkedScoreStructure);
+                }
+                continue;
+            }
+            let original = mixer.source_name_slot(&before.to_string());
+            let name = after.to_string();
+            let surviving = mixer
+                .sources
+                .iter()
+                .enumerate()
+                .find_map(|(slot, channel)| {
+                    (channel.name == name && !sources.contains(&slot)).then_some(slot)
+                });
+            if original != surviving {
+                return Err(EditError::LinkedScoreStructure);
+            }
+        }
+        Ok(())
     }
 
     fn rename_group(&mut self, target: &str, name: &str) -> Result<Option<Transition>, EditError> {
@@ -523,9 +729,9 @@ impl Layout<'_> {
     }
 
     fn move_layer(&mut self, target: &str, to: usize) -> Result<Option<Transition>, EditError> {
-        let (key, group_slot, from) = self.layer(target)?;
-        let group = &mut self.project.score.groups[group_slot];
-        let changed = match Rows::of(group) {
+        let (key, parent, from) = self.layer(target)?;
+        let path = self.parent_path(parent)?;
+        let changed = match Rows::at(&mut self.project.score, &path)? {
             Rows::Sound(layers) => move_row(layers, from, to)?,
             Rows::Pattern(rows) => move_row(rows, from, to)?,
         };
@@ -553,6 +759,20 @@ impl Layout<'_> {
 
     fn restore(&mut self, detached: &DetachedLayout) -> Result<Option<Transition>, EditError> {
         match &detached.0 {
+            Detached::Layers {
+                rows,
+                channels,
+                redo,
+            } => self.atomic(|candidate| {
+                linked::swap(channels.clone(), candidate.project, candidate.index)?;
+                for row in rows.iter().rev() {
+                    candidate.restore(row)?;
+                }
+                Ok(Some((
+                    StructureAction::Edit(redo.clone()),
+                    StructureChange::LayersRestored,
+                )))
+            }),
             Detached::Group {
                 slot,
                 group,
@@ -623,13 +843,11 @@ impl Layout<'_> {
                 mixer,
                 channels,
             } => {
-                let group_slot = self.group_slot(*parent)?;
                 self.check_detached(keys)?;
                 linked::swap(channels.clone(), self.project, self.index)?;
                 self.check_detached_mixer(mixer.as_ref())?;
                 let restored = self.attach_layer(
                     *parent,
-                    group_slot,
                     *slot,
                     layer.as_ref().clone(),
                     keys.clone(),
@@ -661,7 +879,7 @@ impl Layout<'_> {
                 } else {
                     DetachedCells::default()
                 };
-                let layer = match Rows::of(&mut self.project.score.groups[group_slot]) {
+                let layer = match Rows::at(&mut self.project.score, &[group_slot])? {
                     Rows::Sound(layers) => AuthoredLayer::Sound(layers.remove(slot)),
                     Rows::Pattern(rows) => AuthoredLayer::Pattern(rows.remove(slot)),
                 };
@@ -712,15 +930,14 @@ impl Layout<'_> {
     fn attach_layer(
         &mut self,
         parent: NodeId,
-        group_slot: usize,
         slot: usize,
         layer: AuthoredLayer,
         keys: DetachedKeys,
         mixer: Option<DetachedTrackMixer>,
     ) -> Result<Transition, EditError> {
-        let group = &mut self.project.score.groups[group_slot];
-        insertion_slot(slot, ScoreNode(ScoreNodeKind::Group(group)).child_count())?;
-        match (Rows::of(group), layer) {
+        let path = self.parent_path(parent)?;
+        insertion_slot(slot, self.index.children(parent).len())?;
+        match (Rows::at(&mut self.project.score, &path)?, layer) {
             (Rows::Sound(layers), AuthoredLayer::Sound(layer)) => layers.insert(slot, layer),
             (Rows::Pattern(rows), AuthoredLayer::Pattern(row)) => rows.insert(slot, row),
             _ => return Err(EditError::MissingLayerTarget),
@@ -822,15 +1039,31 @@ impl Layout<'_> {
             .ok_or(EditError::MissingGroupTarget)
     }
 
-    fn layer(&self, target: &str) -> Result<(NodeId, usize, usize), EditError> {
-        let key = target
-            .strip_prefix("layer:")
-            .and_then(|id| target_key(self.document, id))
-            .ok_or(EditError::InvalidLayerTarget)?;
-        match self.index.score_path(key, Kind::Layer).as_deref() {
-            Some(&[group, slot]) => Ok((key, group, slot)),
-            _ => Err(EditError::MissingLayerTarget),
+    fn layer(&self, target: &str) -> Result<(NodeId, NodeId, usize), EditError> {
+        let key = super::parse_layer(self.document, target)?;
+        let (parent, slot) = self
+            .index
+            .layer_slot(key)
+            .ok_or(EditError::MissingLayerTarget)?;
+        Ok((key, parent, slot))
+    }
+
+    fn parent_path(&self, parent: NodeId) -> Result<Vec<usize>, EditError> {
+        if let Some(path) = self.index.score_path(parent, Kind::Group) {
+            return Ok(path);
         }
+        self.nested_path(parent)
+    }
+
+    fn nested_path(&self, parent: NodeId) -> Result<Vec<usize>, EditError> {
+        let path = self
+            .index
+            .score_path(parent, Kind::Placement)
+            .ok_or(EditError::MissingGroupTarget)?;
+        if self.project.score.in_pattern_group(&path) {
+            return Err(EditError::PatternPlacement);
+        }
+        Ok(path)
     }
 
     fn check_detached(&self, keys: &DetachedKeys) -> Result<(), EditError> {
@@ -1013,27 +1246,32 @@ impl StructureAction {
         let Self::Edit(edit) = self else {
             return false;
         };
-        let (prefix, kind, target) = match edit {
+        let in_track_group = |prefix: &str, kind, target: &str| {
+            let path = target
+                .strip_prefix(prefix)
+                .and_then(|id| target_key(&document.document, id))
+                .and_then(|key| document.identities.score_path(key, kind));
+            let group = path.and_then(|path| path.first().copied());
+            document
+                .project()
+                .zip(group)
+                .is_some_and(|(project, group)| {
+                    matches!(project.score.groups.get(group), Some(Group::Tracks { .. }))
+                })
+        };
+        match edit {
             StructureEdit::AddGroup { group_type, .. } => {
-                return matches!(group_type, ScoreGroupType::Track);
+                matches!(group_type, ScoreGroupType::Track)
             }
             StructureEdit::AddLayer { group, .. } | StructureEdit::RemoveGroup { group } => {
-                ("group:", Kind::Group, group)
+                in_track_group("group:", Kind::Group, group)
             }
-            StructureEdit::RemoveLayer { layer } => ("layer:", Kind::Layer, layer),
-            _ => return false,
-        };
-        let path = target
-            .strip_prefix(prefix)
-            .and_then(|id| target_key(&document.document, id))
-            .and_then(|key| document.identities.score_path(key, kind));
-        let group = path.and_then(|path| path.first().copied());
-        document
-            .project()
-            .zip(group)
-            .is_some_and(|(project, group)| {
-                matches!(project.score.groups.get(group), Some(Group::Tracks { .. }))
-            })
+            StructureEdit::RemoveLayer { layer } => in_track_group("layer:", Kind::Layer, layer),
+            StructureEdit::RemoveLayers { layers, .. } => layers
+                .iter()
+                .any(|layer| in_track_group("layer:", Kind::Layer, layer)),
+            _ => false,
+        }
     }
 }
 
@@ -1078,8 +1316,16 @@ enum Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn of(group: &'a mut Group) -> Self {
-        match group {
+    fn at(score: &'a mut Score, path: &[usize]) -> Result<Self, EditError> {
+        let group = match score.node_mut(path) {
+            Some(ScoreNodeMut::Group(group)) => group,
+            Some(ScoreNodeMut::Placement(Object {
+                content: Content::Poly(poly),
+                ..
+            })) => return Ok(Self::Sound(&mut poly.layers)),
+            _ => return Err(EditError::MissingGroupTarget),
+        };
+        Ok(match group {
             Group::Poly(object) => {
                 let Content::Poly(poly) = &mut object.content else {
                     unreachable!("root PolyObject group");
@@ -1088,7 +1334,7 @@ impl<'a> Rows<'a> {
             }
             Group::Tracks { layers, .. } => Self::Sound(layers),
             Group::Patterns(patterns) => Self::Pattern(&mut patterns.rows),
-        }
+        })
     }
 }
 

@@ -8,10 +8,21 @@ pub(super) struct LayerSelection {
     pub(super) keys: HashSet<LayerKey>,
     anchor: Option<LayerKey>,
     focus: Option<LayerKey>,
-    reveal: bool,
+    pub(super) reveal: bool,
 }
 
 impl LayerSelection {
+    pub(super) fn context(&self, key: &LayerKey) -> Self {
+        Self {
+            keys: if self.contains(key) {
+                self.keys.clone()
+            } else {
+                HashSet::from([key.clone()])
+            },
+            ..Self::default()
+        }
+    }
+
     pub(super) fn contains(&self, key: &LayerKey) -> bool {
         self.keys.contains(key)
     }
@@ -44,7 +55,7 @@ impl LayerSelection {
             .collect();
     }
 
-    fn push(&self, groups: &[TimelineGroup], down: bool) -> Option<StructureEdit> {
+    pub(super) fn push(&self, groups: &[Section<'_>], down: bool) -> Option<StructureEdit> {
         // Moving the adjacent sibling to the opposite edge shifts the entire
         // block in a single reversible operation, preserving its internal order.
         let group = groups
@@ -170,12 +181,16 @@ impl Timeline {
         }
         if modifiers.alt {
             let project = self.project.read(cx);
-            if self.path.is_empty()
-                && self.placement_mode()
+            if self.placement_mode()
+                && (self.path.is_empty()
+                    || self
+                        .sections()
+                        .iter()
+                        .all(|section| section.placement_enabled))
                 && !self.inline_draft_blocked(cx)
                 && project.can_set_range(cx)
                 && let Some(history) = project.history()
-                && let Some(edit) = self.layer_selection.push(&self.groups, down)
+                && let Some(edit) = self.layer_selection.push(&self.sections(), down)
             {
                 self.layer_selection.reveal = true;
                 self.structure_generation += 1;

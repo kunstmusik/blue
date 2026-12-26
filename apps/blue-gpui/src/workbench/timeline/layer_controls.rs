@@ -6,7 +6,7 @@ use crate::color_picker::{ColorChosen, ColorPicker, parse_hex};
 use blue_data::project::{LayerEdit, LayerKey, LayerPatch};
 use gpui_kit::component::input::{InputEvent, InputState};
 
-const MIN_HEIGHT: i64 = 22;
+pub(super) const MIN_HEIGHT: i64 = 22;
 const MAX_HEIGHT: i64 = 660;
 pub(super) mod automation;
 mod header;
@@ -16,7 +16,7 @@ pub(super) use header::{LayerContext, LayerHeader, LayerPosition};
 use resize::ResizeEdge;
 
 #[derive(Clone, PartialEq)]
-struct LayerScope {
+pub(super) struct LayerScope {
     document: String,
     revision: u32,
     target: LayerKey,
@@ -63,7 +63,7 @@ struct PickerPlacement {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum DraftKind {
+pub(super) enum DraftKind {
     Name,
     Color,
     Height,
@@ -101,7 +101,7 @@ fn set_color(rgb: u32) -> LayerEdit {
 }
 
 impl Timeline {
-    fn scope_for_layer(&self, layer: &TimelineLayer, cx: &App) -> Option<LayerScope> {
+    pub(super) fn scope_for_layer(&self, layer: &TimelineLayer, cx: &App) -> Option<LayerScope> {
         self.layer_identity(layer, cx)
             .filter(|_| self.project.read(cx).can_set_range(cx))
     }
@@ -141,7 +141,7 @@ impl Timeline {
         Some(document.layer_patch(scope.target.to_opaque_id(), op))
     }
 
-    fn commit_layer(&self, scope: &LayerScope, op: LayerEdit, cx: &mut Context<Self>) {
+    pub(super) fn commit_layer(&self, scope: &LayerScope, op: LayerEdit, cx: &mut Context<Self>) {
         if let Some(patch) = self.layer_patch(scope, op, cx) {
             cx.emit(ProjectOperation::Layer(patch));
         }
@@ -264,7 +264,7 @@ impl Timeline {
         })
     }
 
-    fn start_layer_draft(
+    pub(super) fn start_layer_draft(
         &mut self,
         scope: &LayerScope,
         kind: DraftKind,
@@ -360,7 +360,11 @@ impl Timeline {
         cx.notify();
     }
 
-    fn draft_input(&self, layer: &TimelineLayer, kind: DraftKind) -> Option<&Entity<InputState>> {
+    pub(super) fn draft_input(
+        &self,
+        layer: &TimelineLayer,
+        kind: DraftKind,
+    ) -> Option<&Entity<InputState>> {
         let activity = self.layer_activity.as_ref()?;
         let LayerMode::Draft {
             kind: active,

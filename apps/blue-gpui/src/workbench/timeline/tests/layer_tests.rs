@@ -152,6 +152,8 @@ fn rename_is_transient_until_enter_and_color_drafts_apply_only_on_confirmation(
 fn header_height_menu_applies_presets_and_group_default(cx: &mut TestAppContext) {
     use gpui::MouseButton::Right;
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    view.update(|w, _| w.activate_window());
+    view.run_until_parked();
     let height = |cx: &App| row(&project, cx).height;
     let default = cx.read(|cx| row(&project, cx).default_height.unwrap());
     let open = |view: &mut VisualTestContext| {
@@ -164,11 +166,11 @@ fn header_height_menu_applies_presets_and_group_default(cx: &mut TestAppContext)
     };
 
     open(&mut view);
-    view.simulate_keystrokes("down down enter");
+    view.simulate_keystrokes("up up right down enter");
     view.run_until_parked();
     assert_eq!(cx.read(height), 44);
     open(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up right up enter");
     view.run_until_parked();
     assert_eq!(cx.read(height), default);
     view.dispatch_action(crate::UndoProject);

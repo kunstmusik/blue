@@ -37,8 +37,23 @@ pub(super) fn exercise_authoring(
         let before = super::structure_snapshot(doc);
         let timeline = doc.keyed_score_timeline();
         if let Some(index) = op.get("group") {
-            let group = &timeline[index.as_u64().unwrap() as usize];
-            op.insert("group".into(), json!(group.key.to_opaque_id()));
+            let key = if let Some(path) = index.as_array() {
+                let (slot, parent) = path.split_last().unwrap();
+                layer(&timeline, parent).objects[slot.as_u64().unwrap() as usize]
+                    .key
+                    .to_opaque_id()
+            } else {
+                timeline[index.as_u64().unwrap() as usize]
+                    .key
+                    .to_opaque_id()
+            };
+            op.insert("group".into(), json!(key));
+        }
+        if let Some(paths) = op.get_mut("layers") {
+            for path in paths.as_array_mut().unwrap() {
+                let row = layer(&timeline, path.as_array().unwrap());
+                *path = json!(row.key.to_opaque_id());
+            }
         }
         if let Some(path) = op.get("layer") {
             let row = layer(&timeline, path.as_array().unwrap());

@@ -42,6 +42,8 @@ pub enum LayerEdit {
     SetColor {
         color: i64,
     },
+    #[serde(deserialize_with = "empty_edit")]
+    ApplyColorToAllClips,
     /// Put a detached copy of a library instrument on a Track, replacing
     /// any instrument it has. `xml` is standalone instrument XML.
     SetInstrument {
@@ -88,6 +90,7 @@ impl LayerEdit {
             Self::SetHeight { .. } => "Set Layer Height",
             Self::ResetHeight => "Reset Layer Height",
             Self::SetColor { .. } => "Set Layer Color",
+            Self::ApplyColorToAllClips => "Apply Layer Color to All Clips",
             Self::SetInstrument { .. } => "Assign Track Instrument",
             Self::NewInstrument { .. } => "New Track Instrument",
             Self::ClearInstrument => "Remove Track Instrument",
@@ -321,6 +324,13 @@ impl ProjectDocument {
         ) {
             return swap_instrument(project, &mut self.identities, key, &path, action);
         }
+        if matches!(
+            action,
+            LayerAction::Edit(LayerEdit::ApplyColorToAllClips)
+                | LayerAction::Restore(LayerValue::ItemColors(_))
+        ) {
+            return swap_item_colors(&mut project.score, &path, action);
+        }
         let use_mixer = project.score.track_flags_use_mixer(project.mixer.enabled);
         let default = project.score.layer_default_height_index(&path);
         let mut layer = LayerFields::from_node(project.score.node_mut(&path))?;
@@ -366,6 +376,68 @@ impl ProjectDocument {
         *action = LayerAction::Restore(inverse);
         Ok(Some(ChangeKind::Layer))
     }
+}
+
+// Use the identity walk's immediate slots (placements then audio). The
+// owning layer key and linear history guard the slots during replay.
+fn swap_item_colors(
+    score: &mut Score,
+    path: &[usize],
+    action: &mut LayerAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    let (color, objects, audio) = match score.node_mut(path) {
+        Some(ScoreNodeMut::Layer(layer)) => (
+            layer.background_color,
+            layer.objects.as_mut_slice(),
+            layer.audio.as_mut_slice(),
+        ),
+        Some(ScoreNodeMut::Pattern(row)) => (
+            row.color,
+            std::slice::from_mut(&mut row.object),
+            &mut [][..],
+        ),
+        _ => return Err(EditError::MissingLayerTarget),
+    };
+    let mut changes = match action {
+        LayerAction::Edit(_) => {
+            let color = opaque_color(color);
+            let mut changes = Vec::new();
+            for (slot, object) in objects.iter().enumerate() {
+                if opaque_color(i64::from(object.basic.background_color)) != color {
+                    super::object_properties::properties_kind(object)?;
+                    changes.push((slot, color));
+                }
+            }
+            for (slot, (_, clip)) in audio.iter().enumerate() {
+                if opaque_color(i64::from(clip.color())) != color {
+                    changes.push((objects.len() + slot, color));
+                }
+            }
+            changes
+        }
+        LayerAction::Restore(LayerValue::ItemColors(changes)) => {
+            if changes
+                .iter()
+                .any(|(slot, _)| *slot >= objects.len() + audio.len())
+            {
+                return Err(EditError::HistoryStateMismatch);
+            }
+            std::mem::take(changes)
+        }
+        _ => unreachable!("only color changes reach this swap"),
+    };
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    for (slot, color) in &mut changes {
+        *color = if let Some(object) = objects.get_mut(*slot) {
+            object.swap_clip_color(*color)
+        } else {
+            audio[*slot - objects.len()].1.swap_clip_color(*color)
+        };
+    }
+    *action = LayerAction::Restore(LayerValue::ItemColors(changes));
+    Ok(Some(ChangeKind::Layer))
 }
 
 fn swap_instrument(
@@ -473,6 +545,7 @@ pub(in crate::project) enum LayerValue {
     Solo(bool),
     Height(i64, Option<i64>),
     Color(i64),
+    ItemColors(Vec<(usize, i32)>),
     Instrument(Box<TrackSlot>),
 }
 
@@ -559,7 +632,8 @@ impl<'a> LayerFields<'a> {
                 }
                 LayerValue::Color(color)
             }
-            LayerEdit::SetInstrument { .. }
+            LayerEdit::ApplyColorToAllClips
+            | LayerEdit::SetInstrument { .. }
             | LayerEdit::NewInstrument { .. }
             | LayerEdit::ClearInstrument => return Err(EditError::InvalidLayerTarget),
         };
@@ -615,7 +689,9 @@ impl<'a> LayerFields<'a> {
             LayerValue::Color(value) => {
                 Some(LayerValue::Color(std::mem::replace(self.color, value)))
             }
-            LayerValue::Instrument(_) => return Err(EditError::InvalidLayerTarget),
+            LayerValue::ItemColors(_) | LayerValue::Instrument(_) => {
+                return Err(EditError::InvalidLayerTarget);
+            }
         })
     }
 }

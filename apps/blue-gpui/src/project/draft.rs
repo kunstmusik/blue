@@ -832,6 +832,8 @@ impl ProjectEditor {
             | StructureChange::GroupRemoved { .. }
             | StructureChange::LayerAdded { .. }
             | StructureChange::LayerMoved { .. }
+            | StructureChange::LayersRemoved
+            | StructureChange::LayersRestored
             | StructureChange::LayerRemoved { .. } => {
                 // Removing a parent also detaches all selected descendants.
                 let removed_selection = self.inspection.is_none()

@@ -427,6 +427,8 @@ function exerciseLayers(handle, edits, reload) {
   const patch = { document, revision, target, op };
   expectError(() => apply([document, revision, target, op]));
   expectError(() => apply({ ...patch, op: ['setMuted', true] }));
+  expectError(() => apply({ ...patch, op: ['applyColorToAllClips'] }));
+  expectError(() => apply({ ...patch, op: { type: 'applyColorToAllClips', color: 1 } }));
   expectError(() => apply({ ...patch, op: { type: 'restore' } }));
   expectError(() => apply({ ...patch, op: { ...op, history: true } }));
   expectError(() => apply({ ...patch, history: true }));
@@ -828,6 +830,16 @@ function exerciseStructure(handle, start, reload) {
   expectError(() => apply({ document, revision, op: { ...op, history: true } }));
   expectError(() => apply({ document, revision, op: { type: 'restore', target: neighbor.id } }));
   expectError(() => apply({ document, revision, op: { ...op, layer: neighbor.id } }));
+  const remove = { type: 'removeLayers', layers: [layer.id], removeEmptyGroups: false };
+  for (const invalid of [
+    ['removeLayers', remove.layers, false],
+    { ...remove, history: true },
+    { ...remove, removeEmptyGroups: 0 },
+    { type: 'removeLayers', layers: remove.layers },
+    { type: 'restoreLayers', layers: remove.layers },
+  ]) {
+    expectError(() => apply({ document, revision, op: invalid }));
+  }
   if (save() !== original || handle.revision() !== revision)
     throw new Error('Rejected structure patch changed the project');
 
@@ -871,13 +883,16 @@ function exerciseAuthoring(handle, steps, name) {
     const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
     const keyedTimeline = handle.keyedScoreTimeline();
     const groups = JSON.parse(keyedTimeline);
-    const row = (path) => {
-      let layer = groups[path[0]].layers[path[1]];
+    const row = (path, timeline = groups) => {
+      let layer = timeline[path[0]].layers[path[1]];
       for (let i = 2; i < path.length; i += 2) layer = layer.objects[path[i]].layers[path[i + 1]];
       return layer;
     };
     const live = { ...op };
-    if (op.group !== undefined) live.group = groups[op.group].key;
+    if (Array.isArray(op.group))
+      live.group = row(op.group.slice(0, -1)).objects[op.group.at(-1)].key;
+    else if (op.group !== undefined) live.group = groups[op.group].key;
+    if (op.layers) live.layers = op.layers.map((path) => row(path).key);
     if (op.layer) live.layer = row(op.layer).key;
     if (op.target) {
       const object = row(op.target.slice(0, -1)).objects[op.target.at(-1)];
@@ -889,6 +904,12 @@ function exerciseAuthoring(handle, steps, name) {
     expectError(() => apply(patch));
     if (save() !== xml || handle.revision() !== revision + Number(!reject))
       throw new Error(name + ': rejected or stale edit published for ' + stage);
+    if (!reject && op.type === 'moveLayer') {
+      const destination = [...op.layer.slice(0, -1), op.index];
+      const moved = row(destination, JSON.parse(handle.keyedScoreTimeline()));
+      if (JSON.stringify(moved) !== JSON.stringify(row(op.layer)))
+        throw new Error(name + ': moving a layer changed its identity or contents at ' + stage);
+    }
     if (reject && keyedTimeline !== handle.keyedScoreTimeline())
       throw new Error(name + ': rejected edit changed keyed timeline for ' + stage);
     snapshots[stage] = snapshot();

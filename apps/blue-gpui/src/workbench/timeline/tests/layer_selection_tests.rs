@@ -125,15 +125,24 @@ fn header_press_settles_text_and_rename_before_reordering(cx: &mut TestAppContex
 fn header_press_keeps_invalid_height_then_applies_correction(cx: &mut TestAppContext) {
     let (_dir, shell, _, mut view) = setup(cx, &rows());
     let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    view.update(|w, _| w.activate_window());
+    view.run_until_parked();
     let at = view.debug_bounds(FIRST).unwrap().center();
     let mods = Modifiers::default();
     view.simulate_mouse_move(at, None, mods);
     view.simulate_mouse_down(at, MouseButton::Right, mods);
     view.simulate_mouse_up(at, MouseButton::Right, mods);
     view.run_until_parked();
-    view.simulate_keystrokes("up up enter");
+    view.simulate_keystrokes("up up right up up enter");
     view.run_until_parked();
     view.simulate_input("9999");
+    let other = view.debug_bounds(SECOND).unwrap().center();
+    view.simulate_mouse_move(other, None, mods);
+    view.simulate_mouse_down(other, MouseButton::Right, mods);
+    view.simulate_mouse_up(other, MouseButton::Right, mods);
+    view.run_until_parked();
+    assert!(view.debug_bounds("score-header-remove").is_none());
+    assert!(cx.read(|cx| timeline.read(cx).layer_renaming()));
     click(&mut view, SECOND);
     assert!(cx.read(|cx| timeline.read(cx).layer_renaming()));
     assert!(cx.read(|cx| timeline.read(cx).layer_selection.keys.is_empty()));
@@ -143,6 +152,13 @@ fn header_press_keeps_invalid_height_then_applies_correction(cx: &mut TestAppCon
         "ctrl-a"
     });
     view.simulate_input("88");
+    let spacer = view.debug_bounds("timeline-add-layer-0").unwrap().center();
+    view.simulate_mouse_move(spacer, None, mods);
+    view.simulate_mouse_down(spacer, MouseButton::Right, mods);
+    view.simulate_mouse_up(spacer, MouseButton::Right, mods);
+    view.run_until_parked();
+    assert!(view.debug_bounds("score-header-Add Layer").is_none());
+    assert!(cx.read(|cx| timeline.read(cx).layer_renaming()));
     click(&mut view, SECOND);
     cx.read(|cx| {
         let score = timeline.read(cx);

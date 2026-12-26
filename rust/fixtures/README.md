@@ -1,5 +1,10 @@
 # Rust project fixtures
 
+[score-layer-context.blue](score-layer-context.blue) combines the sine study
+and the mixer Track fixture listed below under Blue’s existing terms. It
+uses two same-name nested PolyObjects, an empty group, linked Tracks without
+media, and a Pattern source for desktop history and menu comparisons.
+
 [project-udos.blue](project-udos.blue) is an original GPL-3.0-or-later study.
 It overloads AdjustLevel with classic and modern definitions. Use the same
 input for Electron, portable history and GPUI editing checks.

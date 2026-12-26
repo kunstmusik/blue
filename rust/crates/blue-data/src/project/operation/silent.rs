@@ -39,7 +39,8 @@ impl UndoOperation {
                 LayerEdit::Rename { .. }
                 | LayerEdit::SetHeight { .. }
                 | LayerEdit::ResetHeight
-                | LayerEdit::SetColor { .. } => true,
+                | LayerEdit::SetColor { .. }
+                | LayerEdit::ApplyColorToAllClips => true,
                 LayerEdit::SetMuted { .. }
                 | LayerEdit::SetSolo { .. }
                 | LayerEdit::SetInstrument { .. }
@@ -68,7 +69,8 @@ impl UndoOperation {
                 | StructureEdit::RemoveGroup { .. }
                 | StructureEdit::AddLayer { .. }
                 | StructureEdit::MoveLayer { .. }
-                | StructureEdit::RemoveLayer { .. } => false,
+                | StructureEdit::RemoveLayer { .. }
+                | StructureEdit::RemoveLayers { .. } => false,
             },
             Self::ObjectProperties {
                 action: ObjectPropertiesAction::Edit(edit),

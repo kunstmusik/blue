@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod tests;
 mod view;
+use super::structure::StructureScope;
+pub(super) use view::GROUP_TYPES;
 
 use super::{Timeline, TimelineGroup};
 use crate::{
@@ -93,7 +95,14 @@ struct Removal {
     after: After,
     title: &'static str,
     text: String,
-    empty_group: Option<(GroupKey, usize)>,
+    empty: EmptyGroups,
+}
+
+#[derive(Clone)]
+enum EmptyGroups {
+    None,
+    Single(GroupKey, usize),
+    Selection,
 }
 
 struct Confirmation {
@@ -145,6 +154,7 @@ struct Manager {
     groups: Vec<Group>,
     dialog: Option<DialogId>,
     confirmation: Option<Confirmation>,
+    header_scope: Option<StructureScope>,
     rename: Option<Rename>,
     rename_guard: RenameGuard,
     status: Option<String>,
@@ -163,6 +173,52 @@ impl Timeline {
     }
 
     pub(super) fn open_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_manager(None, None, window, cx);
+    }
+
+    pub(super) fn rename_group(
+        &mut self,
+        key: GroupKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_manager(Some(key), None, window, cx);
+    }
+
+    pub(super) fn confirm_header_removal(
+        &mut self,
+        scope: StructureScope,
+        edit: StructureEdit,
+        text: String,
+        empty_groups: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let removal = Removal {
+            title: if matches!(edit, StructureEdit::RemoveGroup { .. }) {
+                "Delete Layer Group?"
+            } else {
+                "Remove Layers?"
+            },
+            edit,
+            text,
+            empty: if empty_groups {
+                EmptyGroups::Selection
+            } else {
+                EmptyGroups::None
+            },
+            after: After::Keep,
+        };
+        self.show_manager(None, Some((scope, removal)), window, cx);
+    }
+
+    fn show_manager(
+        &mut self,
+        rename: Option<GroupKey>,
+        header: Option<(StructureScope, Removal)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if window.has_active_dialog(cx)
             || !self.curve_host(window, cx)
             || self.project.read(cx).prompt_active()
@@ -185,7 +241,8 @@ impl Timeline {
         self.structure_generation += 1;
 
         let project = self.project.clone();
-        let source = cx.weak_entity();
+        let score = cx.entity();
+        let source = score.downgrade();
         let rails = owner.read(cx).rails.clone();
         let area = owner
             .read(cx)
@@ -199,6 +256,10 @@ impl Timeline {
             .unwrap_or_else(|| owner.read(cx).area.clone());
         let rename_guard = RenameGuard::default();
         let manager = cx.new(|cx: &mut Context<Manager>| {
+            if header.is_some() {
+                cx.observe_in(&score, window, |s, _, w, cx| s.refresh(w, cx))
+                    .detach();
+            }
             cx.observe_in(&project, window, |s, _, w, cx| s.refresh(w, cx))
                 .detach();
             cx.observe_in(&owner, window, |s, _, w, cx| s.refresh(w, cx))
@@ -229,6 +290,7 @@ impl Timeline {
                 groups: self.groups.iter().map(Group::from).collect(),
                 dialog: None,
                 confirmation: None,
+                header_scope: header.as_ref().map(|(scope, _)| scope.clone()),
                 rename: None,
                 rename_guard: rename_guard.clone(),
                 status: None,
@@ -240,6 +302,11 @@ impl Timeline {
             }
         });
         let view = manager.clone();
+        if header.is_some() || rename.is_some() {
+            // Kit restores the focus captured at dialog creation. The popup
+            // is about to disappear, so return focus to its trigger first.
+            window.focus(&self.layer_focus, cx);
+        }
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let ok = view.downgrade();
             let cancel = view.downgrade();
@@ -300,6 +367,11 @@ impl Timeline {
         manager.update(cx, |s, cx| {
             s.dialog = Some(id);
             s.focus.focus(window, cx);
+            if let Some((_, removal)) = header {
+                s.act(&s.scope.clone(), Action::Remove(removal), window, cx);
+            } else if let Some(group) = rename {
+                s.pick(&s.scope.clone(), Row::Group(group), true, window, cx);
+            }
         });
         self.manager = Some(OpenManager {
             entity: manager.downgrade(),
@@ -346,8 +418,20 @@ impl Manager {
         group.layers.iter().position(|(k, _)| k == key)
     }
 
+    fn header_current(&self, window: &Window, cx: &App) -> bool {
+        self.header_scope.as_ref().is_none_or(|scope| {
+            self.source
+                .upgrade()
+                .is_some_and(|s| s.read(cx).structure_current(scope, window, cx))
+        })
+    }
+
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_none() {
+            return;
+        }
+        if !self.header_current(window, cx) {
+            self.close(window, cx);
             return;
         }
         let revision = Revision::current(self.project.read(cx));
@@ -557,7 +641,7 @@ impl Manager {
             Action::Remove(removal) => {
                 self.confirmation = Some(Confirmation {
                     scope: scope.clone(),
-                    delete_empty: removal.empty_group.is_some(),
+                    delete_empty: matches!(removal.empty, EmptyGroups::Single(..)),
                     removal,
                 });
                 self.status = None;
@@ -568,6 +652,10 @@ impl Manager {
     }
 
     fn cancel_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.header_scope.is_some() {
+            self.close(window, cx);
+            return true;
+        }
         if self.confirmation.take().is_none() {
             return false;
         }
@@ -581,10 +669,18 @@ impl Manager {
             return;
         };
         self.focus.focus(window, cx);
-        if self.current(&c.scope, window, cx) {
-            let removal = c.removal;
+        if self.current(&c.scope, window, cx) && self.header_current(window, cx) {
+            let mut removal = c.removal;
+            if let StructureEdit::RemoveLayers {
+                remove_empty_groups,
+                ..
+            } = &mut removal.edit
+            {
+                *remove_empty_groups =
+                    c.delete_empty && matches!(removal.empty, EmptyGroups::Selection);
+            }
             if c.delete_empty
-                && let Some((group, index)) = removal.empty_group
+                && let EmptyGroups::Single(group, index) = removal.empty
             {
                 self.structure(
                     StructureEdit::RemoveGroup {
@@ -596,6 +692,12 @@ impl Manager {
                 );
             } else {
                 self.structure(removal.edit, removal.after, window, cx);
+            }
+        }
+        if self.header_scope.is_some() {
+            self.close(window, cx);
+            if let Some(message) = &self.status {
+                crate::workbench::file_drop::refuse(message, window, cx);
             }
         }
         cx.notify();

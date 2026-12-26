@@ -332,7 +332,7 @@ fn swap_property(
     })
 }
 
-fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
+pub(super) fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
     match object.content {
         Content::Generic(_) => Ok(ObjectPropertiesKind::GenericScore),
         Content::Poly(_) => Ok(ObjectPropertiesKind::PolyObject),

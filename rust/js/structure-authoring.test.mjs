@@ -52,6 +52,33 @@ test(
     apply({ type: 'moveLayer', layer: extraLayer.key, index: 0 });
     apply({ type: 'moveGroup', group: group.key, index: 0 });
     assert.equal(project.keyedScoreTimeline()[0].layers[0].objects[0].key, poly.key);
+    const children = () => project.keyedScoreTimeline()[0].layers[0].objects[0].layers;
+    apply({ type: 'addLayer', group: poly.key, index: 0 });
+    const [inserted] = children();
+    assert.notEqual(inserted.key, child.key);
+    apply({ type: 'moveLayer', layer: child.key, index: 0 });
+    assert.deepEqual(
+      children().map((row) => row.key),
+      [child.key, inserted.key],
+    );
+    const color = (op) => project.applyLayer({ ...patch(op), target: child.key });
+    assert.equal(color({ type: 'setColor', color: 0x123456 }), true);
+    assert.equal(color({ type: 'applyColorToAllClips' }), true);
+    assert.equal(color({ type: 'applyColorToAllClips' }), false);
+    const [colored] = children();
+    assert.deepEqual(
+      colored.objects.map((item) => item.color),
+      [colored.backgroundColor, colored.backgroundColor],
+    );
+    const remove = { type: 'removeLayers', layers: [inserted.key], removeEmptyGroups: false };
+    assert.throws(() => project.applyStructure(patch({ ...remove, removeEmptyGroups: true })));
+    apply(remove);
+    const beforeRejected = project.patch(null, {});
+    assert.throws(() =>
+      project.applyStructure(patch({ ...remove, layers: [child.key, inserted.key] })),
+    );
+    assert.deepEqual(project.patch(null, {}), beforeRejected);
+    assert.deepEqual(children(), [colored]);
     const saved = project.saveXml();
 
     apply({ type: 'delete', target: poly.key });

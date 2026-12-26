@@ -1,6 +1,7 @@
 //! A score context menu captures a keyed target and revision at the press.
 //! Only its current choice can publish; navigation and competing presses
 //! revoke it. GPUI Kit owns the popup, dismissal, and focus restoration.
+mod headers;
 mod transforms;
 
 use super::*;
@@ -14,6 +15,7 @@ use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]
 pub(super) struct StructureScope {
+    mode: curves::ScoreMode,
     host: AnyWindowHandle,
     root: EntityId,
     inspected: Option<PlacementKey>,
@@ -22,6 +24,7 @@ pub(super) struct StructureScope {
     path: Vec<PlacementKey>,
     pub(super) axis: Axis,
     selection: Rc<[String]>,
+    headers: Option<Rc<HashSet<LayerKey>>>,
 }
 
 #[derive(Clone)]
@@ -31,6 +34,8 @@ pub(in crate::workbench) struct FreezeRequest {
 }
 
 pub(super) enum StructureMenu {
+    Header(LayerKey),
+    Spacer(String),
     Layer {
         layer: String,
         pattern: bool,
@@ -50,6 +55,8 @@ pub(super) enum StructureMenu {
 }
 
 enum Choices {
+    Header(LayerKey),
+    Spacer(String),
     Create(
         Vec<(&'static str, StructureEdit)>,
         Vec<(&'static str, ScoreClipboardRequest)>,
@@ -151,14 +158,24 @@ impl Timeline {
         if !self.placement_mode() || !allowed {
             return None;
         }
+        self.header_scope(paint, cx)
+    }
+
+    pub(super) fn header_scope(
+        &self,
+        paint: &ScorePaint<'_>,
+        cx: &Context<Self>,
+    ) -> Option<StructureScope> {
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| project.can_set_range(cx))?;
         Some(StructureScope {
+            mode: self.curves.mode,
             document: transport.patch.document.clone(),
             revision: transport.patch.revision,
             path: self.path.clone(),
             axis: paint.axis,
             selection: paint.selection.clone(),
+            headers: None,
             host: paint.host,
             root: paint.root?,
             inspected: project.inspected_object().cloned(),
@@ -226,7 +243,7 @@ impl Timeline {
 
     fn structure_context_current(&self, scope: &StructureScope, window: &Window, cx: &App) -> bool {
         let project = self.project.read(cx);
-        self.placement_mode()
+        self.curves.mode == scope.mode
             && scope.host == window.window_handle()
             && Some(scope.root) == crate::window_content_id(window, cx)
             && project.inspected_object() == scope.inspected.as_ref()
@@ -235,6 +252,10 @@ impl Timeline {
             && self.marker_activity.is_none()
             && self.placement.is_none()
             && self.layer_activity.is_none()
+            && scope
+                .headers
+                .as_deref()
+                .is_none_or(|keys| keys == &self.layer_selection.keys)
             && project.score_selection() == scope.selection.as_ref()
             && project.can_set_range(cx)
             && project.transport().is_some_and(|t| {
@@ -293,33 +314,38 @@ impl Timeline {
     pub(super) fn group_spacers(
         &self,
         index: usize,
+        count: usize,
         editable: bool,
         paint: &ScorePaint<'_>,
         cx: &Context<Self>,
     ) -> (Div, Stateful<Div>) {
         use gpui_kit::component::{Icon, IconName};
 
-        let group = &self.groups[index];
+        let group = self.path.is_empty().then(|| &self.groups[index]);
+        let owner = self
+            .path
+            .last()
+            .map(PlacementKey::to_opaque_id)
+            .unwrap_or_else(|| self.groups[index].key.to_opaque_id());
+
         let id = SharedString::from(format!("timeline-add-layer-{index}"));
         let spacer = || div().flex_none().w_full().h(unit(36.));
         let add = div()
             .flex_1()
             .min_w_0()
             .h_full()
-            .id(SharedString::from(group.key.to_opaque_id()))
+            .id(SharedString::from(owner.clone()))
             .debug_selector(move || format!("timeline-add-layer-{index}"))
             .flex()
             .items_center()
             .justify_center()
             .overflow_hidden()
             .text_color(rgb(palette::MUTED))
-            .when(group.layers.is_empty(), |el| {
-                el.child("No layers in this group.")
-            })
+            .when(count == 0, |el| el.child("No layers in this group."))
             .when_some(self.structure_scope(true, paint, cx), |el, scope| {
                 let edit = StructureEdit::AddLayer {
-                    group: group.key.to_opaque_id(),
-                    index: group.layers.len(),
+                    group: owner.clone(),
+                    index: count,
                 };
                 let generation = self.structure_generation;
                 el.group(id.clone())
@@ -345,13 +371,20 @@ impl Timeline {
                         }
                     }))
             });
+        let add = if let Some(scope) = self.structure_scope(true, paint, cx) {
+            self.structure_menu(add, &scope, StructureMenu::Spacer(owner), cx)
+        } else {
+            add.into_any_element()
+        };
         let header = spacer()
             .flex()
             .items_center()
             .border_b_1()
             .border_color(rgba(palette::DIVIDER))
             .child(add)
-            .children(self.group_processor_control(group, editable, cx));
+            .when_some(group, |el, group| {
+                el.children(self.group_processor_control(group, editable, cx))
+            });
         // Only the header appends. The matching canvas gap keeps blank-area selection.
         let canvas = self.background_input(
             spacer()
@@ -547,7 +580,22 @@ impl Timeline {
         let scope = scope.clone();
         let timeline = cx.weak_entity();
         let preview = self.placement.is_some();
-        el.on_mouse_down(
+        // Capture before a focusable name can take focus from an inline
+        // field. Consuming the bubble alone comes too late to prevent blur.
+        let header = matches!(target, StructureMenu::Header(_) | StructureMenu::Spacer(_));
+        el.when(header, |el| {
+            el.capture_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Right
+                    && (s.layer_activity.is_some()
+                        || s.marker_activity.is_some()
+                        || s.inline_draft_blocked(cx))
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+        })
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |s, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
@@ -568,6 +616,8 @@ impl Timeline {
                     return;
                 }
                 let choices = match &target {
+                    StructureMenu::Header(key) => Choices::Header(key.clone()),
+                    StructureMenu::Spacer(owner) => Choices::Spacer(owner.clone()),
                     StructureMenu::Layer {
                         layer,
                         pattern,
@@ -749,13 +799,17 @@ impl Timeline {
                         }
                     }
                 };
-                pressed.set(Some((s.structure_generation, choices)));
+                let selection = matches!(choices, Choices::Header(_) | Choices::Spacer(_))
+                    .then(|| Rc::new(s.layer_selection.keys.clone()));
+                pressed.set(Some((s.structure_generation, choices, selection)));
             }),
         )
         .context_menu(move |menu, window, cx| {
-            let Some((generation, choices)) = request.take() else {
+            let Some((generation, choices, selection)) = request.take() else {
                 return menu;
             };
+            let mut menu_scope = menu_scope.clone();
+            menu_scope.headers = selection;
             if !timeline.upgrade().is_some_and(|timeline| {
                 let timeline = timeline.read(cx);
                 timeline.structure_generation == generation
@@ -778,7 +832,7 @@ impl Timeline {
                 s.structure_popup = Some(OpenMenu {
                     popup: popup.downgrade(),
                     targets: match &choices {
-                        Choices::Create(..) => vec![],
+                        Choices::Header(_) | Choices::Spacer(_) | Choices::Create(..) => vec![],
                         Choices::TrackClip { target } => {
                             vec![target.clone()]
                         }
@@ -878,6 +932,14 @@ impl Timeline {
                 )
             };
             match choices {
+                Choices::Header(key) => {
+                    headers::Menu::new(timeline.clone(), menu_scope, generation)
+                        .row(menu, key, window, cx)
+                }
+                Choices::Spacer(owner) => {
+                    headers::Menu::new(timeline.clone(), menu_scope, generation)
+                        .spacer(menu, owner, window, cx)
+                }
                 Choices::TrackClip { target } => {
                     let menu = audio::clip_media_items(
                         menu,

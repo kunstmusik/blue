@@ -117,6 +117,11 @@ pub enum StructureEdit {
     RemoveLayer {
         layer: String,
     },
+    RemoveLayers {
+        layers: Vec<String>,
+        #[serde(rename = "removeEmptyGroups")]
+        remove_empty_groups: bool,
+    },
 }
 
 impl StructureEdit {
@@ -146,6 +151,8 @@ impl StructureEdit {
             Self::AddLayer { .. } => "Add Layer",
             Self::MoveLayer { .. } => "Move Layer",
             Self::RemoveLayer { .. } => "Remove Layer",
+            Self::RemoveLayers { layers, .. } if layers.len() == 1 => "Remove Layer",
+            Self::RemoveLayers { .. } => "Remove Layers",
         }
     }
 }
@@ -185,6 +192,8 @@ pub enum StructureChange {
     LayerAdded { target: String },
     LayerMoved { target: String },
     LayerRemoved { target: String },
+    LayersRemoved,
+    LayersRestored,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -640,7 +649,8 @@ impl ProjectDocument {
                 | StructureEdit::RenameGroup { .. }
                 | StructureEdit::AddLayer { .. }
                 | StructureEdit::MoveLayer { .. }
-                | StructureEdit::RemoveLayer { .. } => return self.swap_layout_structure(action),
+                | StructureEdit::RemoveLayer { .. }
+                | StructureEdit::RemoveLayers { .. } => return self.swap_layout_structure(action),
             },
             StructureAction::RestoreLayout(_) => return self.swap_layout_structure(action),
             StructureAction::Remove(key) => {

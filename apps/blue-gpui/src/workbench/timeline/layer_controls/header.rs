@@ -67,10 +67,10 @@ impl Timeline {
         &self,
         header: LayerHeader,
         layer: &TimelineLayer,
-        axis: Axis,
-        rem: Pixels,
+        paint: &ScorePaint<'_>,
         cx: &Context<Self>,
     ) -> Div {
+        let ScorePaint { axis, rem, .. } = *paint;
         let LayerHeader {
             position,
             context,
@@ -314,7 +314,12 @@ impl Timeline {
                 axis,
                 cx,
             );
-            self.layer_height_menu(panel.child(grip), layer.height, &scope, context, cx)
+            panel.child(grip)
+        } else {
+            panel
+        };
+        let panel = if let Some(scope) = self.header_scope(paint, cx) {
+            self.structure_menu(panel, &scope, StructureMenu::Header(layer.key.clone()), cx)
         } else {
             panel.into_any_element()
         };

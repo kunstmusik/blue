@@ -1087,6 +1087,70 @@ mod tests {
     }
 
     #[test]
+    fn remove_layers_reconciles_playback_and_survives_branch_and_save_conflict() {
+        use blue_data::project::StructureEdit;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("layers.blue");
+        let copy = dir.path().join("copy.blue");
+        fs::write(
+            &file,
+            include_str!("../../../../rust/fixtures/score-layer-context.blue"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
+        let snapshot = |s: &ProjectSession| s.document().unwrap().keyed_score_timeline();
+        let groups = snapshot(&session);
+        let original = xml(&session);
+        let remove = |s: &ProjectSession, delete: bool| {
+            let op = StructureEdit::RemoveLayers {
+                layers: groups[0]
+                    .layers
+                    .iter()
+                    .map(|row| row.key.to_opaque_id())
+                    .collect(),
+                remove_empty_groups: delete,
+            };
+            let patch = s.document().unwrap().structure_patch(op);
+            Edit::Operation(ProjectOperation::Structure(patch), "Remove Layers", None)
+        };
+        let stops = std::cell::Cell::new(0);
+        let stop = || stops.set(stops.get() + 1);
+        session
+            .execute(remove(&session, false), None, stop)
+            .unwrap();
+        assert!(snapshot(&session)[0].layers.is_empty());
+        assert_eq!(
+            session.history().unwrap().undo_label(),
+            Some("Remove Layers")
+        );
+        session.execute(Edit::Undo, None, stop).unwrap();
+        assert_eq!(snapshot(&session), groups);
+        assert_eq!(xml(&session), original);
+        assert!(!session.history().unwrap().dirty());
+        assert!(session.history().unwrap().redo_label().is_some());
+
+        fs::write(&file, "newer content").unwrap();
+        let conflict = session
+            .execute(remove(&session, true), Some(Save::Existing), stop)
+            .unwrap();
+        assert!(conflict.publication.is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "newer content");
+        assert!(session.history().unwrap().redo_label().is_none());
+        assert!(session.history().unwrap().dirty());
+        assert_eq!(snapshot(&session), groups[1..]);
+        let edited = xml(&session);
+        session.execute(Edit::Undo, None, stop).unwrap();
+        assert_eq!(snapshot(&session), groups);
+        let saved = session
+            .execute(Edit::Redo, Some(Save::New(&copy)), stop)
+            .unwrap();
+        assert_eq!(saved.publication.unwrap(), Publication::Retargeted);
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(stops.get(), 5);
+        assert_eq!(xml(&ProjectSession::open(copy, true, None, None)), edited);
+    }
+
+    #[test]
     fn automation_change_survives_save_conflict_and_undo_redo() {
         use blue_data::project::AutomationEdit;
         let dir = tempfile::tempdir().unwrap();

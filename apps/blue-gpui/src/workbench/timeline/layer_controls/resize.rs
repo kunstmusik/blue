@@ -1,7 +1,6 @@
 //! One height preview per timeline. The press owns revision and geometry
 //! until completion, and the window-level capture survives moving the grip.
 use super::*;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 
 /// Both pointer and keyboard resize the visible edge. A blocked or
 /// round-trip gesture leaves any smaller authored height untouched.
@@ -246,72 +245,4 @@ impl Timeline {
             .h(unit(4.))
             .child(grip)
     }
-
-    pub(super) fn layer_height_menu(
-        &self,
-        header: Stateful<Div>,
-        current: u64,
-        scope: &LayerScope,
-        context: LayerContext,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let menu_target = scope.clone();
-        let timeline = cx.weak_entity();
-        let count = if matches!(context, LayerContext::Track) {
-            10
-        } else {
-            9
-        };
-        header
-            .context_menu(move |mut menu, _, _| {
-                for step in 1..=count {
-                    let height = step * MIN_HEIGHT;
-                    menu = menu.item(height_item(
-                        &timeline,
-                        &menu_target,
-                        format!("{height}px"),
-                        LayerEdit::SetHeight { height },
-                        height as u64 == current,
-                    ));
-                }
-                let target = menu_target.clone();
-                let edit_timeline = timeline.clone();
-                menu.separator()
-                    .item(PopupMenuItem::new("Set Custom Height…").on_click(
-                        move |_, window, cx| {
-                            let _ = edit_timeline.update(cx, |s, cx| {
-                                s.start_layer_draft(&target, DraftKind::Height, window, cx)
-                            });
-                        },
-                    ))
-                    .item(height_item(
-                        &timeline,
-                        &menu_target,
-                        "Reset Height to Default".into(),
-                        LayerEdit::ResetHeight,
-                        false,
-                    ))
-            })
-            .into_any_element()
-    }
-}
-
-fn height_item(
-    timeline: &WeakEntity<Timeline>,
-    scope: &LayerScope,
-    label: String,
-    edit: LayerEdit,
-    checked: bool,
-) -> PopupMenuItem {
-    let timeline = timeline.clone();
-    let scope = scope.clone();
-    PopupMenuItem::new(label)
-        .checked(checked)
-        .on_click(move |_, window, cx| {
-            let _ = timeline.update(cx, |s, cx| {
-                if s.prepare_layer_input(window, cx) {
-                    s.commit_layer(&scope, edit.clone(), cx);
-                }
-            });
-        })
 }

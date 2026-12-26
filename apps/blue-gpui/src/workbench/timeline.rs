@@ -1180,8 +1180,7 @@ impl Timeline {
                 height: row_height,
             },
             layer,
-            axis,
-            rem,
+            paint,
             cx,
         ));
         let lane = div()
@@ -1725,35 +1724,21 @@ impl Render for Timeline {
                                 .bg(rgb(palette::SURFACE)),
                         )
                     });
-            if nested && section.layers.is_empty() {
-                left_group = left_group.child(
-                    div()
-                        .h(rems(ROW))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .px_3()
-                        .truncate()
-                        .child("No layers in this group."),
-                );
-                right_group =
-                    right_group.child(div().h(rems(ROW)).w(rems(axis.width())).flex_none());
-            } else {
-                for (l, layer) in section.layers.iter().enumerate() {
-                    let objects = layer
-                        .objects
-                        .iter()
-                        .filter(|item| self.placement_layer(item).is_none_or(|d| *d == layer.key))
-                        .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
-                        .collect();
-                    let (left_row, right_row) =
-                        self.layer(LayerPosition(g, l), layer, section, objects, &paint, cx);
-                    left_group = left_group.child(left_row);
-                    right_group = right_group.child(right_row);
-                }
+            for (l, layer) in section.layers.iter().enumerate() {
+                let objects = layer
+                    .objects
+                    .iter()
+                    .filter(|item| self.placement_layer(item).is_none_or(|d| *d == layer.key))
+                    .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
+                    .collect();
+                let (left_row, right_row) =
+                    self.layer(LayerPosition(g, l), layer, section, objects, &paint, cx);
+                left_group = left_group.child(left_row);
+                right_group = right_group.child(right_row);
             }
-            if !nested {
-                let (header, canvas) = self.group_spacers(g, editable, &paint, cx);
+            if !nested || section.placement_enabled {
+                let (header, canvas) =
+                    self.group_spacers(g, section.layers.len(), editable, &paint, cx);
                 left_group = left_group.child(header);
                 right_group = right_group.child(canvas);
             }

@@ -895,6 +895,16 @@ and hold Shift to extend it. Alt+Up or Alt+Down (Option on macOS) moves
 the selected rows together one position within their top-level group.
 Undo restores the previous order.
 
+Right-click a layer name to insert above or below, push or remove rows.
+Right-click outside a selection to act on just that row. For removal,
+review the counts and choose whether to delete newly empty top-level
+groups. The blank strip below the rows also has a group menu. Inside an
+editable PolyObject, layer commands affect only its own children.
+
+On a Pattern row, **Edit Sound Object** and **Properties** select a
+GenericScore source or enter a PolyObject. Other embedded editor types
+show a message when they cannot open.
+
 Double-click the layer name to rename it. Use **M** to mute or **S** to solo.
 In Audio mode with an active mixer, a track controls the linked channel.
 A missing link disables those buttons. A rename that would change another
@@ -902,7 +912,10 @@ instrument’s mixer routing is rejected.
 
 Choose the color square to pick a preset, adjust hue, saturation and
 lightness or enter a hex color such as `#4477AA`. This changes the default
-for new phrases. Existing phrases keep their colors.
+for new phrases. To recolor existing items, right-click the row and use
+**Apply Layer Color to All Clips**. This changes immediate items on that row
+or the single Pattern source. It leaves nested contents and other selected
+rows alone. If any required item cannot change, the entire edit is refused.
 
 Drag the bottom of a sound or track header to resize the row. Right-click
 for presets, custom height or the group default. Heights range from 22 to

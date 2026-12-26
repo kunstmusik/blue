@@ -808,6 +808,11 @@ impl IdentityIndex {
             .then_some((parent, node.slot))
     }
 
+    pub(in crate::project) fn layer_slot(&self, key: NodeId) -> Option<(NodeId, usize)> {
+        let node = self.nodes.get(&key)?;
+        (node.kind == Kind::Layer).then_some((node.parent?, node.slot))
+    }
+
     /// Move a score group or layer within its current parent without detaching its subtree.
     pub(in crate::project) fn move_score_node(&mut self, key: NodeId, to: usize) {
         let Node {

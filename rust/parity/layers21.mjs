@@ -83,6 +83,35 @@ export function layerCases({ add, canonical, replace }) {
     },
   );
 
+  const propagate = { type: 'applyColorToAllClips' };
+  // The inner layer stores raw RGB. The same opaque item color must not
+  // rewrite XML or create a history entry.
+  add(
+    'layer context matching opaque item and raw layer RGB are a no-op',
+    replace(
+      mixed,
+      phrase(510),
+      phrase(510).replace('<score>', '<backgroundColor>-15584170</backgroundColor><score>'),
+    ),
+    { timeline: true, layerSteps: [step(inner, propagate)] },
+  );
+  add('layer context colors only immediate placements or the Pattern source', mixed, {
+    timeline: true,
+    layerSteps: [
+      step(sound, { type: 'setColor', color: 0x193456 }),
+      step(sound, propagate),
+      step(sound, propagate),
+      step(inner, propagate),
+      step(event, { type: 'setColor', color: 0x334488 }),
+      step(event, propagate),
+      step(mixedTrack, { type: 'setColor', color: 0x1a2b3c }),
+      step(mixedTrack, propagate),
+      step(patternRow, { type: 'setColor', color: 0xffaa2299 }),
+      step(patternRow, propagate),
+      step(patternRow, propagate),
+    ],
+  });
+
   add('layer controls event authority across mixed score families', mixed, {
     timeline: true,
     layerSteps: [
@@ -278,6 +307,15 @@ function applyReference(project, { path, op, code }) {
         ),
       );
       return;
+    case 'applyColorToAllClips': {
+      const items = group instanceof PatternsLayerGroup ? [layer.getSoundObject()] : layer;
+      const color = normalizeLayerColor(layer.getBackgroundColor());
+      for (const item of items) {
+        if (normalizeLayerColor(item.getBackgroundColor()) !== color)
+          item.setBackgroundColor(color);
+      }
+      return;
+    }
     case 'setColor':
       layer.setBackgroundColor(op.color);
       return;

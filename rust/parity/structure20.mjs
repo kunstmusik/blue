@@ -49,6 +49,45 @@ export function structureCases({ add, sparse, replace }) {
       step('removedGroup', { type: 'removeGroup', group: 2 }),
     ],
   });
+  const owner = [0, 1, 1];
+  const rows = [
+    [0, 0],
+    [0, 1],
+    [1, 0],
+  ];
+  add('layer context nested siblings and explicit empty groups', xml, {
+    authoringSteps: [
+      step('neighbor', { type: 'createPolyObject', layer: [0, 1], start: 0 }),
+      step('owner', { type: 'createPolyObject', layer: [0, 1], start: 1 }),
+      step('phrase', { type: 'create', layer: [...owner, 0], start: 0 }),
+      step('above', { type: 'addLayer', group: owner, index: 0 }),
+      step('below', { type: 'addLayer', group: owner, index: 2 }),
+      step('pushPair', { type: 'moveLayer', layer: [...owner, 2], index: 0 }),
+      step('removeOne', { type: 'removeLayer', layer: [...owner, 1] }),
+      step('removeNested', {
+        type: 'removeLayers',
+        layers: [
+          [...owner, 0],
+          [...owner, 1],
+        ],
+        removeEmptyGroups: false,
+      }),
+      step('appendNested', { type: 'addLayer', group: owner, index: 0 }),
+      step('second', { type: 'addGroup', groupType: 'polyObject', index: 1 }),
+      step('survivor', { type: 'addGroup', groupType: 'polyObject', index: 2 }),
+      step('keepGroups', { type: 'removeLayers', layers: rows, removeEmptyGroups: false }),
+      step('refillFirst', { type: 'addLayer', group: 0, index: 0 }),
+      step('refillSecond', { type: 'addLayer', group: 1, index: 0 }),
+      step('removeGroups', {
+        type: 'removeLayers',
+        layers: [
+          [0, 0],
+          [1, 0],
+        ],
+        removeEmptyGroups: true,
+      }),
+    ],
+  });
   const emptyProject = (score, arrangement) =>
     sparse
       .replace(/^  <score>[\s\S]*?^  <\/score>/m, score)
@@ -192,7 +231,7 @@ export function authoringReference(project, steps, reload, timelineReference) {
           score.splice(op.group, 1);
           break;
         case 'addLayer': {
-          const group = score[op.group];
+          const group = Array.isArray(op.group) ? at(op.group) : score[op.group];
           const layer = group.newLayerAt(op.index);
           if (group instanceof TrackLayerGroup) layer.setUniqueId('blue-track-1');
           break;
@@ -200,6 +239,20 @@ export function authoringReference(project, steps, reload, timelineReference) {
         case 'moveLayer':
           move(at(op.layer.slice(0, -1)), op.layer.at(-1), op.index);
           break;
+        case 'removeLayers': {
+          // Resolve every row before deleting siblings so indices cannot drift.
+          const targets = op.layers.map((path) => [at(path.slice(0, -1)), at(path)]);
+          for (const [group, row] of targets) {
+            const index = group.indexOf(row);
+            assert.ok(index >= 0);
+            group.removeLayers(index, index);
+            if (!group.length && op.removeEmptyGroups) {
+              assert.ok(score.includes(group));
+              score.splice(score.indexOf(group), 1);
+            }
+          }
+          break;
+        }
         case 'removeLayer':
           at(op.layer.slice(0, -1)).removeLayers(op.layer.at(-1), op.layer.at(-1));
           break;
