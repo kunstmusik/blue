@@ -93,7 +93,8 @@ if sys.platform == "darwin":
     unexpected = [d for d in deps if not d.startswith(("/usr/lib/", "/System/Library/"))]
 elif sys.platform == "win32":
     deps = [line.strip().lower() for line in inspect("dumpbin", "/dependents")
-            if line.strip().lower().endswith(".dll")]
+            if line.strip().lower().endswith(".dll")
+            and not line.lower().startswith("dump of file ")]
     allowed = r"(advapi32|bcrypt|iphlpapi|kernel32|rpcrt4|ws2_32|ucrtbase|api-ms-win-crt-[\w-]+|msvcp140\w*|vcruntime140\w*)\.dll"
     unexpected = [d for d in deps if not re.fullmatch(allowed, d)]
 else:
