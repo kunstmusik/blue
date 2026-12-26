@@ -169,6 +169,7 @@ pub(crate) fn install(
     install_provider(
         editor,
         Provider {
+            focus: editor.presentation().focus_handle().clone(),
             editor_ref,
             scope: Rc::new(scope),
             score: false,
@@ -184,6 +185,7 @@ pub(crate) fn install_score(
     install_provider(
         editor,
         Provider {
+            focus: editor.presentation().focus_handle().clone(),
             editor_ref,
             scope: Rc::new(move |window: &Window, cx: &App| {
                 scope(window, cx).map(|widget_keys| Scope {
@@ -206,6 +208,7 @@ where
 }
 
 struct Provider<F> {
+    focus: gpui_kit::FocusHandle,
     editor_ref: WeakEntity<EditorState>,
     scope: Rc<F>,
     score: bool,
@@ -305,10 +308,7 @@ impl<F: Fn(&Window, &App) -> Option<Scope> + 'static> HoverProvider for Provider
             )))),
             FetchState::Pending { waiter, timeout } => {
                 let expected_text = text.clone();
-                let was_focused = self
-                    .editor_ref
-                    .upgrade()
-                    .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window));
+                let was_focused = self.focus.is_focused(window);
                 let editor_ref = self.editor_ref.clone();
                 let scope_fn = self.scope.clone();
                 let expected_manual_url = manual_url;

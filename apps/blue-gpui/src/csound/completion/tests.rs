@@ -849,7 +849,7 @@ fn timeout_returns_fallback_and_caches_late_reply_for_next_hover(cx: &mut TestAp
     let hover = visual.read(|cx| editor.read(cx).lsp().hover_provider.clone().unwrap());
     let first = visual.update(|window, cx| {
         let rope = editor.read(cx).text().clone();
-        hover.hover(&rope, 2, window, cx)
+        editor.update(cx, |_, cx| hover.hover(&rope, 2, window, cx))
     });
     // Register the pending timeout task, then advance past wait_timeout.
     let slot = Rc::new(RefCell::new(None));
