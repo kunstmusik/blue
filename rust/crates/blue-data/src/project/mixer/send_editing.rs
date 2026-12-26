@@ -110,7 +110,8 @@ impl Send {
             return Err(invalid);
         }
         let mut warnings = vec![];
-        let Entry::Send(send) = Entry::read(&node, &mut warnings).map_err(|_| invalid)? else {
+        let Entry::Send(send) = Entry::read(&node, false, &mut warnings).map_err(|_| invalid)?
+        else {
             return Err(invalid);
         };
         if !warnings.is_empty()
@@ -149,11 +150,17 @@ impl ProjectDocument {
             .resolve()
             .send_destination(key)
             .map_err(EditError::MixerRouting)?;
+        let mut send = send.clone();
+        // Removal preserves the previous automated value in project history.
+        // The detached XML reader uses the manual level for a dormant lane.
+        if !send.automation.enabled {
+            send.automation.fixed = send.level;
+        }
         Send::read_transfer(&send.transfer_xml())?;
         Ok(SendTransfer {
             document: self.document.clone(),
             destination: self.mixer_channel_id(destination),
-            send: Box::new(send.clone()),
+            send: Box::new(send),
         })
     }
 

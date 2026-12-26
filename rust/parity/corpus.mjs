@@ -14,6 +14,7 @@ import { checkWidgetStability } from './widget-stability.mjs';
 import { checkEmbeddedCsdTiming } from './retained-objects.mjs';
 import { checkRhinoClasses } from './legacy-scripts.mjs';
 import { checkProjectVersions } from './project-versions.mjs';
+import { checkEarlyMixer } from './early-mixer.mjs';
 import { inspectMixerEnabled } from './mixer-enabled.mjs';
 import { visitExamples } from './examples.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
@@ -501,6 +502,7 @@ async function inventory(page) {
     checkWriterStability,
     checkEmbeddedCsdTiming,
     inspectMixerEnabled,
+    checkEarlyMixer,
   ]) {
     const cases = await check({ page, inspect, rust, readProjectXml, Project });
     execFileSync(native, ['--replacements'], {

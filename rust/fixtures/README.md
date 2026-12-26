@@ -83,3 +83,9 @@ output of the Blue TypeScript Mixer writer at 9a56ed36af. It uses Channel
 two level IDs are source-1 and master. The input contains no scripts.
 The digest covers the writer’s XML string, including the final newline.
 It excludes the extra line break added by the console.
+
+[mixer-precision-0ecaf5ad3.xml](mixer-precision-0ecaf5ad3.xml) is the
+unmodified XML string from the Blue Mixer writer at 0ecaf5ad3. This
+synthetic study uses one source at −6 dB and a post-fader Send to Master
+at 0.25. Their disabled linear lanes have two points at times 0 and 2,
+ending at −3 and 0.75 respectively. No user project was executed.

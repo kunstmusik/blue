@@ -1102,6 +1102,10 @@ fn read_channel(
             channel.values[i] = n;
         }
     }
+    // The only writer of child-form precision used the old mixer switch
+    // and predates separate volume metadata and grouped Track strips.
+    let early =
+        historical_mixer && role != ChannelRole::GroupedTrack && master.one("volume").is_none();
     let mut seen_bins = [false; 2];
     for chain in master.many("effectsChain") {
         chain.shape(&["bin"], &["effect", "send"], &["effect", "send"])?;
@@ -1125,11 +1129,11 @@ fn read_channel(
             return Err(chain.unsupported("competing direct and post sends"));
         }
         for item in &chain.children {
-            channel.chains[index].push(Entry::read(item, warnings)?);
+            channel.chains[index].push(Entry::read(item, early, warnings)?);
         }
     }
     for item in master.many("send") {
-        channel.chains[1].push(Entry::read(item, warnings)?);
+        channel.chains[1].push(Entry::read(item, false, warnings)?);
     }
     let mut ids = [None; 5];
     let mut seen = [false; 5];
@@ -1151,7 +1155,9 @@ fn read_channel(
         // An authored parameter replaces the constructor default. Its
         // omitted label means empty even on a Volume fader.
         channel.labels[index] = parameter.attr("label").unwrap_or_default().to_owned();
-        channel.automation[index] = channel.parameter(index).read(parameter)?;
+        channel.automation[index] = channel
+            .parameter(index)
+            .read_mixer(parameter, master, early, warnings)?;
         if let Some(id) = parameter.attr("uniqueId") {
             if id.trim().is_empty() {
                 return Err(parameter.issue(

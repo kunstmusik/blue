@@ -172,7 +172,10 @@ impl Processing {
             o.curves.push((name.clone(), label.to_owned(), a.clone()));
         }
         control(&mut self.params, &name, &number(value), !self.disk);
-        control(&mut self.live_params, &name, &number(fixed), true);
+        // Blue Live ignores the time curve and initializes automated controls
+        // from the parameter's fixed value. Manual mixer overrides are separate.
+        let live = if a.enabled { a.fixed } else { fixed };
+        control(&mut self.live_params, &name, &number(live), true);
         self.names.insert(id.into(), name);
     }
     pub fn register(&mut self, o: &mut Orchestra, c: &Channel, pan: bool) {

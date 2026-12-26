@@ -74,6 +74,7 @@ mod mixer_inserts;
 mod mixer_live_classes;
 mod mixer_meters;
 mod mixer_ordering;
+mod mixer_precision;
 mod mixer_routing;
 mod mixer_sends;
 mod mixer_track_audio;

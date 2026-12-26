@@ -1,6 +1,6 @@
 //! Automation lane metadata, current and historical line formats, and
 //! rendering-time evaluation shared by mixer channels, sends and effects.
-use super::{Element, Result, Writer, double, fixed_attr, resolution::Resolution};
+use super::{Element, Issue, Result, Writer, double, fixed_attr, resolution::Resolution};
 const LINE_COLOR: i64 = -8355712;
 pub(super) struct ParameterDefault<'a> {
     pub(super) name: &'a str,
@@ -241,6 +241,120 @@ impl<'p> ParameterDefault<'p> {
         }
     }
 
+    // Electron 0ecaf5ad3 omitted parameter bounds, IDs and fixed values.
+    // Only channel Volume and Send Amount have independent level owners.
+    pub(super) fn read_mixer(
+        &self,
+        parameter: &Element,
+        owner: &Element,
+        early: bool,
+        warnings: &mut Vec<Issue>,
+    ) -> Result<Automation> {
+        if !early
+            || self.field != "level"
+            || owner.one("level").is_none()
+            || parameter.one("resolution").is_none()
+        {
+            return self.read(parameter);
+        }
+        parameter.shape(
+            &["name", "curve", "enabled"],
+            &["resolution", "resolutionScale", "highPrecision", "points"],
+            &[],
+        )?;
+        let level = owner.required("level")?;
+        let manual = level.number()?;
+        if !(self.min..=self.max).contains(&manual) {
+            return Err(level.unsupported("historical mixer level"));
+        }
+        if owner.name == "send" {
+            let enabled = owner.required("enabled")?;
+            if !matches!(enabled.text()?, "true" | "false") {
+                return Err(enabled.unsupported("historical Send switch"));
+            }
+            if owner.required("sendChannel")?.text()?.trim().is_empty() {
+                return Err(owner.unsupported("missing historical Send target"));
+            }
+        } else if owner.many("parameter").count() != 1 {
+            return Err(parameter.unsupported("mixed historical channel controls"));
+        }
+
+        // A positive step selects one of two retired quantizers. Neither
+        // is equivalent to the current decimal grid on every segment.
+        let step = parameter.required("resolution")?;
+        let text = step.text()?;
+        if !matches!(text, "-1" | "0") {
+            return Err(step.unsupported("historical automation resolution"));
+        }
+        for (key, expected) in [("resolutionScale", "1"), ("highPrecision", "false")] {
+            let selector = parameter.required(key)?;
+            if selector.text()? != expected {
+                return Err(selector.unsupported("historical precision selector"));
+            }
+        }
+        let enabled = parameter.require_attr("enabled")?;
+        fixed_attr(parameter, "enabled", matches!(enabled, "true" | "false"))?;
+        let mut automation = Automation {
+            enabled: enabled == "true",
+            curve: Curve::read(parameter, "curve")?
+                .ok_or_else(|| parameter.unsupported("missing historical curve"))?,
+            resolution: Resolution::decimal(text)
+                .ok_or_else(|| step.unsupported("historical resolution"))?,
+            fixed: manual,
+            ..Automation::default()
+        };
+        let points = parameter.required("points")?;
+        self.read_points(points, &mut automation)?;
+        if automation.points.first().is_some_and(|p| p.0 != 0.0)
+            || automation
+                .points
+                .windows(2)
+                .any(|pair| pair[0].0 == pair[1].0)
+            || (automation.points.len() > 1 && automation.curve != Curve::Linear)
+        {
+            return Err(points.unsupported("historical automation segment"));
+        }
+        if automation.enabled {
+            // The early bridge sent one point as a fixed value, with the
+            // separate manual level retained for disabling automation.
+            let [(_, value)] = automation.points.as_slice() else {
+                return Err(points.unsupported("active historical automation curve"));
+            };
+            automation.fixed = *value;
+        }
+        warnings.push(
+            parameter
+                .issue(
+                    "P-MIXER-PRECISION",
+                    None,
+                    None,
+                    "Recovered a historical mixer parameter using its owner's level and bounds.",
+                    "Saving writes the current parameter and line format.",
+                )
+                .warning(),
+        );
+        Ok(automation)
+    }
+
+    fn read_points(&self, points: &Element, automation: &mut Automation) -> Result<()> {
+        points.shape(&[], &["point"], &["point"])?;
+        for point in points.many("point") {
+            point.shape(&["time", "value"], &[], &[])?;
+            let x = point.attr_number("time")?;
+            let y = point.attr_number("value")?;
+            if automation.points.last().is_some_and(|p| p.0 > x)
+                    || !(self.min..=self.max).contains(&y)
+                    // Legacy points are absolute and unsnapped. A v2 Line
+                    // normalizes on reload, so only migrate a lossless value.
+                    || !automation.resolution.is_stable_line_value(y, self.min, self.max)
+            {
+                return Err(point.unsupported("historical point"));
+            }
+            automation.points.push((x, y));
+        }
+        Ok(())
+    }
+
     pub(super) fn read(&self, parameter: &Element) -> Result<Automation> {
         let mut automation = Automation::default();
         parameter.shape(
@@ -281,21 +395,7 @@ impl<'p> ParameterDefault<'p> {
             if parameter.one("line").is_some() {
                 return Err(points.unsupported("competing point containers"));
             }
-            points.shape(&[], &["point"], &["point"])?;
-            for point in points.many("point") {
-                point.shape(&["time", "value"], &[], &[])?;
-                let x = point.attr_number("time")?;
-                let y = point.attr_number("value")?;
-                if automation.points.last().is_some_and(|p| p.0 > x)
-                    || !(self.min..=self.max).contains(&y)
-                    // Legacy points are absolute and unsnapped. A v2 Line
-                    // normalizes on reload, so only migrate a lossless value.
-                    || !automation.resolution.is_stable_line_value(y, self.min, self.max)
-                {
-                    return Err(point.unsupported("historical point"));
-                }
-                automation.points.push((x, y));
-            }
+            self.read_points(points, &mut automation)?;
         }
         let current = Curve::read(parameter, "curve")?;
         automation.curve = current.unwrap_or_default();

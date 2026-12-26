@@ -20,7 +20,7 @@ pub(in crate::project) enum Entry {
     Send(Box<Send>),
 }
 impl Entry {
-    pub(super) fn read(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
+    pub(super) fn read(node: &Element, early: bool, warnings: &mut Vec<Issue>) -> Result<Self> {
         if node.name == "effect" {
             return Ok(Self::Effect(Box::new(Effect::decode(node, warnings)?)));
         }
@@ -37,7 +37,7 @@ impl Entry {
                 return Err(p.unsupported("send parameter name"));
             }
             label = p.attr("label").unwrap_or_default().into();
-            automation = Send::parameter(&label).read(p)?;
+            automation = Send::parameter(&label).read_mixer(p, node, early, warnings)?;
             if let Some(value) = p.attr("uniqueId") {
                 if value.trim().is_empty() {
                     return Err(p.unsupported("empty send identity"));
