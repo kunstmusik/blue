@@ -148,6 +148,7 @@ mod tests {
                 shell.osc_command(Command::ScorePlay, window, cx);
                 assert!(token.load(Ordering::Acquire));
                 assert!(shell.player.read(cx).active());
+                assert!(shell.player.read(cx).startup_recovery().is_none());
                 shell.osc_command(Command::ScoreStop, window, cx);
                 assert!(token.load(Ordering::Acquire));
                 assert!(!shell.player.read(cx).active());

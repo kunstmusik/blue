@@ -101,6 +101,9 @@ impl Player {
     /// Media was repaired in place, under the same project revision.
     pub(crate) fn media_repaired(&mut self) {
         if let Some(pass) = &mut self.score {
+            if let Some(startup) = &pass.startup {
+                startup.close();
+            }
             pass.repaired = true;
         }
         if let Some(compiled) = &mut self.compiled {

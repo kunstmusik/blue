@@ -2,6 +2,8 @@
 //! owner of the child and its non-reconnecting IPC sockets. One handle has
 //! one launch and one pass. Drop cancels and joins the worker.
 pub mod audio_io;
+mod startup;
+pub use startup::{StartupFailure, StartupPrompt, StartupRecovery};
 mod managed_input;
 pub use managed_input::{
     EvaluationDisposition, EvaluationLanguage, ManagedInputDisposition, ManagedInputField,
@@ -134,6 +136,8 @@ pub struct EngineConfig {
     pub working_directory: Option<PathBuf>,
     pub transport: EngineTransport,
     pub startup_timeout: Duration,
+    /// Opt in only for the initial, user-initiated project Play.
+    pub startup_recovery: Option<Arc<StartupRecovery>>,
     pub request_timeout: Duration,
     /// A superseded pass can be invalidated even while start is blocking.
     pub cancelled: Arc<AtomicBool>,
@@ -153,6 +157,7 @@ impl EngineConfig {
             working_directory: None,
             transport: EngineTransport::PlatformDefault,
             startup_timeout: Duration::from_secs(10),
+            startup_recovery: None,
             request_timeout: Duration::from_secs(2),
             cancelled: Arc::default(),
         }

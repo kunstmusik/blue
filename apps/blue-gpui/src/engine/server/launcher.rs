@@ -3815,6 +3815,7 @@ mod tests {
             .shared_pass(score.startup.meter_binding_map.as_ref(), 1)
             .unwrap();
         let endpoint = Endpoint {
+            startup: None,
             engine: "blue-engine".into(),
             zmq: "libzmq".into(),
             csound_library: None,
@@ -3922,6 +3923,7 @@ mod tests {
         let mut player = Player::default();
         // A pass that ended by itself keeps its token.
         player.score = Some(crate::engine::ScorePass {
+            startup: None,
             token: Arc::default(),
             gate: None,
             edited: false,

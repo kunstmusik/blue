@@ -43,6 +43,7 @@ use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
 mod audio_player;
+mod audio_recovery;
 mod blue_live;
 mod bsb;
 pub(crate) mod code_repository;
@@ -316,6 +317,7 @@ pub struct Workbench {
     missing_audio_discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
     active_inspection: Option<(Arc<std::sync::atomic::AtomicBool>, [bool; 4])>,
+    audio_recovered: Option<(u64, Task<()>)>,
     /// What the last tool edit could not apply to the running pass.
     tool_notice: Option<&'static str>,
     focus: FocusHandle,
@@ -377,6 +379,7 @@ impl Workbench {
             window,
             |this, player, window, cx| {
                 if Self::owns_window(window, cx) {
+                    this.recover_audio(window, cx);
                     this.play_refused_score(window, cx);
                     if this.observe_score_follow(cx) {
                         this.sync_native_menu(window, cx);
@@ -922,6 +925,7 @@ impl Workbench {
             missing_audio_discovery: None,
             offline: None,
             active_inspection: None,
+            audio_recovered: None,
             tool_notice: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -1750,7 +1754,7 @@ impl Workbench {
             || self.joinable_run(cx).is_some()
             || self.settle_project_text(window, cx)
         {
-            self.play_or_join(window, cx);
+            self.request_play(true, window, cx);
         }
     }
 
@@ -1869,6 +1873,10 @@ impl Workbench {
     }
 
     fn play_or_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_play(false, window, cx);
+    }
+
+    fn request_play(&mut self, interactive: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((run, _)) = self.joinable_run(cx) {
             // A compile runs the project's scripts, which may have changed.
             if self.restarts_audio(cx)
@@ -1876,9 +1884,9 @@ impl Workbench {
                     crate::script_permission::play_needs,
                     window,
                     cx,
-                    |shell, window, cx| {
+                    move |shell, window, cx| {
                         if shell.restarts_audio(cx) {
-                            shell.play_or_join(window, cx);
+                            shell.request_play(interactive, window, cx);
                         }
                     },
                 )
@@ -1912,10 +1920,10 @@ impl Workbench {
             crate::script_permission::play_needs,
             window,
             cx,
-            |shell, window, cx| {
+            move |shell, window, cx| {
                 // The Play button also stops. Allowing must never do that.
                 if !shell.player.read(cx).active() {
-                    shell.play_or_join(window, cx);
+                    shell.request_play(interactive, window, cx);
                 }
             },
         ) {
@@ -1935,7 +1943,7 @@ impl Workbench {
             }
             let token = self.player.update(cx, |player, cx| {
                 cx.notify();
-                player.prepare_score()
+                player.prepare_score_request(interactive)
             });
             let cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
@@ -1984,6 +1992,8 @@ impl Workbench {
                             window,
                             cx,
                             |player, plan, scope, meters, cx| {
+                                let mut runtime = runtime;
+                                runtime.startup = player.startup_recovery().cloned();
                                 let launches = compiled.has_launch_items();
                                 if launches {
                                     player.start_score_with_clips(

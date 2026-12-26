@@ -22,7 +22,7 @@ mod stock;
 mod track_media;
 use super::{
     Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, EngineTransport,
-    GateCatalog, Lifecycle, Preparation, StopReason, checked_deadline,
+    GateCatalog, Lifecycle, Preparation, StartupFailure, StopReason, checked_deadline,
     protocol::{self, Request},
     zmq::{Api, Context, Socket},
 };
@@ -909,12 +909,11 @@ struct Peer<'a> {
 impl<'a> Peer<'a> {
     fn connect(
         context: &'a Context<'a>,
-        child: &'a mut OwnedChild,
-        private: &'a mut Private,
-        cancellation: &'a Cancellation,
+        child: &mut OwnedChild,
+        private: &mut Private,
+        cancellation: &Cancellation,
         deadline: Instant,
-        request_timeout: Duration,
-    ) -> Result<Self, EngineError> {
+    ) -> Result<(Socket<'a>, Socket<'a>), EngineError> {
         loop {
             cancellation.check()?;
             child.check()?;
@@ -928,7 +927,17 @@ impl<'a> Peer<'a> {
         }
         let control = context.socket(false, &private.endpoint("c"))?;
         let events = context.socket(true, &private.endpoint("p"))?;
-        Ok(Self {
+        Ok((control, events))
+    }
+
+    fn new(
+        (control, events): (Socket<'a>, Socket<'a>),
+        child: &'a mut OwnedChild,
+        private: &'a mut Private,
+        cancellation: &'a Cancellation,
+        request_timeout: Duration,
+    ) -> Self {
+        Self {
             child,
             private,
             control,
@@ -958,7 +967,7 @@ impl<'a> Peer<'a> {
             observations: Default::default(),
             meters: Default::default(),
             meter_buffer: vec![0; meters::INITIAL_BUFFER],
-        })
+        }
     }
 
     fn check(
@@ -1776,69 +1785,118 @@ pub(super) fn run(
         }
     }
     checked_deadline(config.request_timeout)?;
-    let deadline = checked_deadline(config.startup_timeout)?;
-    let api = Api::load(&config.zmq_library)?;
-    let mut context = api.context()?;
-    let mut private = Private::with_transport(config.transport)?;
-    let bootstrap = match private.endpoints {
-        #[cfg(unix)]
-        EndpointKind::Ipc { .. } => None,
-        EndpointKind::LoopbackTcp { .. } => Some(context.enable_curve()?),
+    let retry = |failure| {
+        cancellation.check().is_ok()
+            && config
+                .startup_recovery
+                .as_ref()
+                .is_some_and(|startup| startup.retry(failure, &config.cancelled))
     };
-    cancellation.check()?;
-    let mut child = OwnedChild::spawn(&config, &private)?;
-    private.child_reaped = false;
-    if let Some(keys) = bootstrap {
-        // OwnedChild reaps on any pipe failure, before connecting either socket.
-        let pipe = child.child.stdin.take().ok_or(EngineError::Protocol(
-            "missing Blue Engine CURVE bootstrap pipe",
-        ))?;
-        keys.send(pipe)
-            .map_err(|e| EngineError::Io("Send Blue Engine CURVE bootstrap", e))?;
-    }
-    let outcome = {
-        let mut peer = Peer::connect(
-            &context,
-            &mut child,
-            &mut private,
-            &cancellation,
-            deadline,
-            config.request_timeout,
-        )?;
-        peer.gates = gates;
-        let outcome = peer
-            .admit(program, &config, &context, preparation, deadline)
-            .and_then(|_| {
-                if report.send(peer.private.name.clone()).is_ok() {
-                    peer.actions(input, &context)
-                } else {
-                    Ok(())
-                }
-            });
-        let outcome = outcome.map_err(|mut error| {
-            if config.project.is_some() {
-                peer.child.drain();
-                if let EngineError::Performance(message)
-                | EngineError::CsoundErrors { message, .. }
-                | EngineError::Rejected { message, .. } = &mut error
-                {
-                    message.push('\n');
-                    message.push_str(&peer.child.output_snapshot());
-                }
-            }
-            error
-        });
-        // Preserve the main diagnostic over a secondary teardown error.
-        let cleanup = peer.cleanup();
-        if peer.private.unchanged().is_err() {
-            peer.child.hard_abort = true;
+    loop {
+        cancellation.check()?;
+        let deadline = checked_deadline(config.startup_timeout)?;
+        let api = match Api::load(&config.zmq_library) {
+            Ok(api) => api,
+            Err(_) if retry(StartupFailure::Transport) => continue,
+            Err(error) => return Err(error),
+        };
+        let mut context = api.context()?;
+        let mut private = Private::with_transport(config.transport)?;
+        let bootstrap = match private.endpoints {
+            #[cfg(unix)]
+            EndpointKind::Ipc { .. } => None,
+            EndpointKind::LoopbackTcp { .. } => Some(context.enable_curve()?),
+        };
+        cancellation.check()?;
+        let mut child = match OwnedChild::spawn(&config, &private) {
+            Ok(child) => child,
+            Err(_) if retry(StartupFailure::Launch) => continue,
+            Err(error) => return Err(error),
+        };
+        private.child_reaped = false;
+        if let Some(keys) = bootstrap {
+            // OwnedChild reaps on any pipe failure, before connecting either socket.
+            let pipe = child.child.stdin.take().ok_or(EngineError::Protocol(
+                "missing Blue Engine CURVE bootstrap pipe",
+            ))?;
+            keys.send(pipe)
+                .map_err(|e| EngineError::Io("Send Blue Engine CURVE bootstrap", e))?;
         }
-        outcome.and(cleanup)
-    };
-    // A fallback is safe only after confirmed child exit.
-    child.reap()?;
-    private.child_reaped = true;
-    outcome
+        let outcome = {
+            let sockets =
+                match Peer::connect(&context, &mut child, &mut private, &cancellation, deadline) {
+                    Ok(sockets) => sockets,
+                    Err(error) => {
+                        child.reap()?;
+                        private.child_reaped = true;
+                        drop(child);
+                        drop(private);
+                        let failure = match error {
+                            EngineError::Timeout(_) => StartupFailure::EndpointTimeout,
+                            EngineError::Exited { .. } => StartupFailure::Exited,
+                            EngineError::Transport(_) | EngineError::Io(..) => {
+                                StartupFailure::Transport
+                            }
+                            _ => return Err(error),
+                        };
+                        if retry(failure) {
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                };
+            // Close across all configuration clones before sending even a
+            // capability query. No later failure can replay admission.
+            if let Some(startup) = &config.startup_recovery
+                && !startup.admit()
+            {
+                return Err(EngineError::Cancelled);
+            }
+            let mut peer = Peer::new(
+                sockets,
+                &mut child,
+                &mut private,
+                &cancellation,
+                config.request_timeout,
+            );
+            peer.gates = gates;
+            let outcome = peer
+                .admit(program, &config, &context, preparation, deadline)
+                .and_then(|_| {
+                    if report.send(peer.private.name.clone()).is_ok() {
+                        if let Some(startup) = &config.startup_recovery {
+                            startup.confirmed();
+                        }
+                        peer.actions(input, &context)
+                    } else {
+                        Ok(())
+                    }
+                });
+            let outcome = outcome.map_err(|mut error| {
+                if config.project.is_some() {
+                    peer.child.drain();
+                    if let EngineError::Performance(message)
+                    | EngineError::CsoundErrors { message, .. }
+                    | EngineError::Rejected { message, .. } = &mut error
+                    {
+                        message.push('\n');
+                        message.push_str(&peer.child.output_snapshot());
+                    }
+                }
+                error
+            });
+            // Preserve the main diagnostic over a secondary teardown error.
+            let cleanup = peer.cleanup();
+            if peer.private.unchanged().is_err() {
+                peer.child.hard_abort = true;
+            }
+            outcome.and(cleanup)
+        };
+        // A fallback is safe only after confirmed child exit.
+        child.reap()?;
+        private.child_reaped = true;
+        break outcome;
+    }
 }
 
 #[cfg(test)]

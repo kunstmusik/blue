@@ -576,7 +576,8 @@ fn private_peer_failure_never_advances_or_retries_mutation() {
     let socket = std::path::Path::new(std::ffi::OsStr::from_bytes(&address[b"ipc://".len()..]));
     fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 
-    let (config, trace) = scripted(&private, "lost");
+    let (mut config, trace) = scripted(&private, "lost");
+    config.startup_recovery = Some(Arc::default());
     let error = EngineSession::start(config, pass(2), program()).unwrap_err();
     assert!(
         matches!(error, EngineError::Timeout("COMPILE_ORC")),
@@ -584,7 +585,8 @@ fn private_peer_failure_never_advances_or_retries_mutation() {
     );
     assert_eq!(fs::read(trace).unwrap(), [9, 0x13, 0x0a, 4, 4, 4, 4, 2]);
 
-    let (config, trace) = scripted(&private, "reject");
+    let (mut config, trace) = scripted(&private, "reject");
+    config.startup_recovery = Some(Arc::default());
     let error = EngineSession::start(config, pass(3), program()).unwrap_err();
     assert!(
         matches!(
@@ -2040,5 +2042,76 @@ while time.time() < deadline:
         ),
         "{error}"
     );
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn startup_recovery_reaps_before_one_retry_and_admits_only_one_performer() {
+    let private = Private::new().unwrap();
+    let (mut config, trace) = scripted(&private, "fresh");
+    let attempts = private.dir.join("attempts");
+    let script = format!(
+        r#"log={}
+if [ ! -f "$log" ]; then
+    echo first > "$log"
+    trap 'echo retired >> "$log"; exit 0' TERM
+    while :; do :; done
+fi
+echo second >> "$log"
+exec {} "$@""#,
+        shell_arg(&attempts),
+        shell_arg(&config.executable)
+    );
+    config.executable = script_path(&private, "slow.sh", &script);
+    config.startup_timeout = Duration::from_secs(2);
+    let startup = Arc::new(crate::engine::StartupRecovery::default());
+    config.startup_recovery = Some(startup.clone());
+    let session = EngineSession::start(config, pass(42), program()).unwrap();
+    session.stop().unwrap();
+    assert!(startup.take_recovered());
+    assert!(!startup.take_recovered());
+    assert_eq!(
+        fs::read_to_string(attempts).unwrap(),
+        "first\nretired\nsecond\n"
+    );
+    let commands = fs::read(trace).unwrap();
+    assert_eq!(commands.iter().filter(|&&code| code == 2).count(), 1);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn startup_recovery_failed_manual_restart_cannot_offer_or_launch_again() {
+    let private = Private::new().unwrap();
+    let trace = private.dir.join("attempts");
+    let path = script_path(
+        &private,
+        "fail.sh",
+        &format!("echo launch >> {}\nexit 1", shell_arg(&trace)),
+    );
+    let mut config = EngineConfig::new(path, zmq_library());
+    let startup = Arc::new(crate::engine::StartupRecovery::default());
+    config.startup_recovery = Some(startup.clone());
+    let worker = thread::spawn(move || EngineSession::start(config, pass(42), program()));
+    let start = Instant::now();
+    loop {
+        if let Some(prompt) = startup.take_prompt() {
+            assert_eq!(prompt.failure, StartupFailure::Exited);
+            assert!(!prompt.automatic_attempted);
+            prompt.restart();
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(TICK);
+    }
+    assert!(matches!(
+        worker.join().unwrap(),
+        Err(EngineError::Exited { .. })
+    ));
+    assert!(startup.take_prompt().is_none());
+    assert_eq!(fs::read_to_string(trace).unwrap(), "launch\nlaunch\n");
     fs::remove_dir_all(&private.dir).unwrap();
 }

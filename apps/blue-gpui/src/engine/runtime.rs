@@ -47,6 +47,7 @@ impl RuntimePreferences {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Runtime {
+    pub(crate) startup: Option<Arc<blue_host::engine::StartupRecovery>>,
     engine: Option<PathBuf>,
     library: Option<PathBuf>,
     pub(super) output: RealtimeOutput,
@@ -70,6 +71,7 @@ impl Runtime {
             }
         }
         Self {
+            startup: None,
             engine: path(preferences.engine, "BLUE_ENGINE_PATH"),
             library: path(preferences.library, "LIBCSOUND_PATH"),
             output: preferences.output,
@@ -260,7 +262,9 @@ fn collect(
         if result.is_err() {
             readers.store(true, Ordering::Release);
             let _ = child.kill();
-            let _ = child.wait();
+            child
+                .wait()
+                .map_err(|error| format!("Could not confirm engine check exit: {error}"))?;
         }
         let status = result?;
         let joined = |value: thread::Result<io::Result<Vec<u8>>>| {

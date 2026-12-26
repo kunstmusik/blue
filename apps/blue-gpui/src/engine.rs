@@ -267,6 +267,7 @@ pub(crate) type Gate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A Score pass from the moment that Play is asked for until it stops.
 struct ScorePass {
+    startup: Option<Arc<blue_host::engine::StartupRecovery>>,
     /// The preparation that it came from.
     token: Arc<AtomicBool>,
     /// Set for a tool's Play, which needs its permission until the start.
@@ -433,9 +434,15 @@ impl Player {
     }
 
     /// `prepare` for the Score, which edits do not cancel.
+    #[cfg(test)]
     pub(crate) fn prepare_score(&mut self) -> Arc<AtomicBool> {
+        self.prepare_score_request(false)
+    }
+
+    pub(crate) fn prepare_score_request(&mut self, interactive: bool) -> Arc<AtomicBool> {
         let token = self.prepare();
         self.score = Some(ScorePass {
+            startup: interactive.then(Arc::default),
             token: token.clone(),
             gate: None,
             edited: false,
@@ -456,6 +463,13 @@ impl Player {
         self.score
             .as_ref()
             .is_some_and(|pass| Arc::ptr_eq(&pass.token, token))
+    }
+
+    pub(crate) fn startup_recovery(&self) -> Option<&Arc<blue_host::engine::StartupRecovery>> {
+        let pass = self.score.as_ref()?;
+        // A tool's grant is scoped to the original action only.
+        pass.gate.is_none().then_some(())?;
+        pass.startup.as_ref()
     }
 
     pub(crate) fn gate_score(&mut self, gate: Gate) {
@@ -617,6 +631,13 @@ impl Player {
     }
 
     pub fn status(&self) -> String {
+        if self.active()
+            && self
+                .startup_recovery()
+                .is_some_and(|startup| startup.recovering())
+        {
+            return "Recovering Audio Engine…".into();
+        }
         if let Some(status) = self.clips_status() {
             if status.powered && status.state.is_none() {
                 return if status.input.ready() {
@@ -736,7 +757,9 @@ impl Player {
             self.test_meter_frame = None;
         }
         self.position = None;
-        self.score = None;
+        if let Some(startup) = self.score.take().and_then(|pass| pass.startup) {
+            startup.close();
+        }
         self.finished_with_progress = false;
         self.audition_restore = None;
         if let Some(pending) = self.pending.take() {

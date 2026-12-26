@@ -729,6 +729,9 @@ impl Player {
         &mut self,
         edit: Option<(&ProjectDocument, LiveEdit)>,
     ) -> Option<&'static str> {
+        if let Some(startup) = self.startup_recovery() {
+            startup.close();
+        }
         let Some((document, kind)) = edit else {
             self.stop();
             return None;

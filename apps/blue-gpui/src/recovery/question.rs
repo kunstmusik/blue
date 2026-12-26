@@ -27,6 +27,12 @@ pub(crate) fn claim(owner: Option<EntityId>, window: &mut Window, cx: &mut App) 
         return None;
     }
     let key = Workbench::recovery_prompt_key(window, cx)?;
+    claim_project(key, cx)
+}
+
+/// The main Workbench already holds its own entity mutably. It checks all
+/// frame guards before calling this with the known project identity.
+pub(crate) fn claim_project(key: EntityId, cx: &mut App) -> Option<Rc<()>> {
     if question_pending(key, cx) {
         return None;
     }

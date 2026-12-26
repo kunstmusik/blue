@@ -774,6 +774,7 @@ impl Workbench {
             project.and_then(ProjectEditor::transport),
             self.preview_range(cx),
             clock,
+            self.recovery_label(cx),
             cx,
         );
         let port = project

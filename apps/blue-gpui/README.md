@@ -1633,6 +1633,15 @@ Cmd+R on macOS or Ctrl+R elsewhere. Press the same shortcut or choose
 **Stop** to end playback. **View → Output** shows the last 32 KiB of
 diagnostics and opens on playback failure unless doing so would hide an editor with pending changes.
 
+If a manually started project cannot reach its audio engine, Blue can retry
+one startup timeout after the first child exits. **Recovering** and
+**Recovered** appear in the Playhead card. If startup still fails, choose
+**Restart Audio Engine** to try once more, **Show Diagnostics** to inspect
+or copy the report, or **Cancel** to leave playback stopped. A restart
+continues the waiting request. It does not re-evaluate scripts or replay an
+uncertain engine command. For a Csound compile error, correct the score or
+instrument and start a new Play.
+
 **Project Play** uses the committed range and enabled Score automation.
 Changes to curves, controls or the Score take effect on a fresh Play.
 A project with the Mixer and meters enabled and a supported layout shows

@@ -347,6 +347,7 @@ pub(crate) fn library(engine: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 struct Endpoint {
+    startup: Option<Arc<blue_host::engine::StartupRecovery>>,
     engine: PathBuf,
     zmq: PathBuf,
     csound_library: Option<PathBuf>,
@@ -355,33 +356,53 @@ struct Endpoint {
 
 impl Endpoint {
     fn open(runtime: &Runtime, cancelled: &Arc<AtomicBool>, capture: bool) -> Result<Self, String> {
-        Self::discover(
-            cfg!(any(
-                target_os = "macos",
-                target_os = "linux",
-                target_os = "windows"
-            )),
-            || {
-                let (engine, csound_library) = runtime.resolve()?;
-                #[cfg(test)]
-                if !capture {
-                    return Err(
-                        "Refusing to open a real audio device in a test without capture_path."
-                            .into(),
-                    );
-                }
-                let zmq = library(Some(&engine))?;
-                if !capture {
-                    runtime.qualify_output(&engine, csound_library.as_deref(), cancelled)?;
-                }
-                Ok(Self {
-                    engine,
-                    zmq,
-                    csound_library,
-                    realtime_output: runtime.output.clone(),
-                })
-            },
-        )
+        let discover = || {
+            Self::discover(
+                cfg!(any(
+                    target_os = "macos",
+                    target_os = "linux",
+                    target_os = "windows"
+                )),
+                || {
+                    let (engine, csound_library) = runtime.resolve()?;
+                    #[cfg(test)]
+                    if !capture {
+                        return Err(
+                            "Refusing to open a real audio device in a test without capture_path."
+                                .into(),
+                        );
+                    }
+                    let zmq = library(Some(&engine))?;
+                    Ok(Self {
+                        engine,
+                        zmq,
+                        csound_library,
+                        startup: runtime.startup.clone(),
+                        realtime_output: runtime.output.clone(),
+                    })
+                },
+            )
+        };
+        let endpoint = match discover() {
+            Err(_)
+                if runtime.startup.as_ref().is_some_and(|startup| {
+                    startup.retry(blue_host::engine::StartupFailure::Configuration, cancelled)
+                }) && !cancelled.load(Ordering::Acquire) =>
+            {
+                discover()
+            }
+            result => result,
+        }?;
+        // Device probes can fail during teardown. Never retry a probe or
+        // assert that its child exited based on a generic configuration error.
+        if !capture {
+            runtime.qualify_output(
+                &endpoint.engine,
+                endpoint.csound_library.as_deref(),
+                cancelled,
+            )?;
+        }
+        Ok(endpoint)
     }
 
     // Check managed IPC before either lookup. Standalone CSD and disk
@@ -403,6 +424,7 @@ impl Endpoint {
         meter_manifest: Option<String>,
     ) -> EngineConfig {
         let mut config = EngineConfig::new(self.engine.clone(), self.zmq.clone());
+        config.startup_recovery = self.startup.clone();
         config.cancelled = cancelled;
         config.working_directory = directory;
         config.csound_library = self.csound_library.clone();

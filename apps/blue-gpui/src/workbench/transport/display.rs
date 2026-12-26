@@ -14,6 +14,7 @@ pub(super) fn cards(
     project: Option<&Transport>,
     preview: Option<RenderRange>,
     clock: PlayheadClock,
+    recovery: Option<&'static str>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let (playhead, selection, tip) = if let Some(t) = project {
@@ -31,7 +32,7 @@ pub(super) fn cards(
             None,
         )
     };
-    render_cards(layout, playhead, selection, tip, cx)
+    render_cards(layout, playhead, selection, tip, recovery, cx)
 }
 
 pub(super) fn welcome_cards(layout: Layout, cx: &App) -> impl IntoElement + use<> {
@@ -40,6 +41,7 @@ pub(super) fn welcome_cards(layout: Layout, cx: &App) -> impl IntoElement + use<
         layout,
         ["0.00".into(), format::clock(0.)],
         std::array::from_fn(|_| "—".into()),
+        None,
         None,
         cx,
     )
@@ -50,6 +52,7 @@ fn render_cards(
     playhead: [String; 2],
     selection: [String; 3],
     tip: Option<String>,
+    recovery: Option<&'static str>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let wide = layout.width >= 1360.;
@@ -94,8 +97,19 @@ fn render_cards(
     } else {
         format!("Playhead {}, {selection_label}", playhead.join(" "))
     };
+    let mut playhead = playhead;
+    let mut playhead_label = playhead_label;
+    if let Some(status) = recovery {
+        playhead_label.push_str(&format!(", Audio Engine {status}"));
+        if layout.values_only() {
+            playhead[1] = status.into();
+        }
+    }
     div()
         .id("transport-time")
+        .when(recovery.is_some(), |row| {
+            row.debug_selector(|| "audio-recovery-status".into())
+        })
         .flex()
         // In a single row flex leaves room for the controls. In a column
         // the main axis is vertical, so cap the readouts horizontally.
@@ -121,7 +135,7 @@ fn render_cards(
             el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         })
         .child(
-            card(layout, "PLAYHEAD", play_min, cx)
+            card(layout, recovery.unwrap_or("PLAYHEAD"), play_min, cx)
                 .id("playhead")
                 .role(Role::Label)
                 .aria_label(playhead_label)

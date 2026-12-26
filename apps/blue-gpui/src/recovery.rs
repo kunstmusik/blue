@@ -3,7 +3,9 @@
 mod cleanup;
 mod offer;
 mod question;
-pub(crate) use question::{claim as claim_question, question_pending};
+pub(crate) use question::{
+    claim as claim_question, claim_project as claim_project_question, question_pending,
+};
 mod sidecar;
 mod store;
 #[cfg(test)]
