@@ -708,8 +708,9 @@ fn main() -> std::io::Result<()> {
             match input {
                 Some(input) => open_workbench(input, cx),
                 None => open_app_window(cx, |window, cx| {
-                    recovery::discover(None, window, cx);
-                    cx.new(|cx| welcome::Welcome::new(window, cx))
+                    let welcome = cx.new(|cx| welcome::Welcome::new(window, cx));
+                    recovery::discover(None, welcome.entity_id(), window, cx);
+                    welcome
                 }),
             }
             cx.activate(true);

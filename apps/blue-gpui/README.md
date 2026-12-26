@@ -182,6 +182,20 @@ If a missing Examples folder conflicts with installation records, choose
 Examples** to start from the bundle. Only available options appear. Cancel
 keeps the original records and files.
 
+### Reviewing temporary CSDs
+
+After project recovery, Blue can offer to remove CSDs left by interrupted
+playback or renders. **Keep Files** is the default. **Show in Folder** lets
+you inspect a listed file. **Delete Listed Files** applies only to that list.
+Cancel stops the review.
+
+Blue checks its own inactive, unchanged snapshots in `CsdSnapshots` inside
+its settings folder. When a saved project opens, it also checks that folder
+once for older `tempCsd` files with a numeric suffix. Older Blue versions
+did not mark ownership. Keep anything you might have created or still need.
+Blue skips recent files, locked files and shared system temporary roots.
+It leaves old unmarked `blue-*.csd` files, projects and recovery copies alone.
+
 ## Edit Csound text
 
 **File → Open Example Project** copies the bundled examples (including

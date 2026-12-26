@@ -1,5 +1,6 @@
 //! Recovery copies hold only committed data. A replacement, clean undo or
 //! accepted discard invalidates the pending task before releasing its records.
+mod cleanup;
 mod offer;
 mod sidecar;
 mod store;
@@ -19,6 +20,7 @@ use store::Lease;
 struct Location {
     root: PathBuf,
     scanned: bool,
+    checked_folders: std::collections::HashSet<PathBuf>,
     cleanup: Option<Task<()>>,
 }
 impl Global for Location {}
@@ -28,6 +30,7 @@ pub(crate) fn install_test(root: PathBuf, cx: &mut App) {
     cx.set_global(Location {
         root,
         scanned: false,
+        checked_folders: Default::default(),
         cleanup: None,
     });
 }
@@ -48,6 +51,7 @@ pub(crate) fn install(cx: &mut App) {
         cx.set_global(Location {
             root,
             scanned: false,
+            checked_folders: Default::default(),
             cleanup: None,
         });
     } else {

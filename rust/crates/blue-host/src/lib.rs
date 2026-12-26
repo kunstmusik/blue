@@ -76,8 +76,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Streaming lowercase hexadecimal SHA-256 digest of a file on disk.
 #[cfg(any(feature = "code-repository", feature = "unified-library"))]
 pub fn sha256_file_hex(path: &Path) -> io::Result<String> {
+    sha256_reader_hex(File::open(path)?)
+}
+
+/// Hash an already-open stream, including a caller-supplied read limit.
+#[cfg(any(feature = "code-repository", feature = "unified-library"))]
+pub fn sha256_reader_hex(mut file: impl Read) -> io::Result<String> {
     use sha2::Digest;
-    let mut file = File::open(path)?;
     let mut hasher = sha2::Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {

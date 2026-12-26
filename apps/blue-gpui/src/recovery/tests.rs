@@ -63,8 +63,8 @@ fn restart_offers_an_abandoned_untitled_copy_and_later_preserves_it(
     drop(lease);
     cx.update(|cx| install_test(root.clone(), cx));
     let handle = cx.open_window(gpui::size(gpui::px(900.), gpui::px(600.)), |window, cx| {
-        discover(None, window, cx);
         let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
+        discover(None, welcome.entity_id(), window, cx);
         Root::new(crate::document_content(welcome, cx), window, cx)
     });
     let view = VisualTestContext::from_window(handle.into(), cx);

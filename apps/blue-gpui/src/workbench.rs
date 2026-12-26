@@ -430,6 +430,7 @@ impl Workbench {
                 Input::Project(p) => p.path(),
                 _ => None,
             },
+            cx.entity_id(),
             window,
             cx,
         );

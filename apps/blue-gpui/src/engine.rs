@@ -8,6 +8,7 @@ pub(crate) mod offline;
 mod output;
 pub(crate) mod runtime;
 mod server;
+pub(crate) mod snapshots;
 pub(crate) use server::OrdinaryPauseCommand;
 pub(crate) use server::launcher::LauncherBinding;
 #[cfg(test)]
@@ -28,9 +29,10 @@ pub(crate) use meter::{MeterFrame, MeterLane, MeterObservation, MeterPassId};
 pub(crate) use meter::{MeterLayout, MeterStrip, meter_layout_supported};
 use output::capture;
 pub(crate) use output::{Log, LogPosition};
+use snapshots::Snapshot;
 use std::{
     env,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -40,7 +42,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tempfile::{Builder, TempPath};
 
 pub(crate) fn executable() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("BLUE_ENGINE_PATH") {
@@ -123,15 +124,13 @@ struct Performance {
     // Drop the child before removing its snapshot, including on Windows.
     process: Process,
     command: Command,
-    _snapshot: TempPath,
+    _snapshot: Snapshot,
     looping: bool,
 }
 
 impl Performance {
-    fn command(engine: &Path, text: &str, cwd: Option<&Path>) -> io::Result<(Command, TempPath)> {
-        let mut file = Builder::new().prefix("blue-").suffix(".csd").tempfile()?;
-        file.write_all(text.as_bytes())?;
-        let snapshot = file.into_temp_path();
+    fn command(engine: &Path, text: &str, cwd: Option<&Path>) -> io::Result<(Command, Snapshot)> {
+        let snapshot = Snapshot::create(text)?;
         let mut command = Command::new(engine);
         if let Some(dir) = cwd {
             command.current_dir(dir);
@@ -150,7 +149,7 @@ impl Performance {
         text: &str,
         cwd: Option<&Path>,
         output: &str,
-    ) -> io::Result<(Command, TempPath)> {
+    ) -> io::Result<(Command, Snapshot)> {
         let (mut command, snapshot) = Self::command(engine, text, cwd)?;
         command.arg("-d").arg(output).arg(&snapshot);
         Ok((command, snapshot))
@@ -1078,7 +1077,7 @@ mod tests {
         player.run = Some(Performance {
             process: Process::spawn(&mut command, player.log.clone(), meters).unwrap(),
             command,
-            _snapshot: Builder::new().tempfile().unwrap().into_temp_path(),
+            _snapshot: Snapshot::create("").unwrap(),
             looping: true,
         });
         player

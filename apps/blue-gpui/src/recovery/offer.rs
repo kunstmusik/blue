@@ -95,7 +95,12 @@ fn discover_copies(root: Option<PathBuf>, file: Option<PathBuf>) -> (Vec<Candida
     (copies, issue)
 }
 
-pub(crate) fn discover(file: Option<&Path>, window: &mut Window, cx: &mut App) {
+pub(crate) fn discover(
+    file: Option<&Path>,
+    initiating: EntityId,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if !cx.has_global::<Location>() {
         return;
     }
@@ -105,16 +110,22 @@ pub(crate) fn discover(file: Option<&Path>, window: &mut Window, cx: &mut App) {
     if root.is_none() && file.is_none() {
         return;
     }
-    let file = file.map(Path::to_owned);
+    let startup = root.is_some();
+    let project = file.map(Path::to_owned);
+    let file = project.clone();
     let task = cx
         .background_executor()
         .spawn(async move { discover_copies(root, file) });
     window.defer(cx, move |window, cx| {
-        let owner = crate::window_content_id(window, cx);
+        let owner = Some(initiating);
+        if crate::window_content_id(window, cx) != owner {
+            return;
+        }
         window
             .spawn(cx, async move |cx| {
                 let (copies, issue) = task.await;
                 offer(copies, issue, owner, cx).await;
+                super::cleanup::review(startup, project, owner, cx).await;
             })
             .detach();
     });
@@ -156,7 +167,7 @@ async fn offer(
                 return None;
             }
             let choices: &[&str] = if candidate.lease.is_some() {
-                &["Later", "Recover", "Discard Copy"]
+                &["Later", "Discard Copy", "Recover", "Cancel"]
             } else {
                 &["Cancel", "Recover"]
             };
@@ -177,14 +188,15 @@ async fn offer(
         {
             return;
         }
+        let recover = if candidate.lease.is_some() { 2 } else { 1 };
         match reply {
-            1 => match candidate.recover() {
+            index if index == recover => match candidate.recover() {
                 Ok(project) => {
                     let _ = cx.update(|_, cx| crate::open_workbench(Input::from(project), cx));
                 }
                 Err(_) => issue = true,
             },
-            2 => {
+            1 => {
                 if let Some(mut lease) = candidate.lease.take() {
                     issue |= cx
                         .background_executor()
@@ -195,11 +207,12 @@ async fn offer(
             _ => {}
         }
     }
-    if issue {
-        let _=cx.update(|window,cx| {
-            if owner==crate::window_content_id(window,cx) {
-                drop(window.prompt(PromptLevel::Warning,"Some recovery copies need attention",Some("Blue kept unreadable or deferred copies. Check the Recovery folder and any .blue~ file beside the original."),&["OK"],cx));
-            }
-        });
+    if issue && let Ok(Some(warning)) = cx.update(|window,cx| {
+        (owner == crate::window_content_id(window,cx)).then(|| window.prompt(
+            PromptLevel::Warning, "Some recovery copies need attention",
+            Some("Blue kept unreadable or deferred copies. Check the Recovery folder and any .blue~ file beside the original."),
+            &["OK"],cx))
+    }) {
+        let _ = warning.await;
     }
 }
