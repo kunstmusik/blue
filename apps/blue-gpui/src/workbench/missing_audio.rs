@@ -29,6 +29,8 @@ use std::{
     },
 };
 
+mod folder;
+pub(super) use folder::on_open;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +45,8 @@ struct Scope {
     root: EntityId,
     document: String,
     revision: u32,
+    prompt_epoch: Option<u64>,
+    audio_revoked: Arc<AtomicBool>,
     audio_root: PathBuf,
     project_file: PathBuf,
     cancelled: Arc<AtomicBool>,
@@ -51,6 +55,7 @@ struct Scope {
 impl Scope {
     fn current(&self, window: &Window, cx: &App) -> bool {
         if self.cancelled.load(Ordering::Acquire)
+            || window.has_active_prompt()
             || self.window != window.window_handle()
             || window_content_id(window, cx) != Some(self.root)
         {
@@ -69,6 +74,10 @@ impl Scope {
         let shell = shell.read(cx);
         let editor = self.editor.read(cx);
         matches!(&shell.playback, Playback::Project(current) if *current == self.editor)
+            && !self.audio_revoked.load(Ordering::Acquire)
+            && editor.prompt_epoch() == self.prompt_epoch
+            && !editor.prompt_active()
+            && !editor.script_prompt_open()
             && editor.path() == Some(self.project_file.as_path())
             && editor.track_audio_root() == Some(self.audio_root.as_path())
             && editor.transport().is_some_and(|transport| {
@@ -80,6 +89,7 @@ impl Scope {
     fn options(&self) -> blue_host::Options {
         blue_host::Options {
             audio_root: Some(self.audio_root.clone()),
+            audio_revoked: self.audio_revoked.clone(),
             cancelled: self.cancelled.clone(),
             ..Default::default()
         }
@@ -109,7 +119,6 @@ struct Repair {
     dialog: Option<DialogId>,
     rows: Vec<Row>,
     busy: bool,
-    scanning: bool,
     message: Option<String>,
     _observe: Subscription,
 }
@@ -150,6 +159,8 @@ impl Workbench {
             document: transport.patch.document.clone(),
             revision: transport.patch.revision,
             audio_root: audio_root.to_owned(),
+            audio_revoked: project.audio_revocation(),
+            prompt_epoch: project.prompt_epoch(),
             project_file: project_file.to_owned(),
             cancelled: Arc::default(),
         };
@@ -159,26 +170,18 @@ impl Workbench {
     fn open_missing_audio_dialog(
         &self,
         scope: Scope,
-        initial: Option<Vec<String>>,
         paths: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let token = scope.cancelled.clone();
-        let (rows, busy, scanning) = match initial {
-            Some(found) => (
-                found
-                    .into_iter()
-                    .map(|original| Row {
-                        original,
-                        choice: None,
-                    })
-                    .collect(),
-                false,
-                false,
-            ),
-            None => (Vec::new(), true, true),
-        };
+        let rows = paths
+            .into_iter()
+            .map(|original| Row {
+                original,
+                choice: None,
+            })
+            .collect();
         let dialog = cx.new(|cx| Repair {
             _observe: cx.observe(&scope.editor, |repair: &mut Repair, _, cx| {
                 if !repair.scope.project_current(cx) {
@@ -189,8 +192,7 @@ impl Workbench {
             scope,
             dialog: None,
             rows,
-            busy,
-            scanning,
+            busy: false,
             message: None,
         });
         let content = dialog.clone();
@@ -214,23 +216,29 @@ impl Workbench {
                 .on_close(move |_, _, _| token.store(true, Ordering::Release))
                 .child(content.clone())
         });
-        dialog.update(cx, |repair, cx| {
-            repair.dialog = Some(id);
-            if repair.scanning {
-                repair.scan(paths, cx);
-            }
-        });
+        dialog.update(cx, |repair, _| repair.dialog = Some(id));
+    }
+
+    fn audio_scan_ready(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.retired
+            && !self.audio_open_pending
+            && !self.picking
+            && Self::owns_window(window, cx)
+            && !window.has_active_prompt()
+            && !self.frame_prompt_active(cx)
+            && !self.project_has_modal(window, cx)
+            && !self.script_prompt_open(cx)
     }
 
     pub(super) fn show_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) || !Self::owns_window(window, cx) {
+        if !self.audio_scan_ready(window, cx) {
             return;
         }
         let Playback::Project(editor) = &self.playback else {
             return;
         };
         let project = editor.read(cx);
-        if project.path().is_none() || project.track_audio_root().is_none() {
+        if project.path().is_none() || project.history().is_none() {
             files::alert(
                 "Open a saved editable project with local audio access to repair its audio references.",
                 window,
@@ -238,26 +246,29 @@ impl Workbench {
             );
             return;
         }
-        self.cancel_missing_audio_discovery();
-        let Some((scope, paths)) = self.missing_audio_scope(window, cx) else {
+        if project.track_audio_root().is_none() {
+            self.offer_audio_folder(true, window, cx);
             return;
-        };
-        self.open_missing_audio_dialog(scope, None, paths, window, cx);
+        }
+        self.scan_audio(true, window, cx);
     }
 
     pub(super) fn discover_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_missing_audio_discovery();
-        if !Self::owns_window(window, cx)
-            || window.has_active_dialog(cx)
-            || self.picking
-            || self.project_has_modal(window, cx)
-        {
-            return;
+        if self.audio_scan_ready(window, cx) {
+            self.scan_audio(false, window, cx);
         }
+    }
+
+    // Manual and automatic scans stay nonmodal until the result arrives.
+    fn scan_audio(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_missing_audio_discovery();
         let Some((scope, paths)) = self.missing_audio_scope(window, cx) else {
             return;
         };
         if paths.is_empty() {
+            if manual {
+                files::alert("No unresolved audio files.", window, cx);
+            }
             return;
         }
         let token = scope.cancelled.clone();
@@ -281,27 +292,16 @@ impl Workbench {
                     {
                         shell.missing_audio_discovery = None;
                     }
-                    if !still_current
-                        || window.has_active_dialog(cx)
-                        || shell.picking
-                        || shell.project_has_modal(window, cx)
-                    {
+                    if !still_current || !shell.audio_scan_ready(window, cx) {
                         return;
                     }
-                    if let Ok(rows) = result
-                        && !rows.is_empty()
-                    {
-                        let dialog_scope = Scope {
-                            cancelled: Arc::default(),
-                            ..scope.clone()
-                        };
-                        shell.open_missing_audio_dialog(
-                            dialog_scope,
-                            Some(rows),
-                            Vec::new(),
-                            window,
-                            cx,
-                        );
+                    match result {
+                        Ok(rows) if !rows.is_empty() => {
+                            shell.open_missing_audio_dialog(scope.clone(), rows, window, cx)
+                        }
+                        Ok(_) if manual => files::alert("No unresolved audio files.", window, cx),
+                        Err(error) if manual => files::alert(&error, window, cx),
+                        _ => {}
                     }
                 });
             });
@@ -311,38 +311,6 @@ impl Workbench {
 }
 
 impl Repair {
-    fn scan(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        let options = self.scope.options();
-        let window = self.scope.window;
-        let scan = cx
-            .background_executor()
-            .spawn(async move { blue_host::unresolved_audio_paths(&paths, &options) });
-        cx.spawn(async move |view, cx| {
-            let result = scan.await;
-            let _ = window.update(cx, |_, window, cx| {
-                let _ = view.update(cx, |repair, cx| {
-                    repair.scanning = false;
-                    if !repair.finish_job(window, cx) {
-                        return;
-                    }
-                    match result {
-                        Ok(rows) => {
-                            repair.rows = rows
-                                .into_iter()
-                                .map(|original| Row {
-                                    original,
-                                    choice: None,
-                                })
-                                .collect();
-                        }
-                        Err(error) => repair.message = Some(error),
-                    }
-                });
-            });
-        })
-        .detach();
-    }
-
     fn finish_job(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         self.busy = false;
         cx.notify();
@@ -620,8 +588,6 @@ impl Render for Repair {
             }));
         let status = if !current {
             Some(STALE)
-        } else if self.scanning {
-            Some("Checking project audio references…")
         } else if let Some(message) = self.message.as_deref() {
             Some(message)
         } else if self.rows.is_empty() {

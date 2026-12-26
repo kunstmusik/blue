@@ -10,7 +10,7 @@ mod store;
 mod tests;
 use crate::project::ProjectEditor;
 use gpui_kit::{App, Context, Global, Task};
-pub(crate) use offer::{discover, failed_open};
+pub(crate) use offer::{discover, discover_then, failed_open};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},

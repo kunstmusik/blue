@@ -121,7 +121,8 @@ pub(crate) struct ProjectSession {
     pub(super) changed: [bool; 3],
     pub(super) clojure_libraries_changed: bool,
     pub(super) audio_root: Option<PathBuf>,
-    audio_revoked: Arc<AtomicBool>,
+    pub(super) audio_revoked: Arc<AtomicBool>,
+    audio_from_launch: bool,
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
     pub(super) targets: Vec<ScoreTarget>,
@@ -224,6 +225,7 @@ impl ProjectSession {
             clojure_libraries_changed: false,
             audio_root: None,
             audio_revoked: Arc::default(),
+            audio_from_launch: audio_root.is_some(),
             transport: None,
             markers: None,
             targets: vec![],
@@ -496,6 +498,18 @@ impl ProjectSession {
 
     pub(super) fn external_enabled(&self) -> bool {
         self.grant(ScriptKind::External).is_some()
+    }
+
+    pub(super) fn launch_audio_root(&self) -> Option<PathBuf> {
+        self.audio_root.clone().filter(|_| self.audio_from_launch)
+    }
+
+    pub(super) fn grant_audio_folder(&mut self, root: PathBuf) {
+        // Save As may have revoked a previous grant. Never re-enable its workers.
+        self.audio_revoked = Arc::default();
+        self.audio_from_launch = false;
+        self.audio_root = Some(root);
+        self.replace_generation(None);
     }
 
     pub(super) fn host_enabled(&self) -> bool {

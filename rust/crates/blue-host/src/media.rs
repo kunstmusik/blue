@@ -41,6 +41,14 @@ pub fn observe_audio(paths: &[String], options: &Options) -> HashMap<String, u32
 /// Report unresolved references under the current grant. No decoding or
 /// project execution occurs. A cancelled scan never returns a partial result.
 pub fn unresolved_audio_paths(paths: &[String], options: &Options) -> Result<Vec<String>, String> {
+    unresolved_with(paths, options, |file| std::fs::File::open(file).map(drop))
+}
+
+fn unresolved_with(
+    paths: &[String],
+    options: &Options,
+    readable: impl Fn(&std::path::Path) -> std::io::Result<()>,
+) -> Result<Vec<String>, String> {
     let root = options
         .audio_root
         .as_deref()
@@ -49,7 +57,11 @@ pub fn unresolved_audio_paths(paths: &[String], options: &Options) -> Result<Vec
     let mut unresolved = Vec::new();
     for path in paths {
         options.check()?;
-        if resolve_audio_path(root, path).is_err() {
+        // Metadata access alone does not mean that playback can open the
+        // file. Probe only an authorized regular file, without decoding it.
+        let file = resolve_audio_path(root, path);
+        options.check()?;
+        if file.and_then(|file| readable(&file)).is_err() {
             unresolved.push(path.clone());
         }
     }
@@ -94,5 +106,48 @@ impl Media {
             return Err("Track audio layout changed during generation. Play again.".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io, path::Path, sync::atomic::Ordering};
+
+    #[test]
+    fn discovery_checks_read_access_only_inside_the_grant_and_stops_on_revocation() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        let options = Options {
+            audio_root: Some(root.clone()),
+            ..Options::default()
+        };
+        // Regular files stand in for recordings. Discovery never decodes them.
+        let inputs = [
+            "Cargo.toml".into(),
+            "src/lib.rs".into(),
+            "../blue-data/Cargo.toml".into(),
+        ];
+        assert_eq!(
+            unresolved_audio_paths(&inputs, &options).unwrap(),
+            [inputs[2].clone()]
+        );
+        let denied = unresolved_with(&inputs, &options, |file| {
+            assert!(file.starts_with(&root));
+            if file == root.join("Cargo.toml") {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(denied, [inputs[0].clone(), inputs[2].clone()]);
+        let cancelled = unresolved_with(&inputs, &options, |file| {
+            assert_eq!(file, root.join("Cargo.toml"));
+            options.audio_revoked.store(true, Ordering::Release);
+            Ok(())
+        });
+        assert!(cancelled.unwrap_err().contains("withdrawn"));
     }
 }

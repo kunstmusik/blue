@@ -278,6 +278,14 @@ pub(crate) mod specs {
         category: Category::Audio,
     };
 
+    pub(crate) const PROJECT_AUDIO_FOLDER: Spec = Spec {
+        kind: Kind::OpenFolder,
+        title: "Choose Project Audio Folder",
+        filters: &[],
+        all_files: false,
+        category: Category::Audio,
+    };
+
     pub(crate) const MISSING_AUDIO_REPLACE: Spec = Spec {
         kind: Kind::OpenFile,
         title: "Choose Replacement File",
@@ -1015,7 +1023,14 @@ pub(crate) fn open_paths(
         Kind::OpenFile | Kind::OpenFiles | Kind::OpenFolder
     ));
     let category = request.spec.category;
-    let starting_folder = resolve_starting_folder(&request, cx);
+    // Project audio access is a session grant. Its owner validates the reply
+    // on a worker. Never probe or remember an unaccepted path here.
+    let remember = request.spec != specs::PROJECT_AUDIO_FOLDER;
+    let starting_folder = if remember {
+        resolve_starting_folder(&request, cx)
+    } else {
+        request.starting_folder.clone()
+    };
 
     #[cfg(test)]
     {
@@ -1029,7 +1044,7 @@ pub(crate) fn open_paths(
         });
         cx.spawn(async move |cx| {
             let result = prompt.await?;
-            if let Ok(Some(paths)) = &result {
+            if remember && let Ok(Some(paths)) = &result {
                 cx.update(|cx| record_last_folder(category, kind, paths, cx));
             }
             result
@@ -1069,7 +1084,7 @@ pub(crate) fn open_paths(
                     .map(|handle| vec![handle.path().to_path_buf()]),
                 Kind::SaveFile => unreachable!(),
             };
-            if let Some(paths) = &result {
+            if remember && let Some(paths) = &result {
                 cx.update(|cx| record_last_folder(category, kind, paths, cx));
             }
             Ok(result)
@@ -1440,6 +1455,7 @@ mod tests {
             ("files/sources.rs (example)", specs::EXAMPLE_OPEN),
             ("files.rs:451", specs::PROJECT_SAVE),
             ("midi_import.rs:21", specs::MIDI_IMPORT),
+            ("missing_audio/folder.rs", specs::PROJECT_AUDIO_FOLDER),
             ("missing_audio.rs:366", specs::MISSING_AUDIO_REPLACE),
             ("files/sources.rs:164 (csd)", specs::IMPORT_CSD),
             ("files/sources.rs:164 (orc)", specs::IMPORT_ORC),

@@ -311,6 +311,7 @@ pub struct Workbench {
     output: PanelId,
     pub(crate) picking: bool,
     audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
+    audio_open_pending: bool,
     missing_audio_discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
     active_inspection: Option<(Arc<std::sync::atomic::AtomicBool>, [bool; 4])>,
@@ -421,15 +422,7 @@ impl Workbench {
         let mut project_panels = None;
         let mut project_properties = None;
         let clips_modal = clips::ModalPresence::default();
-        crate::recovery::discover(
-            match &input {
-                Input::Project(p) => p.path(),
-                _ => None,
-            },
-            cx.entity_id(),
-            window,
-            cx,
-        );
+        missing_audio::on_open(&input, window, cx);
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window, cx);
@@ -915,6 +908,7 @@ impl Workbench {
             output,
             picking: false,
             audio_browse: None,
+            audio_open_pending: true,
             missing_audio_discovery: None,
             offline: None,
             active_inspection: None,
@@ -952,9 +946,6 @@ impl Workbench {
                     .push(cx.observe_release(&root, move |this, _, cx| {
                         this.retire_project(control_id, cx);
                     }));
-            }
-            if !this.retired && Self::owns_window(window, cx) {
-                this.discover_missing_audio(window, cx);
             }
         });
         this

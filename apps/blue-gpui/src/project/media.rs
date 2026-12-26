@@ -105,6 +105,16 @@ impl ProjectEditor {
         }
     }
 
+    pub(crate) fn grant_audio_folder(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.session.grant_audio_folder(root);
+        self.media_edited(None, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn audio_revocation(&self) -> Arc<AtomicBool> {
+        self.session.audio_revoked.clone()
+    }
+
     pub(crate) fn track_audio_root(&self) -> Option<&Path> {
         self.session.audio_root.as_deref()
     }

@@ -218,7 +218,7 @@ fn missing_audio_auto_discovers_on_open_and_relinks_with_undo(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn missing_audio_auto_discovery_stays_silent_when_healthy_unauthorized_or_readonly(
+fn missing_audio_repair_stays_closed_when_healthy_unauthorized_or_readonly(
     cx: &mut TestAppContext,
 ) {
     test_support::init(cx);
@@ -241,7 +241,8 @@ fn missing_audio_auto_discovery_stays_silent_when_healthy_unauthorized_or_readon
     let (_, mut view) = test_support::open(cx, healthy_input);
     assert!(view.debug_bounds("missing-audio-assets").is_none());
 
-    // 2. Missing audio, editable, but no --audio-root grant.
+    assert!(!view.has_pending_prompt());
+    // 2. Ask for the grant first, without opening the repair dialog.
     let unauth_dir = tempfile::tempdir().unwrap();
     let unauth_file = unauth_dir.path().join("unauth.blue");
     fs::write(&unauth_file, TRACK_MEDIA).unwrap();
@@ -251,6 +252,9 @@ fn missing_audio_auto_discovery_stays_silent_when_healthy_unauthorized_or_readon
     let (_, mut view) = test_support::open(cx, unauth_input);
     assert!(view.debug_bounds("missing-audio-assets").is_none());
 
+    assert!(view.has_pending_prompt());
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
     // 3. Missing audio, --audio-root present, but read-only (no --edit-project).
     let ro_dir = tempfile::tempdir().unwrap();
     let ro_file = ro_dir.path().join("readonly.blue");
@@ -265,6 +269,7 @@ fn missing_audio_auto_discovery_stays_silent_when_healthy_unauthorized_or_readon
     )
     .unwrap();
     let (_, mut view) = test_support::open(cx, ro_input);
+    assert!(!view.has_pending_prompt());
     assert!(view.debug_bounds("missing-audio-assets").is_none());
 }
 
@@ -355,11 +360,316 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
             shell.discover_missing_audio(window, cx);
             let token = shell.missing_audio_discovery.clone().unwrap();
             shell.show_missing_audio(window, cx);
-            assert!(shell.missing_audio_discovery.is_none());
+            assert!(shell.missing_audio_discovery.is_some());
             token
         })
     });
     assert!(token.load(std::sync::atomic::Ordering::Acquire));
     view.run_until_parked();
     assert!(view.debug_bounds("missing-audio-assets").is_some());
+}
+
+fn choose_folder(view: &mut VisualTestContext, folder: Option<std::path::PathBuf>) {
+    view.simulate_prompt_answer("Choose Folder…");
+    view.run_until_parked();
+    view.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        folder.map(|path| vec![path])
+    });
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn file_open_offers_a_session_folder_then_repairs_a_moved_recording(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ordinary.blue");
+    fs::write(&file, TRACK_MEDIA).unwrap();
+    let (_, mut first) = test_support::open(cx, crate::Input::from(ProjectEditor::untitled()));
+    first.dispatch_action(crate::OpenProject);
+    first.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+    first.run_until_parked();
+    let original = first.update(|window, _| window.window_handle());
+    let handle = cx.read(|cx| cx.windows().into_iter().find(|w| *w != original).unwrap());
+    let shell = cx.read(|cx| {
+        let root = handle.downcast::<gpui::component::Root>().unwrap();
+        crate::window_content(root.read(cx).unwrap(), cx)
+            .downcast::<Workbench>()
+            .ok()
+            .unwrap()
+    });
+    let editor = cx.read(|cx| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        editor.clone()
+    });
+    let mut view = VisualTestContext::from_window(handle, cx);
+    assert!(cx.read(|cx| !editor.read(cx).host_enabled()));
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    let moved = dir.path().join("moved.wav");
+    test_support::write_track_wave(&moved, 100, 200);
+    choose_folder(&mut view, Some(dir.path().to_owned()));
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert!(!editor.history().unwrap().dirty());
+        let (options, _) = editor.host_snapshot().unwrap();
+        assert_eq!(options.audio_root, Some(dir.path().canonicalize().unwrap()));
+        assert!(options.java.is_none() && !options.javascript && !options.external);
+    });
+    click(&mut view, "missing-audio-browse-0");
+    cx.simulate_path_prompt_response(|_| Some(vec![moved]));
+    view.run_until_parked();
+    click(&mut view, "missing-audio-apply");
+    cx.read(|cx| assert_eq!(paths(editor.read(cx)), ["moved.wav"]));
+    view.dispatch_action(UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(paths(editor.read(cx)), ["source.wav"]);
+        assert!(!editor.read(cx).history().unwrap().dirty());
+    });
+    view.dispatch_action(RedoProject);
+    view.run_until_parked();
+    view.dispatch_action(SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(file, true);
+    assert_eq!(paths(&reopened), ["moved.wav"]);
+    assert!(!reopened.host_enabled());
+
+    let old = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.missing_audio_scope(window, cx).unwrap().0.options()
+        })
+    });
+    let replacement = cx.read(|cx| editor.read(cx).reload_from_disk().unwrap());
+    assert!(replacement.track_audio_root().is_none());
+    view.dispatch_action(crate::SaveAsProject);
+    view.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("retargeted.blue")));
+    view.run_until_parked();
+    assert!(cx.read(|cx| !editor.read(cx).host_enabled()));
+    view.dispatch_action(OpenMissingAudioAssets);
+    view.run_until_parked();
+    choose_folder(&mut view, Some(dir.path().to_owned()));
+    let new = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.missing_audio_scope(window, cx).unwrap().0.options()
+        })
+    });
+    assert!(blue_host::unresolved_audio_paths(&[], &old).is_err());
+    assert!(blue_host::unresolved_audio_paths(&[], &new).is_ok());
+}
+
+#[gpui::test]
+fn recovery_and_cleanup_precede_optional_audio_and_retry(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::recovery::install_test(dir.path().join("recovery"), cx));
+    let file = dir.path().join("ordered.blue");
+    fs::write(&file, TRACK_MEDIA).unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fs::write(dir.path().join("ordered.blue~"), test_support::SINE).unwrap();
+    let csd = dir.path().join("tempCsd1720000000111222.csd");
+    fs::write(&csd, "<CsoundSynthesizer>\n</CsoundSynthesizer>\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&csd)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let (shell, mut view) =
+        test_support::open(cx, crate::Input::from(ProjectEditor::open(file, true)));
+    let no_grant = |cx: &gpui::App| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        assert!(!editor.read(cx).host_enabled());
+        assert!(!editor.read(cx).history().unwrap().dirty());
+    };
+    assert!(view.pending_prompt().unwrap().0.contains("Recover"));
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.audio_open_pending);
+            shell.show_missing_audio(window, cx);
+            assert!(!shell.picking);
+        });
+    });
+    assert!(view.pending_prompt().unwrap().0.contains("Recover"));
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    view.simulate_prompt_answer("Keep Files");
+    view.run_until_parked();
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    cx.read(no_grant);
+    view.dispatch_action(OpenMissingAudioAssets);
+    view.run_until_parked();
+    choose_folder(&mut view, None);
+    cx.read(no_grant);
+    view.dispatch_action(OpenMissingAudioAssets);
+    view.run_until_parked();
+    choose_folder(&mut view, Some(dir.path().join("vanished")));
+    assert!(
+        view.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Cannot open the audio folder")
+    );
+    view.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    cx.read(no_grant);
+    let other = tempfile::tempdir().unwrap();
+    test_support::write_track_wave(&other.path().join("source.wav"), 100, 200);
+    view.dispatch_action(OpenMissingAudioAssets);
+    view.run_until_parked();
+    choose_folder(&mut view, Some(other.path().to_owned()));
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    assert!(
+        view.pending_prompt()
+            .unwrap()
+            .1
+            .contains("No unresolved audio files.")
+    );
+    view.simulate_prompt_answer("OK");
+    cx.read(|cx| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        assert_eq!(
+            editor.read(cx).track_audio_root(),
+            Some(other.path().canonicalize().unwrap().as_path())
+        );
+    });
+}
+
+#[gpui::test]
+fn audio_folder_picker_ignores_replaced_project_and_skips_unsaved_recovery(
+    cx: &mut TestAppContext,
+) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("closed.blue");
+    fs::write(&file, TRACK_MEDIA).unwrap();
+    let (shell, mut view) =
+        test_support::open(cx, crate::Input::from(ProjectEditor::open(file, true)));
+    view.simulate_prompt_answer("Choose Folder…");
+    view.run_until_parked();
+    let recovered = crate::project::ProjectSession::recovered(TRACK_MEDIA.into()).unwrap();
+    view.update(|window, cx| crate::replace_project(ProjectEditor::new(recovered), window, cx));
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().to_owned()]));
+    view.run_until_parked();
+    assert!(!view.has_pending_prompt());
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    cx.update(|cx| {
+        assert!(crate::file_dialog::last_folder(crate::file_dialog::Category::Audio, cx).is_none())
+    });
+    cx.read(|cx| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        assert!(!editor.read(cx).host_enabled());
+    });
+}
+
+#[gpui::test]
+fn audio_folder_picker_does_not_grant_after_a_project_edit(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("edited.blue");
+    fs::write(&file, TRACK_MEDIA).unwrap();
+    let (shell, mut view) =
+        test_support::open(cx, crate::Input::from(ProjectEditor::open(file, true)));
+    view.simulate_prompt_answer("Choose Folder…");
+    view.run_until_parked();
+    let editor = view.update(|window, cx| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let editor = editor.clone();
+        editor.update(cx, |project, cx| {
+            let patch = project.document().unwrap().project_code_patch(
+                ProjectCodeField::GlobalScore,
+                "; changed during picker".into(),
+            );
+            assert!(project.command(
+                Command::from(ProjectOperation::ProjectCode(patch)),
+                |_| {},
+                window,
+                cx
+            ));
+        });
+        editor
+    });
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().to_owned()]));
+    view.run_until_parked();
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    cx.read(|cx| {
+        assert!(!editor.read(cx).host_enabled());
+        assert!(editor.read(cx).history().unwrap().dirty());
+        assert!(!shell.read(cx).picking);
+    });
+}
+
+#[gpui::test]
+fn manual_scan_yields_to_project_prompts_and_close(cx: &mut TestAppContext) {
+    let (_dir, shell, editor, mut view) = setup(cx);
+    click(&mut view, "missing-audio-close");
+    let reverted = cx.read(|cx| editor.read(cx).reload_from_disk().unwrap());
+    assert_eq!(
+        reverted.track_audio_root(),
+        cx.read(|cx| editor
+            .read(cx)
+            .track_audio_root()
+            .map(std::path::Path::to_owned))
+            .as_deref()
+    );
+    view.update(|window, cx| {
+        let snapshot = editor.update(cx, |editor, cx| editor.begin_prompt(cx).unwrap());
+        shell.update(cx, |shell, cx| {
+            shell.show_missing_audio(window, cx);
+            assert!(shell.missing_audio_discovery.is_none());
+        });
+        editor.update(cx, |editor, cx| assert!(editor.finish_prompt(snapshot, cx)));
+        shell.update(cx, |shell, cx| shell.show_missing_audio(window, cx));
+        let snapshot = editor.update(cx, |editor, cx| editor.begin_prompt(cx).unwrap());
+        editor.update(cx, |editor, cx| assert!(editor.finish_prompt(snapshot, cx)));
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.show_missing_audio(window, cx);
+            assert!(shell.missing_audio_discovery.is_some());
+            assert!(shell.should_close(window, cx));
+        });
+        window.remove_window();
+    });
+    cx.background_executor.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn manual_check_without_references_reports_no_unresolved_files(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no-media.blue");
+    fs::write(&path, test_support::SINE).unwrap();
+    let (_, mut view) = test_support::open(cx, crate::Input::from(ProjectEditor::open(path, true)));
+    assert!(!view.has_pending_prompt());
+    view.dispatch_action(OpenMissingAudioAssets);
+    view.run_until_parked();
+    assert!(
+        view.pending_prompt()
+            .unwrap()
+            .1
+            .contains("No unresolved audio files.")
+    );
+    assert!(!cx.did_prompt_for_paths());
 }

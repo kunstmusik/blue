@@ -1384,6 +1384,10 @@ fn property_and_object_changes_follow_electron(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_audio_clip_takes_a_new_duration(cx: &mut TestAppContext) {
     let mut f = fixture(cx, crate::test_support::TRACK_MEDIA);
+    // Editing clip placement does not require access to the backing audio.
+    assert!(f.view.pending_prompt().unwrap().0.contains("local audio"));
+    f.view.simulate_prompt_answer("Cancel");
+    f.view.run_until_parked();
     f.allow(Permission::Edit);
     let document = f.document();
     let path = (0..document.score_timeline().len())

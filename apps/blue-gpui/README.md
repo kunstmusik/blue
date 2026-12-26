@@ -1435,6 +1435,15 @@ On the shared transport, the primary control switches to **Pause** and then **Re
 
 ## Use local Track audio
 
+When you open an editable, saved project with recordings, select **Choose Folder…**
+to let Blue read recordings for this session. After reviewing any recovery copies
+and temporary files, you can decline and keep editing. Try again later with
+**Tools → Missing Audio Assets**. A missing or unreadable file can be relinked
+there. Relinking is undoable. The chosen folder grants no script access.
+Save As and Revert end access granted in the picker.
+
+You can also supply a folder at launch.
+
 ```sh
 pnpm rust:ui --edit-project --audio-root /path/to/wavs /path/to/project.blue
 ```

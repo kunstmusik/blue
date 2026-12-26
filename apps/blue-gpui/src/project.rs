@@ -200,7 +200,7 @@ impl ProjectEditor {
             path.to_owned(),
             true,
             jar.clone().filter(|_| granted),
-            self.session.audio_root.clone(),
+            self.session.launch_audio_root(),
         );
         editor.session.set_launch_jar(jar);
         if editor.history().is_none() {
