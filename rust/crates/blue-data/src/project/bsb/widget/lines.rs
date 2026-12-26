@@ -53,7 +53,7 @@ impl Lines {
                     warnings.push(child.issue(
                         "BSB-LINE-ORDER", Some("linePoint"), Some(&number(pair[1].0)),
                         "The envelope moves backwards in x. Blue retained the Java point order.",
-                        "Review the descending segment before playback. Correct it before opening in Electron.",
+                        "Review the descending segment before playback. Older Electron builds may reject this envelope.",
                     ).warning());
                 }
                 lines.push(line);

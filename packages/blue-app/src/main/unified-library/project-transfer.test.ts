@@ -1,5 +1,6 @@
 import {
   BlueData,
+  readResourceXml,
   assessClipPlaybackEligibility,
   BlueX7,
   AutomationCurve,
@@ -849,6 +850,48 @@ describe('project library transfer', () => {
     expect(channel.getPostEffects()).toHaveLength(1);
     expect((channel.getPostEffects()[0] as Effect).getName()).toBe('Project Delay');
     expect(channel.getPostEffects()[0]).not.toBe(effect);
+  });
+
+  it('keeps a descending Java envelope and its diagnostic on project Effect insertion', () => {
+    const project = activeProject();
+    const channel = new Channel();
+    channel.setName('Lead');
+    channel.setAssociation('1');
+    const loaded = readResourceXml(
+      'effect',
+      '<effect><name>Fall</name><graphicInterface>' +
+        '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBLineObject" uniqueId="env">' +
+        '<objectName>curve</objectName><lines><line version="2" name="env" min="0" max="1">' +
+        '<linePoint x="0.75" y="1"/><linePoint x="0.5" y="0"/>' +
+        '</line></lines></bsbObject></graphicInterface></effect>',
+      { kind: 'effect', label: 'Original' },
+    );
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded.diagnostics));
+    const effect = loaded.value as Effect;
+    const before = effect.saveAsXML().toXml();
+    channel.getPreEffects().push(effect);
+    project.data.getMixer().getChannels().push(channel);
+    const adapter = new UnifiedLibraryProjectAdapter(project.provider);
+    const source = adapter.list('effect')[0]!;
+    const receipt = adapter.applyInsertion({
+      key: source.key,
+      target: {
+        ...target('effect', project.revision),
+        channelId: createMixerSnapshot(project.data.getMixer()).channels[0]!.id,
+        chain: 'post',
+        insertIndex: 0,
+      },
+      mode: 'independent',
+    });
+    expect(receipt.diagnostics).toEqual([
+      expect.objectContaining({ code: 'BSB-LINE-ORDER', severity: 'warning' }),
+    ]);
+    expect(effect.saveAsXML().toXml()).toBe(before);
+    const copy = channel.getPostEffects()[0] as Effect;
+    expect(copy).not.toBe(effect);
+    expect(copy.saveAsXML().toXml()).toMatch(
+      /<linePoint x="0\.75" y="1"\/>\s*<linePoint x="0\.5" y="0"\/>/,
+    );
   });
 
   it('rejects a changed Effect chain boundary before mutation', () => {

@@ -312,7 +312,7 @@ async function inspectAudioLayers(page) {
   }
   for (const kind of ['AudioFile', 'PolyObject']) {
     const input = `<blueData><score><audioLayerGroup><tracks><track><soundObject type="blue.soundObject.${kind}"/></track></tracks></audioLayerGroup></score></blueData>`;
-    await retainedTraversal(input, page, 'type', 'TRACK-ELECTRON-PLACEMENT', (saved) =>
+    await retainedTrackPlacement(input, page, 'type', 'TRACK-ELECTRON-PLACEMENT', (saved) =>
       assert.ok(saved.includes('type="blue.soundObject.' + kind + '"')),
     );
   }
@@ -360,21 +360,7 @@ async function inspectAudioLayers(page) {
   console.log('Historical Audio Layer XML:', valid.length, 'accepted,', invalid.length, 'rejected');
 }
 
-// Rust follows Java's explicit v2 point traversal here. The TypeScript
-// reference rejects this segment, so keep this outside the equivalence set.
-async function inspectJavaEnvelope(page) {
-  const points =
-    '<linePoint x="0" y="0"/><linePoint x="0.75" y="1"/><linePoint x="0.5" y="0"/><linePoint x="1" y="0"/>';
-  const xml = readFileSync(join(root, 'rust/fixtures/bsb-controls.blue'), 'utf8').replace(
-    '<points>0,0 0.25,1 1,0</points>',
-    points,
-  );
-  await retainedTraversal(xml, page, 'conflict', 'BSB-LINE-ORDER', (canonical) => {
-    assert.ok(canonical.replace(/>\s+</g, '><').includes(points));
-  });
-}
-
-async function retainedTraversal(xml, page, error, code, checkSave) {
+async function retainedTrackPlacement(xml, page, error, code, checkSave) {
   const model = new Project();
   try {
     const result = JSON.parse(model.loadXml(xml, 'example', 'corpus'));
@@ -395,6 +381,40 @@ async function retainedTraversal(xml, page, error, code, checkSave) {
   } finally {
     model.free();
   }
+}
+
+// Compare the original traversal and both applications' canonical saves.
+// Older Electron versions rejected a signed segment before the first save.
+async function inspectJavaEnvelope(page) {
+  const points =
+    '<linePoint x="0" y="0"/><linePoint x="0.75" y="1"/><linePoint x="0.5" y="0"/><linePoint x="1" y="0"/>';
+  const xml = readFileSync(join(root, 'rust/fixtures/bsb-controls.blue'), 'utf8')
+    .replace('0x68cba6ff', '0x12345601')
+    .replace('<points>0,0 0.25,1 1,0</points>', points);
+  await retainedTraversal(xml, page, (canonical) => {
+    assert.ok(canonical.includes(`color="${0x01123456}"`));
+    assert.ok(canonical.replace(/>\s+</g, '><').includes(points));
+  });
+}
+
+async function retainedTraversal(xml, page, checkSave) {
+  let saved;
+  const reports = await inspect(xml, page, false, (canonical) => {
+    checkSave(canonical);
+    saved = canonical;
+  });
+  const warning = (diagnostics) => {
+    const found = diagnostics.filter((d) => d.code === 'BSB-LINE-ORDER');
+    assert.equal(found.length, 1);
+    const { severity, path, member, value, message, recovery } = found[0];
+    assert.equal(severity, 'warning');
+    return { severity, path, member, value, message, recovery };
+  };
+  assert.deepEqual(warning(reports.original.diagnostics), warning(reports.typescript));
+  const electron = readProjectXml(saved);
+  assert.ok(electron.ok);
+  assert.deepEqual(warning(reports.canonical.diagnostics), warning(electron.diagnostics));
+  assert.equal(electron.value.historyCopy().saveToString(), saved);
 }
 
 async function inspectHistoricalReferences(page) {
@@ -462,18 +482,12 @@ async function inventory(page) {
       '900d559801538f9462ee53a9c57398e1a3f48763c04cc301e166ad34115c1294',
       'Expected the original unzipped issue 770 project',
     );
-    await retainedTraversal(
-      original.toString('utf8'),
-      page,
-      'conflict',
-      'BSB-LINE-ORDER',
-      (saved) => {
-        assert.equal(
-          sha256(saved),
-          'a6bce49b086128aeac47acf4b18ab2d43460266bb39e982a965786d5abf7eda8',
-        );
-      },
-    );
+    await retainedTraversal(original.toString('utf8'), page, (saved) => {
+      assert.equal(
+        sha256(saved),
+        'a6bce49b086128aeac47acf4b18ab2d43460266bb39e982a965786d5abf7eda8',
+      );
+    });
     console.log(
       'Issue 770 original and canonical XML passed',
       page ? 'native, Node and Chromium WASM' : 'native and Node WASM',

@@ -282,12 +282,17 @@ The loader SHALL normalize Score audioLayerGroup elements to typed trackLayerGro
 
 ### Requirement: Preserve explicit Java BSB envelope traversal
 
-The shared BSB loader SHALL retain explicit version 2 linePoint traversal in source order and diagnose descending x at its owning line. The diagnostic MUST explain that TypeScript cannot reopen the envelope until corrected. Ordinary unordered Score and Zak lines MUST remain errors.
+The shared BSB loaders SHALL retain explicit version 2 linePoint traversal in source order and diagnose descending x at its owning line. The diagnostic MUST explain the risk to older readers. Ordinary unordered Score and Zak lines MUST remain errors.
 
 #### Scenario: Descending segment
 
 - **WHEN** a Java BSB widget contains an explicitly encoded descending segment
-- **THEN** the typed points and signed relative displacement survive canonical reload with a warning and without sorting or clamping.
+- **THEN** the typed points and signed relative displacement survive canonical reload with a warning and without sorting or clamping in Rust and the maintained TypeScript implementation.
+
+#### Scenario: Rehydrate a reported envelope
+
+- **WHEN** an internal editor copy encounters the known traversal warning on a previously admitted envelope
+- **THEN** retain authored points and color bytes, leaving unrelated diagnostics fatal.
 
 #### Scenario: Invalid mixed format
 
@@ -444,3 +449,12 @@ Project compatibility evidence SHALL map each historical upgrade and reusable lo
 
 - **WHEN** a positive widget font would round to zero or an automation Line point would change again on reload
 - **THEN** preserve the exact positive size and refuse an unstable automation conversion at its source before publication. A rejected edit or replacement leaves the active project and history intact.
+
+### Requirement: Reciprocal widget font persistence
+
+The maintained writers SHALL retain a positive BSB font size exactly when integral rounding would produce zero.
+
+#### Scenario: Small positive font
+
+- **WHEN** a nested Group and Label with 0.25 point fonts pass through both writers
+- **THEN** both sizes remain positive and exact after two saves and invalid zero inputs remain errors.

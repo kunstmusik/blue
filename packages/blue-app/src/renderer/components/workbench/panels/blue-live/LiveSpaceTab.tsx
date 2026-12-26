@@ -1,3 +1,4 @@
+import { loadSoundObjectSnapshot } from '../../../../../shared/project-editor/snapshot-xml';
 import { LiveMachinePlacementError } from '../../../../../shared/project-editor/machine-live-eligibility';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
@@ -7,7 +8,6 @@ import {
   TimeContext,
   TimePosition,
   createSoundObject,
-  loadSoundObjectFromXML,
   isLiveSoundObjectEligible,
 } from '@blue/data';
 import {
@@ -1302,7 +1302,7 @@ function createLiveObjectCellSnapshot(args: {
 }): LiveObjectCellSnapshot | null {
   try {
     const soundObject = args.serializedXml
-      ? loadSoundObjectFromXML(Element.parse(args.serializedXml))
+      ? loadSoundObjectSnapshot(Element.parse(args.serializedXml))
       : createSoundObject(args.objectType);
     if (!soundObject || !isBlueLiveSoundObjectType(soundObject.constructor.name)) {
       throw new Error('Unable to load Live Space sound object');

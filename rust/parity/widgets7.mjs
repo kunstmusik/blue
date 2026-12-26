@@ -257,7 +257,28 @@ const historicalEffect =
   '<effect><name>historical controls</name>' +
   historicalSynth.match(/<graphicInterface>[\s\S]*?<\/graphicInterface>/)[0] +
   '</effect>';
+const signed = widget(
+  'LineObject',
+  'signed',
+  '<objectName>envelope</objectName><lines><line name="gain" version="2" min="0" max="1">' +
+    '<linePoint x="0.75" y="1"/><linePoint x="0.5" y="0"/></line></lines>',
+);
+const signedSynth = builder(signed, '; inert');
+const signedEffect = '<effect><graphicInterface>' + signed + '</graphicInterface></effect>';
 export const widgetResources = [
+  ['instrument', signedSynth],
+  ['effect', signedEffect],
+  [
+    'instrument',
+    builder(
+      widget(
+        'Label',
+        'legacy',
+        '<label>Fine</label><font><name>Roboto</name><size>0.25</size><style>2</style></font>',
+      ),
+      '; inert',
+    ),
+  ],
   ['instrument', historicalSynth],
   ['effect', historicalEffect],
   ['instrument', builder(invalidMetadata[1][1], '; conflict'), true],

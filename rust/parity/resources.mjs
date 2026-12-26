@@ -172,7 +172,7 @@ export function resourceSuite(matches) {
     if (value.ok && !writerCases.has(xml)) {
       const reopen = reference(source, value.xml);
       for (const d of reopen.diagnostics)
-        assert.ok(['P-TIME-STATE-HISTORICAL-RULER', 'SL-H06'].includes(d.code));
+        assert.ok(['P-TIME-STATE-HISTORICAL-RULER', 'SL-H06', 'BSB-LINE-ORDER'].includes(d.code));
       assert.deepEqual(
         reopen,
         { ...value, diagnostics: reopen.diagnostics },

@@ -453,7 +453,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 ### Migration follow-through
 
 - **220. [Review triage](specs/rust-development/review-followups.md).** Map all 21 reported open findings to an existing check, policy decision or testable follow-up. Keep measurements tied to their original revision.
-- **221. BSB exchange.** Check the #770 envelope and small positive fonts through both applications' data readers, copies and saves. Preserve the original attachment and keep older-reader limitations visible.
+- **221. [BSB exchange](specs/project-xml/evidence.md#phase-221-bsb-exchange).** Both readers preserve the #770 envelope and tiny positive fonts across saves. Older readers still need qualification. Before widening Electron disk instrument import, retain root Group metadata and child parameter bindings across UI snapshots.
 - **222. Mixer volume.** Recreate the historical TypeScript writer, preserve the independent channel scalar through XML and history and demonstrate unchanged gain.
 - **223. Early automation.** Characterize the former precision modes. Migrate owner-bound controls only when their authored values and meaning can be established. Reject ambiguous inputs before replacement.
 - **224. Nested library XML.** Check the supported Java SoundObject folder aliases and strict root and leaf boundaries through import, current export, rollback and reimport.

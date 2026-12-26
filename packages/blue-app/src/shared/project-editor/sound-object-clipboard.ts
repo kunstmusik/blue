@@ -1,9 +1,9 @@
+import { loadSoundObjectSnapshot } from './snapshot-xml';
 import {
   AudioClip,
   Element,
   ObjRefLoadMap,
   ObjRefSaveMap,
-  loadSoundObjectFromXML,
   type SoundObjectLibrary,
   type TrackItem,
 } from '@blue/data';
@@ -18,7 +18,7 @@ export function readClipboardItem(xml: string, refs: ObjRefLoadMap): TrackItem {
   const root = Element.parse(xml);
   return root.getName() === 'audioClip'
     ? AudioClip.loadFromXML(root)
-    : loadSoundObjectFromXML(root, refs);
+    : loadSoundObjectSnapshot(root, refs);
 }
 
 export function clipboardSaveRefs(library: SoundObjectLibrary): ObjRefSaveMap {

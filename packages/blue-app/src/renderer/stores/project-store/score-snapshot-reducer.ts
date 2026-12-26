@@ -1,3 +1,4 @@
+import { loadSoundObjectSnapshot } from '../../../shared/project-editor/snapshot-xml';
 import {
   AudioClip,
   DEFAULT_LAYER_COLOR,
@@ -6,7 +7,6 @@ import {
   createSoundObject,
   getSoundObjectTypeDescriptor,
   isValidLayerColorInput,
-  loadSoundObjectFromXML,
   normalizeLayerColor,
   resolveGroupDefaultHeight,
 } from '@blue/data';
@@ -519,7 +519,7 @@ function getSerializedScoreObjectBackgroundColor(serializedXml: string | undefin
     const scoreObject =
       serialized.getName() === 'audioClip'
         ? AudioClip.loadFromXML(serialized)
-        : loadSoundObjectFromXML(serialized);
+        : loadSoundObjectSnapshot(serialized);
     return scoreObject?.getBackgroundColor() ?? null;
   } catch {
     return null;
