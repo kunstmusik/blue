@@ -5,6 +5,7 @@ use super::{
     clipboard::{NoteCommand, NoteMenuScope},
     *,
 };
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::prelude::FluentBuilder;
 use std::time::{Duration, Instant};
 
@@ -217,8 +218,7 @@ impl PianoRollEditor {
             .bg(rgb(palette::POPOVER))
             .text_color(rgb(palette::EMPHASIS))
             .font_weight(FontWeight::NORMAL)
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .shadow(vec![
                 BoxShadow::new(
                     px(0.),

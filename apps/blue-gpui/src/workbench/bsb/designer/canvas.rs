@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::workbench::bsb::{layout::Rect, paint};
 use blue_data::project::{BsbGrid, BsbGridStyle};
 use gpui_kit::component::{menu::ContextMenuExt, scroll::ScrollableElement};
@@ -178,7 +179,7 @@ impl BsbSurface {
                 .bg(rgb(palette::SIDEBAR))
                 .border_b_1()
                 .border_color(rgb(palette::BORDER))
-                .text_size(unit(12.))
+                .blue_text(TextRole::Callout)
                 .child(self.crumb(0, "Root", cx));
             let mut list = &interface.widgets[..];
             for (depth, id) in d.path.iter().enumerate() {

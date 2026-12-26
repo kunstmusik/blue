@@ -3,6 +3,7 @@
 mod tests;
 
 use super::library_transfer::{self as transfers, ProjectDrag, Transfer};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     project::ProjectEditor,
     style::{palette, unit},
@@ -398,8 +399,7 @@ impl Render for ProjectSounds {
             .track_focus(&self.focus)
             .tab_index(0)
             .size_full()
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .flex()
             .flex_col()
@@ -444,7 +444,7 @@ impl Render for ProjectSounds {
                         .debug_selector(|| "project-sound-objects-empty".into())
                         .px(unit(12.))
                         .py(unit(8.))
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .text_color(rgb(palette::MUTED))
                         .child("No items"),
                 )

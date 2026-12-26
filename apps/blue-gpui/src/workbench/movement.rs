@@ -3,6 +3,7 @@ use super::{
     locations::{Slot, locate},
 };
 use crate::style::unit;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     component::{ActiveTheme, Icon, IconName, Placement, dock::*, tooltip::Tooltip},
     *,
@@ -528,7 +529,7 @@ impl Render for DragLabel {
         div()
             .px(unit(8.))
             .py(unit(4.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .rounded(cx.theme().radius)
             .text_color(cx.theme().tab_active_foreground)
             .bg(cx.theme().tab_active)

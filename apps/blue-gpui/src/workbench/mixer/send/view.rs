@@ -1,6 +1,7 @@
 use super::{
     Choice, Editor, MixerPanel, Mode, SendDialog, amount, display_destination, palette, unit,
 };
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::{A11yDisabledExt, Button, Popup, Select},
     component::{Icon, IconName},
@@ -21,8 +22,7 @@ impl Render for SendForm {
         let body = div()
             .flex()
             .flex_col()
-            .text_size(unit(13.))
-            .line_height(unit(18.))
+            .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
             .text_color(rgb(palette::FOREGROUND));
         let Some(panel) = self.panel.upgrade() else {
@@ -78,7 +78,7 @@ impl Render for SendForm {
                                         .id("mixer-send-destination-warning")
                                         .debug_selector(|| "mixer-send-destination-warning".into())
                                         .role(Role::Status)
-                                        .text_size(unit(11.))
+                                        .blue_text(TextRole::Subheadline)
                                         .text_color(rgb(palette::WARNING))
                                         .child(issue.to_string()),
                                 )
@@ -110,7 +110,7 @@ impl Render for SendForm {
                                         .id("mixer-send-amount-automated")
                                         .debug_selector(|| "mixer-send-amount-automated".into())
                                         .role(Role::Status)
-                                        .text_size(unit(11.))
+                                        .blue_text(TextRole::Subheadline)
                                         .text_color(rgb(palette::MUTED))
                                         .child("The send amount is controlled by automation."),
                                 )
@@ -133,7 +133,7 @@ impl Render for SendForm {
 fn endpoint(value: &'static str) -> Div {
     div()
         .flex_none()
-        .text_size(unit(11.))
+        .blue_text(TextRole::Subheadline)
         .text_color(rgb(palette::MUTED))
         .child(value)
 }
@@ -176,7 +176,7 @@ impl SendForm {
                                     .items_start()
                                     .child(row.label.clone())
                                     .when_some(row.reason.clone(), |row, reason| {
-                                        row.child(div().text_size(unit(11.)).child(reason))
+                                        row.child(div().blue_text(TextRole::Callout).child(reason))
                                     }),
                             )
                             .on_click(move |_, window, cx| {
@@ -209,7 +209,7 @@ impl SendForm {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgba(palette::SELECTION)))
                     .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .font_weight(FontWeight::MEDIUM)
                     .border_color(rgba(palette::SELECTION))
                     .bg(rgb(palette::SURFACE_EDGE))
@@ -393,13 +393,12 @@ impl SendForm {
                     })
                     .when(!selectable, |row| row.text_color(rgb(palette::MUTED)))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(row.label.clone())
-                            .when_some(row.reason.clone(), |row, reason| {
-                                row.child(div().text_size(unit(11.)).child(reason))
-                            }),
+                        div().flex().flex_col().child(row.label.clone()).when_some(
+                            row.reason.clone(),
+                            |row, reason| {
+                                row.child(div().blue_text(TextRole::Callout).child(reason))
+                            },
+                        ),
                     )
                     .when(row.selected, |row| {
                         row.child(

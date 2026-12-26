@@ -4,6 +4,7 @@ use super::{
     type_label,
     worker::TYPES,
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::libraries::{LibraryType, NodeKind};
 use gpui_kit::{
@@ -49,8 +50,7 @@ impl Render for Libraries {
             .flex_col()
             .bg(rgb(TREE_BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(17.))
+            .blue_text(TextRole::Body)
             .when(self.failure.is_none(), |panel| {
                 panel.child(self.toolbar(window, cx))
             })
@@ -130,7 +130,7 @@ impl Render for Libraries {
                                 div()
                                     .px(unit(12.))
                                     .py(unit(11.))
-                                    .text_size(unit(12.))
+                                    .blue_text(TextRole::Callout)
                                     .text_color(rgb(palette::MUTED))
                                     .child(empty),
                             )
@@ -181,8 +181,7 @@ impl Libraries {
                             .cleanable(true)
                             .px(unit(7.))
                             .py_0()
-                            .text_size(unit(13.))
-                            .line_height(unit(16.))
+                            .blue_text(TextRole::Body)
                             .aria_label("Search libraries"),
                     ),
             )
@@ -235,7 +234,7 @@ impl Libraries {
                     .py_0()
                     .px_0()
                     .font_weight(FontWeight::BOLD)
-                    .text_size(unit(17.))
+                    .blue_text(TextRole::Title2)
                     .text_color(rgb(palette::MUTED))
                     .label("⋮")
                     .dropdown_menu(move |menu, _, _| {

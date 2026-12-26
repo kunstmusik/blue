@@ -1,6 +1,7 @@
 //! Project-owned Render to Disk and CSD export. The worker owns the captured
 //! document, Csound process and unpublished files. The dialog owns presentation.
 use super::{PanelKey, Playback, Workbench, files, freeze::PreparedFreeze};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     engine::{
         Gate, Log,
@@ -1102,7 +1103,7 @@ impl Render for Status {
                         .overflow_y_scroll()
                         .bg(rgb(palette::CANVAS))
                         .p(unit(8.))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .child(log),
                 )
             })

@@ -2,6 +2,7 @@
 pub(in crate::workbench) mod audio;
 mod bar;
 mod curves;
+use crate::style::{BlueTypography, TextRole};
 use curves::{CurveDisplay, CurveFrame};
 mod drag;
 mod files;
@@ -1387,12 +1388,7 @@ impl Timeline {
                     .min_w_0()
                     .size(unit(22.))
                     .p_0()
-                    .child(
-                        div()
-                            .text_size(unit(14.))
-                            .line_height(rems(1.))
-                            .child(label),
-                    )
+                    .child(div().blue_text(TextRole::Body).child(label))
                     .accessibility_label(name)
                     .tooltip(name)
                     .disabled(disabled)
@@ -1670,7 +1666,7 @@ impl Render for Timeline {
                             .h(rems(ROW))
                             .flex_none()
                             .bg(rgb(palette::SURFACE))
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .line_height(rems(ROW))
                             .px_2()
                             .truncate()
@@ -1866,8 +1862,7 @@ impl Render for Timeline {
                     .gap_1()
                     .px_2()
                     .h(unit(28.))
-                    .text_size(unit(12.))
-                    .line_height(rems(1.))
+                    .blue_text(TextRole::Callout)
                     .bg(rgb(palette::SURFACE))
                     .border_b_1()
                     .border_color(rgba(palette::DIVIDER))
@@ -1888,7 +1883,7 @@ impl Render for Timeline {
                     .child(self.mode_button_group(cx))
                     .child(self.processor_breadcrumb(score_name, nested, editable, cx))
                     .child(self.zoom_button(axis, false, cx))
-                    .child(div().text_size(rems(0.75)).child(format!(
+                    .child(div().blue_text(TextRole::Callout).child(format!(
                         "{}×",
                         (f64::from(1 << self.zoom).min(axis.max_zoom_factor) * 100.).round() / 100.
                     )))

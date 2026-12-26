@@ -1,6 +1,7 @@
 mod envelope;
 
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{AutomationCurve, MachineParameter, ScoreLinePoint};
 use gpui_kit::component::{
@@ -345,7 +346,7 @@ fn beat_ruler(range: Option<(f64, f64)>) -> Div {
         .bg(rgb(palette::PANEL_HEADER))
         .border_b_1()
         .border_color(rgb(palette::BORDER))
-        .text_size(unit(10.))
+        .blue_text(TextRole::Subheadline)
         .text_color(rgb(palette::MUTED))
         .children((0..=6).map(|index| {
             let beat = start + (end - start) * f64::from(index) / 6.;

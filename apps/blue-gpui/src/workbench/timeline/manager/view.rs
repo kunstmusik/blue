@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     component::{
         Disableable, Icon, IconName,
@@ -41,7 +42,7 @@ impl Render for Manager {
             .min_h_0()
             .overflow_hidden()
             .rounded(unit(8.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
                 div()
@@ -55,7 +56,7 @@ impl Render for Manager {
                     .border_color(rgba(palette::DIVIDER))
                     .child(
                         div()
-                            .text_size(unit(16.))
+                            .blue_text(TextRole::Title2)
                             .font_weight(FontWeight::BOLD)
                             .child("Score Manager"),
                     )
@@ -454,7 +455,7 @@ impl Manager {
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .text_size(unit(16.))
+                            .blue_text(TextRole::Title2)
                             .child(confirmation.removal.title),
                     )
                     .child(
@@ -562,11 +563,11 @@ fn small_button(id: &'static str, label: &'static str, text: &'static str) -> Bu
         .tooltip(label)
         .child(
             div()
-                .text_size(unit(if matches!(text, "▲" | "▼") {
-                    10.
+                .blue_text(if matches!(text, "▲" | "▼") {
+                    TextRole::Subheadline
                 } else {
-                    13.
-                }))
+                    TextRole::Body
+                })
                 .child(text),
         )
 }

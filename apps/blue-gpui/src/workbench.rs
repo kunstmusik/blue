@@ -24,6 +24,7 @@ mod project_properties;
 mod project_sounds;
 mod rail;
 pub(crate) mod registry;
+use crate::style::{BlueTypography, TextRole};
 use registry::PanelKey;
 mod audition;
 pub(crate) mod pattern_editor;
@@ -70,7 +71,6 @@ mod osc;
 mod scratch_pad;
 mod soundfont_viewer;
 mod undo_history;
-use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
 mod track_instrument;
@@ -174,7 +174,7 @@ impl Render for Pane {
         div()
             .size_full()
             .overflow_hidden()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .when(
                 matches!(self.focus_policy, PaneFocus::TrackContainer),
                 |el| el.track_focus(&self.focus),

@@ -1,6 +1,7 @@
 //! The active slider owns its pan preview. A media observation can change
 //! valid controls independently of the document revision.
 use super::{GesturePreview, MixerPanel, Request, inserts::Scope};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerPanControl, MixerPanMode,
@@ -316,7 +317,7 @@ impl MixerPanel {
                     div()
                         .debug_selector(move || format!("mixer-mono-pan-{strip}"))
                         .text_center()
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette::MUTED))
                         .child("Pan"),
@@ -339,8 +340,7 @@ impl MixerPanel {
                         .role(Role::Note)
                         .aria_label(format!("{display} effective width"))
                         .text_center()
-                        .text_size(unit(11.))
-                        .line_height(unit(12.))
+                        .blue_text(TextRole::Subheadline)
                         .text_color(rgb(palette::MUTED))
                         .child(format!("Effective width: {:.0}%", (width * 100.).round())),
                 )
@@ -384,7 +384,7 @@ impl MixerPanel {
                             .gap(unit(2.))
                             .w_full()
                             .min_w_0()
-                            .text_size(unit(11.))
+                            .blue_text(TextRole::Subheadline)
                             .font_weight(FontWeight::NORMAL)
                             .child(div().truncate().child(mode_name(current)))
                             .child(Icon::new(IconName::ChevronDown).size(unit(10.))),
@@ -594,7 +594,7 @@ impl MixerPanel {
                         .flex_none()
                         .text_center()
                         .text_color(rgb(palette::MUTED))
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .child(caption),
                 )
             })

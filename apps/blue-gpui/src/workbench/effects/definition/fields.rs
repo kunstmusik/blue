@@ -1,6 +1,7 @@
 //! The dialog fields own transient input buffers. Only the dialog owner can
 //! turn an accepted definition and the staged widget changes into a command.
 use super::Draft;
+use crate::style::{BlueTypography, TextRole};
 use crate::workbench::code_repository;
 use crate::{
     csound,
@@ -404,7 +405,7 @@ impl Fields {
                             .flex()
                             .items_center()
                             .gap(unit(5.))
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .font_weight(FontWeight::NORMAL)
                             .child(label)
                             .child(
@@ -488,7 +489,7 @@ impl Fields {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(unit(13.))
+                                        .blue_text(TextRole::Body)
                                         .font_weight(FontWeight::NORMAL)
                                         .child(label),
                                 )
@@ -639,8 +640,7 @@ impl Render for Fields {
             .overflow_hidden()
             .bg(rgb(INPUT_FILL))
             .text_color(rgb(palette::BRIGHT))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .child(
                 div()
                     .flex_none()
@@ -760,8 +760,7 @@ fn header_input(input: &Entity<TextareaState>, id: &'static str, label: &'static
                 .h(unit(26.))
                 .px(unit(6.))
                 .py_0()
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .rounded(unit(4.))
                 .bg(rgb(INPUT_FILL))
                 .border_1()
@@ -782,8 +781,7 @@ fn code_label(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
         .bg(rgb(INPUT_FILL))
         .text_color(rgb(palette::MUTED))
         .font_family(cx.theme().mono_font_family.clone())
-        .text_size(unit(12.))
-        .line_height(unit(15.))
+        .blue_text(TextRole::Callout)
         .whitespace_nowrap()
         .overflow_x_scroll()
         .child(text)
@@ -806,8 +804,7 @@ fn editor(input: &Entity<EditorState>, id: &'static str, label: &'static str, cs
                 .bordered(false)
                 .h(relative(1.))
                 .bg(rgb(EDITOR_FILL))
-                .text_size(unit(13.))
-                .line_height(unit(18.2))
+                .blue_text(TextRole::Body)
                 .gutter_style(GutterStyle::default().with_gap(unit(12.)))
                 .when(csound, |editor| code_repository::offer(editor, input)),
         )
@@ -827,7 +824,7 @@ fn footer_button(id: &'static str, label: &'static str, radius: Pixels) -> Butto
         .border_color(rgb(palette::BORDER))
         .bg(rgb(palette::SURFACE_EDGE))
         .text_color(rgb(palette::BRIGHT))
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .font_weight(FontWeight::MEDIUM)
         .child(label)
 }

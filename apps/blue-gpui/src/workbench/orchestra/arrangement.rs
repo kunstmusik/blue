@@ -1,6 +1,7 @@
 //! Arrangement rows select by assignment identity. Each control owns its press.
 use super::{BeginField, FieldKind, Orchestra};
 use crate::project::Target;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::InstrumentTarget;
 use gpui_kit::{
@@ -30,8 +31,7 @@ impl Orchestra {
             .min_h_0()
             .overflow_hidden()
             .bg(rgb(crate::style::palette::LIST_BACKGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .debug_selector(|| "orchestra-arrangement".into())
             .child(
@@ -61,8 +61,7 @@ impl Orchestra {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(unit(12.))
-                                    .line_height(unit(15.))
+                                    .blue_text(TextRole::Callout)
                                     .child(format!("{} instruments", rows.len())),
                             ),
                     )
@@ -258,8 +257,7 @@ impl Orchestra {
                         .w_full()
                         .px_0()
                         .py_0()
-                        .text_size(unit(13.))
-                        .line_height(unit(16.))
+                        .blue_text(TextRole::Body)
                         .appearance(false)
                         .aria_label(label)
                         .when(kind == FieldKind::Id, |input| {

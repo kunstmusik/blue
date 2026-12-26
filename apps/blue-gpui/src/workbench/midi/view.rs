@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{MidiInputScale, MidiKeyMapping, MidiVelocityMapping};
 use gpui_kit::{
@@ -37,7 +38,7 @@ impl Render for Midi {
             .overflow_y_scroll()
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.));
+            .blue_text(TextRole::Body);
         let Some((values, scope)) = self.values.as_ref().zip(self.scope(window, cx)) else {
             return body.child(
                 div()
@@ -155,7 +156,7 @@ impl Midi {
                         .min_w_0()
                         .truncate()
                         .text_left()
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .font_weight(FontWeight::NORMAL)
                         .child(value),
                 )
@@ -308,8 +309,7 @@ fn mapping<T: Copy + PartialEq + 'static, const N: usize>(
                             .min_w_0()
                             .whitespace_normal()
                             .text_left()
-                            .text_size(unit(13.))
-                            .line_height(unit(16.))
+                            .blue_text(TextRole::Body)
                             .font_weight(FontWeight::NORMAL)
                             .child(selected),
                     )

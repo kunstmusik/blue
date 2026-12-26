@@ -1,5 +1,6 @@
 //! Visible beat, pitch and note styling from Blue's Electron piano roll.
 use super::geometry::{PITCH_WIDTH, Space};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::timeline::marks::piano_marks;
 use blue_data::project::{PianoNoteProjection, PianoRollProjection, Transport};
@@ -75,8 +76,7 @@ pub(super) fn ruler(
                 .min_w_0()
                 .overflow_hidden()
                 .when(secondary, |row| row.bg(rgb(palette::PIANO_SECONDARY_RULER)))
-                .text_size(unit(11.))
-                .line_height(unit(14.))
+                .blue_text(TextRole::Subheadline)
                 .text_color(rgb(palette::MUTED))
                 .children(marks.into_iter().flatten()),
         )
@@ -96,8 +96,7 @@ pub(super) fn pitch_header(
         .border_r_1()
         .border_color(rgba(palette::FAINT_DIVIDER))
         .bg(rgb(palette::SIDEBAR))
-        .text_size(unit(11.))
-        .line_height(unit(13.))
+        .blue_text(TextRole::Subheadline)
         .children(space.into_iter().flat_map(|space| {
             space.rows().map(move |row| {
                 let pitch = space.domain.pitch_at_row(row);

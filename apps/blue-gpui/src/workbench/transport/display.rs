@@ -1,5 +1,6 @@
 //! Match the two content-sized cards in Electron's ToolbarDisplays.
 use super::{Layout, PlayheadClock, details, format};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{RenderRange, Transport};
 use gpui_kit::{
@@ -175,16 +176,14 @@ fn card(layout: Layout, label: &'static str, min_width: f32, cx: &App) -> Div {
                         el.font_weight(FontWeight::LIGHT)
                     })
                     .font_family(cx.theme().font_family.clone())
-                    .text_size(unit(11.))
-                    .line_height(unit(14.))
+                    .blue_text(TextRole::Subheadline)
                     .text_color(cx.theme().muted_foreground)
                     .children(label.chars().map(|ch| ch.to_string())),
             )
         })
         .font_family(cx.theme().mono_font_family.clone())
         .text_color(rgb(palette::BRIGHT))
-        .text_size(unit(13.))
-        .line_height(unit(16.25))
+        .blue_text(TextRole::Body)
 }
 
 fn values<const N: usize>(
@@ -196,7 +195,7 @@ fn values<const N: usize>(
     div()
         .flex()
         .w_full()
-        .when(compact_text, |row| row.text_size(unit(11.)))
+        .when(compact_text, |row| row.blue_text(TextRole::Subheadline))
         .gap(unit(gap))
         .items_baseline()
         .children(values.into_iter().enumerate().map(|(index, value)| {

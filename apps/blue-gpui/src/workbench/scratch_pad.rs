@@ -4,6 +4,7 @@
 mod tests;
 
 use super::{Command, EditOwner, PanelKey, Workbench};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     panels::CodeViewport,
     project::ProjectEditor,
@@ -350,7 +351,7 @@ impl Render for ScratchPad {
             return panel
                 .items_center()
                 .justify_center()
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .text_color(rgb(palette::MUTED))
                 .child("No project loaded");
         };
@@ -384,7 +385,7 @@ impl Render for ScratchPad {
                             .child(self.viewport.element_with(
                                 &buffer.input,
                                 "Scratch Pad",
-                                |editor| editor.disabled(disabled).text_size(unit(13.)),
+                                |editor| editor.disabled(disabled).blue_text(TextRole::Body),
                             )),
                     ),
             )
@@ -394,7 +395,7 @@ impl Render for ScratchPad {
                         .debug_selector(|| "scratch-pad-pending-project".into())
                         .px(unit(12.))
                         .pb(unit(8.))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(palette::WARNING))
                         .child(if buffer.dirty(cx) {
                             "Both drafts are pending. Copy your notes or press Escape here before applying the other edit."
@@ -408,7 +409,7 @@ impl Render for ScratchPad {
                     .debug_selector(|| "scratch-pad-error".into())
                     .px(unit(12.))
                     .pb(unit(8.))
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::DANGER))
                     .child(text.clone())
             }))

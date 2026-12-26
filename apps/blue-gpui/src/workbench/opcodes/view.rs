@@ -1,4 +1,5 @@
 use super::{OpcodeField, OpcodeOwner, OpcodePanel, OpcodeTab, transfer::Transfer};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::code_repository;
 use crate::workbench::file_manager::FileDrag;
@@ -53,8 +54,7 @@ impl Render for OpcodePanel {
                 cx,
             )
             .bg(rgb(INPUT_FILL))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
     }
 }
@@ -217,8 +217,7 @@ impl OpcodePanel {
                         .rounded(unit(4.))
                         .px(unit(6.))
                         .py(unit(2.))
-                        .text_size(unit(12.))
-                        .line_height(unit(15.))
+                        .blue_text(TextRole::Callout)
                         .font_weight(FontWeight::MEDIUM)
                         .when_else(
                             style == "CLASSIC",
@@ -437,8 +436,7 @@ impl OpcodePanel {
                             .appearance(false)
                             .bordered(false)
                             .h(relative(1.))
-                            .text_size(unit(13.))
-                            .line_height(unit(18.))
+                            .blue_text(TextRole::Body)
                             .bg(rgb(EDITOR_FILL))
                             .when_else(
                                 code,

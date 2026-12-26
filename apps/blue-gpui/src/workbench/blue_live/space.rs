@@ -1,4 +1,5 @@
 use super::{controls::button, *};
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     Disableable,
     menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
@@ -147,7 +148,7 @@ impl BlueLive {
                         list.child(
                             div()
                                 .p(unit(8.))
-                                .text_size(unit(12.))
+                                .blue_text(TextRole::Callout)
                                 .child("No saved sets"),
                         )
                     })
@@ -298,7 +299,7 @@ impl BlueLive {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(unit(11.))
+                            .blue_text(TextRole::Subheadline)
                             .child((row + 1).to_string())
                     }))
                     .children(

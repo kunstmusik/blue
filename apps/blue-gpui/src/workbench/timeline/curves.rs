@@ -8,6 +8,7 @@ mod readout;
 pub(super) mod tests;
 
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::{AutomationParameter, AutomationRangeLine};
 use editing::{LineEditor, LineVisual, PressFrame, RowSpace};
 use geometry::{CurveSpace, Geometry, Handle};
@@ -632,7 +633,7 @@ impl Timeline {
                         .items_center()
                         .h(unit(19.))
                         .px(unit(8.))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .cursor_pointer()
                         .when(selected, |el| {
                             el.bg(rgba(palette::SELECTION))

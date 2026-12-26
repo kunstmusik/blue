@@ -1,4 +1,5 @@
 use super::Welcome;
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     recents::path_label,
     style::{palette, unit},
@@ -49,8 +50,7 @@ impl Welcome {
                             .mb(unit(12.))
                             .flex()
                             .gap(unit(0.75))
-                            .text_size(unit(15.))
-                            .line_height(unit(20.))
+                            .blue_text(TextRole::Title3)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted)
                             .children("RECENT FILES".chars().map(|letter| letter.to_string())),
@@ -84,16 +84,14 @@ impl Welcome {
                                 .role(accesskit::Role::Heading)
                                 .aria_level(1)
                                 .aria_label("Blue")
-                                .text_size(unit(26.))
-                                .line_height(unit(32.))
+                                .blue_text(TextRole::LargeTitle)
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(accent)
                                 .child("Blue"),
                         )
                         .child(
                             div()
-                                .text_size(unit(15.))
-                                .line_height(unit(20.))
+                                .blue_text(TextRole::Title3)
                                 .text_color(muted)
                                 .child("An object composition environment for Csound"),
                         ),
@@ -158,8 +156,7 @@ fn project_button(
         .border_color(transparent_black())
         .bg(theme.primary)
         .text_color(rgb(palette::ON_PRIMARY))
-        .text_size(unit(13.))
-        .line_height(unit(16.))
+        .blue_text(TextRole::Body)
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
@@ -241,8 +238,7 @@ fn recent_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(palette::BRIGHT))
                 .child(filename),
@@ -253,8 +249,7 @@ fn recent_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(unit(12.))
-                .line_height(unit(15.))
+                .blue_text(TextRole::Callout)
                 .text_color(muted)
                 .child(full_path.clone()),
         )
@@ -291,8 +286,7 @@ fn recent_row(
         } else {
             transparent_black()
         })
-        .text_size(unit(13.))
-        .line_height(unit(16.))
+        .blue_text(TextRole::Body)
         .group_hover(group.clone(), |style| style.text_color(muted))
         .hover(|style| style.text_color(rgb(palette::DANGER)).cursor_pointer())
         .focus_visible(|style| style.text_color(muted).border_color(rgb(palette::FOCUS)))

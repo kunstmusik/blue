@@ -1,5 +1,6 @@
 //! A workbench resource clipboard, separate from ordinary text paste. A
 //! project row resolves its detached contents only when the drag starts.
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::ClipMode;
 use blue_host::libraries::LibraryType;
@@ -235,7 +236,7 @@ impl Render for DragPreview {
             .border_color(rgb(palette::FOCUS))
             .bg(rgb(palette::SIDEBAR))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .child(div().truncate().child(self.0.clone()))
     }
 }

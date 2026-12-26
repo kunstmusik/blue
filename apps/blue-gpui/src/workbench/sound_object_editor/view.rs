@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::ScoreScriptLanguage;
 use gpui_kit::{
@@ -240,7 +241,7 @@ impl SoundObjectEditor {
             .flex()
             .flex_col()
             .min_w_0()
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .child(
                 div()
                     .flex()

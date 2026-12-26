@@ -3,6 +3,7 @@ use super::{
     Settings,
     view::{checkbox, text_field},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
     DefaultLayerGroup as ModelLayerGroup, NewProjectDefaults, ProjectOpcodeStyle,
@@ -367,7 +368,7 @@ impl Settings {
             .w(unit(190.))
             .h(unit(30.))
             .px(unit(10.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .bg(rgb(palette::CANVAS))
             .border_color(rgb(palette::SURFACE_EDGE));
         let control: AnyElement = if is_enabled {

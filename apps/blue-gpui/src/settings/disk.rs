@@ -3,6 +3,7 @@ use super::{
     Settings, input, reset_input,
     view::{checkbox, text_field},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     engine::offline::command::{Container, DiskOutput, SampleFormat},
     style::{palette, unit},
@@ -103,7 +104,7 @@ impl Settings {
             .w(unit(140.))
             .h(unit(30.))
             .px(unit(10.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .bg(rgb(palette::CANVAS))
             .border_color(rgb(palette::SURFACE_EDGE))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {

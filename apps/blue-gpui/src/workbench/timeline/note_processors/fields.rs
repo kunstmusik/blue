@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::NoteProcessorTuning;
 use gpui_kit::component::{
     ActiveTheme,
@@ -457,7 +458,7 @@ impl Row {
                             .border_1()
                             .border_color(rgb(palette::SURFACE_EDGE))
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .text_color(rgb(palette::MUTED))
                             .child(summary),
                     )

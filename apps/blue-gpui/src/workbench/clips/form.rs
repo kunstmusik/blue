@@ -1,6 +1,7 @@
 //! Modal edit buffers keep the authored clip and the undo branch untouched
 //! until Apply validates the captured project, slot, and hosting frame.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -297,8 +298,8 @@ impl Render for Form {
             .text_color(rgb(palette::FOREGROUND))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(unit(16.))
+                    .font_weight(FontWeight::BOLD)
+                    .blue_text(TextRole::Title2)
                     .child(title),
             )
             .map(|form| match &self.fields {

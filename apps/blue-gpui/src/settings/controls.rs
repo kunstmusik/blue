@@ -2,6 +2,7 @@ use super::{
     Settings, input,
     view::{action, checkbox, text_field},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     controls::{self, Service, Status},
     style::{palette, unit},
@@ -316,7 +317,7 @@ fn client_select(client: Client, cx: &Context<Settings>) -> Div {
         .w(unit(260.))
         .h(unit(30.))
         .px(unit(10.))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .bg(rgb(palette::CANVAS))
         .border_color(rgb(palette::SURFACE_EDGE))
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
@@ -562,8 +563,7 @@ fn heading(text: &'static str) -> Stateful<Div> {
         .role(accesskit::Role::Heading)
         .aria_level(2)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(unit(15.))
-        .line_height(unit(20.))
+        .blue_text(TextRole::Title3)
         .text_color(rgb(palette::EMPHASIS))
         .child(text)
 }

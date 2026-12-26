@@ -4161,3 +4161,17 @@ The desktop SHALL distinguish touching Score objects from overlaps, maintain vis
 - **WHEN** the initial or reset layout has no GenericScore target
 - **THEN** the bottom edge shows the Mixer and Output rail without an additional collapsed editor strip
 - **AND** the Score Object Editor can reopen in its remembered area when requested
+
+### Requirement: Desktop type roles
+
+Application-owned GPUI text SHALL use Blue’s seven roles with paired size and line height, a minimum 11-unit application size at 100% zoom and explicit ownership for exceptions.
+
+#### Scenario: Scale a role
+
+- **WHEN** changing zoom
+- **THEN** type and line height scale together and Headline retains bold emphasis at the Body metrics
+
+#### Scenario: New raw size
+
+- **WHEN** application code assigns an unapproved text size
+- **THEN** ordinary desktop tests report the location while documented authored values remain independent

@@ -1,5 +1,6 @@
 //! The host owns the revision-bound draft and commits a choice once. The
 //! picker keeps slider movement local and shares the hex editor with its host.
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -185,7 +186,7 @@ impl Render for ColorPicker {
             .bg(rgb(palette::POPOVER))
             .text_color(rgb(palette::FOREGROUND))
             .font_weight(FontWeight::NORMAL)
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(frame().h(unit(36.)).bg(rgb(self.preview)))
             .child(div().flex().flex_col().gap(unit(6.)).children(presets))
             .child(div().flex().flex_col().gap(unit(8.)).children(sliders))

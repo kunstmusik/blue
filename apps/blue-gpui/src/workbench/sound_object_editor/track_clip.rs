@@ -1,6 +1,7 @@
 //! Selected Track clip projection and its lower-editor actions.
 mod fields;
 mod waveform;
+use crate::style::{BlueTypography, TextRole};
 use fields::Field;
 
 use super::{Request, SoundObjectEditor};
@@ -429,13 +430,13 @@ impl SoundObjectEditor {
                 .size_full()
                 .flex()
                 .flex_col()
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .child(header)
                 .when_some(state.field_error.clone(), |col, error| {
                     col.child(
                         div()
                             .px(unit(8.))
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .id("track-clip-field-error")
                             .debug_selector(|| "track-clip-field-error".into())
                             .role(Role::Status)

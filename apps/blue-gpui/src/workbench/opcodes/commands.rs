@@ -2,6 +2,7 @@ use super::{
     OpcodeEvent, OpcodePanel, OpcodeSelection,
     transfer::{self, Clipboard, Transfer},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, rem_value, unit};
 use blue_data::project::{OpcodeDefinition, ProjectOpcodeStyle};
 use gpui_kit::{
@@ -173,7 +174,7 @@ impl OpcodePanel {
                     .py_0()
                     .gap(unit(4.))
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label("Add UDO")
                     .disabled(
@@ -220,7 +221,7 @@ impl OpcodePanel {
             .border_1()
             .border_color(rgb(palette::SURFACE_EDGE))
             .text_color(rgb(palette::BRIGHT))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
             .accessibility_label(format!("Style, {label}"))
             .disabled(

@@ -1,5 +1,6 @@
 //! Compact Additional Fields table inside the Properties scroll.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::Disableable,
     component::{
@@ -66,8 +67,7 @@ impl PianoRollEditor {
                         .accessibility_label(format!("Field type for {}", definition.field_name))
                         .child(
                             div()
-                                .text_size(unit(13.))
-                                .line_height(unit(16.))
+                                .blue_text(TextRole::Body)
                                 .font_weight(FontWeight::NORMAL)
                                 .child(selected),
                         )
@@ -185,8 +185,7 @@ impl PianoRollEditor {
             .text_color(rgb(palette::PRIMARY))
             .child(
                 div()
-                    .text_size(unit(12.))
-                    .line_height(unit(15.))
+                    .blue_text(TextRole::Callout)
                     .font_weight(FontWeight::NORMAL)
                     .child("+ Add Field"),
             )
@@ -202,9 +201,7 @@ impl PianoRollEditor {
             .gap(unit(4.))
             .child(
                 div()
-                    .text_size(unit(13.))
-                    .line_height(unit(16.))
-                    .font_weight(FontWeight::BOLD)
+                    .blue_text(TextRole::Headline)
                     .text_color(rgb(palette::MUTED))
                     .child("ADDITIONAL FIELDS"),
             )
@@ -267,8 +264,7 @@ impl PianoRollEditor {
                 .h(unit(16.))
                 .px(-InputSize::XSmall.input_px())
                 .py_0()
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .font_weight(FontWeight::NORMAL)
                 .appearance(false)
                 .aria_label(aria_label)
@@ -280,8 +276,7 @@ impl PianoRollEditor {
                 .pl(unit(6.))
                 .pr(unit(20.))
                 .py_0()
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .font_weight(FontWeight::NORMAL)
                 .appearance(false)
                 .aria_label(aria_label)

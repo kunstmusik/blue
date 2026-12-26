@@ -2,6 +2,7 @@ use super::{
     Grant, ProjectProperties, Scope, ScriptKind, Section, Snapshot,
     fields::{self, DependencyAction, Row, Text},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     script_permission,
     style::{palette, unit},
@@ -28,7 +29,7 @@ impl Render for ProjectProperties {
             .overflow_hidden()
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.));
+            .blue_text(TextRole::Body);
         let Some(values) = &self.values else {
             return panel
                 .items_center()
@@ -165,8 +166,8 @@ impl ProjectProperties {
             .bg(rgb(palette::PANEL_HEADER))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(unit(18.))
+                    .font_weight(FontWeight::BOLD)
+                    .blue_text(TextRole::Title2)
                     .text_color(rgb(palette::EMPHASIS))
                     .child(self.section.heading()),
             )
@@ -246,7 +247,7 @@ impl ProjectProperties {
                 } else {
                     28.
                 }))
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .into_any_element(),
             None => div()
                 .w_full()
@@ -453,7 +454,7 @@ impl ProjectProperties {
                     .w_full()
                     .h(height)
                     .when(field == Text::Notes, |input| input.flex_grow(1.))
-                    .text_size(unit(13.)),
+                    .blue_text(TextRole::Body),
             );
         }
         let scope = scope.cloned();
@@ -481,7 +482,7 @@ impl ProjectProperties {
                     div()
                         .min_w_0()
                         .w_full()
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .when(field.rows() == 1, |field| field.truncate())
                         .child(text.to_owned()),
                 )
@@ -670,6 +671,6 @@ fn information_value(text: SharedString) -> Div {
 fn compatibility(text: &'static str) -> Div {
     div()
         .text_color(rgb(palette::MUTED))
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .child(text)
 }

@@ -5,6 +5,7 @@ use super::{
     library_transfer::{self, Transfer},
     timeline::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{AudioClipEdit, InstrumentClipboard, ProjectDocument, SelectionEdit};
 use blue_host::libraries::LibraryType;
@@ -372,7 +373,7 @@ impl Workbench {
                 .title(format!("Add {}", paste.value.name))
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, _| closed.set(None))
-                .child(div().text_size(unit(12.)).text_color(rgb(palette::MUTED)).child(
+                .child(div().blue_text(TextRole::Callout).text_color(rgb(palette::MUTED)).child(
                     "Choose whether this SoundObject follows future edits to its project-library definition or becomes an independent project copy.",
                 ))
                 .footer(

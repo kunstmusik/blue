@@ -1,5 +1,6 @@
 //! Fixed tabs and a scrollable, compact Piano Roll Properties form.
 use super::{scales::ScaleControl, *};
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::{Radio, RadioGroup},
     component::{
@@ -87,9 +88,8 @@ impl PianoRollEditor {
                                     div()
                                         .w_full()
                                         .text_center()
-                                        .text_size(unit(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .line_height(unit(12.))
+                                        .blue_text(TextRole::Body)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .child(label),
                                 )
                                 .on_click(cx.listener(move |editor, _, window, cx| match tab {
@@ -312,7 +312,7 @@ impl PianoRollEditor {
                 .with_size(InputSize::XSmall)
                 .h(unit(24.))
                 .px(unit(8.).to_pixels(window.rem_size()) - InputSize::XSmall.input_px())
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .appearance(false)
                 .aria_label(field.label())
                 .disabled(disabled)
@@ -323,7 +323,7 @@ impl PianoRollEditor {
             DraftState::Number(number) => Input::new(number)
                 .h_full()
                 .px(unit(8.))
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .appearance(false)
                 .aria_label(field.label())
                 .disabled(disabled)

@@ -4,6 +4,7 @@ mod collections;
 mod edit;
 mod entries;
 
+use crate::style::{BlueTypography, TextRole};
 pub(super) use collections::LineColor;
 
 pub(in crate::workbench::bsb) use edit::SheetEntry;
@@ -89,8 +90,7 @@ pub(super) fn render(
                     .border_t_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .pt(unit(8.))
-                    .text_size(unit(12.))
-                    .line_height(unit(15.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::MUTED))
                     .child(format!("Type: {class}")),
             )
@@ -112,8 +112,7 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .bg(rgb(PANEL))
-        .text_size(unit(13.))
-        .line_height(unit(16.))
+        .blue_text(TextRole::Body)
         .text_color(rgb(palette::FOREGROUND))
         .child(
             div()
@@ -161,7 +160,7 @@ fn tab(cx: &mut Context<BsbSurface>, grid: bool, selected: bool) -> impl IntoEle
         } else {
             transparent_black()
         })
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .text_color(rgb(if selected {
             palette::EMPHASIS
         } else {
@@ -303,8 +302,7 @@ fn text_field(
                     .h(unit(16.))
                     .px(unit(look.padding))
                     .py_0()
-                    .text_size(unit(13.))
-                    .line_height(unit(16.))
+                    .blue_text(TextRole::Body)
                     .text_color(rgb(foreground))
                     .appearance(false),
             )
@@ -326,7 +324,7 @@ fn text_field(
         })
         .bg(rgb(look.fill))
         .text_color(rgb(if empty { palette::MUTED } else { foreground }))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .child(
             div()
                 .flex_1()
@@ -391,7 +389,7 @@ fn dropdown(
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(fill))
         .text_color(rgb(palette::FOREGROUND))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .child(div().flex_1().min_w_0().truncate().child(value))
         .child(
             Icon::new(IconName::ChevronDown)

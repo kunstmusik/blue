@@ -1,6 +1,7 @@
 //! Local chooser state is scoped to one strip and window. Portable
 //! diagnostics determine both selection eligibility and the displayed reason.
 use super::{INPUT, MixerChannel, MixerEdit, MixerPanel, Scope, palette, unit};
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::{A11yDisabledExt, Popup, Select},
     component::{Icon, IconName, tooltip::Tooltip},
@@ -97,7 +98,7 @@ impl MixerPanel {
                         palette::SURFACE_EDGE
                     }))
                     .bg(rgb(INPUT))
-                    .text_size(unit(11.))
+                    .blue_text(TextRole::Subheadline)
                     .cursor_pointer()
                     .tooltip(move |window, cx| Tooltip::new(authored.clone()).build(window, cx))
                     .on_mouse_down(
@@ -146,7 +147,7 @@ impl MixerPanel {
                 div()
                     .w(unit(12.))
                     .flex_none()
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::MUTED))
                     .child("→"),
             )
@@ -394,7 +395,7 @@ impl OutputMenu {
             .border_1()
             .border_color(rgb(palette::SURFACE_EDGE))
             .bg(rgb(palette::POPOVER))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::EMPHASIS))
             .children(self.rows.iter().enumerate().map(|(index, row)| {
                 let active = self.active == Some(index);
@@ -458,7 +459,7 @@ impl OutputMenu {
                             .flex_col()
                             .child(row.name.clone())
                             .when_some(row.issue.clone(), |el, reason| {
-                                el.child(div().text_size(unit(11.)).child(reason))
+                                el.child(div().blue_text(TextRole::Subheadline).child(reason))
                             }),
                     )
                     .when(row.selected, |el| {

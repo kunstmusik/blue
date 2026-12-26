@@ -1,5 +1,6 @@
 use super::ProjectEditor;
 use crate::style::palette;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{component::ActiveTheme, *};
 
 pub struct Unavailable(pub Entity<ProjectEditor>);
@@ -31,7 +32,7 @@ impl Render for Unavailable {
             .bg(rgb(palette::CANVAS))
             .child(
                 div()
-                    .text_size(rems(1.))
+                    .blue_text(TextRole::Body)
                     .text_color(if waiting {
                         cx.theme().foreground
                     } else {

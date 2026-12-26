@@ -1,5 +1,6 @@
 use super::{AudioFields, CloseWindow, Section, Settings, store};
 use crate::controls::Service;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::window_frame::content_size;
 use gpui_kit::{
@@ -72,8 +73,7 @@ impl Render for Settings {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .font_family(cx.theme().font_family.clone())
-            .text_size(unit(13.))
-            .line_height(unit(18.))
+            .blue_text(TextRole::Body)
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
             .child(
@@ -114,9 +114,8 @@ impl Render for Settings {
                                     .role(accesskit::Role::Heading)
                                     .aria_level(1)
                                     .aria_label(self.section.label())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(unit(17.))
-                                    .line_height(unit(24.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .blue_text(TextRole::Title2)
                                     .text_color(rgb(palette::EMPHASIS))
                                     .child(self.section.label()),
                             )
@@ -406,7 +405,7 @@ pub(super) fn text_field(
                     .h(unit(30.))
                     .px(unit(10.))
                     .w_full()
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .rounded(unit(6.))
                     .bg(rgb(palette::CANVAS))
                     .border_1()
@@ -423,7 +422,7 @@ pub(super) fn checkbox(id: &'static str, label: &'static str, checked: bool) -> 
         .flex()
         .items_center()
         .gap(unit(8.))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
         .child(label)
 }

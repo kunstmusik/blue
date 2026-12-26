@@ -1,4 +1,5 @@
 use super::{MapEditor, Row, TimingMap};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     base::Disableable,
@@ -25,7 +26,7 @@ impl Render for MapEditor {
             .flex_col()
             .min_w_0()
             .min_h_0()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
                 div()
@@ -33,7 +34,7 @@ impl Render for MapEditor {
                     .pt(unit(12.))
                     .pb(unit(8.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(unit(15.))
+                    .blue_text(TextRole::Title3)
                     .child(self.map.title()),
             )
             .child(
@@ -79,7 +80,7 @@ impl Render for MapEditor {
                     .px(unit(16.))
                     .py(unit(6.))
                     .text_color(rgb(palette::DANGER))
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .child(error.clone())
             }))
             .child(

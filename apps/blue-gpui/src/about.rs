@@ -1,6 +1,7 @@
 //! Application information, independent of any project or editor window.
 mod manual;
 
+use crate::style::{BlueTypography, TextRole};
 pub(crate) use manual::manual;
 
 use crate::style::{palette, scale, unit};
@@ -109,8 +110,7 @@ impl Render for About {
                 linear_color_stop(rgb(palette::CANVAS), 0.72),
             ))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .on_action(|_: &crate::CloseWindow, window, _| window.remove_window())
             .on_key_down(|event, window, cx| {
                 if event.keystroke.key.as_str() == "escape" {
@@ -209,9 +209,8 @@ impl About {
                     .child(
                         div()
                             .mt(unit(4.))
-                            .text_size(unit(26.))
-                            .line_height(unit(32.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .blue_text(TextRole::LargeTitle)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(rgb(palette::EMPHASIS))
                             .child("About Blue"),
                     )
@@ -256,8 +255,7 @@ impl About {
 
 fn heading(text: &'static str) -> Div {
     div()
-        .text_size(unit(15.))
-        .line_height(unit(20.))
+        .blue_text(TextRole::Title3)
         .text_color(rgb(palette::MUTED))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.to_uppercase())
@@ -277,7 +275,7 @@ fn runtime_column(label: &'static str, value: &'static str) -> Div {
         .flex_1()
         .child(
             div()
-                .text_size(unit(12.))
+                .blue_text(TextRole::Callout)
                 .text_color(rgb(palette::MUTED))
                 .child(label),
         )

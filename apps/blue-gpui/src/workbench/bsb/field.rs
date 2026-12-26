@@ -4,6 +4,7 @@ use super::{
     Binding, BsbSurface,
     layout::{Placed, Rect},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::orchestra::FinishField;
 use blue_data::project::{BsbEdit, BsbKind, BsbResolution, ProjectDocument, ProjectOperation};
@@ -811,28 +812,25 @@ impl BsbSurface {
         let field = self.field.as_ref()?;
         let rect = field.entry.rect;
         let numeric = matches!(field.entry.kind, EntryKind::Number { .. });
-        let (label, background, padding, font_size, line_height) = match field.entry.kind {
+        let (label, background, padding, role) = match field.entry.kind {
             EntryKind::Property(_) => return None,
             EntryKind::Text => (
                 "BlueSynthBuilder text",
                 crate::style::palette::FIELD_BACKGROUND,
                 7.,
-                13.,
-                17.,
+                TextRole::Body,
             ),
             EntryKind::Path => (
                 "BlueSynthBuilder file path",
                 crate::style::palette::FIELD_BACKGROUND,
                 5.,
-                13.,
-                17.,
+                TextRole::Body,
             ),
             EntryKind::Number { .. } => (
                 "BlueSynthBuilder value",
                 crate::style::palette::BSB_NUMBER,
                 3.,
-                12.,
-                14.,
+                TextRole::Callout,
             ),
         };
         let label = if field.invalid { INVALID_NUMBER } else { label };
@@ -861,12 +859,11 @@ impl BsbSurface {
                     Textarea::new(&field.input)
                         .with_size(InputSize::XSmall)
                         .aria_label(label)
-                        .h(unit(line_height))
+                        .h(unit(role.line_height()))
                         .w_full()
                         .px(unit(padding))
                         .py_0()
-                        .text_size(unit(font_size))
-                        .line_height(unit(line_height))
+                        .blue_text(role)
                         .text_color(rgb(palette::FOREGROUND))
                         .appearance(false)
                         .when(numeric, |input| {

@@ -1,4 +1,5 @@
 use super::{controls::button, *};
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     Disableable,
     input::{Editor, EditorState},
@@ -325,7 +326,7 @@ impl BlueLive {
             .min_w_0()
             .flex_1()
             .gap(unit(4.))
-            .child(div().text_size(unit(12.)).child(caption))
+            .child(div().blue_text(TextRole::Callout).child(caption))
             .child(
                 div()
                     .min_h_0()

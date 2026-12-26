@@ -2,6 +2,7 @@
 //! Placement captures the originating panel and project revision, and only
 //! confirmation publishes through project history.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
     ClipLibrarySource, ClipMode, ClipsPlacementPreview, ClipsPlacementRequest, ClipsTrack,
@@ -653,7 +654,7 @@ impl Render for Form {
             .flex()
             .flex_col()
             .gap(unit(10.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND));
         let fields = &self.fields;
         root = root
@@ -758,8 +759,8 @@ impl Render for Form {
                 div()
                     .px(unit(16.))
                     .pt(unit(16.))
-                    .text_size(unit(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .blue_text(TextRole::Title2)
+                    .font_weight(FontWeight::BOLD)
                     .child(title),
             )
             .child(

@@ -8,6 +8,7 @@ mod selection;
 mod sheet;
 
 use super::{Binding, BsbSurface, Frame, Layout, layout::Placed};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbWidget};
 use gpui_kit::{
@@ -203,7 +204,7 @@ impl BsbSurface {
             .flex()
             .items_center()
             .gap(unit(6.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .role(Role::CheckBox)
             .aria_label("Edit Mode")
             .aria_toggled(if active {

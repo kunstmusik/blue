@@ -1,5 +1,6 @@
 //! The Java helper's path and the projects that may always run scripts.
 use super::{Settings, disk::heading, view::action};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     script_permission::{permission_label, store, visible},
     style::{palette, unit},
@@ -75,7 +76,7 @@ impl Settings {
                                     .h(unit(30.))
                                     .px(unit(10.))
                                     .w_full()
-                                    .text_size(unit(13.))
+                                    .blue_text(TextRole::Body)
                                     .rounded(unit(6.))
                                     .bg(rgb(palette::CANVAS))
                                     .border_1()

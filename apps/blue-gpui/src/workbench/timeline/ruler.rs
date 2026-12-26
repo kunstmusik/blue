@@ -1,6 +1,7 @@
 //! Timeline owns a transient selection until a matching left release.
 //! Losing focus, capture, the original revision or the coordinate system cancels it.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::RenderRange;
 
@@ -156,8 +157,7 @@ impl Timeline {
             } else {
                 palette::BACKGROUND
             }))
-            .text_size(unit(11.))
-            .line_height(unit(14.))
+            .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED))
             .when(cfg!(target_os = "macos"), |el| {
                 el.font_weight(FontWeight::LIGHT)
@@ -267,8 +267,7 @@ impl Timeline {
             } else {
                 palette::BACKGROUND
             }))
-            .text_size(unit(11.))
-            .line_height(unit(14.))
+            .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED))
             // CoreGraphics adds weight to light text set on dark surfaces.
             .when(cfg!(target_os = "macos"), |el| {

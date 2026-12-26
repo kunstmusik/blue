@@ -1,4 +1,5 @@
 use super::{Keyboard, Mode};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -293,7 +294,7 @@ impl Keyboard {
                     .border_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SURFACE))
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .disabled(!enabled)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.in_host(window) {

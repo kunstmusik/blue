@@ -1,6 +1,7 @@
 //! A screen inspection owns a disposable, cancellable compile. It never
 //! writes the playback cache or the disk export destination.
 use super::{Playback, Workbench, files};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     csound,
     style::{palette, unit},
@@ -194,8 +195,7 @@ impl Render for Inspection {
                     .appearance(false)
                     .bordered(false)
                     .h(relative(1.))
-                    .text_size(unit(13.))
-                    .line_height(unit(18.))
+                    .blue_text(TextRole::Body)
                     .bg(rgb(palette::CODE_BACKGROUND)),
             ),
         }

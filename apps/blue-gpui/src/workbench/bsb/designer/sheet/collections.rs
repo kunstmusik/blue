@@ -2,6 +2,7 @@
 //! built from the projection that rendered it, so a stale row is refused.
 use super::{Look, SheetEntry, edit::WidgetField, heading_text, text_field};
 use crate::color_picker::{ColorChosen, ColorPicker, parse_hex};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::bsb::{Binding, BsbSurface};
 use blue_data::project::{
@@ -80,7 +81,7 @@ fn add_button(id: &'static str, cx: &mut Context<BsbSurface>) -> Button {
         .px(unit(8.))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .child(div().text_size(unit(12.)).child("+ Add"))
+        .child(div().blue_text(TextRole::Callout).child("+ Add"))
 }
 
 fn submit(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::input::{Input, InputEvent};
 
 #[derive(Clone, Copy)]
@@ -235,7 +236,7 @@ impl Render for Draft {
                 px(2.),
                 window,
             ))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
                 div()
@@ -252,7 +253,7 @@ impl Render for Draft {
                             .flex_1()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(unit(14.))
+                            .blue_text(TextRole::Title3)
                             .child(self.title.clone()),
                     )
                     .child(

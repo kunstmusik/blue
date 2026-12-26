@@ -3,6 +3,7 @@ mod catalog;
 #[cfg(test)]
 mod tests;
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::{AutomationEdit, AutomationLayer, AutomationPatch};
 pub(in crate::workbench::timeline) use catalog::Catalog;
 use catalog::{Entry, Group, Line, Membership, Target};
@@ -376,7 +377,7 @@ impl Timeline {
             .tooltip("Automation targets")
             .child(
                 div()
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .font_weight(FontWeight::BOLD)
                     .line_height(unit(14.))
                     .text_color(rgb(palette::LAYER_DETAIL))
@@ -500,7 +501,7 @@ impl Timeline {
                         .id("line-label")
                         .flex_1()
                         .min_w_0()
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(palette::LAYER_DETAIL))
                         .line_height(unit(15.))
                         .truncate()
@@ -631,14 +632,14 @@ fn target_item(target: Target, view: WeakEntity<Timeline>, epoch: u64) -> PopupM
             .when(next_note, |el| {
                 el.child(
                     div()
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .text_color(rgb(palette::WARNING))
                         .child("next note"),
                 )
             })
             .children(location.as_ref().map(|text| {
                 div()
-                    .text_size(unit(11.))
+                    .blue_text(TextRole::Subheadline)
                     .text_color(rgb(palette::MUTED))
                     .child(text.clone())
             }))
@@ -650,7 +651,7 @@ fn target_item(target: Target, view: WeakEntity<Timeline>, epoch: u64) -> PopupM
                 |el, name| {
                     el.child(
                         div()
-                            .text_size(unit(11.))
+                            .blue_text(TextRole::Subheadline)
                             .text_color(rgb(palette::MUTED))
                             .child(format!("({name})")),
                     )

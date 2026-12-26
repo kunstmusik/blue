@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use fields::Field;
 use gpui_kit::{
@@ -282,7 +283,7 @@ impl SoundObjectEditor {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .text_color(rgb(palette::FOREGROUND))
             .when_some(self.notice.as_ref(), |panel, text| {
                 panel.child(

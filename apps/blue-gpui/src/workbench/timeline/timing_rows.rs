@@ -3,6 +3,7 @@
 mod graph;
 
 use super::{Axis, RULER_HEIGHT, Timeline, timing::TimingMap};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::{
     project::{ScoreTimingEdit, ScoreTimingView, Transport, TransportPatch},
@@ -169,7 +170,7 @@ impl Timeline {
                             .flex()
                             .items_center()
                             .gap(unit(3.))
-                            .text_size(unit(11.))
+                            .blue_text(TextRole::Subheadline)
                             .child("BPM")
                     })
                     .when(!compact, |checkbox| checkbox.label("Use Tempo"))
@@ -589,7 +590,7 @@ fn timing_row(id: &'static str, axis: Axis) -> Div {
         .flex_none()
         .h(rems(RULER_HEIGHT))
         .w(rems(axis.width()))
-        .text_size(unit(11.))
+        .blue_text(TextRole::Subheadline)
         .text_color(rgb(palette::MUTED))
         .border_b_1()
         .border_color(rgba(palette::FAINT_DIVIDER))
@@ -602,7 +603,7 @@ fn timing_label_row() -> Div {
         .flex_none()
         .w_full()
         .h(rems(RULER_HEIGHT))
-        .text_size(unit(11.))
+        .blue_text(TextRole::Subheadline)
         .text_color(rgb(palette::MUTED))
         .bg(rgb(palette::SURFACE))
         .border_b_1()

@@ -1,5 +1,6 @@
 use super::launch::{BinState, LaunchFence, TransportAction, timing_label, track_key};
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
     ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipsScene, ClipsTrack,
@@ -324,7 +325,7 @@ impl Clips {
                         title.child(
                             div()
                                 .truncate()
-                                .text_size(unit(11.))
+                                .blue_text(TextRole::Subheadline)
                                 .text_color(rgb(if pending.is_some() {
                                     palette::WARNING
                                 } else {
@@ -669,7 +670,7 @@ impl Clips {
                     .when_some(feedback, |body, text| {
                         body.child(
                             div()
-                                .text_size(unit(11.))
+                                .blue_text(TextRole::Subheadline)
                                 .text_color(rgb(if text == "Queued" {
                                     palette::WARNING
                                 } else {
@@ -980,7 +981,7 @@ impl Clips {
                 .child(
                     div()
                         .truncate()
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .text_color(rgb(if feedback.pending.is_some() {
                             palette::WARNING
                         } else {
@@ -1140,7 +1141,7 @@ impl Render for Clips {
             .flex_col()
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .track_focus(&self.focus)
             .tab_index(0)
             .on_key_down(cx.listener(Self::key));

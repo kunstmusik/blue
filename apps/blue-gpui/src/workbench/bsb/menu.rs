@@ -1,6 +1,7 @@
 //! Bind a menu to the frame, document revision and target that opened it.
 use super::layout::{Layout, Rect, option_text};
 use super::{Binding, BsbSurface, presets::Action};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbPresetEdit};
 use gpui_kit::{
@@ -288,7 +289,7 @@ impl BsbSurface {
             .gap(unit(8.))
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::BRIGHT))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .border_b_1()
             .border_color(rgb(palette::SURFACE_EDGE))
             .items_center()
@@ -332,7 +333,7 @@ impl BsbSurface {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SIDEBAR))
                     .text_color(rgb(palette::BRIGHT))
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .accessibility_label("Presets")
                     .disabled(read_only)
                     .child("Presets")
@@ -361,7 +362,7 @@ impl BsbSurface {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SIDEBAR))
                     .text_color(rgb(palette::BRIGHT))
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .child("Update")
                     .accessibility_label("Update")
                     .disabled(read_only || update.is_none())
@@ -391,7 +392,7 @@ impl BsbSurface {
             .when(modified, |row| {
                 row.child(
                     div()
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(palette::WARNING))
                         .child("modified"),
                 )

@@ -7,6 +7,7 @@ use super::{
     profile::{MeterProfile, PROFILES, get_profile},
     state::LaneDisplay,
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     engine::{MeterPassId, meter_layout_supported},
     style::{palette, scale, unit},
@@ -26,7 +27,7 @@ use gpui_kit::{
 pub(in crate::workbench::mixer) const PEAK_HEIGHT: f32 = 24.;
 const METER_WIDTH: f32 = 59.;
 const RULER_GAP: f32 = 1.;
-const METER_FONT_SIZE: f32 = 11.;
+const METER_FONT_SIZE: f32 = TextRole::Subheadline.size();
 // Signal and overload colors from MeterCanvas.tsx and ChannelStrip.tsx.
 const TRACK_FILL: u32 = 0x18181b;
 const CLIP_OFF: u32 = 0x27272a;
@@ -257,7 +258,7 @@ impl MixerPanel {
             .border_1()
             .rounded(unit(4.))
             .font_family(cx.theme().mono_font_family.clone())
-            .text_size(unit(METER_FONT_SIZE))
+            .blue_text(TextRole::Subheadline)
             .line_height(unit(DEFAULT_LINE_HEIGHT))
             .when(clipped, |peak| {
                 peak.bg(rgba(CLIP_READOUT_FILL))

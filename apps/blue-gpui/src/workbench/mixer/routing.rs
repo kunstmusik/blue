@@ -1,6 +1,7 @@
 //! Routing controls own only focus and the chooser. Each action carries the
 //! document revision and presentation that supplied its stable channel keys.
 use super::{MixerPanel, Workbench, drafts::Field, inserts::Scope};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::{EditOwner, PanelId};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit};
@@ -87,7 +88,7 @@ impl MixerPanel {
                             .flex()
                             .items_center()
                             .gap(unit(8.))
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .child(Icon::new(IconName::Plus).size(unit(14.)))
                             .child(ADD),
                     )
@@ -119,8 +120,7 @@ impl MixerPanel {
             .bg(rgb(palette::SURFACE))
             .border_b_1()
             .border_color(rgba(palette::DIVIDER))
-            .text_size(unit(13.))
-            .font_weight(FontWeight::BOLD)
+            .blue_text(TextRole::Headline)
             .when(is_fallback, |name| name.italic());
         if let Some(draft) = &self.draft
             && let Some(input) = draft.input.as_textarea()
@@ -139,11 +139,9 @@ impl MixerPanel {
                         Textarea::new(input)
                             .px_0()
                             .py_0()
-                            .line_height(unit(20.))
                             .appearance(false)
                             .h(unit(20.))
-                            .text_size(unit(13.))
-                            .font_weight(FontWeight::BOLD)
+                            .blue_text(TextRole::Body)
                             .text_center()
                             .aria_label("Subchannel name"),
                     ),

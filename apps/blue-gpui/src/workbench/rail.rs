@@ -1,5 +1,6 @@
 //! Render the workbench's minimized tabs and its current slideout.
 use super::{Pane, Workbench, transport};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     assets::IconName,
@@ -195,7 +196,11 @@ impl Workbench {
                             .debug_selector(move || format!("blue-rail-label-{label}"))
                             .min_w_0()
                             .truncate()
-                            .text_size(unit(if bottom { 13. } else { 10. }))
+                            .blue_text(if bottom {
+                                TextRole::Body
+                            } else {
+                                TextRole::Subheadline
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(label),
                     )
@@ -294,7 +299,7 @@ impl Workbench {
                             .min_w_0()
                             .truncate()
                             .aria_label(title)
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette::EMPHASIS))
                             .child(label),

@@ -1,4 +1,5 @@
 use super::{configuration::summary, *};
+use crate::style::{BlueTypography, TextRole};
 
 pub(super) fn input(
     id: &'static str,
@@ -196,7 +197,7 @@ impl Render for TrackerColumns {
             .flex_1()
             .min_h_0()
             .gap(unit(8.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(
                 div()
                     .id("tracker-track-properties-fields")

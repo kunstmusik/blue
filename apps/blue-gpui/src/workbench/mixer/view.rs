@@ -5,6 +5,7 @@ use super::{
     level::MIN_HEIGHT as MIN_FADER_HEIGHT,
     meters::view::PEAK_HEIGHT,
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
 use gpui_kit::{
@@ -88,8 +89,7 @@ impl Render for MixerPanel {
                         .bg(rgb(palette::SIDEBAR))
                         .border_b_1()
                         .border_color(rgba(palette::DIVIDER))
-                        .text_size(unit(13.))
-                        .font_weight(FontWeight::BOLD)
+                        .blue_text(TextRole::Headline)
                         .when_some(association, |header, association| {
                             header
                                 .cursor_pointer()
@@ -183,7 +183,7 @@ impl Render for MixerPanel {
                         .flex_none()
                         .px(unit(8.))
                         .py(unit(4.))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(palette::WARNING))
                         .child(message),
                 )
@@ -297,7 +297,7 @@ impl MixerPanel {
             .bg(rgb(palette::SIDEBAR))
             .border_b_1()
             .border_color(rgba(palette::DIVIDER))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::MUTED))
             .child(
                 div()
@@ -310,7 +310,7 @@ impl MixerPanel {
                             .with_size(ControlSize::Small)
                             .gap(unit(4.))
                             .text_color(rgb(palette::MUTED))
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .on_change(move |checked, window, cx| {
                                 let _ = view.update(cx, |panel, cx| {
                                     panel.publish(
@@ -540,7 +540,7 @@ impl MixerPanel {
                                 .px(unit(4.))
                                 .border_b_1()
                                 .border_color(rgba(palette::FAINT_DIVIDER))
-                                .text_size(unit(11.))
+                                .blue_text(TextRole::Subheadline)
                                 .cursor_pointer()
                                 .when_else(
                                     selected,
@@ -714,8 +714,7 @@ impl MixerPanel {
                                 .py(unit(12.))
                                 .border_b_1()
                                 .border_color(rgba(palette::DIVIDER))
-                                .text_size(unit(13.))
-                                .font_weight(FontWeight::BOLD)
+                                .blue_text(TextRole::Headline)
                                 .text_color(rgb(palette::FOREGROUND))
                                 .child("Edit Track Layer Group Name"),
                         )
@@ -746,7 +745,7 @@ impl MixerPanel {
                                     body.child(
                                         div()
                                             .debug_selector(|| "mixer-group-rename-error".into())
-                                            .text_size(unit(12.))
+                                            .blue_text(TextRole::Callout)
                                             .text_color(rgb(palette::WARNING))
                                             .child(message),
                                     )
@@ -768,7 +767,7 @@ impl MixerPanel {
                                         .compact()
                                         .h(unit(26.))
                                         .px(unit(12.))
-                                        .text_size(unit(13.))
+                                        .blue_text(TextRole::Body)
                                         .custom(
                                             ButtonCustomVariant::new(cx)
                                                 .color(rgb(palette::SURFACE).into())
@@ -789,7 +788,7 @@ impl MixerPanel {
                                         .compact()
                                         .h(unit(26.))
                                         .px(unit(12.))
-                                        .text_size(unit(13.))
+                                        .blue_text(TextRole::Body)
                                         .custom(
                                             ButtonCustomVariant::new(cx)
                                                 .color(rgb(palette::FOCUS).into())
@@ -888,7 +887,7 @@ fn mute_button(
                 .tooltip(tooltip)
                 .child(
                     div()
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(if channel.muted {
                             palette::LAYER_MUTE_TEXT
@@ -958,7 +957,7 @@ fn solo_button(
                 .tooltip(tooltip)
                 .child(
                     div()
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(if channel.solo {
                             palette::LAYER_SOLO_TEXT
@@ -1002,7 +1001,7 @@ fn section_label(label: String) -> Div {
         .items_center()
         .justify_center()
         .h(unit(19.))
-        .text_size(unit(11.))
+        .blue_text(TextRole::Subheadline)
         .text_color(rgb(LABEL_COLOR))
         .child(label)
 }

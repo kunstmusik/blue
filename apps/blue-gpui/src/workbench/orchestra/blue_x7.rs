@@ -5,6 +5,7 @@ mod envelope;
 mod sysex;
 
 use super::{BeginField, FieldKind, Orchestra, code_frame, code_repository, menu::Scope};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     project::{Command, InstrumentTab, ProjectEditor},
     style::{palette, unit},
@@ -149,8 +150,7 @@ impl Orchestra {
             .min_w_0()
             .p(unit(16.))
             .gap(unit(12.))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND));
         let Some(scope) = Scope::new(self, window, cx) else {
             return panel;
@@ -293,8 +293,7 @@ impl View<'_, '_> {
                                         .w_full()
                                         .px_0()
                                         .py_0()
-                                        .text_size(unit(13.))
-                                        .line_height(unit(24.))
+                                        .blue_text(TextRole::Body)
                                         .appearance(false),
                                 ),
                         )
@@ -697,8 +696,7 @@ impl View<'_, '_> {
                     .w_full()
                     .px_0()
                     .py_0()
-                    .text_size(unit(13.))
-                    .line_height(unit(24.))
+                    .blue_text(TextRole::Body)
                     .appearance(false),
             );
         }
@@ -900,7 +898,7 @@ fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, disabled: 
         .disabled(disabled)
         .h(unit(26.))
         .px(unit(10.))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .text_color(rgb(palette::FOREGROUND))
         .bg(rgb(palette::SURFACE))
         .border_1()
@@ -920,7 +918,7 @@ fn tab(id: impl Into<SharedString>, text: impl Into<SharedString>, selected: boo
         .h(unit(28.))
         .px(unit(12.))
         .rounded(unit(4.))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .cursor_pointer()
         .when_else(
             selected,

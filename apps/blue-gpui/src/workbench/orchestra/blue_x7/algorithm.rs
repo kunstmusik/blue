@@ -1,5 +1,6 @@
 //! The Electron DX7 routing diagrams, drawn with native paths and controls.
 use super::{View, action, heading};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, scale, unit};
 use gpui_kit::{
     component::{WindowExt, button::Button, scroll::ScrollableElement},
@@ -121,8 +122,13 @@ pub(super) fn diagram(number: i64, height: f32, view: Option<&View<'_, '_>>) -> 
                     crate::style::palette::X7_DISABLED_TEXT
                 }))
                 .font_weight(FontWeight::BOLD)
-                .text_size(unit(11. * fit))
-                .child((i + 1).to_string());
+                .blue_text(TextRole::Subheadline)
+                // A miniature retains its algorithm caption. Do not draw numbers
+                // over the operator borders when a full line cannot fit.
+                .children(
+                    (view.is_some() || BOX * 2. * fit >= TextRole::Subheadline.line_height() + 2.)
+                        .then(|| (i + 1).to_string()),
+                );
             match (view, control) {
                 (Some(view), Some(control)) if !control.automated => {
                     let target = view.target.clone();
@@ -207,7 +213,11 @@ impl View<'_, '_> {
                                         .items_center()
                                         .child(diagram(number, 55., None)),
                                 )
-                                .child(div().text_size(unit(12.)).child(format!("Alg {number}")))
+                                .child(
+                                    div()
+                                        .blue_text(TextRole::Callout)
+                                        .child(format!("Alg {number}")),
+                                )
                                 .when(!disabled, |el| {
                                     el.tab_index(0)
                                         .cursor_pointer()

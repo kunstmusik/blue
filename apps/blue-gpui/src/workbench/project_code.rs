@@ -1,5 +1,6 @@
 //! The three on-demand project editors use the shared ProjectEditor draft.
 //! Docking changes their host and focus without replacing the text buffers.
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     panels::CodeViewport,
     project::{DraftReplaced, ProjectEditor},
@@ -159,7 +160,7 @@ impl Render for ProjectCodePane {
                 .items_center()
                 .justify_center()
                 .text_color(rgb(palette::MUTED))
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .child("No project loaded")
         }
     }

@@ -4,6 +4,7 @@ use super::{
     FluentBuilder, FontWeight, IntoElement, ParentElement, Styled, div, linear_color_stop,
     linear_gradient, px, rems, rgb, rgba,
 };
+use crate::style::{BlueTypography, TextRole};
 
 use crate::style::palette;
 
@@ -136,7 +137,7 @@ pub(super) fn with_body(
                 .right(crate::style::unit(3.))
                 .top(crate::style::unit(2.))
                 .truncate()
-                .text_size(crate::style::unit(11.))
+                .blue_text(TextRole::Subheadline)
                 .line_height(crate::style::unit(14.))
                 .font_weight(if cfg!(target_os = "macos") {
                     FontWeight::SEMIBOLD

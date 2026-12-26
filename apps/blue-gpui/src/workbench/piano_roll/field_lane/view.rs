@@ -1,5 +1,6 @@
 //! The field lane shares the note grid's measured time axis and selection.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     Icon, IconName,
     button::{Button, ButtonVariants},
@@ -271,8 +272,7 @@ impl PianoRollEditor {
                 .rounded(unit(4.))
                 .px(unit(5.))
                 .bg(rgb(palette::POPOVER))
-                .text_size(unit(12.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Callout)
                 .text_color(rgb(palette::EMPHASIS))
                 .child(format!("{}: {shown}", field.field_name)),
         )

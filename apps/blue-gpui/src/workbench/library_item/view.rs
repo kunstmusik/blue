@@ -1,12 +1,10 @@
 //! Read-only library entry. Like Electron the breadcrumb stays above the
 //! item and code/comments share the workbench's code editor.
 use super::Item;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
-    component::{
-        ActiveTheme,
-        input::{Editor, GutterStyle},
-    },
+    component::input::{Editor, GutterStyle},
     prelude::FluentBuilder,
     *,
 };
@@ -21,7 +19,7 @@ fn field(label: &str, value: &str) -> Div {
         .child(
             div()
                 .truncate()
-                .text_size(unit(11.))
+                .blue_text(TextRole::Subheadline)
                 .text_color(rgb(palette::MUTED))
                 .child(label.to_uppercase()),
         )
@@ -54,7 +52,7 @@ impl Render for Item {
             .overflow_hidden()
             .track_focus(&self.focus)
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .bg(rgb(palette::BACKGROUND))
             .when(!self.parked.is_empty(), |el| {
                 el.child(
@@ -188,7 +186,7 @@ impl Render for Item {
                         .bordered(false)
                         .h(relative(1.))
                         .gutter_style(GutterStyle::default().with_gap(unit(6.)))
-                        .text_size(cx.theme().mono_font_size),
+                        .blue_text(TextRole::Body),
                 ),
         )
         .into_any_element()

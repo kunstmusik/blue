@@ -3,6 +3,7 @@
 mod form;
 mod mutation;
 
+use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use mutation::{Mutation, MutationRequest, MutationResult};
 
 use super::{Libraries, Preview, Row};
@@ -325,7 +326,7 @@ impl Libraries {
                         .readonly(self.organization.pending.is_some())
                         .px(unit(3.))
                         .py_0()
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .aria_label("Library name"),
                 )
                 .into_any_element(),

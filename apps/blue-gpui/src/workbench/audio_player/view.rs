@@ -1,4 +1,5 @@
 use super::AudioFilePlayer;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     assets::IconName,
@@ -46,7 +47,7 @@ impl Render for AudioFilePlayer {
                     button("audio-preview-open", "Open", false, cx)
                         .h(unit(26.))
                         .px(unit(8.))
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .label("Open")
                         .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
                 ),
@@ -90,8 +91,7 @@ impl Render for AudioFilePlayer {
                             .min_w_0()
                             .ml_auto()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(unit(12.))
-                            .line_height(unit(15.))
+                            .blue_text(TextRole::Callout)
                             .text_color(rgb(palette::MUTED))
                             .child(format!(
                                 "{} / {}",
@@ -110,7 +110,7 @@ impl Render for AudioFilePlayer {
                         .bg(rgb(palette::SURFACE))
                         .px(unit(8.))
                         .py(unit(4.))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(palette::DANGER))
                         .child(error),
                 )
@@ -135,7 +135,7 @@ impl AudioFilePlayer {
             .border_color(rgb(palette::SURFACE_EDGE))
             .bg(rgb(palette::LIST_BACKGROUND))
             .text_color(rgb(palette::MUTED))
-            .text_size(unit(13.));
+            .blue_text(TextRole::Body);
         let Some(media) = &self.media else {
             return frame.child(if self.pending.is_some() {
                 "Loading audio…"
@@ -203,8 +203,7 @@ impl AudioFilePlayer {
             .gap(unit(4.))
             .px(unit(12.))
             .py(unit(8.))
-            .text_size(unit(12.))
-            .line_height(unit(15.))
+            .blue_text(TextRole::Callout)
             .children(rows.into_iter().map(|(label, value)| {
                 div()
                     .min_w_0()

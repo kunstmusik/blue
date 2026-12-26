@@ -10,6 +10,7 @@ mod menu;
 mod settings;
 mod template;
 mod timing;
+use crate::style::{BlueTypography, TextRole};
 pub(crate) use settings::{
     PianoFieldRequest, PianoPropertiesRequest, PianoScaleCompletion, PianoScaleRequest,
 };
@@ -1066,8 +1067,7 @@ impl Render for PianoRollEditor {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(palette::BACKGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .on_prepaint(move |bounds, _, cx| {
                 if height.replace(Some(bounds.size.height)) != Some(bounds.size.height) {

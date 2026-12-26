@@ -1,4 +1,5 @@
 use super::{Command, PanelKey, Playback, ProjectEditor, Workbench};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     history::{HistoryEntry, HistoryPosition},
     style::{palette, unit},
@@ -155,7 +156,7 @@ impl Render for UndoHistory {
             .overflow_hidden()
             .bg(rgb(palette::LIST_BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.));
+            .blue_text(TextRole::Body);
         let Some(history) = self.project.read(cx).history() else {
             return panel.child(empty("No project loaded"));
         };
@@ -239,7 +240,7 @@ fn history_button(
             .compact()
             .h(unit(24.))
             .px(unit(10.))
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .label(label)
             .accessibility_label(tooltip.clone())
             .tooltip(tooltip)
@@ -277,7 +278,7 @@ fn current_row() -> Div {
         .debug_selector(|| "undo-history-current".into())
         .border_t_1()
         .border_color(rgba(palette::DIVIDER))
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .text_color(rgb(palette::MUTED))
         .child("Current")
 }
@@ -309,7 +310,7 @@ fn history_row(entry: HistoryEntry) -> impl IntoElement {
                     .border_1()
                     .border_color(rgba(palette::DIVIDER))
                     .px(unit(4.))
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::MUTED))
                     .child("Saved"),
             )
@@ -317,7 +318,7 @@ fn history_row(entry: HistoryEntry) -> impl IntoElement {
         .child(
             div()
                 .flex_none()
-                .text_size(unit(12.))
+                .blue_text(TextRole::Callout)
                 .text_color(rgb(palette::MUTED))
                 .child(format_time(entry.committed_at)),
         )

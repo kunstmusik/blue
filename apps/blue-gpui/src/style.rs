@@ -1,6 +1,11 @@
 //! Blue's existing Electron palette and 100% CSS-pixel baseline.
 //! Authored score colors are computed separately by the score bar renderer.
+mod typography;
+#[cfg(test)]
+mod typography_audit;
+
 use gpui_kit::{component::Theme, *};
+pub(crate) use typography::{BlueTypography, TextRole};
 
 pub(crate) const BASE_REM: f32 = 16.;
 

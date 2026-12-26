@@ -1,5 +1,6 @@
 //! Split Snap control and the Notes toolbar's Ruler trigger.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::workbench::snap::snap_label;
 use gpui_kit::{
     base::Disableable,
@@ -198,8 +199,7 @@ impl PianoRollEditor {
                     })
                     .child(
                         div()
-                            .text_size(unit(13.))
-                            .line_height(unit(16.))
+                            .blue_text(TextRole::Body)
                             .font_weight(FontWeight::NORMAL)
                             .text_color(color)
                             .whitespace_nowrap()

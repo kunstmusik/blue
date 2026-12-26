@@ -1,6 +1,7 @@
 //! One Python Test owns the selected body draft and its host frame. The
 //! cancellable worker can return generated text without publishing a project edit.
 use super::{EDITOR_FILL, Orchestra};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     csound,
     project::{InstrumentTab, ProjectEditor},
@@ -368,7 +369,7 @@ impl Orchestra {
                     .bg(rgb(palette::SIDEBAR))
                     .border_b_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .child(
                         div()
                             .truncate()
@@ -432,7 +433,7 @@ impl Orchestra {
                             .gap(unit(8.))
                             .px(unit(12.))
                             .py(unit(4.))
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .text_color(rgb(palette::DANGER))
                             .bg(rgba((palette::DANGER << 8) | 0x19))
                             .child(
@@ -527,8 +528,7 @@ impl Orchestra {
                                     .appearance(false)
                                     .bordered(false)
                                     .h(relative(1.))
-                                    .text_size(unit(13.))
-                                    .line_height(unit(18.))
+                                    .blue_text(TextRole::Body)
                                     .bg(rgb(EDITOR_FILL)),
                             ),
                     )

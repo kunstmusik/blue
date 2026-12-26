@@ -1,4 +1,5 @@
 use super::dialog::{MidiImportDialog, PAGE_SIZE};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::midi_import::{MidiImportLayerGroup, NOTE_PLACEHOLDERS};
 use gpui_kit::{
@@ -207,7 +208,7 @@ impl Render for MidiImportDialog {
             .flex()
             .flex_col()
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(heading)
             .child(settings)
             .child(

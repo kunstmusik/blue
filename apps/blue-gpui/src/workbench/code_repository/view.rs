@@ -3,6 +3,7 @@ use super::{
     tree::{Action, can_move, parent_of},
     *,
 };
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     assets::IconName,
     base::Disableable,
@@ -36,7 +37,7 @@ impl Render for Editor {
             .flex_none()
             .child(
                 div()
-                    .text_size(unit(17.))
+                    .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
                     .child(title_text),
             )
@@ -84,7 +85,7 @@ impl Render for Editor {
                             .bg(rgb(palette::SURFACE))
                             .child(
                                 div()
-                                    .text_size(unit(12.))
+                                    .blue_text(TextRole::Callout)
                                     .text_color(rgb(palette::MUTED))
                                     .child(if choosing {
                                         "Select a snippet to preview."
@@ -213,7 +214,7 @@ impl Render for Editor {
             .min_h_0()
             .gap(unit(12.))
             .p(unit(16.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::EMPHASIS))
             .child(title)
             .when_some(self.recovery.as_ref(), |view, recovery| {
@@ -308,7 +309,7 @@ impl Editor {
                         Textarea::new(name)
                             .aria_label("Repository item name")
                             .readonly(self.pending)
-                            .text_size(unit(13.)),
+                            .blue_text(TextRole::Body),
                     ),
                 )
             })
@@ -320,7 +321,7 @@ impl Editor {
                             .flex_none()
                             .px(unit(8.))
                             .pt(unit(8.))
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .text_color(rgb(palette::MUTED))
                             .child(node.name.clone()),
                     )
@@ -333,8 +334,7 @@ impl Editor {
                             .appearance(false)
                             .bordered(false)
                             .h(relative(1.))
-                            .text_size(unit(13.))
-                            .line_height(unit(18.))
+                            .blue_text(TextRole::Body)
                             .bg(rgb(palette::CODE_BACKGROUND)),
                     ),
                 )

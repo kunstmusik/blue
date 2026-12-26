@@ -3,6 +3,7 @@
 mod files;
 
 use super::Orchestra;
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
     workbench::{
@@ -172,7 +173,7 @@ impl Orchestra {
                     .border_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SURFACE))
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label("Add an instrument")
                     .child("+ Add")

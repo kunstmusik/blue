@@ -2,6 +2,7 @@
 mod jmask;
 mod tracker;
 
+use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use tracker::TrackerColumns;
 
 use super::*;
@@ -435,7 +436,7 @@ fn toolbar() -> Div {
         .border_b_1()
         .border_color(rgb(palette::BORDER))
         .bg(rgb(palette::PANEL_HEADER))
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .text_color(rgb(palette::MUTED))
 }
 
@@ -475,7 +476,7 @@ fn surface(notice: Option<&str>) -> Div {
         .flex_col()
         .min_h_0()
         .min_w_0()
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .children(notice.map(|notice| {
             div()
                 .flex_none()

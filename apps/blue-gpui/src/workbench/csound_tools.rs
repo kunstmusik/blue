@@ -6,6 +6,7 @@ mod options_file;
 #[cfg(test)]
 mod tests;
 
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
     window_content_id,
@@ -183,8 +184,7 @@ fn field(label: &str, editor: &Entity<EditorState>, readonly: bool) -> Div {
                 .appearance(false)
                 .bordered(false)
                 .h(relative(1.))
-                .text_size(unit(13.))
-                .line_height(unit(18.))
+                .blue_text(TextRole::Body)
                 .bg(rgb(TOOL_FIELD)),
         )
 }
@@ -211,7 +211,7 @@ pub(super) fn button(id: &'static str, label: &'static str, accent: bool, cx: &A
         .h(unit(28.))
         .px(unit(12.))
         .py_0()
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .label(label)
 }
 
@@ -238,7 +238,7 @@ fn footer() -> Div {
 fn diagnostic(message: &str, error: bool) -> Div {
     div()
         .flex_none()
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .text_color(rgb(if error {
             palette::DANGER
         } else {
@@ -288,7 +288,7 @@ impl Render for Converter {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(palette::MUTED))
                         .child(label),
@@ -458,7 +458,7 @@ impl Render for Options {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(unit(12.))
+                                .blue_text(TextRole::Callout)
                                 .text_color(rgb(palette::MUTED))
                                 .child(path.display().to_string()),
                         )

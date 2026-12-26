@@ -1,5 +1,6 @@
 //! Timeline header presentation and button dispatch.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::LayerMuteSoloAuthority;
 use gpui_kit::component::{
     Icon, IconName, button::ButtonCustomVariant, input::Input, popover::Popover,
@@ -108,7 +109,7 @@ impl Timeline {
             .h(unit(19.))
             .flex_1()
             .min_w_0()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
             .line_height(unit(18.))
             .text_color(rgb(palette::LAYER_TEXT))
@@ -326,8 +327,7 @@ impl Timeline {
                     .tooltip(label)
                     .child(
                         div()
-                            .text_size(unit(12.))
-                            .line_height(unit(14.))
+                            .blue_text(TextRole::Callout)
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(if active {
                                 active_text

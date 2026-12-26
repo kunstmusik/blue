@@ -12,6 +12,7 @@ mod space;
 mod tests;
 
 use super::{PanelKey, Workbench, library_transfer};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     engine::{Player, input::Port},
     project::ProjectEditor,
@@ -747,7 +748,7 @@ impl Render for BlueLive {
             .flex()
             .flex_col()
             .bg(rgb(palette::BACKGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::MUTED))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))

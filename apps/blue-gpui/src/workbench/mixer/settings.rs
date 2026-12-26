@@ -1,6 +1,7 @@
 //! The host window owns modal focus. The form is a projection of the
 //! document, and each setting is an independent history operation.
 use super::{MixerPanel, inserts::Scope};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::MixerEdit;
 use gpui_kit::{
@@ -188,7 +189,7 @@ fn settings_checkbox(id: &'static str, label: &'static str, checked: bool) -> Ch
         .flex()
         .items_center()
         .gap(unit(8.))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .focus_visible(|style| style.bg(rgba(palette::SELECTION)).rounded(unit(2.)))
         .child(
             div()
@@ -314,7 +315,7 @@ impl Render for SettingsForm {
             .flex()
             .flex_col()
             .gap(unit(16.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND));
         let Some(panel) = self.panel.upgrade() else {
             return form;
@@ -359,7 +360,7 @@ impl Render for SettingsForm {
         });
         let note = |message: &'static str| {
             div()
-                .text_size(unit(12.))
+                .blue_text(TextRole::Callout)
                 .text_color(rgb(palette::MUTED))
                 .child(message)
         };
@@ -408,7 +409,7 @@ impl Render for SettingsForm {
                     .id("mixer-pan-boost-warning")
                         .debug_selector(|| "mixer-pan-boost-warning".into())
                     .role(Role::Status)
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::WARNING))
                     .child(format!("Warning: Off-center boost raises endpoint gains up to {} dB above unity. Boosted signals may clip.", law.abs())))))
             .when(!enabled, |form| form.child(note("Panning is disabled. Pan law and boost take effect when Enable Panning is turned on.").italic()))

@@ -1,5 +1,6 @@
 //! A score test reads an isolated snapshot and never starts a playback run.
 use super::{Playback, Workbench, sound_object_editor::TestScope};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     csound,
     style::{palette, unit},
@@ -687,8 +688,7 @@ fn show(result: Result<String, String>, state: &State, window: &mut Window, cx: 
                                 .appearance(false)
                                 .bordered(false)
                                 .h(relative(1.))
-                                .text_size(unit(13.))
-                                .line_height(unit(18.))
+                                .blue_text(TextRole::Body)
                                 .bg(rgb(palette::CANVAS)),
                         ),
                 )

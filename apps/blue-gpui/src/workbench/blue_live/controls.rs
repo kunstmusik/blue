@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     Disableable, Sizable, Size as ControlSize,
     button::{Button, ButtonVariants},
@@ -219,7 +220,7 @@ impl BlueLive {
                         .compact()
                         .h_full()
                         .px(unit(14.))
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .text_color(rgb(if active {
                             palette::EMPHASIS
                         } else {
@@ -307,7 +308,7 @@ impl BlueLive {
                     div()
                         .id("blue-live-status")
                         .role(Role::Status)
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(status_color))
                         .child(format!("○  {message}")),
                 )
@@ -336,6 +337,6 @@ pub(super) fn button(id: &'static str, title: impl Into<SharedString>) -> Button
         .border_1()
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(palette::SIDEBAR))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .text_color(rgb(palette::MUTED))
 }

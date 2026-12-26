@@ -1,4 +1,5 @@
 use crate::csound;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -150,9 +151,8 @@ impl Render for Source {
                             .aria_label("Csound source")
                             .bordered(false)
                             .h(relative(1.))
-                            // Keep the source editor's 14px default relative to Kit's 13px mono baseline.
                             .gutter_style(GutterStyle::default().with_gap(unit(6.)))
-                            .text_size(theme.mono_font_size * (14. / 13.)),
+                            .blue_text(TextRole::Body),
                     ),
             )
             .children(show_status.then(|| {
@@ -165,7 +165,7 @@ impl Render for Source {
                     .id("source-status")
                     .debug_selector(|| "source-status".into())
                     .h(unit(27.))
-                    .text_size(rems(0.75))
+                    .blue_text(TextRole::Callout)
                     .bg(rgb(palette::SIDEBAR))
                     .border_t_1()
                     .border_color(theme.border)

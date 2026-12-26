@@ -1,6 +1,7 @@
 //! A stale save leaves the draft and its original revision attached to the
 //! item. A dialog response only applies to that exact editor and host.
 use super::{Item, Origin};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -132,10 +133,10 @@ impl Item {
                         .flex()
                         .flex_col()
                         .gap(unit(12.))
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .child(
                             div()
-                                .text_size(unit(16.))
+                                .blue_text(TextRole::Title2)
                                 .font_weight(FontWeight::BOLD)
                                 .child("Library item changed"),
                         )

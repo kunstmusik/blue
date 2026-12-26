@@ -1,5 +1,6 @@
 //! Test Opcode formats a local read-only declaration in the panel's current host.
 use super::{OpcodePanel, view::EDITOR_FILL};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     csound,
     style::{palette, unit},
@@ -60,7 +61,7 @@ impl OpcodePanel {
             .h(unit(24.))
             .px(unit(12.))
             .py_0()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .font_weight(FontWeight::MEDIUM)
             .accessibility_label("Test Opcode")
             .disabled(!self.accepts_editor_commands(cx) || self.composing(cx))
@@ -192,8 +193,7 @@ impl OpcodePanel {
                                             .appearance(false)
                                             .bordered(false)
                                             .h(relative(1.))
-                                            .text_size(unit(13.))
-                                            .line_height(unit(18.))
+                                            .blue_text(TextRole::Body)
                                             .gutter_style(
                                                 GutterStyle::default().with_gap(unit(16.)),
                                             )

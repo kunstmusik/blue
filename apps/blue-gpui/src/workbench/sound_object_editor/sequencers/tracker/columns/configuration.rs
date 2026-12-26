@@ -1,5 +1,6 @@
 //! A column configuration edits a detached value in the Track Properties draft.
 use super::{view::input, *};
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::MidiInputScale;
 use gpui_kit::component::checkbox::Checkbox;
 
@@ -432,7 +433,7 @@ impl Render for ColumnConfiguration {
             .flex_1()
             .min_h_0()
             .gap(unit(8.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(
                 div()
                     .id("tracker-column-configuration-fields")

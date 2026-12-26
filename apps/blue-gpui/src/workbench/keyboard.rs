@@ -5,6 +5,7 @@ mod piano;
 #[cfg(test)]
 mod tests;
 
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     engine::{
         Player,
@@ -14,7 +15,7 @@ use crate::{
         },
     },
     project::ProjectEditor,
-    style::{palette, unit},
+    style::palette,
 };
 use blue_data::project::ProjectDocument;
 use controls::{Controls, Field};
@@ -365,7 +366,7 @@ impl Render for Keyboard {
             .overflow_hidden()
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(self.toolbar(window, cx))
             .child(self.piano(cx))
     }

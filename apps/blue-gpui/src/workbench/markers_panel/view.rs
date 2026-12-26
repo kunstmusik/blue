@@ -1,4 +1,5 @@
 use super::{Field, Host, Intent, MarkersPanel, ObjectTimeBase, Row, Target};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     base::Disableable,
@@ -34,8 +35,7 @@ impl Render for MarkersPanel {
             .overflow_scroll()
             .bg(rgb(palette::LIST_BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(16.));
+            .blue_text(TextRole::Body);
 
         let Some(stamp) = &self.stamp else {
             return panel.child(
@@ -116,7 +116,7 @@ impl MarkersPanel {
             .border_1()
             .border_color(rgb(palette::SURFACE_EDGE).opacity(0.4))
             .bg(rgb(palette::SURFACE).opacity(0.8))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
             .child(
                 div()
@@ -188,8 +188,7 @@ impl MarkersPanel {
                             cell.child(
                                 div()
                                     .debug_selector(move || format!("markers-error-{index}"))
-                                    .text_size(unit(12.))
-                                    .line_height(unit(15.))
+                                    .blue_text(TextRole::Callout)
                                     .text_color(rgb(palette::DANGER))
                                     .child(error.clone()),
                             )
@@ -274,7 +273,7 @@ impl MarkersPanel {
                     .bordered(false)
                     .size_full()
                     .px(unit(8.))
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .aria_label(label),
             );
         }
@@ -286,7 +285,7 @@ impl MarkersPanel {
                 .w_full()
                 .h(unit(24.))
                 .px(unit(8.))
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .font_weight(FontWeight::NORMAL)
                 .disabled(on_begin.is_none())
                 .accessibility_label(label)
@@ -334,7 +333,7 @@ fn row_button(
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(palette::SURFACE_EDGE).opacity(0.3))
-                .text_size(unit(12.))
+                .blue_text(TextRole::Callout)
                 .font_weight(FontWeight::NORMAL)
                 .disabled(target.is_none())
                 .tooltip(hint)

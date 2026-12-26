@@ -1,6 +1,7 @@
 //! The pattern's Kit buffers are local until Workbench publishes a patch.
 //! Requests carry a snapshot so a delayed blur cannot commit a newer edit.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use dimensions::{Dimension, dimension_number};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Rope};
 use gpui_kit::component::{Sizable, Size as InputSize};
@@ -588,8 +589,7 @@ impl PatternEditor {
                     .appearance(false)
                     .px(unit(4.))
                     .py_0()
-                    .text_size(unit(13.))
-                    .line_height(unit(16.))
+                    .blue_text(TextRole::Body)
                     .aria_label("Pattern row name")
                     .readonly(self.text_readonly(cx)),
             )
@@ -634,8 +634,7 @@ impl PatternEditor {
                     .appearance(false)
                     .px(unit(6.))
                     .py_0()
-                    .text_size(unit(13.))
-                    .line_height(unit(16.))
+                    .blue_text(TextRole::Body)
                     .aria_label("Pattern score name")
                     .readonly(self.text_readonly(cx)),
             )
@@ -673,8 +672,7 @@ impl PatternEditor {
                             .appearance(false)
                             .px(unit(2.))
                             .py(unit(6.))
-                            .text_size(unit(13.))
-                            .line_height(unit(16.))
+                            .blue_text(TextRole::Body)
                             .aria_label("Pattern score")
                             .readonly(self.text_readonly(cx)),
                     ),

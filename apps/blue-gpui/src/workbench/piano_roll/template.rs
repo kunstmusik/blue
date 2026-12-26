@@ -1,6 +1,7 @@
 //! One text buffer, owned by the selected note. A blur may arrive after the
 //! next pointer press. Never obtain the edit target from the new selection.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::PianoRollPatch;
 use gpui_kit::{
     base::Disableable,
@@ -318,8 +319,7 @@ impl PianoRollEditor {
                     .h(unit(20.))
                     .px(unit(8.).to_pixels(cx.theme().font_size) - size.input_px())
                     .py_0()
-                    .text_size(unit(13.))
-                    .line_height(unit(16.))
+                    .blue_text(TextRole::Body)
                     .appearance(false)
                     .aria_label("Note template override")
                     .disabled(!enabled),

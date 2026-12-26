@@ -1,4 +1,5 @@
 use super::{OpcodeCommand, OpcodePanel, OpcodeSelection};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::OpcodeDefinition;
 use gpui_kit::{
@@ -201,7 +202,7 @@ impl OpcodePanel {
             .px(unit(8.))
             .py_0()
             .font_weight(FontWeight::NORMAL)
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::BRIGHT))
             .accessibility_label("Import UDO")
             .disabled(

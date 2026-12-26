@@ -1,6 +1,7 @@
 //! Explicit project repair. A dialog owns its scope, pending work and
 //! replacements. The worker can observe authorized media but cannot edit.
 use super::{Playback, Workbench, files};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     audio_file_version::FileVersion,
     project::ProjectEditor,
@@ -572,7 +573,7 @@ impl Render for Repair {
         let rows = div()
             .flex()
             .flex_col()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
                 frame()
@@ -634,7 +635,7 @@ impl Render for Repair {
             .text_color(rgb(palette::EMPHASIS))
             .child(
                 div()
-                    .text_size(unit(17.))
+                    .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
                     .px(unit(16.))
                     .py(unit(12.))
@@ -645,7 +646,7 @@ impl Render for Repair {
             .when_some(status.map(str::to_owned), |column, status| {
                 column.child(
                     div()
-                        .text_size(unit(13.))
+                        .blue_text(TextRole::Body)
                         .px(unit(16.))
                         .py(unit(10.))
                         .child(status),

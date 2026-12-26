@@ -1,4 +1,5 @@
 use super::{Console, Kind, Language};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     assets::IconName,
@@ -67,7 +68,7 @@ impl Render for Console {
                     .bg(rgb(palette::SURFACE))
                     .border_b_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .child(
                         div()
                             .flex_none()
@@ -116,8 +117,7 @@ impl Render for Console {
                     .px(unit(12.))
                     .py(unit(8.))
                     .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(unit(13.))
-                    .line_height(unit(17.))
+                    .blue_text(TextRole::Body)
                     .children(self.transcript.iter().map(|(kind, text)| {
                         let text = div()
                             .min_w_0()
@@ -147,8 +147,7 @@ impl Render for Console {
                                         .appearance(false)
                                         .bordered(false)
                                         .font_family(cx.theme().mono_font_family.clone())
-                                        .text_size(unit(13.))
-                                        .line_height(unit(17.))
+                                        .blue_text(TextRole::Body)
                                         .min_w_0()
                                         .flex_1(),
                                 )

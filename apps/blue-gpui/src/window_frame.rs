@@ -1,6 +1,7 @@
 //! The window frame for desktops that draw none, such as GNOME on Wayland.
 //! The toolkit draws the border and shadow there. Blue adds the title bar and
 //! covers the resize band so that the content below gets no press there.
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{ActiveTheme as _, TITLE_BAR_HEIGHT, Theme, TitleBar, window_paddings},
@@ -82,7 +83,7 @@ fn title_text(title: SharedString) -> Div {
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .child(title);
     #[cfg(test)]
     let text = text.on_mouse_down(MouseButton::Left, |_, _, cx| {

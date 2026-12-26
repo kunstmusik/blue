@@ -1,5 +1,6 @@
 //! Project snap controls and the marker row entry in the ruler menu.
 use super::{markers::MarkerRevision, timing::TimingMap, *};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::snap::snap_label;
 use blue_data::project::{MARKER_SNAP_VALUES, ScoreTimingEdit};
@@ -36,8 +37,7 @@ impl Timeline {
         };
         let label = |text: String| {
             div()
-                .text_size(unit(12.))
-                .line_height(rems(1.))
+                .blue_text(TextRole::Callout)
                 .font_weight(if cfg!(target_os = "macos") {
                     FontWeight::LIGHT
                 } else {
@@ -132,7 +132,7 @@ impl Timeline {
             .flex()
             .flex_none()
             .items_center()
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .gap(unit(6.))
             .child(split)
             .child(

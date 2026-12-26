@@ -1,4 +1,5 @@
 use super::{SoundFontViewer, split::WIDE_BREAKPOINT};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::soundfont::SoundFontInfo;
 use gpui_kit::{
@@ -26,8 +27,7 @@ impl Render for SoundFontViewer {
             .flex_col()
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .on_prepaint(move |bounds, _, cx| {
                 let next = bounds.size.width >= breakpoint;
                 if next != wide {
@@ -56,7 +56,7 @@ impl Render for SoundFontViewer {
                         .border_color(rgb(palette::DANGER).opacity(0.3))
                         .bg(rgb(palette::DANGER).opacity(0.1))
                         .text_color(rgb(palette::DANGER))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .child(error.clone()),
                 )
             })
@@ -66,7 +66,7 @@ impl Render for SoundFontViewer {
                         .flex_none()
                         .mx(unit(12.))
                         .mt(unit(12.))
-                        .text_size(unit(12.))
+                        .blue_text(TextRole::Callout)
                         .text_color(rgb(palette::PRIMARY))
                         .child("Reading SoundFont metadata…"),
                 )
@@ -279,7 +279,7 @@ impl SoundFontViewer {
                             .rounded_full()
                             .px(unit(6.))
                             .py(unit(2.))
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .bg(rgb(palette::PRIMARY).opacity(0.1))
                             .text_color(rgb(palette::PRIMARY))
                             .child(count.to_string()),
@@ -305,7 +305,7 @@ impl SoundFontViewer {
                                 .px(unit(12.))
                                 .py(unit(32.))
                                 .text_center()
-                                .text_size(unit(12.))
+                                .blue_text(TextRole::Callout)
                                 .text_color(rgb(palette::MUTED))
                                 .child(empty),
                         )
@@ -331,7 +331,7 @@ fn file_button(id: &'static str) -> Button {
         .h(unit(29.))
         .px(unit(10.))
         .py_0()
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
 }
 
 #[derive(Clone, Copy)]

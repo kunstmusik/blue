@@ -1,4 +1,5 @@
 use super::{Action, Libraries, Requested, Review, Stage, host::Recovery};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::libraries::ImportSource;
 use gpui_kit::{
@@ -115,7 +116,7 @@ impl Libraries {
             .p(unit(16.))
             .child(
                 div()
-                    .text_size(unit(16.))
+                    .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
                     .child("Libraries need recovery"),
             )
@@ -230,10 +231,10 @@ impl Libraries {
             .flex()
             .flex_col()
             .gap(unit(12.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(
                 div()
-                    .text_size(unit(16.))
+                    .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )

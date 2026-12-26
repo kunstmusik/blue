@@ -1,5 +1,6 @@
 //! A local ruler draft shares the window's modal focus and never writes on blur.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::Disableable,
     component::{
@@ -245,7 +246,7 @@ impl RulerForm {
                     .justify_between()
                     .w_full()
                     .min_w_0()
-                    .text_size(unit(13.))
+                    .blue_text(TextRole::Body)
                     .font_weight(FontWeight::NORMAL)
                     .child(div().truncate().child(name))
                     .child(
@@ -359,8 +360,7 @@ impl Render for RulerForm {
             .flex()
             .flex_col()
             .gap(unit(16.))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .pt(unit(16.))
             .border_t_1()
@@ -484,8 +484,7 @@ fn footer_button(id: &'static str, label: &'static str) -> Button {
         .py_0()
         .child(
             div()
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .font_weight(FontWeight::NORMAL)
                 .child(label),
         )

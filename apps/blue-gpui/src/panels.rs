@@ -1,3 +1,4 @@
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::{
     pattern_editor::PatternEditor, piano_roll::PianoRollEditor, score_preview,
@@ -130,7 +131,7 @@ impl Render for Output {
                 div()
                     .debug_selector(|| "output-messages".into())
                     .py_2()
-                    .text_size(cx.theme().mono_font_size * (12. / 13.))
+                    .blue_text(TextRole::Body)
                     .child(self.messages.clone()),
             )
             .bg(rgb(palette::CANVAS))

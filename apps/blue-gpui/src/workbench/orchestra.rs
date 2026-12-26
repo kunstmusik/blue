@@ -7,6 +7,7 @@ mod menu;
 mod python_test;
 mod split;
 
+use crate::style::{BlueTypography, TextRole};
 pub(super) use field::{FieldKind, FinishField};
 pub(super) use menu::{CutInstrument, owns_panel};
 
@@ -231,7 +232,7 @@ impl Orchestra {
             .px(unit(8.))
             .gap_x(unit(4.))
             .bg(rgb(palette::SIDEBAR))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .when_else(
                 bottom,
                 |strip| strip.border_t_1(),
@@ -561,7 +562,7 @@ fn editor_header() -> Div {
         .px(unit(12.))
         .bg(rgb(palette::SIDEBAR))
         .text_color(rgb(palette::MUTED))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .border_b_1()
         .border_color(rgb(palette::SURFACE_EDGE))
         .child(div().truncate().child("Instrument Editor"))
@@ -576,8 +577,7 @@ fn guidance(message: String) -> Div {
             .min_h_0()
             .overflow_y_scroll()
             .p(unit(16.))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::MUTED))
             .child(message),
     )
@@ -612,8 +612,7 @@ fn comments_view(input: &Entity<gpui_kit::component::input::EditorState>, cx: &A
                 .bordered(false)
                 .h(relative(1.))
                 .font_family(cx.theme().font_family.clone())
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .px(unit(4.))
                 .py(unit(4.))
                 .rounded(unit(8.))

@@ -1,6 +1,7 @@
 //! Preview an envelope point locally. A release or arrow key publishes one
 //! revision-bound rate/level operation through the Orchestra.
 use super::{Orchestra, Section, Target, View, heading, inset, label, row_with_gap};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, scale, unit};
 use blue_data::project::BlueX7Edit;
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -169,7 +170,7 @@ impl View<'_, '_> {
                     .bg(rgb(palette::SURFACE).opacity(0.2))
                     .child(
                         label(format!("Stage {i}"))
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .font_weight(FontWeight::MEDIUM),
                     )
                     .child(
@@ -209,7 +210,7 @@ impl View<'_, '_> {
                             .child(heading(title))
                             .child(
                                 label("Drag handles or use Arrow Keys")
-                                    .text_size(unit(11.))
+                                    .blue_text(TextRole::Subheadline)
                                     .font_weight(FontWeight::BOLD),
                             ),
                     )

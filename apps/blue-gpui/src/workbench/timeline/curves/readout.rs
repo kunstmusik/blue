@@ -1,5 +1,6 @@
 //! Place the mono readout over the Score viewport in its own host window.
 use super::*;
+use crate::style::{TextRole, unit};
 
 pub(super) fn paint(hit: &PointHit, window: &mut Window, cx: &mut App) {
     let (beat, value) = hit.value;
@@ -7,8 +8,7 @@ pub(super) fn paint(hit: &PointHit, window: &mut Window, cx: &mut App) {
     let y = value_text(value, &hit.line.unit);
     let rem = window.rem_size();
     let padding = rem * crate::style::rem_value(4.);
-    let font_size = rem * crate::style::rem_value(11.);
-    let leading = rem * crate::style::rem_value(14.);
+    let leading = unit(TextRole::Subheadline.line_height()).to_pixels(rem);
     let font = font(cx.theme().mono_font_family.clone());
     let [x, y] = [x, y].map(|text| {
         let run = TextRun {
@@ -19,9 +19,12 @@ pub(super) fn paint(hit: &PointHit, window: &mut Window, cx: &mut App) {
             underline: None,
             strikethrough: None,
         };
-        window
-            .text_system()
-            .shape_line(text.into(), font_size, &[run], None)
+        window.text_system().shape_line(
+            text.into(),
+            unit(TextRole::Subheadline.size()).to_pixels(rem),
+            &[run],
+            None,
+        )
     });
     let surface = window.content_mask().bounds;
     let viewport = surface.size;

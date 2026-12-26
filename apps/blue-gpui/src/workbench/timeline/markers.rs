@@ -1,6 +1,7 @@
 //! Timeline owns the preview until a release or a settled rename can produce
 //! a revision-bound operation. Focus loss cancels drags and settles renames.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::MarkerSnapshot;
 use gpui_kit::component::{
@@ -475,7 +476,7 @@ impl Timeline {
             .items_center()
             .justify_end()
             .pr(unit(8.))
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .text_color(rgb(palette::MUTED))
             .bg(rgb(palette::SURFACE))
             .border_b_1()
@@ -605,7 +606,7 @@ fn marker_flag() -> Div {
 fn marker_text(name: &str) -> Div {
     div()
         .relative()
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .text_color(rgb(palette::MARKER_FLAG_TEXT))
         .whitespace_nowrap()
         .child(name.to_owned())

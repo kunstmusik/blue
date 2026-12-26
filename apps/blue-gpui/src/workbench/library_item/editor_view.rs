@@ -1,5 +1,6 @@
 //! Presentation for the active detached library draft.
 use super::{Content, Item, draft::Draft};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{ProjectOpcodeStyle, ResourceFieldKey};
 use blue_host::libraries::LibraryType;
@@ -142,8 +143,7 @@ impl Item {
                                 .bordered(false)
                                 .h(relative(1.))
                                 .w_full()
-                                .text_size(unit(13.))
-                                .line_height(unit(18.))
+                                .blue_text(TextRole::Body)
                                 .bg(rgb(EDITOR_FILL))
                                 .gutter_style(GutterStyle::default().with_gap(unit(12.))),
                         ),
@@ -269,7 +269,7 @@ impl Item {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(unit(12.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::MUTED))
                     .child(status),
             )
@@ -601,7 +601,7 @@ fn toolbar_button(id: &'static str, caption: impl Into<SharedString>, disabled: 
         .py_0()
         .border_1()
         .border_color(rgb(palette::SURFACE_EDGE))
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .font_weight(FontWeight::NORMAL)
         .accessibility_label(caption.clone())
         .disabled(disabled)
@@ -654,7 +654,7 @@ fn input_chrome(focused: bool) -> Div {
 
 fn label(text: &str) -> Div {
     div()
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .text_color(rgb(palette::MUTED))
         .child(text.to_owned())
 }

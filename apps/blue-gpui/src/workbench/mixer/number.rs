@@ -6,6 +6,7 @@ use super::{
     inserts::Scope,
     level::{AUTOMATION_HINT, MAX_DB, MIN_DB},
 };
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::MixerChannel;
 use gpui_kit::{
@@ -48,7 +49,7 @@ impl MixerPanel {
             .items_center()
             .justify_center()
             .h(unit(20.))
-            .text_size(unit(11.))
+            .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED));
         let name = super::view::display_name(channel, index);
         if let Some(MixerDraft {
@@ -77,7 +78,7 @@ impl MixerPanel {
                                 .aria_label(format!("{name} level in dB"))
                                 .appearance(false)
                                 .h(unit(16.))
-                                .text_size(unit(11.))
+                                .blue_text(TextRole::Body)
                                 .text_center(),
                         ),
                 )

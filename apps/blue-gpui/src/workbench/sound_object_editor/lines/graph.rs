@@ -1,6 +1,6 @@
 //! Use one app-zoom-scaled plot for drawing, hit testing and captured gestures.
 use super::*;
-use crate::style::{palette, unit};
+use crate::style::{TextRole, palette, unit};
 use gpui_kit::component::ActiveTheme;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -481,7 +481,7 @@ fn paint(
                     .to_owned(),
                 point(
                     bounds.left() - unit(43.).to_pixels(plot.rem),
-                    y - unit(6.).to_pixels(plot.rem),
+                    y - unit(TextRole::Subheadline.line_height() / 2.).to_pixels(plot.rem),
                 ),
                 TextAlign::Right,
             ),
@@ -496,13 +496,13 @@ fn paint(
             };
             let label = window.text_system().shape_line(
                 text.into(),
-                unit(10.).to_pixels(plot.rem),
+                unit(TextRole::Subheadline.size()).to_pixels(plot.rem),
                 &[run],
                 None,
             );
             let _ = label.paint(
                 at,
-                unit(12.).to_pixels(plot.rem),
+                unit(TextRole::Subheadline.line_height()).to_pixels(plot.rem),
                 align,
                 Some(unit(40.).to_pixels(plot.rem)),
                 window,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     highlighter::LanguageRegistry,
     input::{Editor, EditorState},
@@ -187,8 +188,8 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
                 .border_color(rgb(palette::BORDER))
                 .child(
                     div()
-                        .text_size(unit(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .blue_text(TextRole::Title2)
+                        .font_weight(FontWeight::BOLD)
                         .child("PythonProcessor - Edit Code"),
                 )
                 .child(
@@ -208,8 +209,7 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
                 .child(
                     Editor::new(&input)
                         .size_full()
-                        .text_size(unit(13.))
-                        .line_height(unit(18.))
+                        .blue_text(TextRole::Body)
                         .bg(rgb(palette::CODE_BACKGROUND))
                         .aria_label("Python code editor"),
                 ),

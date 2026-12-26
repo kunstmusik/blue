@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_host::libraries::NodeKind;
 use gpui_kit::{
     assets::IconName,
@@ -54,7 +55,7 @@ impl Render for ShareDialog {
             .w_full()
             .flex()
             .flex_col()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(self.header(constrained, cx))
             .when_some(
@@ -392,7 +393,7 @@ impl ShareDialog {
                 table_cells("Name", if owned { "Category" } else { "Author" }, "Date")
                     .bg(rgb(palette::SURFACE))
                     .text_color(rgb(palette::MUTED))
-                    .text_size(unit(12.)),
+                    .blue_text(TextRole::Callout),
             );
         }
         list = list.children(listing.items.iter().map(|resource| {
@@ -985,7 +986,7 @@ impl ShareDialog {
 
 fn heading(label: impl Into<SharedString>) -> Div {
     div()
-        .text_size(unit(16.))
+        .blue_text(TextRole::Title2)
         .text_color(rgb(palette::EMPHASIS))
         .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
@@ -993,7 +994,7 @@ fn heading(label: impl Into<SharedString>) -> Div {
 
 fn caption(label: impl Into<SharedString>) -> Div {
     muted(label)
-        .text_size(unit(12.))
+        .blue_text(TextRole::Callout)
         .font_weight(FontWeight::BOLD)
 }
 
@@ -1086,7 +1087,7 @@ fn segment(id: &'static str, label: &'static str, selected: bool) -> Button {
         .with_size(Size::Small)
         .px(unit(12.))
         .h(unit(24.))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .when(selected, |button| button.bg(rgb(palette::SELECTED_TAB)))
         .label(label)
 }

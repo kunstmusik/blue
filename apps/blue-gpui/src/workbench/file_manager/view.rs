@@ -1,4 +1,5 @@
 use super::{FileManager, preferences::Edit, tree::Row};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::file_manager::{Kind, Root, RootKind, same_identity};
 use gpui_kit::{
@@ -56,7 +57,7 @@ impl Render for FileManager {
             .flex_col()
             .bg(rgb(palette::LIST_BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .track_focus(&self.focus)
             .tab_index(0)
             .role(Role::Tree)
@@ -405,7 +406,7 @@ impl FileManager {
                         .child(Input::new(&input))
                         .child(
                             div()
-                                .text_size(unit(12.))
+                                .blue_text(TextRole::Callout)
                                 .text_color(rgb(palette::MUTED))
                                 .truncate()
                                 .child(location.clone()),

@@ -4,6 +4,7 @@ mod display;
 pub(super) mod format;
 use super::{Command, Playback, ProjectEditor, Workbench};
 use crate::engine::{LauncherCommand, LauncherStatus};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{ProjectOperation, RenderRange, Transport};
 use blue_host::engine::ScheduledTransport;
@@ -916,8 +917,7 @@ fn icon_button(name: &'static str, glyph: Glyph, selected: bool, cx: &App) -> Bu
         Glyph::Follow => b.child(
             div()
                 .font_family(cx.theme().mono_font_family.clone())
-                .text_size(unit(13.))
-                .line_height(unit(16.))
+                .blue_text(TextRole::Body)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("F"),
         ),
@@ -947,8 +947,7 @@ fn live(cx: &App) -> Button {
         .tooltip("Release all managed notes")
         .child(
             div()
-                .text_size(unit(12.))
-                .line_height(unit(15.))
+                .blue_text(TextRole::Callout)
                 .font_weight(FontWeight::MEDIUM)
                 .child("All Notes Off"),
         )

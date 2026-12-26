@@ -1,4 +1,5 @@
 use super::{Capture, Editor, exchange::Load};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::csound_tools::button;
 use gpui_kit::{
@@ -31,7 +32,7 @@ impl Editor {
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
-                    .text_size(unit(17.))
+                    .blue_text(TextRole::Title2)
                     .child("Add to Code Repository"),
             )
             .child(
@@ -55,7 +56,7 @@ impl Editor {
                         Input::new(&capture.name)
                             .aria_label("Snippet name")
                             .readonly(self.pending)
-                            .text_size(unit(13.)),
+                            .blue_text(TextRole::Body),
                     ),
                 )
                 .child(
@@ -98,8 +99,7 @@ impl Editor {
                                     .appearance(false)
                                     .bordered(false)
                                     .h(relative(1.))
-                                    .text_size(unit(13.))
-                                    .line_height(unit(18.))
+                                    .blue_text(TextRole::Body)
                                     .bg(rgb(palette::CODE_BACKGROUND)),
                             ),
                     ),
@@ -175,7 +175,7 @@ impl Editor {
             .flex_col()
             .gap(unit(10.))
             .p(unit(16.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::EMPHASIS))
             .child(title)
             .child(fields)

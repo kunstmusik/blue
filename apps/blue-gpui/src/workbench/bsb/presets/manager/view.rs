@@ -1,4 +1,5 @@
 use super::{Binding, Clipboard, Command, Manager, Prompt, TITLE, tree};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbPresetEdit};
 use gpui_kit::{
@@ -27,7 +28,7 @@ impl Render for Manager {
             .flex_col()
             .size_full()
             .min_h_0()
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(self.header(cx))
             .child(
@@ -41,8 +42,7 @@ impl Render for Manager {
                     .py(unit(6.))
                     .border_b_1()
                     .border_color(rgba(palette::FAINT_DIVIDER))
-                    .text_size(unit(12.))
-                    .line_height(unit(16.))
+                    .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::MUTED))
                     .child(
                         div()
@@ -105,16 +105,14 @@ impl Manager {
                     .gap(unit(4.))
                     .child(
                         div()
-                            .text_size(unit(17.))
-                            .line_height(unit(22.))
+                            .blue_text(TextRole::Title2)
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(palette::EMPHASIS))
                             .child(TITLE),
                     )
                     .child(
                         div()
-                            .text_size(unit(12.))
-                            .line_height(unit(16.))
+                            .blue_text(TextRole::Callout)
                             .text_color(rgb(palette::MUTED))
                             .child("Drag presets or folders to reorder them or move them into another folder."),
                     ),
@@ -226,8 +224,7 @@ impl Manager {
             .h(unit(26.))
             .pl(unit(2. + 16. * path.len() as f32))
             .pr(unit(8.))
-            .text_size(unit(13.))
-            .line_height(unit(17.))
+            .blue_text(TextRole::Body)
             .min_w_0()
             .rounded(unit(3.))
             .when(selected, |row| row.bg(rgba(palette::SELECTION)))
@@ -549,7 +546,7 @@ fn button(id: &'static str, label: &'static str) -> Button {
         .border_1()
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(palette::SURFACE))
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .child(label)
 }
 
@@ -629,7 +626,7 @@ impl Render for DragLabel {
             .rounded(unit(4.))
             .bg(rgb(palette::SELECTED_TAB))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .px(unit(8.))
             .py(unit(4.))
             .child(self.0.clone())

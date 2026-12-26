@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::MachineApplyStatus;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -368,7 +369,7 @@ impl SoundObjectEditor {
             .flex_col()
             .min_h_0()
             .min_w_0()
-            .text_size(unit(12.))
+            .blue_text(TextRole::Callout)
             .on_key_down(
                 cx.listener(move |editor, event: &KeyDownEvent, window, cx| {
                     if test_shortcut(&event.keystroke)

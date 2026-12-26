@@ -1,5 +1,6 @@
 //! Compact numeric controls. The grid and step count reflect committed dimensions.
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::PatternGridProjection;
 use gpui_kit::component::{
     Sizable, Size as InputSize,
@@ -280,8 +281,7 @@ impl PatternEditor {
                             .appearance(false)
                             .px(unit(6.))
                             .py_0()
-                            .text_size(unit(13.))
-                            .line_height(unit(16.))
+                            .blue_text(TextRole::Body)
                             .aria_label(dimension.accessibility_label())
                             .readonly(readonly),
                     )

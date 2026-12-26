@@ -1,4 +1,5 @@
 use super::{Libraries, Mutation, Target};
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     base::Disableable,
@@ -374,10 +375,10 @@ impl Libraries {
             .flex()
             .flex_col()
             .gap(unit(12.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(
                 div()
-                    .text_size(unit(16.))
+                    .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )

@@ -1,6 +1,7 @@
 //! The picker holds the project prompt only while choosing and decoding.
 //! The review owns immutable bytes and rechecks its original frame and revision.
 use super::super::{Orchestra, menu::Scope};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
     workbench::files::alert,
@@ -222,7 +223,7 @@ impl Review {
                     .child(format!("{}: {name}", slot + 1))
                     .child(
                         div()
-                            .text_size(unit(11.))
+                            .blue_text(TextRole::Subheadline)
                             .text_color(rgb(palette::MUTED))
                             .child(format!("Slot {}", slot + 1)),
                     )
@@ -295,7 +296,7 @@ impl Review {
             );
             let header = div()
                 .pr(unit(24.))
-                .text_size(unit(16.))
+                .blue_text(TextRole::Title2)
                 .font_weight(FontWeight::BOLD)
                 .child(title);
             let header = if matches!(self.preview, BlueX7SysexPreview::Bank { .. }) {
@@ -303,7 +304,7 @@ impl Review {
                     div()
                         .text_color(rgb(palette::MUTED))
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .child(
                             "Choose one voice to replace the current voice and Csound post code.",
                         ),
@@ -320,7 +321,7 @@ impl Review {
                 .flex()
                 .flex_col()
                 .gap(unit(14.))
-                .text_size(unit(13.))
+                .blue_text(TextRole::Body)
                 .child(header)
                 .child(list)
                 .child(actions);

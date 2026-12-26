@@ -4,6 +4,7 @@ pub(super) mod files;
 pub(super) mod manager;
 
 use super::{Binding, BsbSurface, PanelKey, Workbench};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
     workbench::listeners::listen,
@@ -234,7 +235,7 @@ impl Render for NamePrompt {
             .flex()
             .flex_col()
             .gap(unit(6.))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .child(div().text_color(rgb(palette::MUTED)).child(label))
             .child(
                 div()

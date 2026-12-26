@@ -5,6 +5,7 @@ mod grid;
 mod split;
 mod text;
 
+use crate::style::{BlueTypography, TextRole};
 pub(crate) use text::PatternTextRequest;
 
 use crate::{
@@ -438,7 +439,7 @@ impl PatternEditor {
             .h(unit(CELL))
             .border_b_1()
             .border_color(rgb(palette::SURFACE_EDGE))
-            .text_size(unit(11.))
+            .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED))
             .font_weight(FontWeight::MEDIUM)
             .child(div().pl(unit(4.)).flex_1().child("Name"))
@@ -484,7 +485,7 @@ impl PatternEditor {
                         div()
                             .min_w_0()
                             .w_full()
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .text_color(rgb(crate::style::palette::PATTERN_LABEL))
                             .truncate()
                             .font_weight(FontWeight::NORMAL)
@@ -558,7 +559,7 @@ impl PatternEditor {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(unit(11.))
+                                            .blue_text(TextRole::Subheadline)
                                             .text_color(if muted {
                                                 rgb(crate::style::palette::PATTERN_MUTED_LABEL)
                                             } else {
@@ -592,7 +593,7 @@ impl PatternEditor {
             .h(unit(CELL))
             .border_b_1()
             .border_color(rgb(palette::SURFACE_EDGE))
-            .text_size(unit(11.))
+            .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED))
             .children((columns.start / subdiv..end).map(|beat| {
                 div()
@@ -720,7 +721,7 @@ impl Render for PatternEditor {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(palette::BACKGROUND))
-            .text_size(unit(13.))
+            .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
             .text_color(rgb(palette::FOREGROUND));
         let Some(binding) = &self.binding else {

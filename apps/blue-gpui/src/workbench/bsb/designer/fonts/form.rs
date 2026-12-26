@@ -1,4 +1,5 @@
 use super::{BsbEdit, BsbFont, BsbProperty, BsbSurface, Draft, Scope};
+use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
     workbench::{Workbench, listeners},
@@ -278,8 +279,7 @@ impl Render for Chooser {
             .flex_col()
             .gap(unit(16.))
             .pt(unit(8.))
-            .text_size(unit(13.))
-            .line_height(unit(16.))
+            .blue_text(TextRole::Body)
             .child(
                 div()
                     .flex()
@@ -370,7 +370,7 @@ impl Render for Chooser {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(unit(12.))
+                            .blue_text(TextRole::Callout)
                             .text_color(rgb(palette::MUTED))
                             .child(format!("{name} {size} {}", STYLES[style])),
                     )
@@ -417,7 +417,7 @@ fn footer_button(id: &'static str, text: &'static str) -> Button {
         .px(unit(12.))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .text_size(unit(13.))
+        .blue_text(TextRole::Body)
         .child(text)
 }
 

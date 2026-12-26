@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -79,8 +80,7 @@ impl Render for ScoreObjectProperties {
             .flex_col()
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
-            .text_size(unit(13.))
-            .line_height(unit(16.));
+            .blue_text(TextRole::Body);
         let Some(binding) = &self.binding else {
             return panel
                 .items_center()
@@ -203,7 +203,7 @@ impl ScoreObjectProperties {
                 el.child(
                     div()
                         .debug_selector(|| "score-properties-error".into())
-                        .text_size(unit(11.))
+                        .blue_text(TextRole::Subheadline)
                         .text_color(rgb(palette::DANGER))
                         .child(error.message.clone()),
                 )
@@ -405,7 +405,7 @@ fn menu(
                     div().flex().w_full().items_center().pr(unit(16.)).child(
                         div()
                             .min_w_0()
-                            .text_size(unit(13.))
+                            .blue_text(TextRole::Body)
                             .font_weight(FontWeight::NORMAL)
                             .line_height(unit(16.))
                             .child(selected),
