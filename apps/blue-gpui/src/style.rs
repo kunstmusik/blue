@@ -4,6 +4,8 @@ mod button;
 pub(crate) use button::BlueButton;
 #[cfg(test)]
 mod contrast;
+#[cfg(test)]
+pub(crate) mod probe;
 mod typography;
 #[cfg(test)]
 mod typography_audit;
@@ -13,6 +15,31 @@ use gpui_kit::{
     *,
 };
 pub(crate) use typography::{BlueTypography, TextRole};
+
+/// Identify a label at its innermost layout boundary in rendered tests.
+/// Pass a fixed name for dynamic content. Release builds return the child unchanged.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn observed(
+    name: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    #[cfg(test)]
+    {
+        probe::Observed(name.into(), content.into_any_element())
+    }
+    #[cfg(not(test))]
+    {
+        let _ = name;
+        content
+    }
+}
+
+pub(crate) fn measured(text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    #[cfg(test)]
+    let text = observed(text.clone(), text);
+    text
+}
 
 pub(crate) const BASE_REM: f32 = 16.;
 

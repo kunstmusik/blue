@@ -4,7 +4,7 @@ mod graph;
 
 use super::{Axis, RULER_HEIGHT, Timeline, timing::TimingMap};
 use crate::style::{BlueTypography, TextRole};
-use crate::style::{palette, unit};
+use crate::style::{measured, palette, unit};
 use blue_data::{
     project::{ScoreTimingEdit, ScoreTimingView, Transport, TransportPatch},
     time::{Curve, MeterChange, TempoPoint},
@@ -165,15 +165,10 @@ impl Timeline {
             .child(
                 Checkbox::new("timeline-use-tempo")
                     .debug_selector(|| "timeline-use-tempo".into())
-                    .when(compact, |checkbox| {
-                        checkbox
-                            .flex()
-                            .items_center()
-                            .gap(unit(3.))
-                            .blue_text(TextRole::Subheadline)
-                            .child("BPM")
-                    })
-                    .when(!compact, |checkbox| checkbox.label("Use Tempo"))
+                    .items_center()
+                    .gap(unit(if compact { 3. } else { 6. }))
+                    // Kit styles its built-in label and inner row independently.
+                    .child(timing_label(if compact { "BPM" } else { "Use Tempo" }))
                     .accessibility_label("Use Tempo")
                     .checked(enabled)
                     .disabled(!editable)
@@ -332,7 +327,11 @@ impl Timeline {
         timing_label_row()
             .justify_end()
             .pr(unit(8.))
-            .child(if compact { "Meter" } else { "Time Signature" })
+            .child(timing_label(if compact {
+                "Meter"
+            } else {
+                "Time Signature"
+            }))
     }
 
     fn meter_regions(
@@ -594,6 +593,14 @@ fn timing_row(id: &'static str, axis: Axis) -> Div {
         .text_color(rgb(palette::MUTED))
         .border_b_1()
         .border_color(rgba(palette::FAINT_DIVIDER))
+}
+
+pub(super) fn timing_label(text: &'static str) -> Div {
+    div()
+        .blue_text(TextRole::Callout)
+        .text_color(rgb(palette::MUTED))
+        .whitespace_nowrap()
+        .child(measured(text))
 }
 
 fn timing_label_row() -> Div {

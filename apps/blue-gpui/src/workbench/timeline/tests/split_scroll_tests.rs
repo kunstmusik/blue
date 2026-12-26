@@ -312,6 +312,66 @@ fn divider_settles_layer_name_without_starting_a_resize(cx: &mut TestAppContext)
     assert_eq!(cx.read(layer_name), original);
 }
 
+fn check_timing_header(view: &mut VisualTestContext, editable: bool) -> bool {
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let checkbox =
+            gpui::base::test_support::find(window, &[], &"timeline-use-tempo".into()).unwrap();
+        assert_eq!(checkbox.label(), Some("Use Tempo"));
+        assert_eq!(checkbox.disabled().unwrap_or(false), !editable);
+        checkbox.checked().unwrap()
+    })
+}
+
+#[gpui::test]
+fn rendered_timing_headers_share_muted_callout_and_keep_the_tempo_toggle(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    let probe = Probe::start();
+    let (_dir, shell, project, mut view) = setup(cx, crate::test_support::SINE);
+    let muted = gpui::rgb(palette::MUTED).into();
+    for label in ["Use Tempo", "Time Signature", "Markers"] {
+        probe.assert_label(label, TextRole::Callout, muted);
+    }
+    let before = check_timing_header(&mut view, true);
+    click(&mut view, "timeline-use-tempo");
+    assert_ne!(check_timing_header(&mut view, true), before);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    view.update(|_, cx| timeline.update(cx, |t, cx| t.set_split_width(80., cx)));
+    view.run_until_parked();
+    for label in ["BPM", "Meter"] {
+        probe.assert_label(label, TextRole::Callout, muted);
+    }
+    assert_ne!(check_timing_header(&mut view, true), before);
+    click(&mut view, "timeline-use-tempo");
+    assert_eq!(check_timing_header(&mut view, true), before);
+    view.dispatch_action(crate::UndoProject);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn rendered_read_only_tempo_header_keeps_the_accessible_disabled_checkbox(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    // Read-only files have no Score pane. A pending draft locks the visible controls.
+    let (_dir, _shell, project, mut view) = setup(cx, crate::test_support::SINE);
+    view.dispatch_action(crate::ShowProjectProperties);
+    view.run_until_parked();
+    replace_field(&mut view, "project-properties-title", "Pending title");
+    let probe = Probe::start();
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).can_set_range(cx)));
+    let before = check_timing_header(&mut view, false);
+    click(&mut view, "timeline-use-tempo");
+    assert_eq!(check_timing_header(&mut view, false), before);
+    probe.assert_label(
+        "Use Tempo",
+        TextRole::Callout,
+        gpui::rgb(palette::MUTED).into(),
+    );
+}
+
 #[gpui::test]
 fn narrow_track_header_exposes_both_pages_inside_the_row(cx: &mut TestAppContext) {
     let start = TARGETS.find("<score").unwrap();

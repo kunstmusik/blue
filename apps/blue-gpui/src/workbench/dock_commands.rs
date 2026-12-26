@@ -1,7 +1,10 @@
 //! Tab and title-bar menus capture a specific group. A callback for an old
 //! menu cannot operate on whichever tab happens to have focus later.
 use super::{Pane, Workbench, locations::locate};
-use crate::{menus::bounded_popup, style::unit};
+use crate::{
+    menus::bounded_popup,
+    style::{BlueTypography, TextRole, measured, unit},
+};
 use gpui_kit::{
     component::{
         IconName, Sizable,
@@ -269,7 +272,10 @@ impl Pane {
     pub(super) fn tab_title(&self, cx: &Context<Self>) -> AnyElement {
         let title = self.title;
         if !self.key.closable() {
-            return title.into_any_element();
+            return div()
+                .blue_text(TextRole::Body)
+                .child(measured(title))
+                .into_any_element();
         }
         let pane = cx.weak_entity();
         let group = self.key.name();
@@ -286,7 +292,8 @@ impl Pane {
         div()
             .id(("dock-tab", cx.entity_id()))
             .debug_selector(move || format!("blue-tab-{title}"))
-            .child(title)
+            .blue_text(TextRole::Body)
+            .child(measured(title))
             .when_some(close, |tab, (slot, host)| {
                 let pane = pane.clone();
                 // Kit already pads each side by 0.75rem. Extend hover into
@@ -398,6 +405,31 @@ mod tests {
         self as gpui, Modifiers, MouseButton, TestAppContext, base::test_support::snapshots,
         component::Theme, px, size, test::TestWindowExt,
     };
+
+    #[gpui::test]
+    fn rendered_dock_titles_keep_body_for_fixed_and_closable_tabs(cx: &mut TestAppContext) {
+        use crate::style::{TextRole, palette, probe::Probe};
+        let probe = Probe::start();
+        let (_dir, _shell, _view) = open_score(cx, SINE, true);
+        let active = gpui::rgb(palette::EMPHASIS).into();
+        probe.assert_label("Score", TextRole::Body, active);
+        probe.assert_label(
+            "Project Properties",
+            TextRole::Body,
+            gpui::rgb(palette::FOREGROUND).into(),
+        );
+        for (name, title) in [("notes.orc", "Source"), ("notes.csd", "CSD")] {
+            let (_shell, _view) = crate::test_support::open(
+                cx,
+                crate::Input::Editor {
+                    name: name.into(),
+                    text: String::new(),
+                    directory: None,
+                },
+            );
+            probe.assert_label(title, TextRole::Body, active);
+        }
+    }
 
     #[gpui::test]
     fn hover_close_stays_balanced_and_closes_only_the_inactive_tab(cx: &mut TestAppContext) {

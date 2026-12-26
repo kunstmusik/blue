@@ -252,13 +252,16 @@ impl Render for PromptView {
                                 div()
                                     .debug_selector(|| "prompt-title".into())
                                     .blue_text(TextRole::Title2)
-                                    .child(self.message.clone()),
+                                    .child(crate::style::observed(
+                                        "prompt-title",
+                                        self.message.clone(),
+                                    )),
                             )
                             .children(self.detail.clone().map(|detail| {
                                 div()
                                     .debug_selector(|| "prompt-detail".into())
                                     .mt(unit(6.))
-                                    .child(detail)
+                                    .child(crate::style::observed("prompt-detail", detail))
                             })),
                     )
                     .child(

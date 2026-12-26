@@ -534,12 +534,10 @@ impl Timeline {
             .items_center()
             .justify_end()
             .pr(unit(8.))
-            .blue_text(TextRole::Callout)
-            .text_color(rgb(palette::MUTED))
             .bg(rgb(palette::SURFACE))
             .border_b_1()
             .border_color(rgb(palette::LAYER_EDGE))
-            .child("Markers")
+            .child(super::timing_rows::timing_label("Markers"))
     }
 
     fn marker_widget(

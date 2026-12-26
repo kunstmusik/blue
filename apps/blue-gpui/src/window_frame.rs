@@ -101,7 +101,15 @@ pub(crate) fn frame(
 ) -> AnyElement {
     place_notifications(window, cx);
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
-        return content.into_any_element();
+        return div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .blue_text(TextRole::Body)
+            .child(content)
+            .into_any_element();
     }
     let close: Close = Rc::new(close);
     #[cfg(test)]
@@ -132,6 +140,7 @@ pub(crate) fn frame(
         .child(
             div()
                 .debug_selector(|| "window-content".into())
+                .blue_text(TextRole::Body)
                 .relative()
                 .flex_1()
                 .min_w_0()

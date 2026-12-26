@@ -16,7 +16,7 @@ impl BlueButton for Button {
     fn blue_label_role(self, text: impl Into<SharedString>, role: TextRole) -> Self {
         let text = text.into();
         self.accessibility_label(text.clone())
-            .child(label_box(role).child(text))
+            .child(label_box(role).child(super::measured(text)))
     }
 }
 
@@ -31,38 +31,22 @@ fn label_box(role: TextRole) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{style::unit, test_support};
-    use gpui_kit::{
-        self as gpui, Context, IntoElement, Render, TestAppContext, Window, canvas,
-        component::Sizable,
+    use crate::{
+        style::{palette, probe::Probe},
+        test_support,
     };
-    use std::{cell::Cell, rc::Rc};
+    use gpui_kit::{
+        self as gpui, Context, IntoElement, Render, TestAppContext, Window, component::Sizable, rgb,
+    };
 
-    struct Labels(Rc<Cell<bool>>);
+    struct Labels;
 
     impl Render for Labels {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let seen = self.0.clone();
-            let probe = canvas(
-                move |_, window, _| {
-                    let rem = window.rem_size();
-                    assert_eq!(
-                        window.text_style().font_size.to_pixels(rem),
-                        unit(13.).to_pixels(rem)
-                    );
-                    assert_eq!(window.line_height(), unit(16.).to_pixels(rem));
-                    seen.set(true);
-                },
-                |_, _, _, _| {},
-            )
-            .size(unit(1.));
             div()
-                .child(
-                    Button::new("probe")
-                        .xsmall()
-                        .child(label_box(TextRole::Body).child(probe)),
-                )
-                .child(Button::new("save").blue_label("Save"))
+                .font_family("Roboto")
+                .blue_text(TextRole::Title2)
+                .child(Button::new("save").xsmall().blue_label("Save"))
                 .child(
                     Button::new("add")
                         .blue_label_role("+", TextRole::Callout)
@@ -74,10 +58,11 @@ mod tests {
     #[gpui::test]
     fn compact_button_preserves_body_metrics_and_accessible_names(cx: &mut TestAppContext) {
         test_support::init(cx);
-        let seen = Rc::new(Cell::new(false));
-        let (_, view) = cx.add_window_view(|_, _| Labels(seen.clone()));
+        let probe = Probe::start();
+        let (_, view) = cx.add_window_view(|_, _| Labels);
         view.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(seen.get());
+        probe.assert_label("Save", TextRole::Body, rgb(palette::BRIGHT).into());
+        probe.assert_label("+", TextRole::Callout, rgb(palette::BRIGHT).into());
         view.update(|window, _| {
             for (id, name) in [("save", "Save"), ("add", "Add channel")] {
                 let button = gpui::base::test_support::find(window, &[], &id.into()).unwrap();

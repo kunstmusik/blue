@@ -11,7 +11,7 @@ use std::{cell::Cell, rc::Rc};
 
 struct MenuHost {
     editor: FocusHandle,
-    next: bool,
+    next: usize,
     previous: bool,
     orchestra: bool,
     sharing: bool,
@@ -23,11 +23,19 @@ impl Render for MenuHost {
             .size_full()
             .on_action(cx.listener(|this, _: &crate::PreviousMarker, _, _| this.previous = true))
             .on_action(cx.listener(|this, _: &crate::OpenBlueShare, _, _| this.sharing = true))
-            .child(row(window, cx, super::PlaybackChecks::default()))
+            .child(row(
+                window,
+                cx,
+                super::PlaybackChecks {
+                    follow: true,
+                    ..Default::default()
+                },
+            ))
             .child(
                 div()
                     .track_focus(&self.editor)
-                    .on_action(cx.listener(|this, _: &crate::NextMarker, _, _| this.next = true))
+                    .key_context("MenuEditor")
+                    .on_action(cx.listener(|this, _: &crate::NextMarker, _, _| this.next += 1))
                     .on_action(
                         cx.listener(|this, _: &crate::ShowOrchestra, _, _| this.orchestra = true),
                     ),
@@ -42,6 +50,8 @@ fn open(
     let zoom = Rc::new(Cell::new(false));
     cx.update(|cx| {
         gpui::init(cx);
+        crate::fonts::install(cx);
+        crate::style::apply_theme(cx);
         Theme::global_mut(cx).font_size = px(32.);
         let zoom = zoom.clone();
         cx.on_action(move |_: &ZoomIn, _| zoom.set(true));
@@ -52,7 +62,7 @@ fn open(
         editor.focus(window, cx);
         let content = cx.new(|_| MenuHost {
             editor,
-            next: false,
+            next: 0,
             previous: false,
             orchestra: false,
             sharing: false,
@@ -146,7 +156,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
     }
     view.update(|_, cx| {
         let host = host.read(cx);
-        assert!(host.next);
+        assert_eq!(host.next, 1);
         assert!(host.orchestra);
         assert!(host.sharing);
     });
@@ -622,5 +632,65 @@ fn synced_recents_refreshes_on_distinct_native_spellings_and_preserves_checks(
         assert!(checked(super::FOLLOW_PLAYBACK));
         assert!(!checked(super::FOLLOW_ON_START));
         assert!(checked(super::LOOP_RENDERING));
+    });
+}
+
+#[gpui::test]
+fn rendered_command_uses_the_editors_binding_and_dispatches_once(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    use gpui::base::test_support::snapshots;
+    let (host, _, view) = open(cx, 1920.);
+    view.update(|_, cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("f9", crate::NextMarker, None),
+            gpui::KeyBinding::new("f8", crate::NextMarker, Some("MenuEditor")),
+        ]);
+    });
+    view.simulate_resize(size(px(1920.), px(1800.)));
+    view.run_until_parked();
+    let probe = Probe::start();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    probe.assert_label(
+        "Project",
+        TextRole::Body,
+        gpui::rgb(palette::FOREGROUND).into(),
+    );
+    let button = view.debug_bounds("blue-project").unwrap();
+    view.simulate_click(button.center(), Modifiers::default());
+    view.run_until_parked();
+    let item = |view: &mut VisualTestContext, name: &str| {
+        view.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .find(|row| row.role() == Some(gpui::Role::MenuItem) && row.label() == Some(name))
+                .unwrap_or_else(|| panic!("missing menu item {name}"))
+        })
+    };
+    let command = "Navigate to Next Marker";
+    let disabled = "Rewind to Start";
+    let muted = gpui::rgb(palette::CONTROL_MUTED).into();
+    probe.assert_label(
+        command,
+        TextRole::Body,
+        gpui::rgb(palette::FOREGROUND).into(),
+    );
+    probe.assert_label(disabled, TextRole::Body, muted);
+    probe.assert_label("F8", TextRole::Callout, muted);
+    assert_eq!(item(view, command).checked(), None);
+    assert_eq!(item(view, super::FOLLOW_PLAYBACK).checked(), Some(true));
+    assert_eq!(item(view, super::FOLLOW_ON_START).checked(), Some(false));
+    let inactive = item(view, disabled);
+    assert_eq!(inactive.disabled(), Some(true));
+    view.simulate_click(inactive.bounds().center(), Modifiers::default());
+    view.run_until_parked();
+    view.update(|_, cx| assert_eq!(host.read(cx).next, 0));
+    let next = item(view, command);
+    assert!(next.visible());
+    assert_eq!(next.bounds().size.height, px(56.));
+    view.simulate_click(next.bounds().center(), Modifiers::default());
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert_eq!(host.read(cx).next, 1);
+        assert!(host.read(cx).editor.is_focused(window));
     });
 }

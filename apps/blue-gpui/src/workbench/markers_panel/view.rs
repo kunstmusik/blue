@@ -57,7 +57,7 @@ impl Render for MarkersPanel {
                     .p(unit(16.))
                     .text_center()
                     .text_color(rgb(palette::MUTED))
-                    .child("No markers defined.")
+                    .child(crate::style::measured("No markers defined."))
                     .child(div().child(
                         "Shift+click the marker row or use Project > Add Marker to create one.",
                     )),

@@ -1,4 +1,6 @@
 //! Share the native command list with the separate menu row on Linux and Windows.
+mod command;
+
 use crate::style::palette;
 use crate::workbench::registry::PanelKey;
 use crate::zoom::{ActualSize, ZoomIn, ZoomOut};
@@ -301,7 +303,12 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();
+        let trigger = window
+            .use_keyed_state(("menu-trigger", index), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         let button = Button::new(id)
+            .track_focus(&trigger)
             .ghost()
             .compact()
             .h(height)
@@ -309,7 +316,11 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                 let (target, actions, can_open_recent) = commands.read(cx).clone();
                 let mut menu = bounded_popup(menu, window)
-                    .when_some(target, |menu, focus| menu.action_context(focus));
+                    .when_some(target.clone(), |menu, focus| menu.action_context(focus));
+                let context = command::CommandContext {
+                    target,
+                    trigger: trigger.clone(),
+                };
                 let recents = crate::recents::paths(cx);
                 for (i, group) in with_checks(checks, recents).into_iter().enumerate().skip(1) {
                     if compact {
@@ -321,6 +332,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
                         menu,
                         group.owned().items,
                         &actions,
+                        &context,
                         can_open_recent,
                         window,
                         cx,
@@ -361,6 +373,7 @@ fn popup_items(
     mut menu: PopupMenu,
     items: Vec<OwnedMenuItem>,
     actions: &Rc<[Box<dyn Action>]>,
+    context: &command::CommandContext,
     can_open_recent: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
@@ -379,18 +392,23 @@ fn popup_items(
                     || action.as_any().is::<crate::ToggleFollowOnStart>()
                     || action.as_any().is::<crate::ToggleLoop>()
                 {
+                    // Only Kit's named checkable builder exposes both an explicit
+                    // unchecked state and an accessible name, including when disabled.
                     menu.menu_with_check_and_disabled(name, checked, action, disabled)
                 } else {
-                    menu.menu_with_disabled(name, action, disabled)
+                    let item = context.item(name.into(), action, menu.focus_handle(cx));
+                    menu.item(item.disabled(disabled))
                 }
             }
             OwnedMenuItem::Submenu(submenu) => {
                 let actions = actions.clone();
+                let context = context.clone();
                 menu.submenu(submenu.name, window, cx, move |menu, window, cx| {
                     popup_items(
                         bounded_popup(menu, window),
                         submenu.items.clone(),
                         &actions,
+                        &context,
                         can_open_recent,
                         window,
                         cx,

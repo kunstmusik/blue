@@ -17,4 +17,9 @@ The desktop SHALL apply the seven Blue roles to the rendered text, including nes
 #### Scenario: Navigate workspace commands
 
 - **WHEN** a user opens an in-window menu or selects dock, Source or CSD tabs
-- **THEN** menu titles, commands and closable and fixed tab titles use Body 13/16, shortcuts use Callout 12/15 and focus, activation and close behavior remain intact
+- **THEN** Blue-rendered menu titles, ordinary commands and closable and fixed tab titles use Body 13/16, shortcuts use Callout 12/15 and focus, activation and close behavior remain intact
+
+#### Scenario: Retain native menu semantics
+
+- **WHEN** the toolkit only exposes a check state or submenu through its built-in label
+- **THEN** Blue preserves the named checked and unchecked state and submenu navigation, and tracks the remaining size difference in the desktop evidence

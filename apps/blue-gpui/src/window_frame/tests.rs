@@ -290,3 +290,52 @@ fn a_dialog_keeps_a_usable_height_without_room(cx: &mut TestAppContext) {
         assert_eq!(super::dialog_height(px(50.), px(0.), window), px(50.));
     });
 }
+
+#[gpui::test]
+fn rendered_window_body_sets_inherited_text_on_each_frame(cx: &mut TestAppContext) {
+    use crate::style::{BlueTypography, TextRole, measured, palette, probe::Probe};
+    struct Content;
+    impl Render for Content {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .size_full()
+                .font_family("Roboto")
+                .blue_text(TextRole::Title2)
+                .text_color(gpui::rgb(palette::FOREGROUND))
+                .child(frame(measured("Window body"), |_, _| {}, window, cx))
+        }
+    }
+    crate::test_support::init(cx);
+    let probe = Probe::start();
+    let handle = cx.open_window(gpui::size(px(760.), px(590.)), |_, _| Content);
+    cx.run_until_parked();
+    probe.assert_label(
+        "Window body",
+        TextRole::Body,
+        gpui::rgb(palette::FOREGROUND).into(),
+    );
+    drop(probe);
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let probe = Probe::start();
+    decorate(&mut view, Tiling::default());
+    probe.assert_label(
+        "Window body",
+        TextRole::Body,
+        gpui::rgb(palette::FOREGROUND).into(),
+    );
+}
+
+#[gpui::test]
+fn rendered_empty_markers_use_muted_body(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    let (_folder, _shell, mut view) =
+        crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    let probe = Probe::start();
+    view.simulate_keystrokes("shift-f4");
+    view.run_until_parked();
+    probe.assert_label(
+        "No markers defined.",
+        TextRole::Body,
+        gpui::rgb(palette::MUTED).into(),
+    );
+}

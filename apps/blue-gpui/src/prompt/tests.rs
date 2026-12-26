@@ -330,3 +330,34 @@ fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
     press(&mut view, "enter");
     assert_eq!(answer.try_recv().unwrap(), Some(4));
 }
+
+#[gpui::test]
+fn rendered_error_and_recovery_choices_share_the_window_type_roles(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    test_support::init(cx);
+    cx.update(super::install);
+    let view = cx.add_empty_window();
+    for (title, detail, options) in [
+        (
+            "Recover unsaved project changes?",
+            "Keep the original file.",
+            &["Cancel", "Recover"][..],
+        ),
+        (
+            "Recovery",
+            "Could not read this recovery copy.",
+            &["OK"][..],
+        ),
+    ] {
+        let probe = Probe::start();
+        let mut answer =
+            view.update(|w, cx| w.prompt(PromptLevel::Warning, title, Some(detail), options, cx));
+        view.run_until_parked();
+        let text = gpui::rgb(palette::FOREGROUND).into();
+        probe.assert_label("prompt-title", TextRole::Title2, text);
+        probe.assert_label("prompt-detail", TextRole::Body, text);
+        press(view, "enter");
+        view.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), Some(0));
+    }
+}
