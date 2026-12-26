@@ -26,7 +26,7 @@ At the [development review](../rust-development/evidence.md#rust-editing-and-des
 
 ## Desktop session
 
-[ProjectSession](../../../apps/blue-gpui/src/project/session.rs) coordinates the loaded project, history, generation and [ProjectFile](../../../apps/blue-gpui/src/project/file.rs) publication. [ProjectDetails](../../../apps/blue-gpui/src/project/details.rs) renders the inspector. See the [current ownership map](../../../docs/modularization.md#rust-and-gpui-ownership).
+[ProjectSession](../../../apps/blue-gpui/src/project/session.rs) coordinates the loaded project, history, generation and [ProjectFile](../../../apps/blue-gpui/src/project/file.rs) publication. [ProjectDetails](https://github.com/kunstmusik/blue/blob/1f4bd3d7a152cd1a2019324945e553fad45f65f5/apps/blue-gpui/src/project/details.rs) renders the inspector. See the [current ownership map](../../../docs/modularization.md#rust-and-gpui-ownership).
 
 The [GPUI project editor](../../../apps/blue-gpui/src/project.rs) owns one selected draft. Switching applies, discards or cancels. Cancel restores focus. Replies from an old prompt cannot replace newer input. The [history owner](../../../apps/blue-gpui/src/history.rs) records combined title, score and instrument changes as one semantic edit and tracks the last saved state independently of the revision counter. A new edit clears redo. Commit, undo and redo stop active playback and regenerate the display from the committed document. Selection and discarded drafts leave playback alone. A failed regeneration disables playback. The [save contract](../host-execution/evidence.md#edit-and-save-lifetime) still applies.
 

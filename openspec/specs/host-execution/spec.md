@@ -766,7 +766,7 @@ An authorized MCP client SHALL be able to edit the active project, control its p
 #### Scenario: Allowed edit
 
 - **WHEN** the user allowed editing and a client changes an instrument with the current revision
-- **THEN** the change is one undoable step, is heard live where the running pass can take it and otherwise at the next Play, and never stops playback
+- **THEN** the change is one undoable step, is heard live where the running pass can take it and otherwise at the next Play, and does not stop a healthy pass. A terminal playback failure preserves the committed edit
 
 #### Scenario: Stale edit
 

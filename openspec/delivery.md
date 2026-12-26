@@ -21,7 +21,7 @@ Add `## Constitution and license review` to the design. Recheck the principles a
 
 For Rust and GPUI changes, list new runtime, build and packaging dependencies in the design's existing constitution and license review. If none change, say so. Trace indirect dependencies through build scripts, helper operations and bundled assets. Apply the [Node.js dependency policy](../AGENTS.md#nodejs-dependency-policy) before implementation. Record the scope, rationale, explicit project-owner approval and removal plan for any exception.
 
-Use the existing Delivery review to compare the design with the actual imports, subprocesses, helper responsibilities and shipped files. Adding a new service to the Unified Libraries and Blue Share helper counts even when the process list stays the same. Adding fixtures to an existing TypeScript or WASM comparison suite does not introduce a desktop dependency.
+Use the existing Delivery review to compare the design with the actual imports, subprocesses, helper responsibilities and shipped files. Unified Libraries and Blue Share now run natively. Restoring the old Node helper or hiding a new Node service behind another executable requires the same dependency review and approval. Adding fixtures to an existing TypeScript or WASM comparison suite does not introduce a desktop dependency.
 
 ## Review native services
 

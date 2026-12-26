@@ -58,8 +58,8 @@ Use the user tree’s context menu to create a folder, rename, duplicate, move, 
 Copy a stored item and paste it into the corresponding UDO list, Orchestra arrangement, mixer chain or Score layer. You can also drag a loaded row onto the destination. Copy in the other direction to store an independent item. Cut in the user tree moves within that store. For shared SoundObjects, use **F4**. Paste into that panel to create a definition. Paste a definition into Score and choose **Copy Instance** to follow future edits or **Copy Independent** for a separate object. Project-bound dependencies can limit these choices. Saving an edited definition changes the project through Undo history. Save the project to persist it.
 
 Libraries share Electron’s `Blue` userData directory. The Rust host opens
-`blue_libraries.sqlite` through a dedicated storage process built from
-Electron’s repository and migration sources. The same directory holds
+`blue_libraries.sqlite` directly using its native repository and the same
+schema and migration rules as Electron. The same directory holds
 `blue-libraries-state.json` and the startup and lifetime coordination files
 (`.startup.sqlite` and `.lease.sqlite`). Preserve these files while either
 app is open. Quit older Electron builds before migrating or recovering a
@@ -692,7 +692,8 @@ including from a floating panel. Cmd/Ctrl+W closes the current window.
   windows, hover over Playhead for the selection details.
 
 Apply or discard draft text before changing the range or Loop. These changes
-are undoable, stop current playback and become part of the saved project.
+are undoable and saved with the project. The current pass keeps its range
+and loop settings. The next Play uses the new settings.
 The server reports processed audio frames. The device buffer can delay
 audible output relative to the playhead. See [engine setup](#play-audio)
 if a project or its meters cannot start.
@@ -800,7 +801,7 @@ client has edited this project since the MCP server run began, also with **Allow
 Once** or a permission that was withdrawn later. The render question names the
 new file and where it goes. A client's name is what it says it is.
 
-Each edit is one step in Undo History. An edit never stops playback. It is heard
+Each edit is one step in Undo History. A healthy pass keeps playing after an edit. It is heard
 live where the running pass can take it, and otherwise on the next Play, which
 the result says. Instrument code sent to a running pass can still be refused by the
 engine, and the result says so too. A pass that is still being prepared starts as
@@ -1072,7 +1073,9 @@ cancels an active drag. Choose **Presets → Dynamics → Loud** to change sever
 values at once. One Undo restores the previous settings. Automated controls
 keep their automation.
 
-Changing a control never stops playback. A number is heard at once, or on the
+A healthy pass continues when a control changes. If Blue loses track of
+engine state, it stops the affected pass and keeps committed edits.
+A number is heard at once, or on the
 next note if the instrument reads it only when a note starts. Text, file and
 drawn line values are saved and heard on the next Play, and a notice says so.
 Mixer faders, mute, solo, effect bypass and Send on/off are heard at once.
@@ -1188,7 +1191,7 @@ or solos. Start Play,
 then change the source output to the return. The tone should drop by 12 dB.
 Undo and Redo switch it back and forth. Output reports the applied frame.
 This needs a Blue Engine with live mixer routing support. Changing a send
-level never stops playback. Changes to the set of channels or other mixer
+level keeps a healthy pass running. Changes to the set of channels or other mixer
 layouts are heard on the next Play.
 
 Choose **Add Subchannel** to add a return routed to Master. Double-click
@@ -1204,7 +1207,7 @@ for 0.1 dB steps. Shift+Arrow and Page Up or Page Down move 1 dB. Home sets
 −96 dB and End sets +12 dB. Double-click the rail to reset to unity or the
 number to enter a precise value. Enter or blur commits and Escape cancels.
 Manual levels remain editable under bypass. Automation owns its assigned
-faders. Use **M** for silence. These changes never stop playback.
+faders. Use **M** for silence. These changes keep a healthy pass running.
 
 Open the Mixer gear and select **Enable Panning**. Choose 0, −3, −4.5 or
 −6 dB and optionally boost off-center signals. Watch for clipping with boost.

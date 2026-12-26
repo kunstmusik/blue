@@ -16,7 +16,7 @@ context: |
   Prefer maintained cross-platform services. Review native exceptions and
   platform coverage under openspec/delivery.md when changing OS integrations.
   Follow the Node.js dependency policy in AGENTS.md. Keep new desktop work in
-  Rust. The current Unified Libraries and Blue Share helper is transitional.
+  Rust. Unified Libraries and Blue Share are native. Keep zero Node helper sites.
   Preserve existing pnpm, TypeScript comparison and WASM verification paths.
   GPUI Project Play uses one committed snapshot and a private, qualified Blue Engine
   server. Standalone CSD uses --run-csound. Keep Java and local audio grants

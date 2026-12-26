@@ -201,8 +201,8 @@ The shared reader SHALL accept the short and fully qualified ZakLineObject and F
 
 #### Scenario: Unsupported rendering
 
-- **WHEN** a render requires one of these XML-only types
-- **THEN** the compiler reports unsupported generation and leaves the preserved model intact
+- **WHEN** a render requests a Zak or Frozen object outside the supported generation profile
+- **THEN** the compiler reports the limitation, preserves the model and never substitutes a hidden original. XML loading alone neither authorizes media access nor rules out generation of supported placements
 
 ### Requirement: Recover historical PianoRoll scale placeholders
 

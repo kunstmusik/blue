@@ -22,7 +22,7 @@ The document SHALL expose detached data and validated, reversible patches for th
 
 ### Requirement: Playback derives from committed state
 
-The editing session MUST invalidate generated CSD on commit, undo or redo. An edit MUST NOT stop playback, whether the user or an MCP client makes it. The running pass takes what a verified live reconciliation contract admits. Everything else waits for the next Play. Failed regeneration MUST disable fresh playback until recovery.
+The editing session MUST invalidate generated CSD on commit, undo or redo. An edit by the user or an MCP client MUST NOT stop a healthy pass. Loss of trustworthy controls or observations MUST retire the affected pass without undoing the committed change. The running pass takes what a verified live reconciliation contract admits. Everything else waits for the next Play. Failed regeneration MUST disable fresh playback until recovery.
 
 #### Scenario: Edit produces an invalid score
 
@@ -41,22 +41,22 @@ The editing session MUST invalidate generated CSD on commit, undo or redo. An ed
 
 #### Scenario: Commit a control value the pass cannot take
 
-- **WHEN** a control edit, undo or redo changes a value that is compiled into the running pass
+- **WHEN** a control edit, undo or redo changes a value that is compiled into a healthy running pass
 - **THEN** playback continues unchanged, the edit is saved in history and a notice says that it is heard on the next Play
 
 #### Scenario: MCP edit the pass cannot take
 
-- **WHEN** an MCP client commits an edit that the running pass cannot take
+- **WHEN** an MCP client commits an edit that a healthy running pass cannot take
 - **THEN** playback continues unchanged, the edit is saved in history and the result says that it is heard on the next Play
 
 #### Scenario: Edit the score or an instrument during playback
 
-- **WHEN** any other edit, undo or redo commits while a pass plays
+- **WHEN** any other edit, undo or redo commits during a healthy pass
 - **THEN** playback continues, the edit is saved in history, a notice says that it is heard on the next Play if it changes the sound, and the controls of the pass stay live
 
 ### Requirement: Explicit safe saving
 
-GPUI MUST open projects read-only by default. Edit mode SHALL apply pending edits before staging canonical XML, check for changed source bytes, refuse symlinks and read-only files and move the savepoint only after successful atomic replacement.
+GPUI MUST open a positional project path read-only unless --edit-project is selected. Welcome and File → Open request editable projects. Edit mode SHALL apply pending edits before staging canonical XML, check for changed source bytes, refuse symlinks and read-only files and move the savepoint only after successful atomic replacement.
 
 #### Scenario: Competing writer
 
@@ -1635,11 +1635,11 @@ An Orchestra edit MUST leave each instrument ID with exactly one linked source c
 
 ### Requirement: Mixer edits during playback
 
-A Mixer edit MUST NOT stop playback. An edit that the running pass cannot take MUST be saved for the next Play with a notice, and the other controls MUST stay live.
+A Mixer edit MUST NOT stop a healthy pass. Untrusted playback state MUST retire the pass while preserving the edit. An edit that the running pass cannot take MUST be saved for the next Play with a notice, and the other controls MUST stay live.
 
 #### Scenario: Change that needs another Mixer layout
 
-- **WHEN** a composer adds, moves, duplicates, edits or removes an effect or Send, or changes an output or a Send destination that the pass cannot change live
+- **WHEN** during a healthy pass a composer adds, moves, duplicates, edits or removes an effect or Send, or changes an output or a Send destination that the pass cannot change live
 - **THEN** playback continues, a notice says that the change is heard at the next Play, and faders, Mute, Solo and the controls of the remaining effects still work
 
 #### Scenario: Undo during playback
