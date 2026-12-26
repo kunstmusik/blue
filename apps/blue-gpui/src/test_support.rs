@@ -133,6 +133,20 @@ pub(crate) fn open_editor_and_output(view: &mut VisualTestContext) {
 }
 
 pub(crate) fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
+    let (rate, samples) = interleaved_pcm16(wav);
+    let mono = samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|frame| {
+            assert_eq!(frame[0], frame[1]);
+            frame[0]
+        })
+        .collect();
+    (rate, mono)
+}
+
+pub(crate) fn interleaved_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(&wav[8..12], b"WAVE");
     let field = |start| u32::from_le_bytes(wav[start..start + 4].try_into().unwrap());
@@ -154,15 +168,12 @@ pub(crate) fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
     let rate = field(format + 4);
     assert_eq!(&wav[format + 14..format + 16], &16_u16.to_le_bytes());
     let samples = data
-        .as_chunks::<4>()
+        .as_chunks::<2>()
         .0
         .iter()
-        .map(|frame| {
-            let left = i16::from_le_bytes([frame[0], frame[1]]);
-            assert_eq!(left, i16::from_le_bytes([frame[2], frame[3]]));
-            left
-        })
-        .collect::<Vec<_>>();
+        .copied()
+        .map(i16::from_le_bytes)
+        .collect();
     (rate, samples)
 }
 

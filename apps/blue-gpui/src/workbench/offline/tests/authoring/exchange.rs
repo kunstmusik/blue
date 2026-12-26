@@ -275,3 +275,210 @@ fn receiver_edits(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
         ))
     });
 }
+
+use super::{
+    Workers, capture, click, directory_entries, drive, finish_observing, render,
+    wait_for_render_worker, wait_until,
+};
+use std::{
+    io,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn verify_audio(wave: &[u8]) {
+    let (rate, samples) = test_support::interleaved_pcm16(wave);
+    assert_eq!(rate, 48000);
+    assert!((samples.len() / 2).abs_diff(192000) <= 64);
+    let mut previous = 0;
+    let mut prior_step = [f64::INFINITY; 2];
+    // 120 BPM until beat two, then 60. Independent positive crossings in
+    // 80 ms give a one-period tolerance. Bound each onset by one engine block.
+    for (frame, length, hz, peak) in [
+        (12000, 12000, 440., 0.06),
+        (48000, 24000, 659.255, 0.12),
+        (96000, 6000, 550., 0.105),
+        (108000, 6000, 550., 0.10125),
+        (120000, 6000, 550., 0.0975),
+        (144000, 24000, 880., 0.125),
+    ] {
+        let silence_start = if previous == 0 { 0 } else { previous + 64 };
+        assert!(
+            samples[silence_start * 2..(frame - 64) * 2]
+                .iter()
+                .all(|v| *v == 0)
+        );
+        previous = frame + length;
+        for channel in [0, 1] {
+            assert!(
+                samples[(frame - 64) * 2 + channel..(frame + 66) * 2]
+                    .iter()
+                    .step_by(2)
+                    .any(|x| x.unsigned_abs() > 50)
+            );
+            assert!(
+                samples[(previous - 66) * 2 + channel..(previous + 64) * 2]
+                    .iter()
+                    .step_by(2)
+                    .any(|x| x.unsigned_abs() > 50),
+                "truncated before {previous} in channel {channel}"
+            );
+            let part: Vec<_> = samples[(frame + 480) * 2 + channel..(frame + 4320) * 2]
+                .iter()
+                .step_by(2)
+                .copied()
+                .collect();
+            let freq = part.windows(2).filter(|p| p[0] < 0 && p[1] >= 0).count() as f64 / 0.08;
+            let measured = f64::from(part.iter().map(|n| n.unsigned_abs()).max().unwrap()) / 32768.;
+            if hz == 550. {
+                assert!(
+                    measured < prior_step[channel],
+                    "gain ramp flattened at {frame}"
+                );
+                prior_step[channel] = measured;
+            }
+            assert!(
+                (freq - hz).abs() <= 12.5,
+                "frame {frame} channel {channel}: {freq} Hz"
+            );
+            assert!(
+                (measured - peak).abs() < 0.005,
+                "frame {frame} channel {channel}: {measured}"
+            );
+        }
+        let sign = if frame == 144000 { -1 } else { 1 };
+        for pair in samples[(frame + 64) * 2..(previous - 64) * 2]
+            .as_chunks::<2>()
+            .0
+        {
+            assert!((i32::from(pair[0]) - sign * i32::from(pair[1])).abs() <= 1);
+        }
+    }
+    assert!(samples[(previous + 64) * 2..].iter().all(|v| *v == 0));
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null playback and disposable WAV only"]
+fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let temp = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::recents::install_at(temp.path().join("recent.json"), cx));
+    recording(&temp.path().join("source.wav"));
+    let path = temp.path().join("study.blue");
+    fs::write(&path, STUDY).unwrap();
+    let (mut view, shell, project) = open(cx, &path);
+    receiver_edits(&mut view, &shell);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = fs::read_to_string(&path).unwrap();
+    read(&mut view, &project, |doc| {
+        check(doc, true);
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    });
+    let stopped = temp.path().join("first.pcm");
+    let player = capture(&shell, &mut view, &stopped);
+    click(&mut view, "blue-play");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let started = view.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(
+                player.active(),
+                "{}: {}",
+                player.status(),
+                player.messages()
+            );
+            player.elapsed().is_some()
+        });
+        if started {
+            break;
+        }
+        assert!(Instant::now() < deadline, "waiting for playback progress");
+        drive(&mut view);
+    }
+    click(&mut view, "blue-stop");
+    let teardown = cx.read(|cx| {
+        let player = player.read(cx);
+        assert_eq!(player.status(), "Stopped");
+        assert!(!player.active());
+        player.generation.clone()
+    });
+    drop(teardown.lock().unwrap());
+
+    let replay = temp.path().join("replay.pcm");
+    capture(&shell, &mut view, &replay);
+    click(&mut view, "blue-play");
+
+    let (status, log, _) = finish_observing(&player, &mut view, 5., |_| {});
+    assert_eq!(status, "Finished", "{log}");
+    let bytes = fs::read(&replay).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 48_000);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    assert!(
+        bytes[16..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .any(|sample| f64::from_le_bytes(*sample).abs() > 0.01)
+    );
+
+    // A pre-existing path is refused before staging. Simulate a competing
+    // publisher arriving at the chosen destination while the render runs.
+    let (staged, arrived) = mpsc::channel();
+    let (cancel_seen, observed) = mpsc::channel();
+    cx.update(|cx| {
+        cx.global_mut::<Workers>().before_wave_publication = Some(Box::new(move |cancel| {
+            staged.send(()).map_err(io::Error::other)?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !cancel.cancelled() {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other(
+                        "Timed out waiting for the test to cancel.",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            cancel_seen.send(()).map_err(io::Error::other)
+        }));
+    });
+
+    let output = temp.path().join("study.wav");
+    let before = directory_entries(temp.path());
+    render(cx, &mut view, &output);
+    wait_until(&mut view, "render did not reach publication", || {
+        arrived.try_recv().is_ok()
+    });
+    assert!(!output.exists());
+    fs::write(&output, b"sentinel").unwrap();
+    click(&mut view, "offline-dismiss");
+    wait_for_render_worker(cx, &mut view);
+    observed
+        .try_recv()
+        .expect("worker did not see cancellation");
+    click(&mut view, "offline-dismiss");
+    assert_eq!(fs::read(&output).unwrap(), b"sentinel");
+    fs::remove_file(&output).unwrap();
+    assert_eq!(directory_entries(temp.path()), before);
+    render(cx, &mut view, &output);
+    wait_until(&mut view, "retry did not publish", || output.is_file());
+    wait_for_render_worker(cx, &mut view);
+    verify_audio(&fs::read(&output).unwrap());
+    click(&mut view, "offline-dismiss");
+    // 880 Hz repeats exactly over the selected 0.125 s offset. Silence
+    // outside the source range turns an incorrect origin into a missing attack.
+    let source = temp.path().join("source.wav");
+    let mut bytes = fs::read(&source).unwrap();
+    bytes[44..44 + 6000 * 4].fill(0);
+    bytes[44 + 30000 * 4..].fill(0);
+    fs::write(&source, bytes).unwrap();
+    let seek = temp.path().join("seek.wav");
+    render(cx, &mut view, &seek);
+    wait_until(&mut view, "seek control did not publish", || seek.is_file());
+    wait_for_render_worker(cx, &mut view);
+    verify_audio(&fs::read(&seek).unwrap());
+    click(&mut view, "offline-dismiss");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+}

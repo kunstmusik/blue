@@ -15,3 +15,7 @@ Pair stopped and playing transports, Render to Disk settings, progress, cancella
 ## Constitution and license review
 
 Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance and existing notices under LICENSING.md. No new runtime, build or packaging dependencies, native integration, Node requirement, bundled assets or helper operations. Preserve Principle IV. Hosts own grants and execution, GPUI Project Play uses a committed snapshot and its private qualified server. Keep standalone execution separate.
+
+## Recorded reference
+
+Before the GPUI comparison, Electron attempted Play on the variable-tempo return, then repeated with a separate fixed-tempo control at 1200 × 768 and 900 × 650. The first refused shared playback. Disk rendering completed at both sizes. Cancellation was delivered from the preload callback on progress. See the [audio measurements](../../specs/desktop-workbench/evidence.md#phase-211b-exchanged-composition-audio).
