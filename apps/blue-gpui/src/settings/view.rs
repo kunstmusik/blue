@@ -281,7 +281,7 @@ impl Settings {
                         .child(self.disk_panel(cx))
                 }
             }
-            Section::Midi => panel.child(self.midi_panel(cx)).child(
+            Section::Midi => panel.child(self.midi_panel(width >= unit(460.).to_pixels(window.rem_size()), cx)).child(
                 checkbox(
                     "settings-midi-import-sound-object",
                     "Import MIDI into SoundObject layers by default",

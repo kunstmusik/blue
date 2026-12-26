@@ -14,6 +14,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Four bytes of ID, then an optional UTF-8 startup label (256 characters).
+const MAX_REQUEST: usize = 4 + 4 * 256;
+
+fn unchanged(expected: &[u8], actual: &str) -> bool {
+    let actual = actual.trim();
+    !actual.is_empty()
+        && !actual.eq_ignore_ascii_case("MIDI Input")
+        && expected == actual.as_bytes()
+}
+
 const FLAG: &str = "--blue-midi-input-worker";
 const STOPPED: &str = "MIDI input stopped or lost messages. Scan again to reconnect.";
 const HEARTBEAT: [u8; 3] = [0; 3];
@@ -35,8 +45,9 @@ fn serve() -> io::Result<()> {
     let socket = UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned()?);
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
-    let mut bytes = [0; 5];
-    if socket.recv(&mut bytes)? != 4 {
+    let mut bytes = [0; MAX_REQUEST + 1];
+    let len = socket.recv(&mut bytes)?;
+    if !(4..=MAX_REQUEST).contains(&len) {
         return Err(io::Error::other(SOURCE_CHANGED));
     }
     let id = u32::from_be_bytes(bytes[..4].try_into().unwrap()).to_string();
@@ -50,6 +61,14 @@ fn serve() -> io::Result<()> {
         .next()
         .filter(|_| matches.next().is_none())
         .ok_or_else(|| io::Error::other(SOURCE_CHANGED))?;
+    if len > 4 {
+        let name = input
+            .port_name(&port)
+            .map_err(|_| io::Error::other(SOURCE_CHANGED))?;
+        if !unchanged(&bytes[4..len], &name) {
+            return Err(io::Error::other(SOURCE_CHANGED));
+        }
+    }
     let (inbox, producer) = inbox::channel();
     let _port = input
         .connect(
@@ -94,12 +113,12 @@ impl Worker {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
     }
-    pub(super) fn start(device: &Device) -> Result<Self, String> {
+    pub(super) fn start(device: &Device, expected: Option<&str>) -> Result<Self, String> {
         let id = device.id.parse::<u32>().map_err(|_| SOURCE_CHANGED)?;
-        Self::spawn(id).map_err(|_| STOPPED.into())
+        Self::spawn(id, expected).map_err(|_| STOPPED.into())
     }
 
-    fn spawn(id: u32) -> io::Result<Self> {
+    fn spawn(id: u32, expected: Option<&str>) -> io::Result<Self> {
         let (input, endpoint) = UnixDatagram::pair()?;
         input.set_read_timeout(Some(Duration::from_secs(3)))?;
         let mut command = Command::new(std::env::current_exe()?);
@@ -124,7 +143,11 @@ impl Worker {
             input,
             last: Instant::now(),
         };
-        worker.input.send(&id.to_be_bytes())?;
+        let mut request = id.to_be_bytes().to_vec();
+        if let Some(name) = expected {
+            request.extend_from_slice(name.as_bytes());
+        }
+        worker.input.send(&request)?;
         let mut message = [0; 4];
         if worker.input.recv(&mut message)? != 3 || message[..3] != HEARTBEAT {
             return Err(io::Error::other(STOPPED));
@@ -171,6 +194,14 @@ fn read_pending(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remembered_name_must_still_match_at_open() {
+        assert!(super::unchanged(b"Piano", " Piano "));
+        assert!(!super::unchanged(b"Piano", "Replacement"));
+        assert!(!super::unchanged(b"", " "));
+        assert!(!super::unchanged(b"MIDI Input", "MIDI Input"));
+    }
+
     #[test]
     fn terminal_frame_invalidates_queued_notes_before_worker_exit() {
         let (reader, writer) = super::UnixDatagram::pair().unwrap();

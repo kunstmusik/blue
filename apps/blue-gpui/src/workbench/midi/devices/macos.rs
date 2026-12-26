@@ -147,6 +147,15 @@ pub(in crate::workbench) struct Device {
 }
 
 impl Device {
+    #[cfg(test)]
+    pub(super) fn simulated() -> Self {
+        Self {
+            id: 1,
+            name: "Piano".into(),
+            endpoint: 0,
+        }
+    }
+
     pub(super) fn preference_id(&self) -> u32 {
         self.id as u32
     }
@@ -233,9 +242,9 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub(super) fn open(device: &Device) -> Result<Self, String> {
+    pub(super) fn open(device: &Device, automatic: bool) -> Result<Self, String> {
         let client = client()?;
-        verify(device)?;
+        verify_open(device, automatic)?;
         let inbox = Registration::claim()?;
         let name = StringRef::new(c"Blue Physical Input")?;
         let mut port = 0;
@@ -266,7 +275,7 @@ impl Connection {
             MIDIPortConnectSource(port, device.endpoint, ptr::null_mut())
         })?;
         this.connected = true;
-        verify(device)?;
+        verify_open(device, automatic)?;
         Ok(this)
     }
 }
@@ -293,6 +302,38 @@ impl Drop for Connection {
             MIDIPortDispose(self.port);
         }
     }
+}
+
+fn verify_open(device: &Device, automatic: bool) -> Result<(), String> {
+    if !automatic {
+        return verify(device);
+    }
+    // A durable preference does not authorize a replacement endpoint.
+    // discover rejects duplicate live IDs and filters offline sources.
+    if still_selected(device, &discover()?) {
+        Ok(())
+    } else {
+        Err("MIDI input changed. Scan again to reconnect.".into())
+    }
+}
+
+fn still_selected(device: &Device, live: &[Device]) -> bool {
+    crate::settings::MidiPreferences::startup_label(&device.name)
+        && live.contains(device)
+        && live.iter().filter(|source| source.id == device.id).count() == 1
+}
+
+#[test]
+fn remembered_endpoint_must_still_be_unique_and_named_at_open() {
+    let device = Device::simulated();
+    assert!(still_selected(&device, std::slice::from_ref(&device)));
+    let mut other = device.clone();
+    other.name = "Renamed".into();
+    assert!(!still_selected(&device, &[other.clone()]));
+    other = device.clone();
+    other.endpoint += 1;
+    assert!(!still_selected(&device, &[other.clone()]));
+    assert!(!still_selected(&device, &[other, device.clone()]));
 }
 
 fn verify(device: &Device) -> Result<(), String> {

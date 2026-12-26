@@ -8,9 +8,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub(super) fn open(device: &Device) -> Result<Self, String> {
+    pub(super) fn open(device: &Device, automatic: bool) -> Result<Self, String> {
         Ok(Self {
-            input: blue_host::midi::Connection::open(device)?,
+            input: if automatic {
+                blue_host::midi::Connection::open_remembered(device)?
+            } else {
+                blue_host::midi::Connection::open(device)?
+            },
             bytes: Vec::with_capacity(MAX_PENDING),
         })
     }

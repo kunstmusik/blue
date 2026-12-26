@@ -21,12 +21,17 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
+mod startup;
 #[cfg(test)]
 mod tests;
 
 #[derive(Default)]
 pub(in crate::workbench::midi) struct Panel {
+    host: Option<AnyWindowHandle>,
+    activation: Option<Subscription>,
     scan: Option<Scan>,
+    #[cfg(test)]
+    simulated_scan: Option<Task<Result<Vec<Device>, String>>>,
     scan_id: u64,
     sources: Option<(Scope, Vec<Device>)>,
     notice: Option<String>,
@@ -85,12 +90,16 @@ impl Panel {
 
 struct Binding {
     scope: Scope,
+    inputs: Vec<Input>,
+    _subscriptions: [Subscription; 4],
+    _observe: Task<()>,
+}
+
+struct Input {
     device: String,
     key: Option<MidiPreferenceKey>,
     session: Session,
     state: State,
-    _subscriptions: [Subscription; 4],
-    _observe: Task<()>,
 }
 
 impl Midi {
@@ -104,13 +113,17 @@ impl Midi {
         {
             return;
         }
-        if self
-            .devices
-            .binding
-            .as_ref()
-            .is_some_and(|binding| !self.devices.preferences.allows(binding.key.as_ref()))
-        {
-            self.stop_physical_input("MIDI input was disabled in Program Settings.", cx);
+        if let Some(binding) = &mut self.devices.binding {
+            let count = binding.inputs.len();
+            binding
+                .inputs
+                .retain(|input| self.devices.preferences.allows(input.key.as_ref()));
+            if binding.inputs.len() != count {
+                self.devices.notice = Some("MIDI input was disabled in Program Settings.".into());
+                if binding.inputs.is_empty() {
+                    self.devices.binding = None;
+                }
+            }
         }
         cx.notify();
     }
@@ -169,6 +182,11 @@ impl Midi {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
+        if self.devices.host != host {
+            self.devices.host = host;
+            self.devices.activation = None;
+            self.schedule_midi_startup(cx);
+        }
         if self
             .devices
             .scan_scope()
@@ -196,7 +214,13 @@ impl Midi {
         }
     }
 
-    fn scan_midi_devices(&mut self, scope: &Scope, window: &mut Window, cx: &mut Context<Self>) {
+    fn scan_midi_devices(
+        &mut self,
+        scope: &Scope,
+        startup: Option<crate::engine::input::Port>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !supported()
             || !self.current(scope, window, cx)
             || !window.is_window_active()
@@ -204,6 +228,11 @@ impl Midi {
         {
             return;
         }
+        // A manual scan also supersedes any outstanding launch preference.
+        if !settings::take_midi_startup(cx) && startup.is_some() {
+            return;
+        }
+        self.devices.activation = None;
         self.devices.scan_id = self.devices.scan_id.wrapping_add(1);
         let id = self.devices.scan_id;
         let origin = scope.clone();
@@ -219,6 +248,13 @@ impl Midi {
         self.devices.sources = None;
         self.devices.notice = None;
         let scope = scope.clone();
+        #[cfg(test)]
+        let task = self
+            .devices
+            .simulated_scan
+            .take()
+            .unwrap_or_else(|| discover(cx.background_executor()));
+        #[cfg(not(test))]
         let task = discover(cx.background_executor());
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
@@ -232,7 +268,10 @@ impl Midi {
                             if devices.is_empty() {
                                 view.devices.notice = Some("No MIDI input devices found.".into());
                             }
-                            view.devices.sources = Some((scope, devices));
+                            view.devices.sources = Some((scope.clone(), devices));
+                            if let Some(port) = startup {
+                                view.restore_midi(&scope, id, port, window, cx);
+                            }
                         }
                         Err(error) => {
                             view.devices.notice = Some(error);
@@ -250,21 +289,18 @@ impl Midi {
         &mut self,
         scope: &Scope,
         scan_id: u64,
-        source: (Device, String),
+        sources: Vec<(Device, String)>,
+        startup: Option<(crate::engine::input::Port, Vec<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (device, label) = source;
         if !self.current(scope, window, cx)
             || !window.is_window_active()
-            || !self.devices.can_connect(scan_id, scope, &device)
+            || !self.devices.current_menu(scan_id)
+            || sources
+                .iter()
+                .any(|(device, _)| !self.devices.can_connect(scan_id, scope, device))
         {
-            return;
-        }
-        let key = preference_key(&device);
-        if !settings::midi_preferences(cx).allows(key.as_ref()) {
-            self.devices.notice = Some("MIDI input is disabled in Program Settings.".into());
-            cx.notify();
             return;
         }
         let Some(owner) = self.owner.upgrade() else {
@@ -279,30 +315,54 @@ impl Midi {
         else {
             return;
         };
-        let Some(port) = player.read(cx).input_port(document) else {
+        let automatic = startup.is_some();
+        let (port, mut notices) = if let Some(startup) = startup {
+            // Never acquire a newer lease after qualifying the scan.
+            startup
+        } else if let Some(port) = player.read(cx).input_port(document) {
+            (port, Vec::new())
+        } else {
             self.devices.notice =
                 Some("Turn on Project Audio before connecting MIDI input.".into());
             cx.notify();
             return;
         };
-        self.devices.notice = None;
         let routing = self.project.read(cx).midi_routing.clone();
-        let session = match Session::start(device, document.clone(), port, routing) {
-            Ok(session) => session,
-            Err(error) => {
-                self.devices.notice = Some(error);
-                cx.notify();
-                return;
+        let preferences = settings::midi_preferences(cx);
+        let mut inputs = Vec::new();
+        for (device, label) in sources {
+            let key = preference_key(&device);
+            if !preferences.allows(key.as_ref()) {
+                notices.push(format!("{label} is disabled in Program Settings."));
+                continue;
             }
-        };
-        self.bind_session(scope, (label, key), session, &owner, window, cx);
+            match Session::start(
+                device,
+                document.clone(),
+                port.clone(),
+                routing.clone(),
+                automatic,
+            ) {
+                Ok(session) => inputs.push(Input {
+                    device: label,
+                    key,
+                    session,
+                    state: State::Connecting,
+                }),
+                Err(error) => notices.push(format!("{label} — {error}")),
+            }
+        }
+        self.devices.notice = (!notices.is_empty()).then(|| notices.join(" "));
+        if !inputs.is_empty() {
+            self.bind_session(scope, inputs, &owner, window, cx);
+        }
+        cx.notify();
     }
 
     fn bind_session(
         &mut self,
         scope: &Scope,
-        (label, key): (String, Option<MidiPreferenceKey>),
-        session: Session,
+        inputs: Vec<Input>,
         owner: &Entity<crate::workbench::Workbench>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -378,10 +438,7 @@ impl Midi {
         });
         self.devices.binding = Some(Binding {
             scope: scope.clone(),
-            device: label,
-            key,
-            state: State::Connecting,
-            session,
+            inputs,
             _subscriptions: subscriptions,
             _observe: watch,
         });
@@ -404,10 +461,12 @@ impl Midi {
         else {
             return false;
         };
-        player
-            .read(cx)
-            .input_port(doc)
-            .is_some_and(|port| binding.session.matches(doc, &port))
+        player.read(cx).input_port(doc).is_some_and(|port| {
+            binding
+                .inputs
+                .iter()
+                .all(|input| input.session.matches(doc, &port))
+        })
     }
 
     fn poll_midi(&mut self, epoch: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -426,20 +485,33 @@ impl Midi {
             );
             return false;
         }
-        let state = binding.session.state();
-        if let State::Ended(message) = &state {
-            // A scan predating a connection failure may name a removed
-            // incarnation. Require a new scan before offering reconnect.
-            self.devices.scan = None;
-            self.devices.sources = None;
-            self.stop_physical_input(message, cx);
+        let Some(binding) = &mut self.devices.binding else {
             return false;
-        }
-        if let Some(binding) = &mut self.devices.binding
-            && binding.state != state
-        {
-            binding.state = state;
+        };
+        let mut changed = false;
+        binding.inputs.retain_mut(|input| {
+            let state = input.session.state();
+            changed |= input.state != state;
+            if let State::Ended(message) = &state {
+                // A removed incarnation cannot be reconnected from old results.
+                self.devices.scan = None;
+                self.devices.sources = None;
+                let notice = self.devices.notice.get_or_insert_default();
+                if !notice.is_empty() {
+                    notice.push(' ');
+                }
+                notice.push_str(&format!("{} — {message}", input.device));
+                return false;
+            }
+            input.state = state;
+            true
+        });
+        if changed {
             cx.notify();
+        }
+        if binding.inputs.is_empty() {
+            self.devices.binding = None;
+            return false;
         }
         true
     }
@@ -486,15 +558,20 @@ impl Midi {
                 })
                 .disabled(!enabled || scanning)
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.scan_midi_devices(&scan, window, cx)
+                    view.scan_midi_devices(&scan, None, window, cx)
                 })),
         );
         if let Some(binding) = &self.devices.binding {
             return panel
-                .child(status(match binding.state {
-                    State::Listening => format!("Listening to {}", binding.device),
-                    _ => format!("Connecting to {}", binding.device),
+                .children(binding.inputs.iter().map(|input| {
+                    status(match input.state {
+                        State::Listening => format!("Listening to {}", input.device),
+                        _ => format!("Connecting to {}", input.device),
+                    })
                 }))
+                .when_some(self.devices.notice.as_ref(), |panel, notice| {
+                    panel.child(status(notice.clone()))
+                })
                 .child(
                     Button::new("midi-input-disconnect")
                         .with_size(Size::Small)
@@ -544,7 +621,8 @@ impl Midi {
                                             view.connect_midi(
                                                 &scope,
                                                 scan_id,
-                                                source.clone(),
+                                                vec![source.clone()],
+                                                None,
                                                 window,
                                                 cx,
                                             );

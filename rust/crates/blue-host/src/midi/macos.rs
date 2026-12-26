@@ -283,12 +283,25 @@ impl Connection {
     /// The embedding executable must call `run_input_worker` before normal
     /// startup. One private child owns each input port until this object drops.
     pub fn open(device: &Device) -> Result<Self, String> {
+        Self::open_checked(device, None)
+    }
+
+    /// Restore only an explicitly remembered, named port. Recheck its label
+    /// in the child which owns the actual native connection.
+    pub fn open_remembered(device: &Device) -> Result<Self, String> {
+        if device.name.trim().is_empty() || device.name.eq_ignore_ascii_case("MIDI Input") {
+            return Err(SOURCE_CHANGED.into());
+        }
+        Self::open_checked(device, Some(&device.name))
+    }
+
+    fn open_checked(device: &Device, expected: Option<&str>) -> Result<Self, String> {
         device.verify()?;
         if !cfg!(target_arch = "aarch64") {
             return Err("This MIDI input backend requires Apple Silicon.".into());
         }
         let connection = Self {
-            worker: worker::Worker::start(device)?,
+            worker: worker::Worker::start(device, expected)?,
             failed: false,
             device: device.clone(),
             checked_at: Instant::now(),

@@ -835,7 +835,7 @@ the selected section of the draft. Cancel restores saved values. Apply writes
 
 In **Realtime Render**, choose **Check Engine and Csound** to test the draft paths without starting playback. Use absolute paths to override the engine or library. Empty fields use the environment and installed defaults. Choose **Rescan Audio Devices**, select a driver, then choose its output. Apply affects the next managed project run. If a device disappears or its reported identity changes, rescan and select it again. Standalone CSD, file playback and disk output remain separate.
 
-**MIDI → Rescan** lists available inputs and retained choices. Disabling a connected source and applying releases held notes. Enabling a source does not open it. Use the project MIDI Input panel to scan and connect.
+**MIDI → Rescan** lists available inputs and retained choices. Disabling a connected source and applying releases held notes. Enabling a source does not open it. Scan and connect in the project MIDI Input panel, or choose **Connect at startup** for up to eight enabled inputs and Apply. On the next launch, the first active project with the MIDI Input panel visible and Project Audio ready can scan once. Blue checks both the device identity and its name. Check the panel for refused or ambiguous inputs. A manual scan takes precedence for this launch. After disconnection, reconnect manually.
 
 **About Blue** reports the desktop crate version and platform. **Help → Blue
 Manual** opens the local book in the system browser. Run

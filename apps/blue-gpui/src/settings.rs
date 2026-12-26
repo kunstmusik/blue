@@ -17,8 +17,9 @@ pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use store::folder;
 pub(crate) use store::{
     Control, Defaults, SavedKey, current, default_udo_style, follow_preferences, install,
-    manual_url, midi_preferences, observe_follow, observe_midi, read_opcode_help_from_manual,
-    runtime_preferences, save_control, save_follow,
+    manual_url, midi_preferences, midi_startup_pending, observe_follow, observe_midi,
+    read_opcode_help_from_manual, runtime_preferences, save_control, save_follow,
+    take_midi_startup,
 };
 #[cfg(test)]
 pub(crate) use store::{install_at, install_disk_output};

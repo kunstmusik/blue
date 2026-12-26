@@ -135,11 +135,13 @@ impl Midi {
                     view.field = None;
                     view.error = None;
                     view.pick = None;
+                    view.schedule_midi_startup(cx);
                 }
                 cx.notify();
             }
         });
         let player_subscription = cx.observe(&player, |view, player, cx| {
+            view.schedule_midi_startup(cx);
             view.physical_routing_status =
                 describe_physical_routing(view.project.read(cx), player.read(cx));
             cx.notify();

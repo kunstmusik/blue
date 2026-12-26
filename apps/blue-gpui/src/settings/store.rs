@@ -255,6 +255,8 @@ struct Store {
     warning: Option<String>,
     /// A control setting in memory has not reached the disk.
     unpublished: bool,
+    // Shared by all windows. Only loading a valid profile can arm startup.
+    midi_startup: std::cell::Cell<bool>,
 }
 impl Global for Store {}
 
@@ -305,6 +307,7 @@ impl Store {
             defaults: Defaults::default(),
             warning: None,
             unpublished: false,
+            midi_startup: Default::default(),
         };
         if let Err(e) = store.load() {
             store.warning = Some(format!("Using defaults. {e} Settings were left untouched."));
@@ -323,6 +326,8 @@ impl Store {
             file.defaults.project_xml()?;
             file.defaults.runtime.validate()?;
             file.defaults.midi.validate()?;
+            self.midi_startup
+                .set(file.defaults.midi.startup().next().is_some());
             self.defaults = file.defaults;
             self.bytes = Some(bytes);
         }
@@ -380,6 +385,9 @@ impl Store {
         }
         .map_err(|_| blocked)?;
         self.bytes = Some(bytes);
+        if self.defaults.midi != defaults.midi {
+            self.midi_startup.set(false);
+        }
         self.defaults = defaults;
         self.unpublished = false;
         Ok(())
@@ -450,6 +458,16 @@ pub(crate) fn default_udo_style(cx: &App) -> ProjectOpcodeStyle {
         .map_or(ProjectOpcodeStyle::Modern, |s| {
             s.defaults.project.udo_style.to_project_style()
         })
+}
+
+pub(crate) fn midi_startup_pending(cx: &App) -> bool {
+    cx.try_global::<Store>()
+        .is_some_and(|store| store.midi_startup.get())
+}
+
+pub(crate) fn take_midi_startup(cx: &App) -> bool {
+    cx.try_global::<Store>()
+        .is_some_and(|store| store.midi_startup.replace(false))
 }
 
 pub(crate) fn midi_preferences(cx: &App) -> MidiPreferences {

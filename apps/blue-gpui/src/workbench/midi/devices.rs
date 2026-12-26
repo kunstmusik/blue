@@ -79,7 +79,7 @@ pub(crate) fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Called only in response to an explicit device-discovery command.
+/// Called only in response to manual discovery or a saved startup request.
 pub(in crate::workbench) fn discover(
     executor: &BackgroundExecutor,
 ) -> Task<Result<Vec<Device>, String>> {
@@ -198,13 +198,30 @@ impl Session {
         document: ProjectDocument,
         port: Port,
         routing: Routing,
+        automatic: bool,
     ) -> Result<Self, String> {
+        #[cfg(all(
+            test,
+            target_os = "macos",
+            not(all(target_arch = "aarch64", feature = "physical-midi"))
+        ))]
+        if device == Device::simulated() && port.ready() {
+            return Ok(Self {
+                document: document.document_id().into(),
+                mapping: document.midi_input().map_err(|error| error.to_string())?,
+                port,
+                state: Arc::new(Mutex::new(State::Listening)),
+                cancelled: Default::default(),
+                worker: thread::current(),
+                voices: Default::default(),
+            });
+        }
         if cfg!(test) {
             return Err("Tests use a simulated MIDI input device.".into());
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (device, document, port, routing);
+            let _ = (device, document, port, routing, automatic);
             Err(UNSUPPORTED.into())
         }
         #[cfg(target_os = "macos")]
@@ -232,7 +249,7 @@ impl Session {
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
-                        let source = reader.insert(backend::Connection::open(&device)?);
+                        let source = reader.insert(backend::Connection::open(&device, automatic)?);
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
