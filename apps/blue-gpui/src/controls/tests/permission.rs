@@ -1709,6 +1709,11 @@ fn play_of_a_refused_score(cx: &mut TestAppContext, then: fn(&mut Fixture)) -> S
         .view
         .cx
         .read(|cx| player.read(cx).clips_status().unwrap().run);
+    // spin holds back GPUI tasks, not the restarted launcher's OS thread.
+    // Keep that worker from failing on the missing engine before we inject
+    // the refusal and the workbench hands Play to the ordinary pass.
+    let generation = f.view.cx.read(|cx| player.read(cx).generation.clone());
+    let held = generation.lock().unwrap();
     let mut call = f.send("transport_play", json!({}));
     let mut run = old;
     f.spin("not compiled again", |cx| {
@@ -1725,6 +1730,7 @@ fn play_of_a_refused_score(cx: &mut TestAppContext, then: fn(&mut Fixture)) -> S
         .cx
         .read(|cx| assert!(player.read(cx).replaced_by(run).is_some()));
     then(&mut f);
+    drop(held);
     let mut answer = String::new();
     f.pump("no answer", |view| {
         view.executor().advance_clock(Duration::from_millis(25));
