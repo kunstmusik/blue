@@ -121,7 +121,19 @@ export function launcherObjectCases({ add, study }) {
   const low = /(<clip id="low"[^>]*>\s*)<soundObject[\s\S]*?<\/soundObject>/;
   const clip = (sound) => orchestra.replace(low, (_, head) => head + sound);
   const chain = (row) => `<noteProcessorChain>${row}</noteProcessorChain>`;
+  const machine = (behavior) =>
+    object(
+      'Machine',
+      '<outputMode>SCORE</outputMode>' +
+        '<instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>' +
+        '<scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON">' +
+        `<code>inactive</code><noteText>${notes}</noteText><commandLine/></scoreGeneration>` +
+        '<comment/>',
+      behavior,
+    );
   const cases = [
+    ['Machine literal Score', clip(machine(2)), { generated: false }],
+    ['Machine scaled Score', clip(machine(1))],
     ['GenericScore scaled', clip(object('GenericScore', `<score>${notes}</score>`, 1))],
     ['GenericScore repeated', clip(object('GenericScore', '<score>i1 0 1 100 0.125</score>', 0))],
     [

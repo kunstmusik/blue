@@ -6,7 +6,7 @@ use super::{
 use crate::project::{
     ClipMode, CompileError, MAX_SCHEDULED_PFIELDS, PreparedClipEvent, xml::Writer,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const HOST: &str = "Clip playback";
 
@@ -23,7 +23,8 @@ fn chain_runtimes(chain: &Chain, runtimes: &mut BTreeSet<&'static str>) {
 
 fn event(
     note: Note,
-    targets: &HashSet<u32>,
+    targets: &HashMap<u32, Option<&str>>,
+    track_id: Option<&str>,
     index: usize,
     clip_length: Option<f64>,
 ) -> Result<PreparedClipEvent, CompileError> {
@@ -33,7 +34,12 @@ fn event(
         .parse::<f64>()
         .ok()
         .filter(|p1| *p1 >= 1. && *p1 < f64::from(u32::MAX))
-        .filter(|p1| targets.contains(&(p1.trunc() as u32)))
+        // Orchestra numbers are public. A generated number is private to its Track.
+        .filter(|p1| {
+            targets
+                .get(&(p1.trunc() as u32))
+                .is_some_and(|owner| owner.is_none() || *owner == track_id)
+        })
         .ok_or_else(|| {
             invalid(format!(
                 "p1 {} is not an enabled numbered instrument or the Track's instrument.",
@@ -258,6 +264,21 @@ impl Score {
         track: Option<&SoundLayer>,
         runtimes: &mut BTreeSet<&'static str>,
     ) -> Result<(), CompileError> {
+        // Only a direct bin may use the literal Machine path. Blue Live,
+        // nested objects and material beside Clips retain their own guards.
+        if object.literal_machine_clip() {
+            let host_free = Session {
+                live_seed: Some(0),
+                ..Default::default()
+            };
+            for chain in std::iter::once(&object.basic.chain)
+                .chain(track.map(|t| &t.chain))
+                .chain([&self.chain])
+            {
+                chain.check_dependencies(&host_free)?;
+            }
+            return Ok(());
+        }
         self.live_requirements(object, runtimes, HOST, &mut MAX_REPEAT_EVENTS.clone(), 0)?;
         for chain in track.map(|t| &t.chain).into_iter().chain([&self.chain]) {
             chain_runtimes(chain, runtimes);
@@ -287,7 +308,7 @@ impl Score {
         object: &Object,
         track: Option<&SoundLayer>,
         instrument: Option<&str>,
-        targets: &HashSet<u32>,
+        targets: &HashMap<u32, Option<&str>>,
         session: &mut Session<'_>,
     ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
         self.generate_launch_events(object, track, instrument, targets, session, false)
@@ -300,7 +321,7 @@ impl Score {
         object: &Object,
         track: Option<&SoundLayer>,
         instrument: Option<&str>,
-        targets: &HashSet<u32>,
+        targets: &HashMap<u32, Option<&str>>,
         session: &mut Session<'_>,
     ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
         self.generate_launch_events(object, track, instrument, targets, session, true)
@@ -311,7 +332,7 @@ impl Score {
         object: &Object,
         track: Option<&SoundLayer>,
         instrument: Option<&str>,
-        targets: &HashSet<u32>,
+        targets: &HashMap<u32, Option<&str>>,
         session: &mut Session<'_>,
         allow_empty: bool,
     ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
@@ -338,7 +359,15 @@ impl Score {
         let mut events = notes
             .into_iter()
             .enumerate()
-            .map(|(index, n)| event(n, targets, index, Some(length)))
+            .map(|(index, n)| {
+                event(
+                    n,
+                    targets,
+                    track.and_then(|t| t.id.as_deref()),
+                    index,
+                    Some(length),
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if !allow_empty && events.is_empty() {
             return Err(invalid(
@@ -383,7 +412,7 @@ impl Score {
         &self,
         audio: bool,
         instrument: impl Fn(&str) -> Option<String>,
-        targets: &HashSet<u32>,
+        targets: &HashMap<u32, Option<&str>>,
         budget: usize,
         session: &mut Session<'_>,
     ) -> Result<Vec<(u32, PreparedClipEvent)>, CompileError> {
@@ -397,7 +426,10 @@ impl Score {
                 if events.len() >= budget {
                     return Err(invalid("Shared playback exceeds 8192 events."));
                 }
-                events.push((key, event(note, targets, events.len(), None)?));
+                events.push((
+                    key,
+                    event(note, targets, track.id.as_deref(), events.len(), None)?,
+                ));
             }
         }
         if !events.is_empty() && !self.chain.0.is_empty() {

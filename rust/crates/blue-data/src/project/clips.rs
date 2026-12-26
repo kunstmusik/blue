@@ -528,14 +528,14 @@ impl Item {
 
     fn text(&self) -> Option<&str> {
         match self {
-            Self::Sound(sound) => sound.clip_score_text(),
+            Self::Sound(sound) => sound.bin_text(),
             Self::Audio(_) => None,
         }
     }
 
     fn text_mut(&mut self) -> Option<&mut String> {
         match self {
-            Self::Sound(sound) => sound.clip_score_text_mut(),
+            Self::Sound(sound) => sound.bin_text_mut(),
             Self::Audio(_) => None,
         }
     }

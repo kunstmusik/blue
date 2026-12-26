@@ -698,7 +698,7 @@ impl Restore {
             }
             Self::Text { index, text } => {
                 let clip = index.clip_mut(clips);
-                let text = replace(clip.item.text_mut().expect("validated GenericScore"), text);
+                let text = replace(clip.item.text_mut().expect("validated clip text"), text);
                 Self::Text { index, text }
             }
         }

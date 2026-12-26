@@ -1232,6 +1232,27 @@ impl Object {
         }
     }
 
+    pub(super) fn literal_machine_clip(&self) -> bool {
+        matches!(&self.content,Content::Machine(m) if m.literal_score())
+    }
+
+    // Only the bin command may edit literal Machine notes. The GenericScore
+    // helpers also serve Blue Live and Score transfer identity selection.
+    pub(super) fn bin_text(&self) -> Option<&str> {
+        match &self.content {
+            Content::Machine(m) if m.literal_score() => Some(&m.notes),
+            _ => self.clip_score_text(),
+        }
+    }
+
+    pub(super) fn bin_text_mut(&mut self) -> Option<&mut String> {
+        match &mut self.content {
+            Content::Machine(m) if m.literal_score() => Some(&mut m.notes),
+            Content::Generic(text) => Some(text),
+            _ => None,
+        }
+    }
+
     pub(super) fn clip_score_text(&self) -> Option<&str> {
         match &self.content {
             Content::Generic(text) => Some(text),

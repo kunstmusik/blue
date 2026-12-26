@@ -444,11 +444,54 @@ fn graph_with_score() -> PreparedClipScore {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn launcher_handoff_score_return_clips_first_join_and_live_timing() {
-    let graph = graph_with_score();
+    check_score_return(graph_with_score());
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn literal_machine_launch_return_stop_and_replay() {
+    let machine = r#"<outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText>i1 0 3.9 220 0.12</noteText><commandLine/></scoreGeneration><comment/>"#;
+    let mut xml = include_str!("fixtures/clips-launcher.blue")
+        .replacen(
+            "blue.soundObject.GenericScore",
+            "blue.soundObject.Machine",
+            1,
+        )
+        .replace("<score>i1 0 3.9 220 0.12</score>", machine)
+        .replace(
+            "</blueData>",
+            "<renderEndTime>16</renderEndTime></blueData>",
+        );
+    for (name, id, hz) in [("First", "first", 330), ("Second", "second", 550)] {
+        let notes = (0..8)
+            .map(|i| format!("i1 {} 1.9 {hz} 0.12", i * 2))
+            .collect::<Vec<_>>()
+            .join("\n");
+        xml = xml.replace(
+            &format!(r#"<track name="{name}" uniqueId="{id}"/>"#),
+            &format!(
+                r#"<track name="{name}" uniqueId="{id}">
+            <soundObject type="blue.soundObject.GenericScore">
+            <startTime>0</startTime><subjectiveDuration>16</subjectiveDuration>
+            <timeBehavior>2</timeBehavior><score>{notes}</score></soundObject></track>"#
+            ),
+        );
+    }
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "machine.blue", "launcher").ok);
+    let plan = doc.prepare_clip_score().unwrap();
+    assert_eq!(plan.events.len(), 16);
+    check_score_return(plan);
+}
+
+fn check_score_return(graph: PreparedClipScore) {
+    let instance = graph.clips[0].instance_id;
     let root = Capture::new();
     let launch = ClipLaunch {
         track_key: 1,
-        instance_id: 10,
+        instance_id: instance,
         entry: ClipEntry::FromStart,
     };
     let mut session =
@@ -463,7 +506,7 @@ fn launcher_handoff_score_return_clips_first_join_and_live_timing() {
         .unwrap();
     let override_frame = frame(&applied(&mut session, clip));
     let overridden = state_after(&mut session, override_frame + 6_000);
-    assert_eq!(overridden.tracks[0].source, ClipSource::Clip(10));
+    assert_eq!(overridden.tracks[0].source, ClipSource::Clip(instance));
     assert_eq!(overridden.tracks[1].source, ClipSource::Score);
 
     let returning = session.return_tracks(&[1], ClipGrid::Bar).unwrap();
@@ -540,7 +583,7 @@ fn launcher_handoff_score_return_clips_first_join_and_live_timing() {
     assert_eq!(joined.releases, 0);
     let later = state_after(&mut session, start + u64::from(RATE) * 7 / 6);
     assert!(later.score_participating);
-    assert_eq!(later.tracks[0].source, ClipSource::Clip(10));
+    assert_eq!(later.tracks[0].source, ClipSource::Clip(instance));
     assert_eq!(later.tracks[1].source, ClipSource::Score);
     assert_eq!(session.launch_name(), owner);
     session.stop().unwrap();

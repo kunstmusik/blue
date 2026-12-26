@@ -4088,9 +4088,41 @@ mod tests {
     #[test]
     #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
     fn looping_clip_switches_pitch_at_repeat_while_other_track_and_one_shot_continue() {
+        check_refresh_at_repeat(false);
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
+    fn literal_machine_refresh_at_repeat_keeps_other_track_and_one_shot() {
+        check_refresh_at_repeat(true);
+    }
+
+    fn check_refresh_at_repeat(machine: bool) {
         use blue_data::project::{ClipsEdit, ClipsSlot, ProjectOperation};
 
-        let xml = r##"<blueData version="3.0.0">
+        let edited = |name: &str, duration: &str, notes: &str| {
+            let (kind, body) = if machine {
+                (
+                    "Machine",
+                    format!(
+                        r#"<timeBehavior>2</timeBehavior><outputMode>SCORE</outputMode>
+                    <instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>
+                    <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText>{notes}</noteText><commandLine/></scoreGeneration><comment/>"#
+                    ),
+                )
+            } else {
+                ("GenericScore", format!("<scoreText>{notes}</scoreText>"))
+            };
+            format!(
+                r#"<soundObject type="blue.soundObject.{kind}">
+                <subjectiveDuration>{duration}</subjectiveDuration><startTime>0</startTime>
+                <name>{name}</name>{body}</soundObject>"#
+            )
+        };
+        let looping = edited("Loop", "1", "i1 0 1 440");
+        let hit = edited("OneShot", "1.5", "i3 0 1.5 554");
+        let xml = format!(
+            r##"<blueData version="3.0.0">
   <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>1</channels></projectProperties>
   <arrangement>
     <instrumentAssignment arrangementId="1" isEnabled="true">
@@ -4125,10 +4157,7 @@ out a1</instrumentText>
   <clips version="1">
     <scene id="s1" name="Scene 1" color="#404040">
       <clip id="c1" groupId="group" trackId="t1" mode="loop">
-        <soundObject type="blue.soundObject.GenericScore">
-          <subjectiveDuration>1</subjectiveDuration><startTime>0</startTime>
-          <name>Loop</name><scoreText>i1 0 1 440</scoreText>
-        </soundObject>
+        {looping}
       </clip>
       <clip id="c2" groupId="group" trackId="t2" mode="loop">
         <soundObject type="blue.soundObject.GenericScore">
@@ -4137,16 +4166,14 @@ out a1</instrumentText>
         </soundObject>
       </clip>
       <clip id="c3" groupId="group" trackId="t3" mode="oneShot">
-        <soundObject type="blue.soundObject.GenericScore">
-          <subjectiveDuration>1.5</subjectiveDuration><startTime>0</startTime>
-          <name>OneShot</name><scoreText>i3 0 1.5 554</scoreText>
-        </soundObject>
+        {hit}
       </clip>
     </scene>
   </clips>
-</blueData>"##;
+</blueData>"##
+        );
         let mut doc = ProjectDocument::default();
-        assert!(doc.load_xml(xml, "live-refresh.blue", "engine-test").ok);
+        assert!(doc.load_xml(&xml, "live-refresh.blue", "engine-test").ok);
         let (score, _) = doc
             .prepare_clips(false, blue_data::project::ClipHost::default())
             .unwrap();
@@ -4301,7 +4328,7 @@ out a1</instrumentText>
             .position(|&s| s.abs() > 1e-4)
             .expect("non-silent audio");
         assert!(
-            samples.len() >= t0 + 34_000,
+            samples.len() >= t0 + 46_000,
             "too few samples: len={}, t0={t0}",
             samples.len()
         );
@@ -4361,5 +4388,10 @@ out a1</instrumentText>
             dft_mag(second_cycle, 660.0) < 0.02,
             "one-shot changed mid-play"
         );
+        // The 1.5 beat one-shot ends at frame 36,000. Leave room for release.
+        let after_hit = &samples[t0 + 38_000..t0 + 46_000];
+        assert!(dft_mag(after_hit, 554.) < 0.02, "one-shot did not end");
+        assert!(dft_mag(after_hit, 660.) < 0.02, "one-shot restarted");
+        assert!(dft_mag(after_hit, 880.) > 0.05 && dft_mag(after_hit, 330.) > 0.03);
     }
 }

@@ -36,6 +36,8 @@ pub struct CompiledTrackInstrument {
 /// against this snapshot without re-running any scripts.
 #[derive(Clone, Debug)]
 pub struct CompiledClipGraph {
+    /// Even removing a script cannot change what the active pass ran.
+    scripted: bool,
     pub document: String,
     pub tempo_bpm: f64,
     pub sample_rate: f64,
@@ -83,6 +85,7 @@ impl CompiledClipGraph {
         emitted_targets: &HashSet<u32>,
         score_event_count: usize,
         bins: &[PreparedClip],
+        scripted: bool,
     ) -> Result<Self, CompileError> {
         let error = |message| CompileError::new("/blueData/clips", message);
         let sample_rate = data
@@ -176,6 +179,7 @@ impl CompiledClipGraph {
             })
             .collect();
         Ok(Self {
+            scripted,
             document: document.document_id().to_owned(),
             tempo_bpm,
             sample_rate,
@@ -460,6 +464,20 @@ fn on_launch_clock(data: &BlueData, bpm: f64) -> Result<BlueData, CompileError> 
 pub(in crate::project) fn clip_requirements(
     data: &BlueData,
 ) -> Result<BTreeMap<&'static str, String>, CompileError> {
+    launch_requirements(data, Scan::WholeLaunch)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    WholeLaunch,
+    // Other bins' local errors cannot invalidate a selected or running bin.
+    MachineDependencies,
+}
+
+fn launch_requirements(
+    data: &BlueData,
+    scan: Scan,
+) -> Result<BTreeMap<&'static str, String>, CompileError> {
     type Needed = BTreeMap<&'static str, String>;
     fn note(needed: &mut Needed, runtimes: BTreeSet<&'static str>, what: &str) {
         for runtime in runtimes {
@@ -467,6 +485,7 @@ pub(in crate::project) fn clip_requirements(
         }
     }
     let mut needed = Needed::new();
+    let mut literal_bin = None;
     let instruments = data
         .assignment
         .iter()
@@ -475,10 +494,11 @@ pub(in crate::project) fn clip_requirements(
         .chain(
             data.score
                 .track_instruments()
+                .filter(|(_, voice)| voice.enabled())
                 .map(|(_, voice)| (voice, "a Track instrument".to_owned())),
         );
     for (instrument, what) in instruments {
-        if instrument.enabled() && instrument.scripted() {
+        if instrument.scripted() {
             note(&mut needed, [instrument.script_runtime()].into(), &what);
         }
     }
@@ -487,24 +507,46 @@ pub(in crate::project) fn clip_requirements(
             if let Some(object) = sound {
                 let what = format!("scene {scene:?}, bin {id:?}");
                 let mut runtimes = BTreeSet::new();
-                data.score
-                    .clip_runtimes(object, data.score.clip_track(group, track), &mut runtimes)
-                    .map_err(|e| {
+                let result = data.score.clip_runtimes(
+                    object,
+                    data.score.clip_track(group, track),
+                    &mut runtimes,
+                );
+                if scan == Scan::WholeLaunch {
+                    result.map_err(|e| {
                         CompileError::new("/blueData/clips", format!("{what}: {}", e.message))
                     })?;
+                }
+                if object.literal_machine_clip() {
+                    literal_bin.get_or_insert((scene, id));
+                }
                 note(&mut needed, runtimes, &what);
             }
         }
     }
     let mut runtimes = BTreeSet::new();
-    data.score.clip_score_runtimes(
+    let score = data.score.clip_score_runtimes(
         data.score.track_flags_use_mixer(data.mixer.enabled),
         &mut runtimes,
-    )?;
+    );
+    if scan == Scan::WholeLaunch {
+        score?;
+    }
     note(&mut needed, runtimes, "the Score");
     // A launch that runs no script runs no On Load either, so an unrelated
     // script elsewhere in the project needs no grant.
     if needed.is_empty() {
+        return Ok(needed);
+    }
+    if let Some((scene, id)) = literal_bin {
+        return Err(CompileError::new(
+            "/blueData/clips",
+            format!(
+                "Scene {scene:?}, bin {id:?}: literal Machine clips require a graph without scripts."
+            ),
+        ));
+    }
+    if scan == Scan::MachineDependencies {
         return Ok(needed);
     }
     // On Load reaches objects that no bin plays. Record what it would call
@@ -543,13 +585,18 @@ pub(in crate::project) fn clip_requirements(
 
 fn numbered_targets<'a>(
     assignments: impl Iterator<Item = &'a crate::project::instrument::Assignment>,
-) -> HashSet<u32> {
+) -> HashMap<u32, Option<&'a str>> {
     assignments
         .filter(|a| {
             let voice = &a.instrument;
             a.enabled && (voice.scripted() || voice.blue_x7.is_some() || !voice.text.is_empty())
         })
-        .filter_map(|a| a.id.parse::<u32>().ok().filter(|id| id.to_string() == a.id))
+        .filter_map(|a| {
+            a.id.parse::<u32>()
+                .ok()
+                .filter(|id| id.to_string() == a.id)
+                .map(|id| (id, a.track.as_deref()))
+        })
         .collect()
 }
 
@@ -640,6 +687,13 @@ impl ProjectDocument {
             .clip_track_labels()
             .map(|(group, track, _, _)| (group, track))
             .collect();
+        // Check the same graph-wide permission boundary as launch without
+        // probing other bins for ordinary target-specific checks.
+        let machine_error = items
+            .iter()
+            .any(|item| item.5.is_some_and(|o| o.literal_machine_clip()))
+            .then(|| launch_requirements(data, Scan::MachineDependencies).err())
+            .flatten();
         let mut diagnostics = Vec::new();
         for (group, track, _, id, mode, sound) in items {
             let result = if !tracks.contains(&(group, track)) {
@@ -648,6 +702,16 @@ impl ProjectDocument {
                     "The clip references an unavailable Track.".to_owned(),
                 ))
             } else if let Some(object) = sound {
+                if object.literal_machine_clip()
+                    && let Some(error) = &machine_error
+                {
+                    diagnostics.push(ClipCheckDiagnostic {
+                        clip_id: id.to_owned(),
+                        kind: ClipCheckKind::Sound,
+                        message: error.message.clone(),
+                    });
+                    continue;
+                }
                 let layer = data.score.clip_track(group, track);
                 let instrument = arrangement
                     .iter()
@@ -776,8 +840,8 @@ impl ProjectDocument {
             ));
         }
         let mut session = Session {
-            callback: host.callback,
-            python_processor: host.java,
+            callback: if scripted { host.callback } else { None },
+            python_processor: scripted && host.java,
             live_seed: host.seed,
             cancelled: host.cancelled,
             ..Default::default()
@@ -917,6 +981,7 @@ impl ProjectDocument {
             &emitted,
             events.len(),
             &bins,
+            scripted,
         )?;
         let plan = self.bind_live_input_plan(runtime.startup.clone())?;
         Ok((
@@ -1041,6 +1106,7 @@ impl ProjectDocument {
             return Ok(batch);
         };
 
+        let machine_error = std::cell::OnceCell::new();
         // Match arrangement instruments by stable identity (NodeId), NOT merely
         // by instrument number, and verify they were compiled into the running graph.
         let mut verified_targets = HashSet::new();
@@ -1093,7 +1159,6 @@ impl ProjectDocument {
                 && compiled.mark == mark
                 && graph.emitted_targets.contains(&compiled.number)
             {
-                verified_targets.insert(compiled.number);
                 verified_track_numbers.insert(track_id, compiled.number);
             } else {
                 changed_track_instruments.insert(track_id);
@@ -1110,7 +1175,7 @@ impl ProjectDocument {
         let mut all_targets = numbered_targets(data.assignment.iter());
         let mut track_instrument_strings: HashMap<&str, String> = HashMap::new();
         for (track_id, &number) in &verified_track_numbers {
-            all_targets.insert(number);
+            all_targets.insert(number, Some(*track_id));
             track_instrument_strings.insert(*track_id, number.to_string());
         }
 
@@ -1152,6 +1217,25 @@ impl ProjectDocument {
                 );
                 continue;
             };
+            if object.literal_machine_clip() {
+                if graph.scripted {
+                    refuse(
+                        &mut batch,
+                        "the running graph used scripts. Stop and play again.".into(),
+                    );
+                    continue;
+                }
+                if let Some(error) = machine_error
+                    .get_or_init(|| launch_requirements(&data, Scan::MachineDependencies).err())
+                {
+                    refuse(&mut batch, error.message.clone());
+                    continue;
+                }
+            }
+            let verified = |number: &u32| {
+                verified_targets.contains(number)
+                    || verified_track_numbers.get(track) == Some(number)
+            };
             let track_info = current_track_info.get(track).copied();
             let fingerprint = data
                 .score
@@ -1163,7 +1247,7 @@ impl ProjectDocument {
                 && known_fingerprints.get(id) == Some(&fingerprint)
                 && known_used_targets
                     .get(id)
-                    .is_some_and(|used| used.iter().all(|target| verified_targets.contains(target)))
+                    .is_some_and(|used| used.iter().all(verified))
             {
                 batch.unchanged_clip_ids.insert(id.to_owned());
                 batch.fingerprints.insert(id.to_owned(), fingerprint);
@@ -1207,7 +1291,7 @@ impl ProjectDocument {
             if let Some(bad) = events
                 .iter()
                 .map(|event| event.pfields[0].trunc() as u32)
-                .find(|number| !verified_targets.contains(number))
+                .find(|number| !verified(number))
             {
                 refuse(
                     &mut batch,

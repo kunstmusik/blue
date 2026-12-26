@@ -15,12 +15,16 @@ pub(super) struct Machine {
     scripted: bool,
     language: String,
     code: String,
-    notes: String,
+    pub(super) notes: String,
     command: String,
     comment: String,
 }
 
 impl Machine {
+    pub(super) fn literal_score(&self) -> bool {
+        self.output == "SCORE" && !self.scripted
+    }
+
     pub(super) fn authored() -> Self {
         Self::from_bsb(GenericInstrument::authored_machine_template())
     }
