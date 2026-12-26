@@ -992,6 +992,7 @@ impl ProjectEditor {
                             && !window.has_active_dialog(cx)
                             && panels_unchanged(cx)
                         {
+                            p.recovery.retire(cx);
                             window.remove_window();
                         }
                     });

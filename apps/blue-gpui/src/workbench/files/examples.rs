@@ -15,6 +15,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod recovery;
+pub(super) use recovery::Choice;
+
 const EXAMPLE_CATALOG: &str = include_str!("../../../assets/examples.txt");
 const NOTICE_FILE: &str = "THIRD_PARTY_NOTICES.md";
 const STAGING_PREFIX: &str = ".examples.staging-";
@@ -77,6 +80,7 @@ pub(crate) struct PendingUpdate {
 pub(crate) enum PrepareOutcome {
     Ready(PathBuf),
     UpdateAvailable(PendingUpdate),
+    Missing(Box<recovery::Missing>),
 }
 
 pub(crate) fn catalog_entries() -> Vec<String> {
@@ -313,10 +317,7 @@ fn verify_source_entry(
     Ok(current)
 }
 
-fn read_bundle_manifest_with_entries(
-    source_root: &Path,
-    entries: &[String],
-) -> Result<BundleManifest, String> {
+fn verified_bundle_root(source_root: &Path) -> Result<PathBuf, String> {
     let Some(meta) = validate_not_symlink(source_root, "bundled examples")? else {
         return Err(format!(
             "Bundled examples directory not found: {}",
@@ -329,12 +330,19 @@ fn read_bundle_manifest_with_entries(
             source_root.display()
         ));
     }
-    let canon_root = source_root.canonicalize().map_err(|error| {
+    source_root.canonicalize().map_err(|error| {
         format!(
             "Cannot resolve bundled examples {}: {error}",
             source_root.display()
         )
-    })?;
+    })
+}
+
+fn read_bundle_manifest_with_entries(
+    source_root: &Path,
+    entries: &[String],
+) -> Result<BundleManifest, String> {
+    let canon_root = verified_bundle_root(source_root)?;
     let mut files = BTreeMap::new();
     for entry in entries {
         let rel = validate_relative_path(entry)?;
@@ -422,7 +430,10 @@ fn read_record(record_path: &Path) -> Result<Option<LibraryRecord>, String> {
     Ok(Some(record))
 }
 
-fn write_record(record_path: &Path, record: &LibraryRecord) -> Result<(), String> {
+fn stage_record(
+    record_path: &Path,
+    record: &LibraryRecord,
+) -> Result<tempfile::NamedTempFile, String> {
     validate_record_path(record_path)?;
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|error| format!("Cannot encode example library record: {error}"))?;
@@ -446,13 +457,19 @@ fn write_record(record_path: &Path, record: &LibraryRecord) -> Result<(), String
             record_path.display()
         )
     })?;
-    staged.persist(record_path).map_err(|error| {
-        format!(
-            "Cannot write example library record {}: {}",
-            record_path.display(),
-            error.error
-        )
-    })?;
+    Ok(staged)
+}
+
+fn write_record(record_path: &Path, record: &LibraryRecord) -> Result<(), String> {
+    stage_record(record_path, record)?
+        .persist(record_path)
+        .map_err(|error| {
+            format!(
+                "Cannot write example library record {}: {}",
+                record_path.display(),
+                error.error
+            )
+        })?;
     Ok(())
 }
 
@@ -495,29 +512,66 @@ fn replace_unchanged(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Legacy {
+    source: PathBuf,
+    shared: bool,
+    record: LibraryRecord,
+}
+
+fn legacy_records(blue: &Path) -> Result<Vec<Legacy>, String> {
+    let mut records = Vec::new();
+    for profile in [blue.to_path_buf(), blue.with_file_name("blue-gpui")] {
+        validate_not_symlink(&profile, "previous profile")?;
+        if let Some(record) = read_record(&profile.join("examples-record.json"))? {
+            records.push(Legacy {
+                source: profile.join("examples"),
+                shared: profile == blue,
+                record,
+            });
+        }
+    }
+    Ok(records)
+}
+
 // A GPUI record identifies an older flat library. Never move the originals or
 // traverse Electron's generations in the shared profile.
-fn migrate_flat_library(library: &Path, record: &Path) -> Result<(), String> {
+fn migrate_flat_library(
+    library: &Path,
+    record: &Path,
+    bundle: Option<&Path>,
+    entries: &[String],
+) -> Result<Option<recovery::Missing>, String> {
     if !library.ends_with("Blue/desktop/examples")
         || validate_not_symlink(library, "example library")?.is_some()
     {
-        return Ok(());
+        return Ok(None);
     }
     let Some(desktop) = library.parent() else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(blue) = desktop.parent() else {
-        return Ok(());
+        return Ok(None);
     };
-    for profile in [blue.to_path_buf(), blue.with_file_name("blue-gpui")] {
-        validate_not_symlink(&profile, "previous profile")?;
-        let Some(previous) = read_record(&profile.join("examples-record.json"))? else {
-            continue;
+    // A conflict in either record requires consent, even if the usable
+    // projects belong to the profile whose baseline still matches.
+    let records = legacy_records(blue)?;
+    if let Some(current) = read_record(record)?
+        && records.iter().any(|legacy| current != legacy.record)
+    {
+        let locations = Locations {
+            library: library.to_owned(),
+            record: record.to_owned(),
+            bundled: bundle.map(Path::to_owned),
         };
-        if read_record(record)?.is_some_and(|current| current != previous) {
-            return Err("The desktop example library is missing. Restore its folder before migrating older examples.".into());
-        }
-        let source = profile.join("examples");
+        return recovery::Missing::inspect(locations, current, records, entries).map(Some);
+    }
+    for Legacy {
+        source,
+        shared,
+        record: previous,
+    } in records
+    {
         if validate_not_symlink(&source, "previous example library")?.is_none() {
             continue;
         }
@@ -525,7 +579,7 @@ fn migrate_flat_library(library: &Path, record: &Path) -> Result<(), String> {
             .prefix(STAGING_PREFIX)
             .tempdir_in(desktop)
             .map_err(|error| format!("Cannot stage previous example library: {error}"))?;
-        copy_flat_tree(&source, stage.path(), profile == blue)?;
+        copy_flat_tree(&source, stage.path(), shared)?;
         // Publish the baseline first so interrupted migration can retry the copy.
         write_record(record, &previous)?;
         fs::rename(stage.path(), library).map_err(|error| {
@@ -537,10 +591,31 @@ fn migrate_flat_library(library: &Path, record: &Path) -> Result<(), String> {
         let _ = stage.keep();
         break;
     }
-    Ok(())
+    Ok(None)
 }
 
 fn copy_flat_tree(source: &Path, dest: &Path, shared_root: bool) -> Result<(), String> {
+    visit_flat_tree(source, shared_root, &mut |path, dir| {
+        let target = dest.join(
+            path.strip_prefix(source)
+                .map_err(|error| error.to_string())?,
+        );
+        if dir {
+            fs::create_dir(&target)
+                .map_err(|error| format!("Cannot create {}: {error}", target.display()))?;
+        } else {
+            fs::copy(path, &target)
+                .map_err(|error| format!("Cannot migrate {}: {error}", path.display()))?;
+        }
+        Ok(())
+    })
+}
+
+fn visit_flat_tree(
+    source: &Path,
+    shared_root: bool,
+    visit: &mut impl FnMut(&Path, bool) -> Result<(), String>,
+) -> Result<(), String> {
     for entry in fs::read_dir(source)
         .map_err(|error| format!("Cannot read {}: {error}", source.display()))?
     {
@@ -565,16 +640,13 @@ fn copy_flat_tree(source: &Path, dest: &Path, shared_root: bool) -> Result<(), S
             }
         }
         let path = entry.path();
-        let target = dest.join(name);
         let meta = validate_not_symlink(&path, "previous example")?
             .ok_or_else(|| format!("Previous example disappeared: {}", path.display()))?;
         if meta.is_dir() {
-            fs::create_dir(&target)
-                .map_err(|error| format!("Cannot create {}: {error}", target.display()))?;
-            copy_flat_tree(&path, &target, false)?;
+            visit(&path, true)?;
+            visit_flat_tree(&path, false, visit)?;
         } else if meta.is_file() {
-            fs::copy(&path, &target)
-                .map_err(|error| format!("Cannot migrate {}: {error}", path.display()))?;
+            visit(&path, false)?;
         } else {
             return Err(format!("Unsupported previous example: {}", path.display()));
         }
@@ -582,11 +654,10 @@ fn copy_flat_tree(source: &Path, dest: &Path, shared_root: bool) -> Result<(), S
     Ok(())
 }
 
-fn copy_fresh_library(
+fn stage_fresh_library(
     manifest: &BundleManifest,
     library_dir: &Path,
-    record_path: &Path,
-) -> Result<(), String> {
+) -> Result<tempfile::TempDir, String> {
     let parent = library_dir
         .parent()
         .ok_or_else(|| format!("Invalid example library path: {}", library_dir.display()))?;
@@ -605,9 +676,9 @@ fn copy_fresh_library(
                 parent.display()
             )
         })?;
+    let canon_root = verified_bundle_root(&manifest.root)?;
     for rel_str in manifest.files.keys() {
         let rel = validate_relative_path(rel_str)?;
-        let src = manifest.root.join(&rel);
         let dest = staging.path().join(&rel);
         if let Some(dest_parent) = dest.parent() {
             fs::create_dir_all(dest_parent).map_err(|error| {
@@ -617,6 +688,7 @@ fn copy_fresh_library(
                 )
             })?;
         }
+        let src = verify_source_entry(&canon_root, &manifest.root, &rel)?;
         let mut input = File::open(&src)
             .map_err(|error| format!("Cannot read bundled example {}: {error}", src.display()))?;
         let mut output = File::create(&dest)
@@ -627,6 +699,15 @@ fn copy_fresh_library(
             .sync_all()
             .map_err(|error| format!("Cannot sync example file {}: {error}", dest.display()))?;
     }
+    Ok(staging)
+}
+
+fn copy_fresh_library(
+    manifest: &BundleManifest,
+    library_dir: &Path,
+    record_path: &Path,
+) -> Result<(), String> {
+    let staging = stage_fresh_library(manifest, library_dir)?;
     if let Err(error) = fs::rename(staging.path(), library_dir) {
         return Err(format!(
             "Cannot place example library at {}: {error}",
@@ -634,14 +715,16 @@ fn copy_fresh_library(
         ));
     }
     let _ = staging.keep();
-    let record = LibraryRecord {
+    write_record(record_path, &bundle_record(manifest))
+}
+
+fn bundle_record(manifest: &BundleManifest) -> LibraryRecord {
+    LibraryRecord {
         version: RECORD_VERSION,
         bundle_hash: manifest.bundle_hash.clone(),
         declined_bundle_hash: None,
         files: manifest.files.clone(),
-    };
-    write_record(record_path, &record)?;
-    Ok(())
+    }
 }
 
 fn all_manifest_files_match(library_dir: &Path, manifest: &BundleManifest) -> Result<bool, String> {
@@ -709,7 +792,9 @@ fn prepare_with_entries(
 ) -> Result<PrepareOutcome, String> {
     let _guard = lock_library(record_path)?;
     validate_record_path(record_path)?;
-    migrate_flat_library(library_dir, record_path)?;
+    if let Some(missing) = migrate_flat_library(library_dir, record_path, source_root, entries)? {
+        return Ok(PrepareOutcome::Missing(Box::new(missing)));
+    }
 
     let Some(source_root) = source_root else {
         if validate_library_tree(library_dir)?
@@ -1066,6 +1151,7 @@ pub(crate) fn record_decline(pending: &PendingUpdate) -> Result<PathBuf, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit as gpui;
     use std::collections::BTreeSet;
 
     fn write_bundle(root: &Path, files: &[(&str, &str)]) -> Vec<String> {
@@ -1767,14 +1853,278 @@ mod tests {
                 let mut updated = read_record(&record).unwrap().unwrap();
                 updated.declined_bundle_hash = Some("a".repeat(64));
                 write_record(&record, &updated).unwrap();
-                assert!(prepare_with_entries(Some(&bundle), &lib, &record, &entries).is_err());
+                assert!(matches!(
+                    prepare_with_entries(Some(&bundle), &lib, &record, &entries).unwrap(),
+                    PrepareOutcome::Missing(_)
+                ));
+                assert!(!lib.exists());
                 assert_eq!(read_record(&record).unwrap(), Some(updated));
+                let PrepareOutcome::Missing(missing) =
+                    prepare_with_entries(Some(&bundle), &lib, &record, &entries).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(missing.previous_folder(), Some(flat.as_path()));
+                assert!(missing.can_install());
+                let choice = if old == "Blue" {
+                    Choice::Restore
+                } else {
+                    Choice::Fresh
+                };
+                missing.stage(choice).unwrap().publish().unwrap();
+                if old == "Blue" {
+                    assert_eq!(fs::read(lib.join("a.blue")).unwrap(), b"edited");
+                    assert_eq!(fs::read(lib.join("mine/c.blue")).unwrap(), b"mine");
+                    assert!(!lib.join("b.blue").exists());
+                } else {
+                    assert_eq!(fs::read(lib.join("a.blue")).unwrap(), b"original");
+                    assert_eq!(fs::read(lib.join("b.blue")).unwrap(), b"original");
+                    assert!(!lib.join("mine/c.blue").exists());
+                }
+                fs::write(lib.join("a.blue"), "after recovery").unwrap();
+                assert!(matches!(
+                    prepare_with_entries(Some(&bundle), &lib, &record, &entries).unwrap(),
+                    PrepareOutcome::Ready(_)
+                ));
+                assert_eq!(fs::read(lib.join("a.blue")).unwrap(), b"after recovery");
+                assert_eq!(
+                    fs::read(temp.path().join("moved/a.blue")).unwrap(),
+                    b"new edit"
+                );
+                assert_eq!(fs::read(flat.join("a.blue")).unwrap(), b"edited");
+                assert_eq!(
+                    fs::read(electron.join("current/content/a.blue")).unwrap(),
+                    b"beta example"
+                );
+                assert_eq!(
+                    fs::read(electron.join("operation.json")).unwrap(),
+                    b"journal"
+                );
+                assert!(!lib.join("current").exists());
+                assert!(!lib.join("backup-123456").exists());
+                assert!(!lib.join("operation.json").exists());
             } else {
                 assert_eq!(fs::read(lib.join("a.blue")).unwrap(), b"original");
             }
         }
     }
 
+    fn missing_example_locations(root: &Path) -> Locations {
+        let blue = root.join("Blue");
+        let locations = Locations {
+            bundled: None,
+            library: blue.join("desktop/examples"),
+            record: blue.join("desktop/examples-record.json"),
+        };
+        let mut baseline = LibraryRecord {
+            version: RECORD_VERSION,
+            bundle_hash: "old".into(),
+            declined_bundle_hash: None,
+            files: BTreeMap::new(),
+        };
+        write_record(&blue.join("examples-record.json"), &baseline).unwrap();
+        baseline.bundle_hash = "desktop".into();
+        write_record(&locations.record, &baseline).unwrap();
+        locations
+    }
+
+    #[test]
+    fn missing_examples_only_offer_existing_sources_and_ignore_electron_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = missing_example_locations(temp.path());
+        let before = fs::read(&paths.record).unwrap();
+        let bundle = temp.path().join("bundle");
+        let entries = write_bundle(&bundle, &[("a.blue", "fresh")]);
+        let electron = temp.path().join("Blue/examples/current/content");
+        for generation in [false, true] {
+            if generation {
+                write_bundle(&electron, &[("mine.blue", "electron")]);
+            }
+            assert!(prepare(None, &paths.library, &paths.record).is_err());
+            let PrepareOutcome::Missing(missing) =
+                prepare_with_entries(Some(&bundle), &paths.library, &paths.record, &entries)
+                    .unwrap()
+            else {
+                panic!()
+            };
+            assert!(missing.previous_folder().is_none());
+            assert!(missing.can_install());
+            assert!(missing.clone().stage(Choice::Restore).is_err());
+            assert!(!paths.library.exists());
+            assert_eq!(fs::read(&paths.record).unwrap(), before);
+            if generation {
+                missing.stage(Choice::Fresh).unwrap().publish().unwrap();
+                assert_eq!(fs::read(paths.library.join("a.blue")).unwrap(), b"fresh");
+                assert_eq!(fs::read(electron.join("mine.blue")).unwrap(), b"electron");
+                assert!(!paths.library.join("current").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn missing_examples_choose_the_usable_second_profile_but_require_consent_for_either_conflict() {
+        for generation in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = missing_example_locations(temp.path());
+            let first = temp.path().join("Blue/examples-record.json");
+            let electron = temp.path().join("Blue/examples/current/content");
+            let second = temp.path().join("blue-gpui");
+            let flat = second.join("examples");
+            let mut previous = read_saved_record(&paths.record);
+            if generation {
+                write_bundle(&electron, &[("mine.blue", "electron")]);
+                // The first record matches but the second conflicts.
+                write_record(&first, &previous).unwrap();
+                previous.bundle_hash = "second".into();
+            }
+            write_record(&second.join("examples-record.json"), &previous).unwrap();
+            write_bundle(&flat, &[("mine.blue", "edited")]);
+            let PrepareOutcome::Missing(missing) =
+                prepare(None, &paths.library, &paths.record).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(missing.previous_folder(), Some(flat.as_path()));
+            assert!(!paths.library.exists());
+            missing.stage(Choice::Restore).unwrap().publish().unwrap();
+            assert_eq!(read_saved_record(&paths.record), previous);
+            assert_eq!(
+                fs::read(paths.library.join("mine.blue")).unwrap(),
+                b"edited"
+            );
+            assert_eq!(fs::read(flat.join("mine.blue")).unwrap(), b"edited");
+            if generation {
+                assert_eq!(fs::read(electron.join("mine.blue")).unwrap(), b"electron");
+                assert!(!paths.library.join("current").exists());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_examples_reject_bundle_symlink_swaps_even_with_the_same_bytes() {
+        for rel in ["bundle", "bundle/group", "bundle/group/a.blue"] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = missing_example_locations(temp.path());
+            let before = fs::read(&paths.record).unwrap();
+            let bundle = temp.path().join("bundle");
+            let entries = write_bundle(&bundle, &[("group/a.blue", "fresh")]);
+            let PrepareOutcome::Missing(missing) =
+                prepare_with_entries(Some(&bundle), &paths.library, &paths.record, &entries)
+                    .unwrap()
+            else {
+                panic!()
+            };
+            let source = temp.path().join(rel);
+            let moved = temp.path().join("moved");
+            fs::rename(&source, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &source).unwrap();
+            assert!(
+                matches!(missing.stage(Choice::Fresh), Err(error) if error.contains("symlink"))
+            );
+            assert!(!paths.library.exists());
+            assert_eq!(fs::read(&paths.record).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn missing_examples_refuse_stale_inputs_and_competing_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = missing_example_locations(temp.path());
+        let original = temp.path().join("Blue/examples/a.blue");
+        write_bundle(original.parent().unwrap(), &[("a.blue", "user")]);
+        let inspect = || {
+            let PrepareOutcome::Missing(missing) =
+                prepare(None, &paths.library, &paths.record).unwrap()
+            else {
+                panic!()
+            };
+            assert!(!missing.can_install());
+            missing
+        };
+        let pending = inspect();
+        fs::write(&original, "edited").unwrap();
+        assert!(pending.stage(Choice::Restore).is_err());
+        let staged = inspect().stage(Choice::Restore).unwrap();
+        let mut changed = read_saved_record(&paths.record);
+        changed.bundle_hash = "another window".into();
+        write_record(&paths.record, &changed).unwrap();
+        assert!(staged.publish().is_err());
+        assert!(!paths.library.exists());
+
+        let pending = inspect();
+        let older = temp.path().join("Blue/examples-record.json");
+        changed.declined_bundle_hash = Some("legacy change".into());
+        write_record(&older, &changed).unwrap();
+        assert!(pending.stage(Choice::Restore).is_err());
+        let staged = inspect().stage(Choice::Restore).unwrap();
+        write_bundle(&paths.library, &[("mine.blue", "competing save")]);
+        assert!(staged.publish().is_err());
+        assert_eq!(
+            fs::read(paths.library.join("mine.blue")).unwrap(),
+            b"competing save"
+        );
+        assert!(!paths.library.join("a.blue").exists());
+        assert_eq!(fs::read(original).unwrap(), b"edited");
+        assert_eq!(read_saved_record(&older), changed);
+        assert_eq!(
+            read_saved_record(&paths.record).bundle_hash,
+            "another window"
+        );
+    }
+
+    #[gpui::test]
+    fn missing_examples_prompt_cancels_and_rejects_a_replaced_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::test_support::{init, open};
+        use crate::workbench::files::{ExampleLibraryOverride, set_example_library_override};
+        use gpui::{AppContext as _, component::Root};
+        let temp = tempfile::tempdir().unwrap();
+        let paths = missing_example_locations(temp.path());
+        let before = fs::read(&paths.record).unwrap();
+        write_bundle(&temp.path().join("Blue/examples"), &[("mine.blue", "user")]);
+        init(cx);
+        cx.update(|cx| {
+            set_example_library_override(
+                ExampleLibraryOverride {
+                    bundled: None,
+                    library: paths.library.clone(),
+                    record: paths.record.clone(),
+                },
+                cx,
+            )
+        });
+        let (_, mut view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
+        view.dispatch_action(crate::OpenExample);
+        view.run_until_parked();
+        assert_eq!(cx.pending_prompt().unwrap().0, "Examples Folder Missing");
+        cx.simulate_prompt_answer("Cancel");
+        view.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        assert!(!paths.library.exists());
+        assert_eq!(fs::read(&paths.record).unwrap(), before);
+        view.dispatch_action(crate::OpenExample);
+        view.run_until_parked();
+        view.update(|window, cx| {
+            let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
+            window.replace_root(cx, |window, cx| Root::new(welcome, window, cx));
+        });
+        cx.simulate_prompt_answer("Restore Previous Examples");
+        view.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        assert!(!paths.library.exists());
+        assert_eq!(fs::read(&paths.record).unwrap(), before);
+        let (_, mut next) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
+        next.dispatch_action(crate::OpenExample);
+        next.run_until_parked();
+        cx.simulate_prompt_answer("Restore Previous Examples");
+        next.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| None);
+        next.run_until_parked();
+        assert_eq!(fs::read(paths.library.join("mine.blue")).unwrap(), b"user");
+    }
     #[test]
     fn competing_lock_and_edits_during_staging_prevent_publication() {
         let temp = tempfile::tempdir().unwrap();

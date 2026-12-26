@@ -105,6 +105,57 @@ async fn choose_example(
         .await?;
     let library_dir = match outcome {
         PrepareOutcome::Ready(dir) => dir,
+        PrepareOutcome::Missing(missing) => {
+            let mut buttons = vec![("Cancel", None)];
+            let mut detail = format!(
+                "Blue could not find {}. If you moved this folder, cancel and put it back.",
+                missing.destination().display()
+            );
+            if let Some(source) = missing.previous_folder() {
+                buttons.push(("Restore Previous Examples", Some(examples::Choice::Restore)));
+                detail.push_str(&format!("\n\nRestore copies the older examples from {} and leaves the originals in place.", source.display()));
+            }
+            if missing.can_install() {
+                buttons.push(("Install Fresh Examples", Some(examples::Choice::Fresh)));
+                detail.push_str("\n\nA fresh installation copies the bundled examples without your previous edits.");
+            }
+            let labels: Vec<_> = buttons.iter().map(|(label, _)| *label).collect();
+            let reply = cx
+                .update(|window, cx| {
+                    (owner.is_some() && window_content_id(window, cx) == owner).then(|| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            "Examples Folder Missing",
+                            Some(&detail),
+                            &labels,
+                            cx,
+                        )
+                    })
+                })
+                .map_err(|error| error.to_string())?;
+            let Some(reply) = reply else { return Ok(None) };
+            let Some(choice) = reply.await.ok().and_then(|index| buttons.get(index)?.1) else {
+                return Ok(None);
+            };
+            if !cx
+                .update(|window, cx| window_content_id(window, cx) == owner)
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            let staged = executor.spawn(async move { missing.stage(choice) }).await?;
+            // Keep the owner check and the final locked renames in one event.
+            // The slow copies, hashes and flushes have already run on the worker.
+            let published = cx
+                .update(|window, cx| {
+                    (window_content_id(window, cx) == owner).then(|| staged.publish())
+                })
+                .map_err(|error| error.to_string())?;
+            let Some(path) = published else {
+                return Ok(None);
+            };
+            path?
+        }
         PrepareOutcome::UpdateAvailable(pending) => {
             let reply = cx
                 .update(|window, cx| {

@@ -1606,3 +1606,120 @@ fn save_recovery_ignores_a_late_picker_reply_after_owner_removal(cx: &mut TestAp
         );
     });
 }
+
+fn wait_for_recovery(cx: &mut TestAppContext, view: &mut VisualTestContext) {
+    view.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn recovery_retains_unsaved_score_on_failed_save_and_close_veto(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Recovery");
+    cx.update(|cx| crate::recovery::install_test(root.clone(), cx));
+    let path = dir.path().join("song.blue");
+    let backup = dir.path().join("song.blue~");
+    fs::write(&path, START).unwrap();
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(path.clone(), true)));
+    let editor = project(cx, &shell);
+    edit(&mut view, &editor, "i1 0 1 734");
+    view.dispatch_action(crate::ApplyProject);
+    wait_for_recovery(cx, &mut view);
+    assert!(fs::read_to_string(&backup).unwrap().contains("i1 0 1 734"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), START);
+    let count = || {
+        fs::read_dir(&root)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|e| e == "snapshot")
+            })
+            .count()
+    };
+    assert_eq!(count(), 1);
+    view.dispatch_action(crate::CloseWindow);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert_eq!(count(), 1);
+    fs::write(&path, "other writer").unwrap();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("OK");
+        view.run_until_parked();
+    }
+    assert_eq!(count(), 1);
+    assert!(backup.is_file());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "other writer");
+    view.dispatch_action(crate::CloseWindow);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Discard");
+    view.run_until_parked();
+    assert_eq!(count(), 0);
+    assert!(!backup.exists());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "other writer");
+}
+
+#[gpui::test]
+fn recovery_offers_newer_java_backup_when_the_original_is_broken(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::recovery::install_test(dir.path().join("Recovery"), cx));
+    let path = dir.path().join("song.blue");
+    let backup = dir.path().join("song.blue~");
+    fs::write(&path, "broken").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .unwrap();
+    fs::write(&backup, START).unwrap();
+    let mut view = open_welcome(cx);
+    view.dispatch_action(crate::OpenProject);
+    view.run_until_parked();
+    view.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.run_until_parked();
+    assert!(view.pending_prompt().unwrap().1.contains(".blue~"));
+    view.simulate_prompt_answer("Recover");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), START);
+}
+
+#[gpui::test]
+fn recovery_undo_to_clean_and_save_do_not_leave_a_restart_offer(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Recovery");
+    cx.update(|cx| crate::recovery::install_test(root.clone(), cx));
+    let path = dir.path().join("saved.blue");
+    let backup = dir.path().join("saved.blue~");
+    fs::write(&path, START).unwrap();
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(path.clone(), true)));
+    let p = project(cx, &shell);
+    edit(&mut view, &p, "i1 0 1 550");
+    view.dispatch_action(crate::ApplyProject);
+    wait_for_recovery(cx, &mut view);
+    assert!(backup.exists());
+    view.dispatch_action(crate::UndoProject);
+    wait_for_recovery(cx, &mut view);
+    assert!(!backup.exists());
+    assert_eq!(fs::read_to_string(&path).unwrap(), START);
+    view.dispatch_action(crate::RedoProject);
+    wait_for_recovery(cx, &mut view);
+    assert!(backup.exists());
+    view.dispatch_action(crate::SaveProject);
+    wait_for_recovery(cx, &mut view);
+    assert!(fs::read_to_string(&path).unwrap().contains("i1 0 1 550"));
+    assert!(!backup.exists());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}

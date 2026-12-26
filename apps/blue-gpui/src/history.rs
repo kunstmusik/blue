@@ -288,6 +288,10 @@ impl ProjectHistory {
         self.highest_freeze
     }
 
+    pub(crate) fn require_save_as(&mut self) {
+        self.saved = None;
+    }
+
     pub(crate) fn unsaved(document: ProjectDocument) -> Self {
         Self {
             saved: None,

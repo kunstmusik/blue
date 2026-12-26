@@ -154,6 +154,23 @@ impl ProjectSession {
         )
     }
 
+    /// The path in a recovery header is only a label. Never use it to
+    /// resolve media or restore a user's previous runtime permissions.
+    pub(crate) fn recovered(xml: String) -> Result<Self, String> {
+        let mut session = Self::from_xml(ProjectFile::default(), Ok(xml), true, None, None, None);
+        if let Project::Editable(history) = &mut session.project {
+            history
+                .document()
+                .project()
+                .ok_or("No project in recovery copy.")?
+                .checked_save_xml()?;
+            history.require_save_as();
+            Ok(session)
+        } else {
+            Err("Cannot read this recovery copy.".into())
+        }
+    }
+
     pub(crate) fn from_source(
         xml: String,
         source_directory: PathBuf,
@@ -287,6 +304,10 @@ impl ProjectSession {
         };
         session.refresh(None);
         session
+    }
+
+    pub(crate) fn recovery_base(&self) -> Option<Arc<str>> {
+        self.file.published_xml.clone()
     }
 
     pub(super) fn path(&self) -> Option<&Path> {

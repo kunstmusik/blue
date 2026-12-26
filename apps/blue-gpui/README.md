@@ -155,6 +155,33 @@ opt-in. A running pass keeps the folder it was compiled in, and the next Play
 uses the new one. Save As leaves external resources in place. Check relative paths when changing directories.
 If a saved file has changed outside Blue, use Save As to keep a separate copy.
 
+### Recover unsaved work
+
+After a project change reaches Undo History, Blue waits about three seconds
+for a pause before writing a private copy in the Blue profile's `Recovery`
+folder. Continuous edits schedule a snapshot after about fifteen seconds.
+A slow write can take longer. Unapplied text in an editor, ongoing gestures
+and edits made since the most recent snapshot can still be lost. Use Save
+to keep a specific version.
+
+For a saved, writable project Blue also tries to create `song.blue~` beside
+`song.blue`. These copies contain the complete project and can sync with
+the folder. Blue leaves existing, replaced or externally changed backups
+alone. Once the project is saved, undone to the saved state or explicitly
+discarded, Blue removes its own copies. If a copy was abandoned by a crash,
+the next launch offers **Later**, **Recover** or **Discard Copy** for the
+private copy. When opening a project, a newer unclaimed `.blue~` also
+offers recovery. Blue never removes that foreign file for you.
+
+Recovery opens a new unsaved project without the original's script or
+audio permissions. Use Save As, preferably in the original folder if the
+project uses relative paths. Check media references before playing.
+
+If a missing Examples folder conflicts with installation records, choose
+**Restore Previous Examples** to copy the old library or **Install Fresh
+Examples** to start from the bundle. Only available options appear. Cancel
+keeps the original records and files.
+
 ## Edit Csound text
 
 **File → Open Example Project** copies the bundled examples (including

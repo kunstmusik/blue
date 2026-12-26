@@ -8,7 +8,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct ProjectFile {
     path: Option<PathBuf>,
-    published_xml: Option<String>,
+    pub(super) published_xml: Option<std::sync::Arc<str>>,
     // One owner, one save. Tests run a competing writer after the sibling
     // is durable and before the last comparison, without timing sleeps.
     #[cfg(test)]
@@ -28,7 +28,7 @@ impl ProjectFile {
         });
         let file = Self {
             path: Some(path),
-            published_xml: xml.as_ref().ok().cloned(),
+            published_xml: xml.as_deref().ok().map(Into::into),
             #[cfg(test)]
             after_stage: None,
         };
@@ -43,7 +43,7 @@ impl ProjectFile {
         let stage = atomic_file::stage(path, |file| file.write_all(xml.as_bytes()))?;
         stage.persist_noclobber(path).map_err(|e| e.error)?;
         self.path = Some(path.to_owned());
-        self.published_xml = Some(xml);
+        self.published_xml = Some(xml.into());
         Ok(())
     }
 
@@ -74,7 +74,7 @@ impl ProjectFile {
             ));
         }
         stage.persist(path).map_err(|e| e.error)?;
-        self.published_xml = Some(xml);
+        self.published_xml = Some(xml.into());
         Ok(())
     }
 }

@@ -108,6 +108,7 @@ pub(crate) enum MixerClipboard {
 
 pub struct ProjectEditor {
     session: ProjectSession,
+    pub(crate) recovery: crate::recovery::Recovery,
     pub(crate) midi_routing: crate::engine::input::routing::Routing,
     /// Edit Mode of the builders this session made for Tracks, which outlives
     /// their editor windows. The key names one instrument of one Track.
@@ -144,6 +145,7 @@ impl ProjectEditor {
     pub(crate) fn new(session: ProjectSession) -> Self {
         Self {
             session,
+            recovery: Default::default(),
             midi_routing: Default::default(),
             track_builder_modes: Default::default(),
             media: Default::default(),
@@ -234,6 +236,10 @@ impl ProjectEditor {
             .map(|history| history.document().document_id().to_owned());
         let path = self.path().map(|path| path.display().to_string());
         document.into_iter().chain(path).collect()
+    }
+
+    pub(crate) fn recovery_base(&self) -> Option<std::sync::Arc<str>> {
+        self.session.recovery_base()
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -706,6 +712,14 @@ impl ProjectEditor {
                 return false;
             }
         };
+        if outcome.change.is_some()
+            || matches!(
+                outcome.publication,
+                Ok(Publication::Saved | Publication::Retargeted)
+            )
+        {
+            self.update_recovery(cx);
+        }
         let retargeted = matches!(outcome.publication, Ok(Publication::Retargeted));
         if (retargeted || outcome.change.is_some())
             && let Some(document) = self.session.document()

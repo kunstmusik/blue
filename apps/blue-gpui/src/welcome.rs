@@ -186,7 +186,7 @@ impl Welcome {
                 path.display(),
                 preview.diagnostics().join("\n")
             );
-            files::alert(&message, window, cx);
+            crate::recovery::failed_open(path, message, window, cx);
         }
     }
 

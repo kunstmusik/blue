@@ -467,6 +467,10 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 
 Use the [source recheck and acceptance cases](specs/rust-development/review-followups.md) to scope independent OpenSpec changes. Start with 230 recovery and example repair, 231 Windows qualification in parallel, 232 measured playback and edit responsiveness, 233 draft and shutdown behavior, 234 diagnostics, 235 Output and visual checks, then 236 ownership and maintainability. Preserve the existing [release decision](specs/rust-development/migration-readiness.md#phase-215c-release-gates).
 
+- **230. [Project recovery](specs/desktop-workbench/evidence.md#phase-230-project-recovery).** Keep committed work in private leased snapshots and write a compatible `.blue~` when safe. Offer restoration or fresh installation for a missing Examples folder. Follow up on native prompts and preserving unapplied buffers.
+- **230b. Abandoned temporary CSD cleanup.** Review old project-folder candidates and verified, inactive Rust-owned playback snapshots after recovery. Keep files by default. Never sweep system temporary files by prefix.
+- **Live editing follow-up after 233.** Keep unsaved project state independent from each instrument's last acknowledged audio version. During playback show Modified, Applying, Failed or Next Play on the affected editor. Send only an explicit Apply to Audio for source changes. Validate a candidate before replacement, keep the previous sound on failure, and let only the matching pass and revision acknowledge success. Exercise edits during compilation, undo to the sounding version, reopened windows, stop and replay. Preserve immediate performance controls. Evaluate selection-based code execution separately under existing permissions.
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.

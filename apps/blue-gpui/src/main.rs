@@ -15,6 +15,7 @@ mod menus;
 mod panels;
 mod project;
 mod recents;
+mod recovery;
 mod script_permission;
 mod settings;
 mod style;
@@ -355,7 +356,13 @@ fn bind_actions(cx: &mut App) {
                             path.display(),
                             preview.diagnostics().join("\n")
                         );
-                        alert_active_or_log(&message, cx);
+                        if let Some(active) = cx.active_window() {
+                            let _ = active.update(cx, |_, window, cx| {
+                                recovery::failed_open(path, message, window, cx)
+                            });
+                        } else {
+                            alert_active_or_log(&message, cx);
+                        }
                     }
                 }
                 Err(message) => alert_active_or_log(&message, cx),
@@ -685,6 +692,7 @@ fn main() -> std::io::Result<()> {
             zoom::preferences::migrate_legacy();
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
             recents::install(cx);
+            recovery::install(cx);
             settings::install(cx);
             workbench::install_opcode_scan(cx);
             window_layout::install(cx);
@@ -700,6 +708,7 @@ fn main() -> std::io::Result<()> {
             match input {
                 Some(input) => open_workbench(input, cx),
                 None => open_app_window(cx, |window, cx| {
+                    recovery::discover(None, window, cx);
                     cx.new(|cx| welcome::Welcome::new(window, cx))
                 }),
             }

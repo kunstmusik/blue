@@ -259,7 +259,7 @@ impl Workbench {
                         path.display(),
                         preview.diagnostics().join("\n")
                     );
-                    alert(&message, window, cx);
+                    crate::recovery::failed_open(path, message, window, cx);
                 }
             }
             Err(message) => alert(&message, window, cx),
@@ -357,7 +357,7 @@ impl Workbench {
                                 path.display(),
                                 preview.diagnostics().join("\n")
                             );
-                            alert(&message, window, cx);
+                            crate::recovery::failed_open(path, message, window, cx);
                         }
                     }
                     Ok(None) => {}
@@ -487,6 +487,7 @@ impl Workbench {
                         shell.effects.reset(cx);
                         shell.track_editors.reset(cx);
                         shell.reset_frames(cx);
+                        project.update(cx, |editor, cx| editor.recovery.retire(cx));
                         crate::replace_project(replacement, window, cx);
                     }
                 }

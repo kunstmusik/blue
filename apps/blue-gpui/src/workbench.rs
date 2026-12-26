@@ -425,6 +425,14 @@ impl Workbench {
         let mut project_panels = None;
         let mut project_properties = None;
         let clips_modal = clips::ModalPresence::default();
+        crate::recovery::discover(
+            match &input {
+                Input::Project(p) => p.path(),
+                _ => None,
+            },
+            window,
+            cx,
+        );
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window, cx);
@@ -439,6 +447,7 @@ impl Workbench {
                     crate::script_permission::restore(&mut preview, cx);
                     preview.reset_draft(window, cx);
                     preview.bind_media(window.window_handle(), root, cx);
+                    preview.update_recovery(cx);
                     preview
                 });
                 let mut timeline_pane = None;
