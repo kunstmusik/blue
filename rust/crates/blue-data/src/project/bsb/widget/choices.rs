@@ -1,13 +1,13 @@
 use super::{Element, HashSet, Result, WidgetMetadata, Writer, label};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Dropdown {
     pub selected: usize,
     pub(super) size: i64,
     pub(super) random: bool,
     pub items: Vec<Item>,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Item {
     pub(super) id: String,
     pub(super) name: String,

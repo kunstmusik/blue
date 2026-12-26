@@ -3,7 +3,7 @@
 use super::{Element, Result, Writer};
 use crate::project::{mixer::Resolution, xml::number};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Line {
     pub name: String,
     pub min: f64,

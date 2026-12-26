@@ -83,7 +83,7 @@ pub struct ProjectOpcodeState {
     pub opcodes: Vec<ProjectOpcodeSnapshot>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectOpcodePatch {
     pub document: String,
     pub revision: u32,
@@ -138,7 +138,7 @@ impl<'de> Deserialize<'de> for ProjectOpcodePatch {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct ProjectOpcodeText {
     pub code: Option<String>,
     pub comments: Option<String>,

@@ -49,7 +49,7 @@ document_key!(ClipKey, "clip");
 document_key!(PianoNoteKey, "piano-note");
 document_key!(AssignmentKey, "instrument");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) struct NodeId(pub(super) u64);
 
 impl NodeId {
@@ -63,7 +63,7 @@ impl NodeId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::project) enum Kind {
     Group,
     Layer,
@@ -72,7 +72,7 @@ pub(in crate::project) enum Kind {
     Clip,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Node {
     kind: Kind,
     parent: Option<NodeId>,
@@ -84,7 +84,7 @@ struct Node {
 
 /// A new or removed subtree owns its keys until attached. The allocation
 /// counter belongs to the live index and never travels with this payload.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct DetachedKeys {
     id: NodeId,
     kind: Kind,
@@ -137,28 +137,28 @@ fn allocate_opcode_keys(next: &mut u64, count: usize) -> Result<Vec<NodeId>, Edi
     (0..count).map(|_| allocate_id(next)).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) struct MixerEntryLocation {
     pub channel: MixerChannelSlot,
     pub tap: MixerTap,
     pub index: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct MixerChannelKeys {
     pub key: NodeId,
     chains: [Vec<NodeId>; 2],
     effect_opcodes: HashMap<NodeId, Vec<NodeId>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq)]
 struct EntryPlace {
     channel: NodeId,
     tap: MixerTap,
     index: usize,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 struct MixerEntries {
     sources: Vec<NodeId>,
     subs: Vec<NodeId>,
@@ -222,7 +222,7 @@ impl MixerEntries {
 /// Ordered siblings and their reverse locators. Slots never leave the document.
 /// A clone retains its logical keys. The monotonic frontier is shared because
 /// snapshots of the same document can otherwise allocate colliding keys.
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(in crate::project) struct IdentityIndex {
     next: Arc<AtomicU64>,
     // These identifiers were authored before this document's allocator started.

@@ -43,7 +43,7 @@ use references::{
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, mem, sync::Arc};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -133,7 +133,7 @@ impl ArrangementEdit {
 }
 
 /// Standalone instrument contents detached from the originating document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentClipboard {
     instrument_xml: String,
@@ -151,7 +151,7 @@ impl<'de> Deserialize<'de> for InstrumentClipboard {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 pub struct ArrangementPatch {
     pub document: String,
     pub revision: u32,
@@ -169,7 +169,7 @@ pub struct ArrangementChange {
     pub action: ArrangementActionKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArrangementActionKind {
     Add,
@@ -188,21 +188,21 @@ pub enum ArrangementActionKind {
     Remove,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum ArrangementAction {
     Edit(ArrangementEdit),
     Restore(ArrangementInverse),
 }
 
 /// Only a trusted history step can carry detached keys or mixer positions.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct ArrangementInverse {
     restore: Restore,
     order: Option<Arc<[NodeId]>>,
     channels: Vec<ChannelChange>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Restore {
     Convert {
         key: NodeId,
@@ -243,13 +243,13 @@ enum Restore {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct InstrumentContents {
     instrument: GenericInstrument,
     opcode_keys: Vec<NodeId>,
 }
 
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 struct DetachedAssignment {
     assignment: Assignment,
     keys: DetachedKeys,

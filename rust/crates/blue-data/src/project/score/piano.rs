@@ -43,7 +43,7 @@ pub(super) const FIELDS: &[&str] = &[
 ];
 const DEFAULT_NOTE_TEMPLATE: &str = "i <INSTR_ID> <START> <DUR> <FREQ> <AMP>";
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Piano {
     template: String,
     instrument: String,
@@ -80,7 +80,7 @@ impl PianoFieldDefinition {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Event {
     octave: i64,
     degree: i64,

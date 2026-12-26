@@ -57,7 +57,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 macro_rules! properties {
     ($($name:literal => $field:ident : $ty:ty = $default:expr),+;
      $($legacy:literal => $retained:ident : $legacy_ty:ty = $legacy_default:expr),+ $(,)?) => {
-        #[derive(Clone, Debug)]
+        #[derive(Retained, Clone, Debug)]
         pub(super) struct Properties {
             $(pub $field: $ty,)+
             $($retained: $legacy_ty,)+
@@ -73,7 +73,7 @@ macro_rules! properties {
 
         /// Optional members edit only their own property. A dependency list
         /// replaces the current list, including an explicitly empty list.
-        #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+        #[derive(Retained, Clone, Debug, Default, PartialEq, Eq, Serialize)]
         #[serde(rename_all = "camelCase")]
         pub struct ProjectPropertiesEdit {
             $(#[serde(skip_serializing_if = "Option::is_none")] pub $field: Option<$ty>,)+

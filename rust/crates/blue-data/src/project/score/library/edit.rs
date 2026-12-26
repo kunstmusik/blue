@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project::score) enum DefinitionHistory {
     Remove {
         id: String,

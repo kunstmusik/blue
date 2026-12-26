@@ -1,7 +1,7 @@
 use super::{Element, Issue, Replacements, Result, Writer, dimension, number, scalar};
 use crate::project::{bsb::Line, format::blue_number};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Lines {
     pub(super) width: i64,
     pub(super) height: i64,
@@ -13,7 +13,7 @@ pub(super) struct Lines {
     pub(super) lines: Vec<Line>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) enum Separator {
     Space,
     Comma,

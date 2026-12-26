@@ -4,7 +4,7 @@ use super::super::{Mapping, Op, Processor, Tuning};
 use crate::project::{MidiInputScale, operation::named, valid_text};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -22,7 +22,7 @@ pub enum NoteProcessorTuning {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",

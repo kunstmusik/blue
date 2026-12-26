@@ -6,7 +6,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum ProjectCodeField {
     Tables,
@@ -39,7 +39,7 @@ impl ProjectCodeField {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectCodePatch {
     pub document: String,
     pub revision: u32,

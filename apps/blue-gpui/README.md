@@ -984,6 +984,8 @@ Escape cancels an unfinished edit. Apply or discard pending code edits before ty
 the saved edit if it remains in history and a **Current** divider after Undo.
 Use **Undo** and **Redo** to move through the project’s history.
 
+Blue keeps up to 200 complete actions and an estimated 64 MiB per project across undo and redo. The oldest actions expire first. An edit too large to fit stops before changing the project. Cancel to keep the history, or choose **Allow Once** and repeat that same edit in the same window within 30 seconds. Applying the edit clears both stacks. Save a copy first if you need a way back.
+
 ### Mark a passage and set the grid
 
 Choose **Project → Add Marker** (Cmd/Ctrl+M) at the playhead or render start.

@@ -49,7 +49,7 @@ pub struct InstrumentTarget {
 }
 
 /// Body-only callers leave the other authored fields untouched.
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Retained, Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentEdit {
     pub target: String,
@@ -138,7 +138,7 @@ impl<'de> Deserialize<'de> for ProjectEdit {
     }
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Retained, Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ProjectPatch {
     pub document: String,
     pub revision: u32,

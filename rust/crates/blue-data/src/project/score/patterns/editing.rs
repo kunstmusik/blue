@@ -23,7 +23,7 @@ pub const MAX_PATTERN_CELL_INDEX: u32 = (1 << 20) - 1;
 pub const MAX_PATTERN_CELL_WRITES: usize = 65_536;
 const MAX_AFFECTED_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatternCellUpdate {
     pub layer: String,
@@ -31,7 +31,7 @@ pub struct PatternCellUpdate {
     pub active: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct CellSwap {
     key: NodeId,
     index: u32,

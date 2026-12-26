@@ -5,7 +5,7 @@ use super::{
 };
 use crate::time::TimeValue;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(super) struct Markers(pub(super) Vec<(String, TimeValue)>);
 
 impl Markers {
@@ -63,7 +63,7 @@ impl Markers {
 const CLOJURE: &str = "blue.clojure.project.ClojureProjectData";
 
 /// One persisted Clojure library entry. Authoring stores this as data.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ClojureDependency {
     pub coordinates: String,
     pub version: String,
@@ -89,7 +89,7 @@ impl<'de> serde::Deserialize<'de> for ClojureDependency {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(super) struct PluginData {
     // An explicitly present empty plugin is distinct from no plugin.
     pub(super) clojure: Option<Vec<ClojureDependency>>,

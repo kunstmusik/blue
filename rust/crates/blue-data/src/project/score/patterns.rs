@@ -7,14 +7,14 @@ pub use editing::{MAX_PATTERN_CELL_INDEX, MAX_PATTERN_CELL_WRITES, PatternCellUp
 
 use super::{Chain, Element, Object, PROCESSORS, Result, Writer};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Patterns {
     pub(super) name: String,
     pub length: i64,
     pub rows: Vec<Row>,
     pub chain: Chain,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Row {
     pub(super) name: String,
     pub solo: bool,

@@ -64,7 +64,7 @@ const BASIC_FIELDS: &[&str] = &[
     PROCESSORS,
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Score {
     pub(super) timing: ScoreTiming,
     pub(super) context: Arc<TimeContext>,
@@ -76,7 +76,7 @@ pub(super) struct Score {
     presets: Vec<(String, Chain)>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 enum MuteSoloMode {
     Event,
     Audio,
@@ -774,14 +774,14 @@ fn check_source_refs(
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Object {
     basic: SoundObjectFields,
     content: Content,
 }
 const DEFAULT_AUDIO_FILE_POST_CODE: &str = "\touts\taChannel1, aChannel1";
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Content {
     Poly(PolyObject),
     Generic(String),
@@ -1484,7 +1484,7 @@ impl Object {
         w.close("soundObject");
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct PolyObject {
     default_height_index: i64,
     time_state: TimeState,
@@ -1493,7 +1493,7 @@ struct PolyObject {
 }
 
 /// Disposable audition metadata. Authored timing and XML stay independent.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Retained, Clone, Copy, Debug, Default)]
 struct AuditionTiming {
     /// Original child span in local beats before pruning a transformed group.
     source_span: Option<f64>,
@@ -1598,7 +1598,7 @@ impl PolyObject {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct SoundLayer {
     id: Option<String>,
     pub(super) name: String,

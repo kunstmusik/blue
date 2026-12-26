@@ -45,7 +45,7 @@ pub(super) const PAN_LAWS_DB: [f64; 4] = [0.0, DEFAULT_PAN_LAW_DB, -4.5, -6.0];
 
 const LISTS: [(&str, &str); 2] = [("channels", "Orchestra"), ("subChannels", "SubChannels")];
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Channel {
     pub name: String,
     pub output: String,
@@ -199,13 +199,13 @@ impl Default for Channel {
 }
 pub(super) type GroupHeader = (String, Option<String>);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 struct Group {
     association: Option<String>,
     name: String,
     end: usize,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(super) struct Mixer {
     groups: Vec<Group>,
     list_associations: [Option<String>; 2],
@@ -221,7 +221,7 @@ pub(super) struct Mixer {
     pub master: Channel,
 }
 /// Positions within authored channel lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) enum MixerChannelSlot {
     Source(usize),
     Submix(usize),

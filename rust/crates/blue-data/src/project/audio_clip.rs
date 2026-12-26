@@ -27,7 +27,7 @@ pub struct AudioClipMediaView {
     pub fade_out_seconds: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 pub(super) struct AudioClip {
     name: String,
     file: String,

@@ -14,7 +14,7 @@ use super::super::{
 };
 use super::{Element, Result, Writer};
 const PATH: &str = "/blueData/score/soundObject/field";
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct JMask {
     seed: i64,
     seed_used: bool,

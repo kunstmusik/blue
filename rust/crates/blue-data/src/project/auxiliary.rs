@@ -20,7 +20,7 @@ const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 type Grid = Vec<Vec<Option<LiveObject>>>;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct LiveObject {
     id: String,
     key: i64,
@@ -29,13 +29,13 @@ struct LiveObject {
     sound: Option<Box<Object>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct LiveSet {
     name: String,
     ids: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct LiveData {
     command_line: String,
     command_line_enabled: bool,

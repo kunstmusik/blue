@@ -3,7 +3,7 @@ use super::{Action, ChangeKind, EditError, Piano, PianoRollAction, PianoRollEdit
 use crate::project::xml::valid_text;
 use std::mem;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Properties {
     instrument_id: String,
     template: String,

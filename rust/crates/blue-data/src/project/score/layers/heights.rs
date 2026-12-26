@@ -6,7 +6,7 @@ use crate::project::score::{
     selection::{layer_path, parse_layer},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct StoredHeight {
     key: NodeId,
     index: i64,

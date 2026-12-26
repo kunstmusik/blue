@@ -219,12 +219,9 @@ impl Workbench {
         if matches!(change.action, Action::Edit(_)) && player.preparing() && !player.keeps_edits() {
             return Err(busy("Blue is preparing audio. Try again."));
         }
-        // An edit must not overwrite what the user has not applied yet.
-        if matches!(change.action, Action::Edit(_))
-            && (editor.pending(cx)
-                || self.competing_project_draft(cx)
-                || self.timeline_renaming(cx))
-        {
+        // Play and Render also settle editor fields. Neither may request or
+        // consume consent to clear history on the user's behalf.
+        if editor.pending(cx) || self.competing_project_draft(cx) || self.timeline_renaming(cx) {
             return Err(busy(
                 "An editor in Blue has changes that are not applied. Apply or discard them and try again.",
             ));
@@ -718,7 +715,11 @@ impl Workbench {
         }
         let prepared = (|| {
             let project = self.control_editor()?.clone();
-            if !self.settle_timeline_edits(window, cx) || project.read(cx).pending(cx) {
+            if project.read(cx).pending(cx)
+                || self.competing_project_draft(cx)
+                || self.timeline_renaming(cx)
+                || !self.settle_timeline_edits(window, cx)
+            {
                 return Err(busy(
                     "An editor in Blue has changes that are not applied. Apply or discard them and try again.",
                 ));

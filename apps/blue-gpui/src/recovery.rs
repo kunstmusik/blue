@@ -256,7 +256,7 @@ impl ProjectEditor {
                 .spawn(async move {
                     project
                         .checked_save_xml()
-                        .is_ok_and(|xml| snapshot.write(&current, &xml).is_ok())
+                        .map(|xml| snapshot.write(&current, &xml).is_ok())
                 })
                 .await;
             let _ = weak.update(cx, |editor, cx| {
@@ -272,7 +272,10 @@ impl ProjectEditor {
                 if let Some(task) = editor.recovery.pending.take() {
                     task.detach();
                 }
-                if !ok {
+                if ok.is_err() {
+                    editor.protect_invalid_xml();
+                }
+                if !matches!(ok, Ok(true)) {
                     editor.message =
                         "Could not update the recovery copy. Save your work manually.".into();
                     cx.notify();

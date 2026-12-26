@@ -22,7 +22,7 @@ pub struct ScoreTimingView {
     pub meters: Vec<MeterChange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ScoreTimingEdit {
     SetTempoEnabled {
@@ -61,7 +61,7 @@ impl ScoreTimingEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct ScoreTimingPatch {
     pub document: String,
     pub revision: u32,
@@ -73,13 +73,13 @@ named_patch! { ScoreTimingPatch {
     edit: ScoreTimingEdit,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum TimingAction {
     Edit(ScoreTimingEdit),
     Restore(Box<TimingChange>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct TimingChange {
     timing: ScoreTiming,
     geometry: Option<GeometryChange>,

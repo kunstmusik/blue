@@ -848,6 +848,7 @@ dependencies = [
 name = "blue-data"
 version = "0.1.0"
 dependencies = [
+ "blue-retained-derive",
  "roxmltree",
  "ryu-js",
  "serde",
@@ -896,6 +897,15 @@ dependencies = [
  "subtle",
  "unicode-normalization",
  "ureq",
+]
+
+[[package]]
+name = "blue-retained-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

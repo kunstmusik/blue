@@ -54,7 +54,7 @@ impl fmt::Display for ProjectPropertyField {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectPropertiesPatch {
     pub document: String,
     pub revision: u32,
@@ -66,7 +66,7 @@ named_patch! { ProjectPropertiesPatch {
     edit: Box<ProjectPropertiesEdit>,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct ProjectPropertiesChange {
     fields: Box<ProjectPropertiesEdit>,
     // An inverse may restore an absent plugin after adding the first entry.

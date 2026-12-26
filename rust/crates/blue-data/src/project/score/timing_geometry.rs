@@ -13,7 +13,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 struct ObjectTimes {
     start: Coordinate,
     duration: Coordinate,
@@ -57,7 +57,7 @@ impl ObjectTimes {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct GeometryChange {
     context: Arc<TimeContext>,
     objects: Vec<(usize, ObjectTimes)>,

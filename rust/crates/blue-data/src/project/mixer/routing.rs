@@ -50,13 +50,13 @@ pub struct MixerOutputChoice {
     pub issue: Option<MixerRoutingIssue>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) enum RouteKey {
     Output(NodeId),
     Send(NodeId),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct DestinationChange {
     pub key: RouteKey,
     pub name: String,

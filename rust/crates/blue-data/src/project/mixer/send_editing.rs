@@ -37,7 +37,7 @@ const TRANSFER_VERSION: u8 = 1;
 
 /// An independent copy retains a curve, but never owns the original Score
 /// assignments. Only the source document can resolve its destination key.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub struct SendTransfer {
     document: String,
     destination: String,
@@ -125,7 +125,7 @@ impl Send {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum SendAction {
     Destination {
         key: NodeId,

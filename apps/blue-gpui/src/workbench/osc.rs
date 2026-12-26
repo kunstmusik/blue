@@ -27,6 +27,16 @@ impl Workbench {
             return;
         }
 
+        // Remote transport must not settle a draft, display a history-reset
+        // prompt or act on permission to discard a local undo chain.
+        if !matches!(command, Command::ScoreStop | Command::BlueLiveAllNotesOff)
+            && (project.read(cx).pending(cx)
+                || self.competing_project_draft(cx)
+                || self.timeline_renaming(cx))
+        {
+            return;
+        }
+
         match command {
             Command::ScorePlay => {
                 if self.offline.is_some() || project.read(cx).transport().is_none() {

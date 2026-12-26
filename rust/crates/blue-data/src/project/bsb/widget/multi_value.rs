@@ -22,7 +22,7 @@ pub(super) struct Control<'a> {
     pub resolution: Option<&'a Resolution>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 pub(super) enum Orientation {
     Horizontal,
     Vertical,
@@ -44,7 +44,7 @@ impl Orientation {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct SliderBank {
     pub(super) orientation: Orientation,
     pub(super) min: f64,
@@ -57,7 +57,7 @@ pub(super) struct SliderBank {
     pub(super) sliders: Vec<BankSlider>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct BankSlider {
     pub(super) meta: WidgetMetadata,
     pub(super) value: f64,
@@ -223,7 +223,7 @@ impl SliderBank {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct XyController {
     pub(super) x: Axis,
     pub(super) y: Axis,
@@ -233,7 +233,7 @@ pub(super) struct XyController {
     pub(super) random: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Axis {
     pub(super) value: f64,
     pub(super) min: f64,

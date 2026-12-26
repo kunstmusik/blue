@@ -9,7 +9,7 @@ use crate::project::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MidiInputScale {
     pub name: String,
@@ -66,7 +66,7 @@ fn scale<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<MidiInpu
     named(d).map(Some)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MidiInputEdit {
     #[serde(
@@ -101,7 +101,7 @@ pub struct MidiInputEdit {
     pub scale: Option<MidiInputScale>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct MidiInputPatch {
     pub document: String,
     pub revision: u32,

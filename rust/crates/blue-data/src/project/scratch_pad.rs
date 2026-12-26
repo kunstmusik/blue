@@ -11,7 +11,7 @@ pub struct ScratchPadSnapshot<'a> {
     pub word_wrap_enabled: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScratchPadEdit {
     #[serde(
@@ -33,7 +33,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ScratchPadPatch {
     pub document: String,
     pub revision: u32,

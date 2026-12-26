@@ -1,5 +1,6 @@
 mod draft;
 mod file;
+mod history_reset;
 mod inspection;
 pub(crate) use inspection::{
     MachineBinding, PatternBinding, PianoRollBinding, PolyBinding, SoundObjectBinding,
@@ -131,6 +132,7 @@ pub struct ProjectEditor {
     pub(crate) script_notice: Option<String>,
     pub(crate) script_prompt: Option<crate::script_permission::Pending>,
     prompt: Option<u64>,
+    reset_permission: Option<history_reset::Permission>,
     // A closed prompt still invalidates requests captured before it opened.
     prompt_epoch: Option<u64>,
     revision: u64,
@@ -164,6 +166,7 @@ impl ProjectEditor {
             script_notice: None,
             script_prompt: None,
             prompt: None,
+            reset_permission: None,
             prompt_epoch: None,
             revision: 0,
             opcode_revision: 0,
@@ -280,6 +283,10 @@ impl ProjectEditor {
 
     pub(crate) fn editor_revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn protect_invalid_xml(&mut self) {
+        self.session.protect_invalid_xml();
     }
 
     pub fn history(&self) -> Option<&ProjectHistory> {
@@ -656,6 +663,8 @@ impl ProjectEditor {
         if matches!(cmd, Command::Operation(..) | Command::Tool(_)) && !self.can_set_range(cx) {
             return false;
         }
+        let request = history_reset::Request::for_command(&cmd);
+        let permission = self.take_reset(&request, window, cx);
         let Some(draft) = &self.draft else {
             return false;
         };
@@ -744,6 +753,9 @@ impl ProjectEditor {
         };
         let old_sample_rate = self.transport().map(Transport::score_sample_rate);
         let keys = save.is_some().then(|| self.control_keys());
+        if let Some(permission) = permission {
+            self.session.allow_reset(permission);
+        }
         let outcome = match self
             .session
             .execute_with_playback(edit, save, |edit| reconcile(cx, edit))
@@ -751,6 +763,11 @@ impl ProjectEditor {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.message = error.to_string();
+                if let (Some(request), crate::history::CommandError::Oversized(reset)) =
+                    (request, error)
+                {
+                    self.request_reset(request, reset, window, cx);
+                }
                 return false;
             }
         };

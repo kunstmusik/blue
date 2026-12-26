@@ -7,9 +7,9 @@ use super::{Element, PROCESSORS, Result, Writer};
 use mapping::Mapping;
 pub(super) use tuning::Tuning;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Retained, Debug, Clone, Default)]
 pub(super) struct Chain(pub Vec<Processor>);
-#[derive(Debug, Clone)]
+#[derive(Retained, Debug, Clone)]
 pub(super) enum Processor {
     Field { field: usize, op: Op },
     Python(String),
@@ -20,7 +20,7 @@ pub(super) enum Processor {
     SubList(i32, usize),
     TimeWarp(Mapping),
 }
-#[derive(Debug, Clone)]
+#[derive(Retained, Debug, Clone)]
 pub(super) enum Op {
     Add(f64),
     Multiply(f64),

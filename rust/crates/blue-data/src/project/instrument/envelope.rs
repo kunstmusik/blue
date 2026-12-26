@@ -11,7 +11,7 @@ fn invalid_envelope() -> CompileError {
 
 /// Where one voice reads its normalized curves, in score beats. `origin` and
 /// `length` scale them, `start` and `end` bound the sounding interval.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 pub(in crate::project) struct Envelope {
     pub origin: f64,
     pub length: f64,

@@ -18,7 +18,7 @@ fn speed_mode_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AudioClipSp
     AudioClipSpeedMode::deserialize(String::deserialize(d)?.into_deserializer())
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -114,7 +114,7 @@ impl AudioClipEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct AudioClipPatch {
     pub document: String,
     pub revision: u32,
@@ -129,7 +129,7 @@ named_patch! { AudioClipPatch {
     op: AudioClipEdit,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum AudioClipAction {
     Edit(AudioClipEdit),
     Restore {

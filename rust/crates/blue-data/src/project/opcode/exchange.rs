@@ -11,7 +11,7 @@ use crate::project::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpcodeDefinition {
     pub name: String,

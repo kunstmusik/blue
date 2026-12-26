@@ -8,7 +8,7 @@ use super::{Element, Issue, Result, Writer};
 
 use crate::project::instrument::GenericInstrument;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Machine {
     pub(super) template: GenericInstrument,
     pub(super) output: String,

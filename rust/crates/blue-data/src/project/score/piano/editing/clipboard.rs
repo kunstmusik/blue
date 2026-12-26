@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 /// One absolute authored note in a paste operation. Fields are in definition order.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoNotePaste {
     pub start: f64,

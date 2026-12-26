@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/blue-data", "crates/blue-data-wasm", "crates/blue-host"]
+members = [
+  "crates/blue-data",
+  "crates/blue-data-wasm",
+  "crates/blue-host",
+  "crates/blue-retained-derive",
+]
 default-members = ["crates/blue-data", "crates/blue-data-wasm"]
 resolver = "3"
 

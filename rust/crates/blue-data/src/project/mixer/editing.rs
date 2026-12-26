@@ -43,7 +43,7 @@ pub enum MixerEntryKind {
     Send,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum MixerTap {
     Pre,
@@ -74,7 +74,7 @@ impl MixerTap {
 }
 
 /// The authored stereo mode. A mono source can use position regardless of this setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum MixerPanMode {
     Balance,
@@ -110,7 +110,7 @@ impl TryFrom<String> for MixerPanMode {
 }
 
 /// One of the four stored mixer pan parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum MixerPanControl {
     Position,
@@ -217,7 +217,7 @@ pub struct MixerEntry {
     pub send: Option<MixerSend>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MixerEdit {
     AddSubchannel {},
@@ -419,7 +419,7 @@ impl MixerEdit {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 pub struct MixerPatch {
     pub document: String,
     pub revision: u32,
@@ -431,7 +431,7 @@ named_patch! { MixerPatch {
     op: MixerEdit,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum MixerAction {
     Edit(MixerEdit),
     Routing(RoutingAction),

@@ -11,7 +11,7 @@ pub struct MusicalPosition {
 }
 
 /// A time signature starting at a one-based measure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeterChange {
     pub bar: u32,
@@ -29,7 +29,7 @@ impl MeterChange {
 }
 
 /// Cached start coordinates in Csound beats. There is always a meter at bar 1.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct MeterMap(Vec<(MeterChange, f64)>);
 
 impl MeterMap {

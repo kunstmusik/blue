@@ -26,7 +26,7 @@ pub(super) const PARAMETERS: [ParameterDefault; 5] = [
     ParameterDefault::pan("Dual Right", "dualPanRight", 1.0),
 ];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(in crate::project) struct Automation {
     pub enabled: bool,
     pub points: Vec<(f64, f64)>,
@@ -38,7 +38,7 @@ pub(in crate::project) struct Automation {
     curve: Curve,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Retained, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::project) enum Curve {
     #[default]
     Linear,
@@ -562,7 +562,7 @@ fn default_number_attr(element: &Element, name: &str, default: f64, expected: f6
     fixed_attr(element, name, actual == expected)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Parameter {
     pub id: String,
     pub name: String,

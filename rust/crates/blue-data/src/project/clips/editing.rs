@@ -19,7 +19,7 @@ const DEFAULT_SCENE_COLOR: &str = "#404040";
 
 macro_rules! wire_enum {
     ($ty:ident { $default:ident => $default_value:literal, $($name:ident => $value:literal),+ $(,)? }) => {
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Retained, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub enum $ty {
             #[default]
             #[serde(rename = $default_value)]
@@ -54,7 +54,7 @@ wire_enum! { ClipLaunchMode {
 } }
 wire_enum! { ClipMode { OneShot => "oneShot", Loop => "loop" } }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClipSoundType {
     GenericScore,
@@ -62,7 +62,7 @@ pub enum ClipSoundType {
     PatternObject,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipsSlot {
     pub scene_id: String,
@@ -92,7 +92,7 @@ impl<'de> Deserialize<'de> for ClipsSlot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -126,7 +126,7 @@ impl<'de> Deserialize<'de> for ClipsExpected {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -241,7 +241,7 @@ pub enum ClipsEdit {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -279,7 +279,7 @@ impl ClipsEdit {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 pub struct ClipsPatch {
     pub document: String,
     pub revision: u32,
@@ -527,13 +527,13 @@ fn apply_clips(data: &mut BlueData, prepared: Restore, changed_cells: bool) -> R
     inverse
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum ClipsAction {
     Edit(ClipsEdit),
     Restore(Restore),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum Restore {
     Mode(ClipLaunchMode),
     Grid(ClipLaunchQuantization),
@@ -563,7 +563,7 @@ pub(in crate::project) enum Restore {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq)]
 pub(in crate::project) struct CellIndex {
     scene: usize,
     group: String,

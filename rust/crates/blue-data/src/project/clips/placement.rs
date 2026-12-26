@@ -20,7 +20,7 @@ const MAX_PLACEMENTS: usize = 100_000;
 const MAX_COPIED_XML_BYTES: usize = 32 * 1024 * 1024;
 const RELATIVE_TIMING_TOLERANCE: f64 = 1.4901161193847656e-8; // sqrt(epsilon)
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipsPlacementRequest {
     pub scene_id: String,
@@ -56,7 +56,7 @@ impl<'de> Deserialize<'de> for ClipsPlacementRequest {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 pub struct ClipsPlacementPatch {
     pub document: String,
     pub revision: u32,
@@ -103,21 +103,21 @@ pub struct ClipsPlacementRow {
     pub partial: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum ClipsPlacementAction {
     Prepare(ClipsPlacementRequest),
     Insert(Arc<[Detached]>),
     Remove(Arc<[Attached]>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Detached {
     track: NodeId,
     keys: DetachedKeys,
     item: Item,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 pub(in crate::project) struct Attached {
     track: NodeId,
     key: NodeId,

@@ -21,7 +21,7 @@ use std::{
     mem,
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE", try_from = "String")]
 pub enum ProjectOpcodeStyle {
     Classic,
@@ -41,7 +41,7 @@ impl TryFrom<String> for ProjectOpcodeStyle {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum ProjectOpcodeMoveDirection {
     Up,
@@ -60,7 +60,7 @@ impl TryFrom<String> for ProjectOpcodeMoveDirection {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -204,7 +204,7 @@ impl ProjectOpcodeEdit {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectOpcodeDefinitionPatch {
     pub document: String,
     pub revision: u32,
@@ -227,13 +227,13 @@ pub(in crate::project) const EFFECT_OPCODE_PREFIX: &str = "effect-opcode:";
 
 pub(in crate::project) const MACHINE_OPCODE_PREFIX: &str = "machine-opcode:";
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum ProjectOpcodeAction {
     Edit(ProjectOpcodeEdit),
     History(OpcodeListAction),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum OpcodeListAction {
     Insert {
         key: NodeId,

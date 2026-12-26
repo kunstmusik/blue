@@ -21,7 +21,7 @@ use std::collections::HashMap;
 // legacy port counts so editing a comment can preserve authored projects.
 pub(super) const MAX_PORTS: i64 = 256;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(
     remote = "Self",
     tag = "type",

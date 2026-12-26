@@ -11,7 +11,7 @@ use crate::project::{
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Retained, Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AudioRepairReplacement {
     pub original_path: String,
@@ -20,7 +20,7 @@ pub struct AudioRepairReplacement {
     pub duration_seconds: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub struct AudioRepairPatch {
     pub(super) document: String,
     pub(super) revision: u32,
@@ -42,13 +42,13 @@ impl AudioRepairPatch {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum AudioRepairAction {
     Edit(Vec<AudioRepairReplacement>),
     Restore(Vec<(usize, Stored)>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum Stored {
     File(String),
     Clip(Box<AudioClip>),

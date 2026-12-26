@@ -25,7 +25,7 @@ mod layout;
 pub use layout::ScoreGroupType;
 use layout::{DetachedLayout, contains_automation};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StructureEdit {
     Create {
@@ -159,7 +159,7 @@ impl StructureEdit {
 
 /// Trusted history retains a detached placement with its exact coordinates,
 /// authored order, and identity. Cloning a history request shares this payload.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum StructureAction {
     Edit(StructureEdit),
     Remove(NodeId),
@@ -167,7 +167,7 @@ pub(in crate::project) enum StructureAction {
     RestoreLayout(Arc<DetachedLayout>),
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 pub struct StructurePatch {
     pub document: String,
     pub revision: u32,
@@ -777,7 +777,7 @@ fn append(
     Ok(added(target, id))
 }
 
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 pub(in crate::project) struct DetachedPlacement {
     layer: NodeId,
     position: LayerPosition,
@@ -788,7 +788,7 @@ pub(in crate::project) struct DetachedPlacement {
 /// The backing track model counts the sound objects before each audio clip.
 /// Removing a sound object merges the two adjacent clip gaps. Save their split
 /// so that undo separates the merged gap at the exact original boundary.
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 pub(super) struct LayerPosition {
     pub(super) slot: usize,
     clip_split: usize,

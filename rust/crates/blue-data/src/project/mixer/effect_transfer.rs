@@ -16,14 +16,14 @@ use std::collections::{HashMap, HashSet};
 const VERSION: u8 = 1;
 
 /// Data and routing provenance for a copy within the originating project.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub struct EffectTransfer {
     document: String,
     effect: Box<Effect>,
     channel_targets: Vec<ChannelTarget>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 struct ChannelTarget {
     name: String,

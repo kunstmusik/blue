@@ -11,7 +11,7 @@ use crate::project::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, mem};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct BlueLiveSlot {
     pub column: usize,
     pub row: usize,
@@ -63,7 +63,7 @@ pub struct BlueLiveSnapshot {
     pub live_code_text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BlueLiveSoundType {
     External,
@@ -110,7 +110,7 @@ impl BlueLiveSoundType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum BlueLiveEdit {
     Create {
@@ -232,7 +232,7 @@ impl BlueLiveEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlueLivePatch {
     pub document: String,
     pub revision: u32,
@@ -246,7 +246,7 @@ named_patch! { BlueLivePatch {
 
 type Cell = Option<LiveObject>;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct BlueLiveAction(Action);
 
 impl BlueLiveAction {
@@ -258,7 +258,7 @@ impl BlueLiveAction {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Action {
     Edit(BlueLiveEdit),
     Cell(BlueLiveSlot, Box<Cell>),

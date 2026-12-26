@@ -7,7 +7,7 @@ use crate::project::{
 };
 use std::collections::HashSet;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum ChannelChange {
     Link {
         slot: usize,

@@ -17,7 +17,7 @@ pub struct PianoNoteDetails {
     pub field_values: Vec<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoFieldValue {
     /// Note index in the patch's authored order and revision.
@@ -39,10 +39,10 @@ impl<'de> Deserialize<'de> for PianoFieldValue {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct NoteDetailsHistory(Inverse);
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Inverse {
     Template {
         index: usize,
@@ -51,7 +51,7 @@ enum Inverse {
     FieldValues(Vec<ValueChange>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct ValueChange {
     note: usize,
     slot: usize,

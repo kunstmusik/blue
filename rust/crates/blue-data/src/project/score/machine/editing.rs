@@ -17,7 +17,7 @@ use crate::project::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, mem};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MachineOutput {
     Audio,
@@ -35,14 +35,14 @@ impl MachineOutput {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MachineScoreMode {
     CsoundScore,
     Script,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MachineLanguage {
     Python,
@@ -63,7 +63,7 @@ impl MachineLanguage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MachineTextField {
     Code,
@@ -76,14 +76,14 @@ pub enum MachineTextField {
     Comment,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineTextChange {
     pub field: MachineTextField,
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -191,7 +191,7 @@ pub struct MachineParameter {
     pub value_editable: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 struct Configuration {
     output: MachineOutput,
     score_mode: MachineScoreMode,
@@ -199,10 +199,10 @@ struct Configuration {
     edit_enabled: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct MachineUndo(Inverse);
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Inverse {
     Configuration(Configuration, TimeBehavior),
     InterfaceEditEnabled(bool),

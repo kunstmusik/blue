@@ -43,7 +43,7 @@ impl Default for TimeSettings {
 /// A coordinate in the authored time base. Musical tuples are (bar, beat,
 /// ticks), (bar, beat, sixteenth, ticks) or (bar, beat, hundredths).
 /// Time uses (hours, minutes, seconds, milliseconds). Frame counts audio samples.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum TimeValue {
     Beats(f64),
     Bbt(u32, u32, u32),
@@ -80,7 +80,7 @@ pub struct ResolvedTime {
 }
 
 /// Validated, reusable timing maps. No host state is consulted during conversion.
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 pub struct TimeContext {
     pub(crate) sample_rate: f64,
     meters: meter::MeterMap,

@@ -13,7 +13,7 @@ use crate::project::{
 };
 use std::{collections::HashSet, mem};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum RoutingAction {
     Edges(Vec<DestinationChange>),
     Rename {

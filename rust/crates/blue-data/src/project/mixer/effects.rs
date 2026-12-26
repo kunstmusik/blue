@@ -5,7 +5,7 @@ use super::{
 use crate::project::{bsb::Interface, opcode::OpcodeList, xml::number};
 
 const SEND: ParameterDefault = ParameterDefault::pan("Send Amount", "level", 1.0);
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Send {
     pub target: String,
     pub level: f64,
@@ -14,7 +14,7 @@ pub(in crate::project) struct Send {
     pub(super) label: Box<str>,
     pub automation: Automation,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum Entry {
     Effect(Box<Effect>),
     Send(Box<Send>),
@@ -88,7 +88,7 @@ impl Send {
         w.close("send");
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Effect {
     pub parameters: Vec<Parameter>,
     pub name: String,

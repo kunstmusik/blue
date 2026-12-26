@@ -3,7 +3,7 @@ pub(in crate::project) mod author;
 use super::{Element, Result, Writer};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum Preset {
     Value {
         name: String,

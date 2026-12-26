@@ -16,7 +16,7 @@ use crate::project::{
 };
 use crate::time::TimeContext;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScoreClipboard {
     pub entries: Vec<ScoreClipboardEntry>,

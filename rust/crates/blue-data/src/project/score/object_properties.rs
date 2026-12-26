@@ -81,7 +81,7 @@ impl ObjectProperties {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -154,7 +154,7 @@ impl ObjectPropertyEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct ObjectPropertiesPatch {
     pub document: String,
     pub revision: u32,
@@ -169,16 +169,16 @@ named_patch! { ObjectPropertiesPatch {
     op: ObjectPropertyEdit,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum ObjectPropertiesAction {
     Edit(ObjectPropertyEdit),
     Restore(RestoredProperty),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct RestoredProperty(ObjectPropertyValue);
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum ObjectPropertyValue {
     Name(String),
     Color(i32),

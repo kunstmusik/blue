@@ -38,7 +38,7 @@ pub struct PatternRowProjection {
 }
 
 /// Zero-based row and step indexes in the grid at the patch revision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct PatternCell {
     pub row: usize,
     pub step: usize,
@@ -57,7 +57,7 @@ impl<'de> Deserialize<'de> for PatternCell {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PatternGridEdit {
     SetSteps {
@@ -110,7 +110,7 @@ impl PatternGridEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PatternGridPatch {
     pub document: String,
     pub revision: u32,
@@ -126,7 +126,7 @@ named_patch! { PatternGridPatch {
 } }
 
 /// Both identities are required even when two rows have identical names.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PatternSourceGridPatch {
     pub document: String,
     pub revision: u32,
@@ -151,7 +151,7 @@ pub enum PatternRowChange {
     Moved { row: usize, to: usize },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct PatternGridAction(Action);
 
 impl PatternGridAction {
@@ -169,7 +169,7 @@ impl From<PatternGridEdit> for PatternGridAction {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Action {
     Edit(PatternGridEdit),
     RestoreRow { row: usize, value: Row },
@@ -478,7 +478,7 @@ fn resized_steps(prefix: &str, steps: usize) -> Result<String, EditError> {
     Ok(value)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct GridDimensions {
     beats: usize,
     subdivisions: usize,

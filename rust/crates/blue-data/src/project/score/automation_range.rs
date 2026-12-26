@@ -28,7 +28,7 @@ named_fields!(AutomationRangeRow {
     lines: Vec<AutomationRangeLine>
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum AutomationScaleEdge {
     Left,
@@ -47,7 +47,7 @@ impl TryFrom<String> for AutomationScaleEdge {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AutomationRangeTransform {
     Move {
@@ -68,7 +68,7 @@ impl AutomationRangeTransform {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct AutomationRangePatch {
     pub document: String,
     pub revision: u32,
@@ -113,31 +113,31 @@ pub struct AutomationRangePlacementPreview {
     pub duration_beats: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum AutomationRangeAction {
     Edit(AutomationRangePatch),
     History(AutomationRangeHistory),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(in crate::project) struct AutomationRangeHistory {
     lines: Vec<LineChange>,
     placements: Vec<PlacementChange>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct LineChange {
     line: AutomationRangeLine,
     points: Vec<(f64, f64)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct PlacementChange {
     target: String,
     bounds: Bounds,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 struct Bounds {
     start: Coordinate,
     duration: Coordinate,

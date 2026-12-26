@@ -4,7 +4,7 @@
 const DEFAULT_BPM: f64 = 60.0;
 
 /// The conversion curve from a tempo point to the next point.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Curve {
     /// Holds the starting tempo until the next point.
@@ -14,7 +14,7 @@ pub enum Curve {
 }
 
 /// An authored tempo change at a resolved beat position.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TempoPoint {
     /// Position in Csound beats (quarter notes).
@@ -33,13 +33,13 @@ fn curve_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Curve, D::Error>
 }
 
 /// An immutable beat-to-second mapping. The default disabled map uses 60 BPM.
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub struct TempoMap {
     enabled: bool,
     segments: Vec<Segment>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Segment {
     point: TempoPoint,
     seconds: f64,

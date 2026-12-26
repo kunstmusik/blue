@@ -341,6 +341,26 @@ impl ProjectSession {
         self.source_directory.clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_test_byte_limit(&mut self, bytes: usize) {
+        let Project::Editable(history) = &mut self.project else {
+            panic!()
+        };
+        history.set_test_byte_limit(bytes);
+    }
+
+    pub(super) fn protect_invalid_xml(&mut self) {
+        if let Project::Editable(history) = &mut self.project {
+            history.protect_invalid_xml();
+        }
+    }
+
+    pub(super) fn allow_reset(&mut self, reset: crate::history::Reset) {
+        if let Project::Editable(history) = &mut self.project {
+            history.allow_reset(reset);
+        }
+    }
+
     pub(super) fn history(&self) -> Option<&ProjectHistory> {
         match &self.project {
             Project::Editable(history) => Some(history),
@@ -655,6 +675,9 @@ impl ProjectSession {
             Edit::Tool(applied) => Some(applied.silent),
             _ => None,
         };
+        if tool.is_some() {
+            history.finish_publication();
+        }
         let change = match edit {
             Edit::Text {
                 base,
@@ -687,10 +710,9 @@ impl ProjectSession {
             }
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),
-            Edit::Tool(edit) => {
-                Ok(history.adopt(edit.document, edit.inverse, edit.kinds, edit.label))
-            }
-        }?;
+            Edit::Tool(edit) => history.adopt(edit.document, edit.inverse, edit.kinds, edit.label),
+        };
+        let change = change.inspect_err(|_| history.finish_publication())?;
         let mut previous_editor = None;
         if change.is_some()
             && let Some((selected, editor)) = history.selection_after(undo)
@@ -728,8 +750,11 @@ impl ProjectSession {
                 Some(true) => Some(blue_data::project::LiveEdit::Stored),
                 _ => Some(blue_data::project::LiveEdit::Compiled),
             });
+            history.finish_publication();
             self.replace_generation(None);
             reconcile(self.document().zip(live));
+        } else {
+            history.finish_publication();
         }
         let before = self.canonical.clone();
         let publication = match save {
@@ -800,6 +825,7 @@ impl ProjectSession {
             .project()
             .unwrap()
             .checked_save_xml()
+            .inspect_err(|_| history.protect_invalid_xml())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let publication = match save {
             Save::Existing => {
@@ -1570,7 +1596,52 @@ mod tests {
         );
         assert!(session.history().unwrap().dirty());
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        let Project::Editable(history) = &mut session.project else {
+            panic!()
+        };
+        history.set_test_action_limit(1);
+        let attempted = base(&session);
+        assert!(matches!(
+            session.execute(text(&attempted, "Would evict"), None, || {}),
+            Err(CommandError::Unsaveable)
+        ));
+        assert_eq!(session.history().unwrap().position().len, 1);
         session.execute(Edit::Undo, None, || {}).unwrap();
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(session.targets.len(), 1);
+
+        // A one-action limit can leave the only repair on the redo side.
+        session.execute(Edit::Redo, None, || {}).unwrap();
+        let doc = session.document().unwrap();
+        let target = doc.score_targets()[1].id.clone();
+        let repair =
+            ProjectOperation::Structure(doc.structure_patch(StructureEdit::Delete { target }));
+        session
+            .execute(
+                Edit::Operation(repair, "Delete GenericScore", None),
+                None,
+                || {},
+            )
+            .unwrap();
+        let rejected = session
+            .execute(Edit::Undo, Some(Save::Existing), || {})
+            .unwrap();
+        assert_eq!(
+            rejected.publication.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let before = base(&session);
+        assert!(matches!(
+            session.execute(text(&before, "Would discard the only repair"), None, || {}),
+            Err(CommandError::Unsaveable)
+        ));
+        assert_eq!(base(&session), before);
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        session
+            .execute(Edit::Redo, Some(Save::Existing), || {})
+            .unwrap()
+            .publication
+            .unwrap();
         assert!(!session.history().unwrap().dirty());
         assert_eq!(session.targets.len(), 1);
     }

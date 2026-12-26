@@ -9,7 +9,7 @@ use crate::project::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackerContent {
     pub steps_per_beat: u32,
@@ -18,7 +18,7 @@ pub struct TrackerContent {
     pub tracks: Vec<TrackerTrack>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackerTrack {
     pub name: String,
@@ -30,7 +30,7 @@ pub struct TrackerTrack {
     pub notes: Vec<TrackerRow>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrackerRow {
     pub tied: bool,
@@ -38,7 +38,7 @@ pub struct TrackerRow {
     pub cells: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackerColumnKind {
     Pitch,
@@ -48,7 +48,7 @@ pub enum TrackerColumnKind {
     Numeric,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackerColumn {
     pub name: String,

@@ -32,7 +32,7 @@ pub(super) use references::{
     guard_removed_track_opcodes, guard_renumbered_opcodes, guard_retired_effect_opcodes,
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Retained, Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OpcodeList(Vec<Opcode>);
 
 #[derive(Clone, Default)]
@@ -56,7 +56,7 @@ impl OpcodeCompilation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Opcode {
     modern: bool,
     name: String,

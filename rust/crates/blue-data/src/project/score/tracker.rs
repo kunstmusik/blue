@@ -8,18 +8,18 @@ use crate::project::{
 
 const DEFAULT_NOTE_TEMPLATE: &str = "i <INSTR_ID> <START> <DUR> <pch> <db>";
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Tracker {
     steps_per_beat: i64,
     duration: Option<f64>,
     grid: Grid,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Grid {
     steps: i64,
     tracks: Vec<Track>,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Track {
     name: String,
     template: String,
@@ -28,7 +28,7 @@ struct Track {
     notes: Vec<Note>,
 }
 // Column ordinals are part of the Java tracker XML format.
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 enum ColumnType {
     Pitch = 0,
     BluePitch = 1,
@@ -37,7 +37,7 @@ enum ColumnType {
     Numeric = 4,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Column {
     name: String,
     min: f64,
@@ -48,7 +48,7 @@ struct Column {
     scale: Scale,
     frequency: bool,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Note {
     tied: bool,
     off: bool,

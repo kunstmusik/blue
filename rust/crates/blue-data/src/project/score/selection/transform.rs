@@ -3,7 +3,7 @@
 use super::super::{SoundLayer, nodes::ScoreNodeMut, structure::NewPlacement};
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SelectionTransform {
     #[serde(deserialize_with = "super::super::object_properties::empty_edit")]
@@ -103,7 +103,7 @@ impl SelectionTransform {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 pub(super) struct DurationEdit {
     pub(super) key: NodeId,
     duration: Coordinate,

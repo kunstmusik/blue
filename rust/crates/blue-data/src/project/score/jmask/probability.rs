@@ -22,7 +22,7 @@ const SLOT_NAMES: [&str; 8] = [
 ];
 const SAMPLE_ATTEMPTS: usize = 1024;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JMaskProbability {
     pub selected_index: usize,
@@ -30,7 +30,7 @@ pub struct JMaskProbability {
     pub generators: Vec<JMaskDistribution>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",

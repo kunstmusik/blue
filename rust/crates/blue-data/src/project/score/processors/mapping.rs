@@ -1,6 +1,6 @@
 //! The line and tempo mappings of Electron's note processors. Keep the
 //! authored text separate from its render interpretation.
-#[derive(Debug, Clone)]
+#[derive(Retained, Debug, Clone)]
 pub(in crate::project::score) struct Mapping {
     text: String,
     pairs: Vec<(f64, f64)>,

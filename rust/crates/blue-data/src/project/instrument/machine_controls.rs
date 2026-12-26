@@ -5,7 +5,7 @@ use super::{Builder, GenericInstrument, Preset};
 use crate::project::{BsbEdit, BsbInterface, EditError};
 use std::{mem, sync::Arc};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct MachineControlHistory(Arc<Builder>);
 
 impl GenericInstrument {

@@ -27,7 +27,7 @@ use std::{collections::HashSet, sync::Arc};
 
 const DEFAULT_LAYER_COLOR: i32 = -12566464;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScoreGroupType {
     PolyObject,
@@ -35,10 +35,10 @@ pub enum ScoreGroupType {
     Patterns,
 }
 
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 pub(in crate::project) struct DetachedLayout(Detached);
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct DetachedTrackMixer {
     group_index: usize,
     source_index: usize,
@@ -47,7 +47,7 @@ struct DetachedTrackMixer {
     keys: MixerChannelKeys,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 struct DetachMixerRef {
     group_index: usize,
     source_index: usize,
@@ -55,7 +55,7 @@ struct DetachMixerRef {
     remove_group: bool,
 }
 
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 enum Detached {
     Layers {
         rows: Vec<Arc<DetachedLayout>>,
@@ -95,7 +95,7 @@ enum Detached {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum AuthoredLayer {
     Sound(SoundLayer),
     Pattern(Row),

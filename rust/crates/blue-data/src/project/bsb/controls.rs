@@ -2,7 +2,7 @@
 use super::{BsbGridStyle, BsbPosition, BsbProperty, BsbWidgetType};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -127,7 +127,7 @@ pub enum BsbEdit {
 }
 
 /// Dropdown choices are addressed by their stable identity.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -144,7 +144,7 @@ pub enum BsbDropdownItemEdit {
 
 /// Lines have no stored identity. `expected` is the name the author saw, so
 /// that a stale index cannot change another line.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",

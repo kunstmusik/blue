@@ -18,7 +18,7 @@ pub enum FreezeMode {
     Unfreeze,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub struct FreezePatch {
     pub(in crate::project) document: String,
     pub(in crate::project) revision: u32,
@@ -41,7 +41,7 @@ impl FreezePatch {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum FreezeAction {
     Single(FreezeItem),
     Batch(Vec<FreezeItem>),
@@ -63,13 +63,13 @@ impl FreezeAction {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct FreezeItem {
     target: String,
     replacement: FreezeReplacement,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum FreezeReplacement {
     RestoreOriginal,
     Exact(Arc<Object>),

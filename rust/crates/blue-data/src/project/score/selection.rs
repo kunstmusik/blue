@@ -32,7 +32,7 @@ use std::{
 
 macro_rules! clipboard_fields {
     ($name:ident { $($field:ident : $type:ty),+ $(,)? }) => {
-        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+        #[derive(Retained, Clone, Debug, PartialEq, serde::Serialize)]
         #[serde(rename_all = "camelCase")]
         pub struct $name {
             $(pub $field: $type),+
@@ -58,7 +58,7 @@ clipboard_fields!(SelectionMove {
     layer: String
 });
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SelectionEdit {
     SetSubjectiveDurationToObjective {
@@ -151,7 +151,7 @@ impl SelectionEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct SelectionPatch {
     pub document: String,
     pub revision: u32,
@@ -172,17 +172,17 @@ pub enum SelectionChange {
     SharedDefinition { id: String },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum SelectionAction {
     Edit(SelectionEdit),
     History(SelectionHistory),
 }
 
 /// Only the originating document's linear history can replay these values.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct SelectionHistory(Inverse);
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Inverse {
     Replace {
         remove: Arc<[NodeId]>,
@@ -195,7 +195,7 @@ enum Inverse {
     Definition(library::DefinitionHistory),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Retained, Clone, Copy, Debug)]
 struct Relocation {
     key: NodeId,
     layer: NodeId,
@@ -205,7 +205,7 @@ struct Relocation {
     position: Option<LayerPosition>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Detached {
     keys: DetachedKeys,
     object: Object,

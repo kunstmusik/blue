@@ -37,32 +37,32 @@ pub struct ClipCheckDiagnostic {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(super) struct Clips {
     grid: ClipLaunchQuantization,
     launch: ClipLaunchMode,
     scenes: Vec<Scene>,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Scene {
     id: String,
     name: String,
     color: String,
     cells: Vec<Cell>,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Cell {
     group: String,
     track: String,
     clip: Option<Clip>,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Clip {
     id: String,
     mode: ClipMode,
     item: Item,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) enum Item {
     Audio(Box<AudioClip>),
     Sound(Box<Object>),
@@ -501,7 +501,7 @@ impl Clips {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Retained, Debug, Default)]
 pub(super) struct DetachedCells(Vec<(String, Cell)>);
 
 impl Item {

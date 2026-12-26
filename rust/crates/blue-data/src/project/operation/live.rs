@@ -14,7 +14,7 @@ use crate::project::{
     },
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveEdit {
     ManagedInput,
     /// A saved preference of the managed input workspace. No input target or

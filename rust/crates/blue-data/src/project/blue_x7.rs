@@ -15,7 +15,7 @@ use super::{
 };
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct BlueX7 {
     pub name: String,
     pub enabled: bool,

@@ -76,7 +76,7 @@ const DEFAULT_TEMPO: TempoPoint = TempoPoint {
     curve: Curve::Constant,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 pub(super) struct ScoreTiming {
     tempo: TempoSettings,
     meter: Vec<MeterChange>,
@@ -236,7 +236,7 @@ fn read_context_maps(context: &Element) -> Result<(TempoSettings, Vec<MeterChang
     Ok((tempo, meter))
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 struct TempoSettings {
     enabled: bool,
     visible: bool,
@@ -399,7 +399,7 @@ fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
     Ok(TempoPoint { beat, bpm, curve })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq)]
 struct MeterChange {
     measure: i64,
     numerator: i64,
@@ -515,7 +515,7 @@ pub(super) const DISPLAYS: &[&str] = &[
     "BEATS", "BBT", "BBST", "BBF", "TIME", "SMPTE", "SECONDS", "FRAME",
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 pub(super) struct TimeState {
     historical_ruler: Option<i32>,
     zoom: i64,

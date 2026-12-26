@@ -3,7 +3,7 @@
 use super::{Element, Result, Writer, number};
 use crate::project::midi::Scale;
 
-#[derive(Debug, Clone)]
+#[derive(Retained, Debug, Clone)]
 pub(in crate::project::score) enum Tuning {
     Embedded(Scale),
     External { filename: String, base: Option<f64> },

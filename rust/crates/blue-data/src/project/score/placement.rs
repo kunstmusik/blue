@@ -6,7 +6,7 @@ pub use edit::{PlacementEdit, PlacementPatch};
 use super::super::coordinate;
 use super::{Chain, Element, Result, Writer};
 use crate::time::{TimeContext, TimeDuration, TimeInput, TimePosition, TimeValue};
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct SoundObjectFields {
     pub(super) name: String,
     pub(super) start: Coordinate,
@@ -166,7 +166,7 @@ impl SoundObjectFields {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TimeBehavior {
     /// Retained XML only. Public edits may select a normal mode but cannot
@@ -227,7 +227,7 @@ impl TimeBehavior {
 
 // The immutable timing map belongs to this loaded score. Keep the original
 // coordinate for XML and cache its resolved beat value for all render passes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 pub(super) struct Coordinate {
     pub(super) authored: TimeValue,
     pub(super) beats: f64,

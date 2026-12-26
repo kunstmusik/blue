@@ -27,7 +27,7 @@ pub(in crate::project) const COLORS: [i64; 30] = [
     0x008b8b, 0x458b00, 0xa020f0,
 ];
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Retained, Clone, Debug, Serialize, PartialEq)]
 pub struct AutomationLayer {
     pub id: String,
     pub track: bool,
@@ -60,7 +60,7 @@ pub struct AutomationSnapshot {
     pub layers: Vec<AutomationLayer>,
     pub parameters: Vec<AutomationParameter>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AutomationEdit {
     Assign {
@@ -158,7 +158,7 @@ impl AutomationEdit {
         }
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Retained, Clone, Debug, Serialize)]
 pub struct AutomationPatch {
     pub document: String,
     pub revision: u32,
@@ -171,7 +171,7 @@ named_patch!(AutomationPatch {
     op: AutomationEdit
 });
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) enum Action {
     Edit(String, AutomationEdit),
     RestorePoints {

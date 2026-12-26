@@ -5,7 +5,7 @@ use crate::project::xml::{MAX_NODES, valid_text};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, mem};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE", try_from = "String")]
 pub enum PianoFieldType {
     Continuous,
@@ -24,7 +24,7 @@ impl TryFrom<String> for PianoFieldType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PianoFieldDefinition {
     pub field_name: String,
@@ -34,7 +34,7 @@ pub struct PianoFieldDefinition {
     pub default_value: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) enum FieldHistory {
     Replace {
         index: usize,

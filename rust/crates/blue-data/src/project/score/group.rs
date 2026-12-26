@@ -2,7 +2,7 @@
 use super::{Element, GenericInstrument, Object, Result, SoundLayer, Writer};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) enum Group {
     Poly(Box<Object>),
     Patterns(super::patterns::Patterns),

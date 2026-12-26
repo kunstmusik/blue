@@ -1,12 +1,12 @@
 use super::{Element, Result, Writer};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct PatternGrid {
     pub beats: usize,
     pub subdivisions: usize,
     pub rows: Vec<Row>,
 }
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Row {
     pub name: String,
     pub score: String,

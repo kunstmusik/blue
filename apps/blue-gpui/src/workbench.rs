@@ -1339,7 +1339,7 @@ impl Workbench {
         }
         self.restore_draft_focus(focused, window, cx);
         let success = preview.read(cx).message.is_empty();
-        if alert_on_error && !success {
+        if alert_on_error && !success && !preview.read(cx).prompt_active() {
             let message = preview.read(cx).message.clone();
             files::alert(&message, window, cx);
         }

@@ -9,7 +9,7 @@ use crate::project::{
 use crate::time::{TimeContext, TimeInput, TimePosition, TimeValue};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PlacementEdit {
     /// Change the start in local Csound beats, retaining authored duration.
@@ -30,13 +30,13 @@ impl PlacementEdit {
 }
 
 /// Trusted history restores the exact authored coordinates.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum PlacementAction {
     Edit(PlacementEdit),
     Restore(PlacementBounds),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct PlacementPatch {
     pub document: String,
     pub revision: u32,
@@ -123,7 +123,7 @@ impl ProjectDocument {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 pub(in crate::project) struct PlacementBounds {
     start: Coordinate,
     duration: Coordinate,

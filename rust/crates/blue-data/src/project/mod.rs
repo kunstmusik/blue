@@ -223,7 +223,7 @@ pub struct LoadReport {
 
 /// Caller-owned slot for a single project. Cloning copies all project data
 /// independently, preserving the original document's identities.
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub struct ProjectDocument {
     current: Option<BlueData>,
     document: String,
@@ -292,7 +292,7 @@ fn identity_issue(error: EditError) -> Box<Issue> {
 }
 
 /// An absent field leaves that value unchanged.
-#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+#[derive(Retained, Debug, Clone, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectEdit {
     pub title: Option<String>,
@@ -315,7 +315,7 @@ pub struct ProjectView<'a> {
 }
 
 /// The sole owner of modeled project content. The raw XML tree is discarded before a document becomes available.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub struct BlueData {
     properties: Properties,
     assignment: Arrangement,

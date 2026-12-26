@@ -20,7 +20,7 @@ use std::{collections::HashSet, ops::ControlFlow, sync::Arc};
 
 mod heights;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayerHeightUpdate {
     pub target: String,
@@ -31,7 +31,7 @@ const MIN_HEIGHT: i64 = 22;
 const MAX_HEIGHT: i64 = 660;
 const RGB_MASK: i64 = 0x00ff_ffff;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum LayerEdit {
     Rename {
@@ -86,7 +86,7 @@ pub enum LayerEdit {
     ClearInstrument,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackInstrumentKind {
     #[serde(rename = "generic")]
     Generic,
@@ -132,7 +132,7 @@ impl LayerEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LayerPatch {
     pub document: String,
     pub revision: u32,
@@ -594,21 +594,21 @@ fn replace_instrument(
 
 /// A Track's instrument with the keys that leave and return with it. The mark
 /// tells a running pass one instrument of a Track from the next.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct TrackSlot {
     instrument: Option<Box<GenericInstrument>>,
     opcode_keys: Vec<NodeId>,
     mark: Option<NodeId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum LayerAction {
     Edit(LayerEdit),
     Restore(LayerValue),
 }
 
 /// Authored values can differ from the control values shown to the user.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum LayerValue {
     Name {
         layer: String,

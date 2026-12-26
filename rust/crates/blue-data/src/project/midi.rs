@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 macro_rules! mapping_kind {
     ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
         pub enum $name {
             $(#[serde(rename = $label)] $variant,)+
         }
@@ -58,7 +58,7 @@ const DEFAULT_SCALE_RATIOS: [f64; 12] = [
     1.887748625363388,
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 pub(super) struct Scale {
     pub(super) name: String,
     pub(super) base: f64,
@@ -136,7 +136,7 @@ impl Scale {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct MidiInputProcessor {
     key: MidiKeyMapping,
     velocity: MidiVelocityMapping,

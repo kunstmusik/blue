@@ -2154,3 +2154,42 @@ fn revert_rejects_a_replacement_link_to_a_backup_without_discarding_edits(cx: &m
     assert!(cx.read(|cx| editor.read(cx).pending(cx)));
     assert_eq!(fs::read_to_string(backup).unwrap(), START);
 }
+
+#[gpui::test]
+fn history_reset_on_first_save_must_repeat_the_same_destination(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, mut view) = launch(cx);
+    let first = dir.path().join("first.blue");
+    let second = dir.path().join("second.blue");
+    view.update(|_, cx| project.update(cx, |p, _| p.set_test_history_limit(256)));
+    edit(&mut view, &project, "i1 0 1 543");
+    for path in [&first, &second] {
+        key(&mut view, "s");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        view.run_until_parked();
+        assert!(
+            cx.pending_prompt()
+                .unwrap()
+                .0
+                .contains("reset undo history")
+        );
+        cx.simulate_prompt_answer("Allow Once");
+        view.run_until_parked();
+        assert!(!path.exists());
+        cx.read(|cx| assert!(project.read(cx).pending(cx)));
+    }
+    key(&mut view, "s");
+    cx.simulate_new_path_selection(|_| Some(second.clone()));
+    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(!first.exists());
+    assert!(fs::read_to_string(second).unwrap().contains("i1 0 1 543"));
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert!(!p.pending(cx));
+        let history = p.history().unwrap();
+        assert_eq!(history.position().len, 0);
+        assert!(!history.dirty());
+    });
+}

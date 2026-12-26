@@ -104,7 +104,7 @@ pub(super) use named_patch;
 
 /// Clones of the same snapshot share a token. Even an identical edit on a
 /// different branch gets a fresh token. None of these tokens enter the XML.
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub struct HistoryState(Arc<()>);
 
 impl PartialEq for HistoryState {
@@ -114,7 +114,7 @@ impl PartialEq for HistoryState {
 }
 impl Eq for HistoryState {}
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub enum ProjectOperation {
     Text(ProjectPatch),
     ProjectCode(ProjectCodePatch),
@@ -198,7 +198,7 @@ pub enum ChangeKind {
     },
 }
 
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 pub struct UndoRecord {
     source: HistoryState,
     destination: HistoryState,
@@ -211,7 +211,7 @@ pub struct UndoRecord {
 // Returning to the same savepoint on another branch must not revive an
 // abandoned redo. Each undo issues a fresh ticket and keeps the next one in
 // the returned record so the document needs only the head of the redo chain.
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 enum Direction {
     Undo,
     Redo {
@@ -228,7 +228,7 @@ pub struct ProjectChange {
 
 // Only these internal payloads can carry exact coordinates and detached
 // identities across history travel. Public commands never deserialize them.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum UndoOperation {
     Arrangement(ArrangementAction),
     Text {

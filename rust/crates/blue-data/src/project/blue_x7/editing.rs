@@ -28,7 +28,7 @@ pub struct BlueX7Control {
     pub automated: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum BlueX7Edit {
     SetControl {
@@ -65,7 +65,7 @@ impl BlueX7Edit {
 }
 
 /// Holds only changed fixed values, preserving the parameter objects and curves.
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(in crate::project) struct VoiceChange {
     fixed: Vec<(usize, i64)>,
     sync: Option<[i64; 6]>,

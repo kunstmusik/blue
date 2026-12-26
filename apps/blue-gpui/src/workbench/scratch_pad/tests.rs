@@ -286,3 +286,45 @@ fn scratch_pad_rejects_queued_wrap_from_an_older_revision(cx: &mut TestAppContex
         assert!(snapshot.word_wrap_enabled);
     });
 }
+
+#[gpui::test]
+fn remote_commands_cannot_settle_scratch_pad_or_reset_history(cx: &mut TestAppContext) {
+    use blue_host::mcp::edit::{Action, Change, Receipt};
+    use blue_host::osc::Command as Osc;
+    let (_dir, owner, pad, mut view) = open(cx);
+    let project = cx.read(|cx| pad.read(cx).project.clone());
+    view.update(|_, cx| project.update(cx, |p, _| p.set_test_history_limit(256)));
+    type_notes(&mut view, &pad, "private notes");
+    view.update(|window, cx| {
+        owner.update(cx, |shell, cx| {
+            for action in [
+                Action::Play,
+                Action::Render {
+                    filename: "test.wav".into(),
+                    choose: false,
+                },
+            ] {
+                let h = project.read(cx).history().unwrap();
+                let expected = Receipt {
+                    document_id: h.document().document_id().into(),
+                    revision: h.document().revision().into(),
+                    state_id: crate::workbench::control_summary::state_id(h),
+                };
+                assert!(
+                    shell
+                        .control_check(&Change { expected, action }, window, cx)
+                        .is_err()
+                );
+            }
+            for cue in [Osc::ScorePlay, Osc::ScoreRewind, Osc::ScoreMarkerNext] {
+                shell.osc_command(cue, window, cx);
+            }
+        })
+    });
+    view.run_until_parked();
+    assert!(!view.has_pending_prompt());
+    cx.read(|cx| {
+        assert!(pad.read(cx).dirty(cx));
+        assert_eq!(project.read(cx).history().unwrap().document().revision(), 0);
+    });
+}

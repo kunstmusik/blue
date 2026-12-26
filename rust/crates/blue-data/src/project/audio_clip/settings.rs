@@ -2,7 +2,7 @@ use super::{Element, Result, TimeValue, Writer};
 use crate::project::xml::number;
 
 /// How a bounded source passage traverses project time.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioClipSpeedMode {
     Original,
@@ -35,7 +35,7 @@ pub(super) enum Calibration {
     Bpm(f64),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 pub(super) struct Excerpt {
     mode: AudioClipSpeedMode,
     end: f64,
@@ -274,7 +274,7 @@ pub(super) fn duration_tolerance(value: f64) -> f64 {
     1e-9_f64.max(8.0 * f64::EPSILON * value)
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Retained, Clone, Debug, Default, PartialEq)]
 pub(super) struct Processing {
     gain: f64,
     transpose: f64,

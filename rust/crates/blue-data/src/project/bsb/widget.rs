@@ -44,7 +44,7 @@ impl ReadState<'_> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Font {
     name: String,
     size: f64,
@@ -123,14 +123,14 @@ pub struct BsbReplacementKey {
     pub widget_kind: &'static str,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Widget {
     kind: String,
     meta: WidgetMetadata,
     settings: Settings,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 struct WidgetMetadata {
     automate: bool,
     id: Option<String>,
@@ -258,7 +258,7 @@ fn group_name(n: &Element) -> Result<String> {
         .to_owned())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Settings {
     Group {
         title: String,
@@ -302,7 +302,7 @@ enum Settings {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Dial {
     Knob {
         width: i64,

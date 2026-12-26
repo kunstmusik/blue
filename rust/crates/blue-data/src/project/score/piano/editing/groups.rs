@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, mem};
 
 /// A move in roll-local beats and absolute pitch at the patch's revision.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoNoteMove {
     pub index: usize,
@@ -43,7 +43,7 @@ impl<'de> Deserialize<'de> for PianoNoteMove {
 }
 
 /// A resize in roll-local beats at the patch's revision.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoNoteResize {
     pub index: usize,
@@ -74,7 +74,7 @@ impl<'de> Deserialize<'de> for PianoNoteResize {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct GroupHistory(Inverse);
 
 impl GroupHistory {
@@ -88,7 +88,7 @@ impl GroupHistory {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 enum Inverse {
     Positions(Vec<(usize, NotePosition)>),
     Spans(Vec<(usize, NoteSpan)>),
@@ -96,7 +96,7 @@ enum Inverse {
     Restore(Vec<DetachedNote>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct DetachedNote {
     index: usize,
     key: NodeId,

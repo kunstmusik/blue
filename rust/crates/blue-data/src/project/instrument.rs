@@ -22,7 +22,7 @@ const JS: &str = "blue.orchestra.JavaScriptInstrument";
 const RHINO: &str = "blue.orchestra.RhinoInstrument";
 const DEFAULT_GENERIC_NAME: &str = "untitled";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default)]
 pub(super) struct Arrangement(Vec<Assignment>);
 impl Arrangement {
     pub fn read(
@@ -88,14 +88,14 @@ impl Arrangement {
 
 /// The authored origin of a private voice. The addresses name score objects
 /// and are only compared against the score that was just rendered.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq)]
 pub(in crate::project) struct VoiceSite {
     pub machine: usize,
     pub placement: usize,
     pub envelope: Option<envelope::Envelope>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Assignment {
     pub id: String,
     pub(super) enabled: bool,
@@ -210,7 +210,7 @@ pub(super) fn named_always_on_id(source: &str) -> Option<String> {
     (!source.bytes().all(|c| c.is_ascii_digit())).then(|| format!("{source}_alwaysOn"))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct Builder {
     editable: bool,
     interface: Interface,
@@ -229,7 +229,7 @@ impl Default for Builder {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct GenericInstrument {
     pub(super) kind: &'static str,
     enabled: bool,

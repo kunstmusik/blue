@@ -17,7 +17,7 @@ use crate::project::{
 use serde::{Deserialize, Serialize};
 use std::{mem, sync::Arc};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -244,7 +244,7 @@ fn check_text(fields: &[&str]) -> Result<(), EditError> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -296,7 +296,7 @@ impl SoundObjectEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct SoundObjectPatch {
     pub document: String,
     pub revision: u32,
@@ -310,14 +310,14 @@ named_patch! { SoundObjectPatch {
     op: SoundObjectEdit,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum SoundObjectAction {
     Edit(SoundObjectEdit),
     Restore(Arc<RestoredSoundObject>),
     RestoreMachine(MachineUndo),
 }
 
-#[derive(Debug)]
+#[derive(Retained, Debug)]
 pub(in crate::project) struct RestoredSoundObject {
     content: Content,
     name: Option<String>,

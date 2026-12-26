@@ -86,7 +86,7 @@ impl BlueData {
 }
 
 /// Line lists and selections of stored layers, addressed in traversal order.
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct LayerLines(Vec<(usize, Vec<String>, i64)>);
 
 impl BlueData {

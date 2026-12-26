@@ -17,7 +17,7 @@ pub use preset::author::BsbPresetEdit;
 pub(in crate::project) use preset::author::export as export_preset;
 use widget::Widget;
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(super) struct Interface {
     pub(super) editable: bool,
     width: i64,

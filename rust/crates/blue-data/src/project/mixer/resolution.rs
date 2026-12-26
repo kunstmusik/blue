@@ -2,7 +2,7 @@
 //! binary64 mantissa directly to avoid double rounding at grid boundaries.
 use super::{Element, Result};
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct Resolution {
     pub text: String,
     pub value: f64,

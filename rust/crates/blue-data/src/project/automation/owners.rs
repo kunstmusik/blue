@@ -14,7 +14,7 @@ use serde::Serialize;
 use std::{collections::HashMap, sync::Arc};
 
 /// A stored control, qualified by its owner within the current document.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationParameter {
     pub owner: String,

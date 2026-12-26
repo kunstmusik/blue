@@ -1,3 +1,7 @@
+mod retention;
+use retention::Limits;
+pub(crate) use retention::Reset;
+
 use std::time::SystemTime;
 
 use blue_data::project::{
@@ -10,6 +14,9 @@ use blue_data::project::{
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CommandError {
     ReadOnly,
+    Oversized(Reset),
+    Unsaveable,
+    ReplayLimit,
     InstrumentDraftMismatch,
     Edit(EditError),
 }
@@ -23,6 +30,9 @@ impl From<EditError> for CommandError {
 impl std::fmt::Display for CommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Oversized(reset) => write!(f, "{} exceeds this project's undo limit ({} bytes). No changes were applied.", reset.label, reset.limit),
+            Self::ReplayLimit => f.write_str("This history step would exceed the undo limit. The project and history have not changed."),
+            Self::Unsaveable => f.write_str("This edit would discard undo history while the project cannot be saved. Undo or reduce the project first."),
             Self::ReadOnly => f.write_str("Project is read only"),
             Self::InstrumentDraftMismatch => {
                 f.write_str("Instrument draft does not match its target")
@@ -183,6 +193,8 @@ fn change_label(kind: &ChangeKind, label: &'static str) -> &'static str {
 }
 
 struct Step {
+    bytes: usize,
+    staged: bool,
     selection: Option<Box<ScoreSelection>>,
     /// Usually one. Compound drafts and tool edits keep records in application order.
     inverse: Vec<UndoRecord>,
@@ -194,6 +206,9 @@ struct Step {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct HistoryPosition {
+    pub(crate) retained_bytes: usize,
+    pub(crate) byte_limit: usize,
+    pub(crate) action_limit: usize,
     pub(crate) revision: u32,
     pub(crate) cursor: usize,
     pub(crate) len: usize,
@@ -264,6 +279,12 @@ fn referenced_freeze(document: &ProjectDocument) -> Option<u64> {
 }
 
 pub struct ProjectHistory {
+    limits: Limits,
+    floor: u32,
+    xml_rejected: bool,
+    permission: Option<Reset>,
+    reset_live: Option<blue_data::project::LiveEdit>,
+    reset_selection: Option<Box<ScoreSelection>>,
     // A missing file can still be named by the saved project or an inverse.
     // This high-water mark never rewinds when undoing or branching.
     highest_freeze: Option<u64>,
@@ -276,6 +297,12 @@ pub struct ProjectHistory {
 impl ProjectHistory {
     pub fn new(document: ProjectDocument) -> Self {
         Self {
+            limits: Limits::default(),
+            floor: 0,
+            xml_rejected: false,
+            permission: None,
+            reset_live: None,
+            reset_selection: None,
             saved: Some(document.history_state()),
             highest_freeze: referenced_freeze(&document),
             document,
@@ -307,7 +334,9 @@ impl ProjectHistory {
     }
     /// The applied entry survives redo, unlike the document revision.
     pub(crate) fn applied_entry_id(&self) -> u32 {
-        self.undo.last().map_or(0, |step| step.entry_revision)
+        self.undo
+            .last()
+            .map_or(self.floor, |step| step.entry_revision)
     }
 
     pub fn undo_label(&self) -> Option<&'static str> {
@@ -320,6 +349,14 @@ impl ProjectHistory {
     pub(crate) fn position(&self) -> HistoryPosition {
         HistoryPosition {
             revision: self.document.revision(),
+            retained_bytes: self
+                .undo
+                .iter()
+                .chain(&self.redo)
+                .map(|step| step.bytes)
+                .sum(),
+            byte_limit: self.limits.bytes,
+            action_limit: self.limits.actions,
             cursor: self.undo.len(),
             len: self.undo.len() + self.redo.len(),
             saved: self.saved.clone(),
@@ -415,7 +452,7 @@ impl ProjectHistory {
             single_label
         };
         copy.publish_as_one(self.document.revision());
-        Ok(self.adopt(copy, inverse, kinds, label))
+        self.adopt(copy, inverse, kinds, label)
     }
 
     pub(crate) fn perform(
@@ -435,10 +472,14 @@ impl ProjectHistory {
             }
             _ => None,
         };
-        let Some(change) = self.document.submit(operation)? else {
+        let direct = self.direct_bytes(&operation, selection);
+        let request = direct.is_none().then(|| operation.clone());
+        let mut candidate = direct.is_none().then(|| self.document.clone());
+        let document = candidate.as_mut().unwrap_or(&mut self.document);
+        let Some(change) = document.submit(operation)? else {
             return Ok(None);
         };
-        if matches!(
+        let update_freeze = matches!(
             change.kind,
             ChangeKind::Freeze { .. }
                 | ChangeKind::SoundObject
@@ -447,9 +488,7 @@ impl ProjectHistory {
                 | ChangeKind::Clips
                 | ChangeKind::Structure(_)
                 | ChangeKind::Selection(_)
-        ) {
-            self.highest_freeze = self.highest_freeze.max(referenced_freeze(&self.document));
-        }
+        );
         let label = change_label(&change.kind, label);
         let selection = match &change.kind {
             ChangeKind::Selection(SelectionChange::SharedDefinition { .. }) => None,
@@ -459,7 +498,7 @@ impl ProjectHistory {
             ChangeKind::Freeze { text_targets } => {
                 let restored: Vec<_> = text_targets
                     .iter()
-                    .filter(|id| self.document.score_placement_key(id).is_some())
+                    .filter(|id| document.score_placement_key(id).is_some())
                     .collect();
                 let mut after: Vec<_> = selection
                     .iter()
@@ -500,15 +539,20 @@ impl ProjectHistory {
             }),
             _ => None,
         };
-        self.undo.push(Step {
+        let step = Step {
+            bytes: 0,
+            staged: direct.is_none(),
             selection,
             inverse: vec![change.inverse],
             label,
             committed_at: SystemTime::now(),
-            entry_revision: self.document.revision(),
-            after: self.state(),
-        });
-        self.redo.clear();
+            entry_revision: document.revision(),
+            after: document.history_state(),
+        };
+        self.publish_step(candidate, step, direct, request.as_ref())?;
+        if update_freeze {
+            self.highest_freeze = self.highest_freeze.max(referenced_freeze(&self.document));
+        }
         Ok(Some(change.kind))
     }
 
@@ -521,8 +565,10 @@ impl ProjectHistory {
         let Some(step) = from.last() else {
             return Ok(None);
         };
-        // Several records replay on a copy, so that one refusal changes nothing.
-        let mut copy = (step.inverse.len() > 1).then(|| self.document.clone());
+        // Replaying structural changes on a compact copy avoids moving
+        // spare Vec capacity into a shared restore record after a later
+        // edit expanded a collection. Multi-record replay is also atomic.
+        let mut copy = step.staged.then(|| self.document.clone());
         let document = copy.as_mut().unwrap_or(&mut self.document);
         let mut inverse = Vec::with_capacity(step.inverse.len());
         let mut kinds = Vec::with_capacity(step.inverse.len());
@@ -531,12 +577,25 @@ impl ProjectHistory {
             inverse.push(change.inverse);
             kinds.push(change.kind);
         }
+        let measured = step.measured_bytes(&inverse);
         if let Some(mut copy) = copy {
+            if measured > step.bytes
+                && from
+                    .iter()
+                    .chain(to.iter())
+                    .fold(measured - step.bytes, |total, other| {
+                        total.saturating_add(other.bytes)
+                    })
+                    > self.limits.bytes
+            {
+                return Err(CommandError::ReplayLimit);
+            }
             copy.publish_as_one(self.document.revision());
             self.document = copy;
         }
         let mut step = from.pop().expect("replayed the last step");
         step.inverse = inverse;
+        step.bytes = step.bytes.max(measured);
         to.push(step);
         Ok(widest_change(kinds))
     }
@@ -549,24 +608,29 @@ impl ProjectHistory {
         inverse: Vec<UndoRecord>,
         kinds: Vec<ChangeKind>,
         label: &'static str,
-    ) -> Option<ChangeKind> {
+    ) -> Result<Option<ChangeKind>, CommandError> {
         if inverse.is_empty() {
-            return None;
+            return Ok(None);
         }
-        self.document = document;
-        self.undo.push(Step {
+        let step = Step {
+            bytes: 0,
+            staged: true,
             selection: None,
-            inverse,
+            inverse: inverse.into_boxed_slice().into_vec(),
             label,
             committed_at: SystemTime::now(),
-            entry_revision: self.document.revision(),
-            after: self.state(),
-        });
-        self.redo.clear();
-        widest_change(kinds)
+            entry_revision: document.revision(),
+            after: document.history_state(),
+        };
+        self.publish_step(Some(document), step, None, None)?;
+        self.highest_freeze = self.highest_freeze.max(referenced_freeze(&self.document));
+        Ok(widest_change(kinds))
     }
 
     pub(crate) fn live_change(&self, undo: bool) -> Option<blue_data::project::LiveEdit> {
+        if let Some(live) = self.reset_live {
+            return Some(live);
+        }
         let step = if undo { &self.redo } else { &self.undo }.last()?;
         // Records of different kinds have no one live rule, except that a
         // stored setting adds nothing to hear, and control and Mixer edits
@@ -611,7 +675,11 @@ impl ProjectHistory {
             let restored = self.redo.last()?.selection.as_ref()?;
             Some((&restored.before, restored.previous_editor.as_deref()))
         } else {
-            Some((&self.undo.last()?.selection.as_ref()?.after, None))
+            let selected = self
+                .reset_selection
+                .as_ref()
+                .or_else(|| self.undo.last()?.selection.as_ref())?;
+            Some((&selected.after, None))
         }
     }
 
@@ -621,6 +689,7 @@ impl ProjectHistory {
 
     pub(crate) fn mark_saved(&mut self, state: HistoryState) {
         self.saved = Some(state);
+        self.xml_rejected = false;
     }
 }
 
@@ -921,7 +990,7 @@ mod tests {
                 inverse.push(change.inverse);
                 kinds.push(change.kind);
             }
-            history.adopt(copy, inverse, kinds, "Tool edit");
+            history.adopt(copy, inverse, kinds, "Tool edit").unwrap();
             let whole = Some(LiveEdit::Mixed {
                 structural,
                 routes: false,

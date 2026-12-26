@@ -18,7 +18,7 @@ use crate::project::{
 use serde::{Deserialize, Serialize};
 use std::{mem, sync::Arc};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum NoteProcessorTarget {
     #[serde(deserialize_with = "super::super::object_properties::empty_edit")]
@@ -40,7 +40,7 @@ pub struct NoteProcessorPreset {
     pub processors: Vec<NoteProcessor>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -70,7 +70,7 @@ impl NoteProcessorEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct NoteProcessorPatch {
     pub document: String,
     pub revision: u32,
@@ -85,19 +85,19 @@ named_patch! { NoteProcessorPatch {
     op: NoteProcessorEdit,
 } }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum NoteProcessorAction {
     Edit(NoteProcessorEdit),
     Restore(Arc<RestoredChains>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct RestoredChains {
     chain: Option<Chain>,
     preset: Option<PresetSwap>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Retained, Clone, Debug)]
 struct PresetSwap {
     slot: usize,
     name: String,

@@ -5,7 +5,7 @@ use crate::time::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderRange {
     pub start: f64,
@@ -14,7 +14,7 @@ pub struct RenderRange {
     pub looping: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
 pub struct TransportPatch {
     pub document: String,
     pub revision: u32,
