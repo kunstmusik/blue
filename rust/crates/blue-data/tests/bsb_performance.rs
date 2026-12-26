@@ -454,3 +454,61 @@ fn channel_assignment_and_pad_resize_replay_on_the_same_widgets() {
         }
     ));
 }
+
+#[test]
+fn bundled_patterns_bass_drum_tuning_survives_reopen_undo_and_redo_in_both_profiles() {
+    fn profiles(doc: &ProjectDocument) -> [String; 2] {
+        [doc.to_csd().unwrap(), doc.to_disk_csd().unwrap()]
+    }
+
+    let mut doc = load(include_str!(
+        "../../../../examples/general/patternsLayerGroupExample.blue"
+    ));
+    let instrument = doc.instrument_targets().remove(0);
+    assert_eq!(instrument.name, "b909");
+    let before = save(&doc);
+    let original = profiles(&doc);
+    let initial = doc.history_state();
+    let tune = state(&doc)
+        .widgets
+        .into_iter()
+        .find(|w| w.name == "bd_tune")
+        .unwrap();
+    let edit = BsbEdit::SetValue {
+        widget: tune.id,
+        value: 0.625,
+    };
+    let change = doc.submit(op(&doc, edit)).unwrap().unwrap();
+    let edited = save(&doc);
+    let updated = profiles(&doc);
+    let committed = doc.history_state();
+    assert_ne!(initial, committed);
+    for (old, new) in original.iter().zip(&updated) {
+        assert_eq!(old.matches(" init 0.33826926").count(), 1);
+        assert!(old.replace(" init 0.33826926", " init 0.625") == *new);
+    }
+
+    let reopened = load(&edited);
+    let ui = state(&reopened);
+    let knob = ui.widgets.iter().find(|w| w.name == "bd_tune").unwrap();
+    let BsbKind::Knob { value, binding, .. } = &knob.kind else {
+        panic!("expected the b909 bass drum tuning knob");
+    };
+    assert_eq!(*value, 0.625);
+    assert_eq!(binding.parameter_id.as_deref(), Some("2058652931"));
+    assert_eq!(binding.fixed_value, Some(0.625));
+    assert!(save(&reopened) == edited);
+    assert!(profiles(&reopened) == updated);
+
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.history_state(), initial);
+    assert_eq!(doc.instrument_targets()[0].id, instrument.id);
+    assert!(save(&doc) == before);
+    assert!(profiles(&doc) == original);
+
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.history_state(), committed);
+    assert_eq!(doc.instrument_targets()[0].id, instrument.id);
+    assert!(save(&doc) == edited);
+    assert!(profiles(&doc) == updated);
+}

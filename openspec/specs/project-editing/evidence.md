@@ -712,3 +712,9 @@ Setting, clearing or removing an instrument is refused only if known code would 
 ## Edits that make no sound
 
 `keep-playing-through-every-edit` classifies every operation for a running pass. [silent.rs](../../../rust/crates/blue-data/src/project/operation/silent.rs) lists the edits that change no sound, such as names, colors, heights, markers and comments, with no wildcard, so a new edit has to be placed. Undo and redo use the class of the command, except where they bring back a clip or stop. All other edits are taken live or wait for the next Play. The desktop behavior is in the [workbench evidence](../desktop-workbench/evidence.md#playback-continues-through-every-edit).
+
+## Phase 189 — Editing bundled BSB tuning
+
+The native regression in `bsb_performance::bundled_patterns_bass_drum_tuning_survives_reopen_undo_and_redo_in_both_profiles` uses the existing Patterns Layer Group example. Edit the b909 bd_tune binding (parameter 2058652931) to 0.625. Reload reproduces the canonical XML. Realtime and disk CSD each change exactly one initializer. On the original document, undo restores the original XML and generated text and redo restores the edit, including identity and history state.
+
+All 13 native bsb_performance tests passed with the locked portable toolchain. The independent review confirmed this narrow comparison. This test-only addition changes no runtime contract, permissions or dependencies. No script ran. It does not test history after reopening, editing through WASM, Electron interchange or acoustic equivalence.
