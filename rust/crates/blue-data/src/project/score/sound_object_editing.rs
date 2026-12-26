@@ -428,7 +428,8 @@ impl ProjectDocument {
                 let Content::Machine(machine) = &mut object.content else {
                     return Err(EditError::UnsupportedSoundObjectContent);
                 };
-                let Some(mut saved) = machine.edit(edit, channels)? else {
+                let Some(mut saved) = machine.edit(edit, channels, &mut object.basic.behavior)?
+                else {
                     return Ok(None);
                 };
                 if matches!(edit, MachineEdit::Bsb { .. }) && project.checked_save_xml().is_err() {
@@ -439,7 +440,7 @@ impl ProjectDocument {
                     let Content::Machine(machine) = &mut object.content else {
                         unreachable!("Machine edit keeps type")
                     };
-                    machine.restore(&mut saved);
+                    machine.restore(&mut saved, &mut object.basic.behavior);
                     return Err(EditError::InvalidBsbDesign);
                 }
                 *action = SoundObjectAction::RestoreMachine(saved);
@@ -449,7 +450,7 @@ impl ProjectDocument {
                 let Content::Machine(machine) = &mut object.content else {
                     return Err(EditError::UnsupportedSoundObjectContent);
                 };
-                machine.restore(saved);
+                machine.restore(saved, &mut object.basic.behavior);
                 return Ok(Some(ChangeKind::SoundObject));
             }
             SoundObjectAction::Restore(value) => (value.content.clone(), value.name.clone()),

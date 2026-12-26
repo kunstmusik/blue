@@ -179,5 +179,18 @@ const historicalObjects = [
 
 export const objectResources = [
   ...historicalObjects,
+  ...['-1', 'NOT_SUPPORTED'].flatMap((mode) => {
+    const timing = `<timeBehavior>${mode}</timeBehavior><repeatPoint type="FRAME"><frameCount>240</frameCount></repeatPoint>`;
+    const machine =
+      '<outputMode>AUDIO</outputMode><instrument type="blue.orchestra.BlueSynthBuilder"/>' +
+      '<scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT"><code/><noteText/><commandLine/></scoreGeneration><comment/>';
+    return [
+      [
+        'soundObject',
+        `<soundObject type="Sound">${timing}<instrumentText>voice</instrumentText></soundObject>`,
+      ],
+      ['soundObject', `<soundObject type="Machine">${timing}${machine}</soundObject>`],
+    ];
+  }),
   ...retainedObjects.map(([, xml, reject]) => ['soundObject', xml, reject]),
 ];

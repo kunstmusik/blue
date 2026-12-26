@@ -1140,10 +1140,11 @@ impl Score {
                             && generation.envelope_allowed
                             && p.chain.0.is_empty()
                             && row.object.basic.chain.0.is_empty()
-                            && matches!(
-                                row.object.basic.behavior,
-                                TimeBehavior::None | TimeBehavior::Scale
-                            ) {
+                            && match row.object.basic.behavior {
+                                TimeBehavior::None | TimeBehavior::Scale => true,
+                                TimeBehavior::NotSupported => machine.output == "AUDIO",
+                                TimeBehavior::Repeat | TimeBehavior::RepeatClassic => false,
+                            } {
                             // A Both script may generate only public notes. Decide from
                             // parsed self references without asking the host a second time.
                             let events = self.pattern_machine(&row.object, &mut generation)?;

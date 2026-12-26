@@ -28,7 +28,7 @@ impl SoundObjectFields {
     ) -> Result<Self> {
         let behavior = node
             .one("timeBehavior")
-            .map(|field| TimeBehavior::read(field, kind))
+            .map(|field| TimeBehavior::read(field, kind, node))
             .transpose()?
             .unwrap_or(default_behavior);
         let repeat = if let Some(repeat) = node.one("repeatPoint") {
@@ -190,12 +190,16 @@ impl TimeBehavior {
         }
     }
 
-    fn read(node: &Element, kind: &str) -> Result<Self> {
+    fn read(node: &Element, kind: &str, owner: &Element) -> Result<Self> {
         // Zak curves use placement coordinates directly. Embedded CSD is
         // inert. Other scalable objects need separate transform semantics.
         let unsupported = || match kind {
             "Comment" | "AudioFile" | "FrozenSoundObject" => Ok(Self::None),
             "ZakLineObject" | "CSDSoundObject" => Ok(Self::NotSupported),
+            // Legacy Sound always migrates to Audio. An explicit Machine
+            // can suppress its authored score timing only in Audio mode.
+            "Sound" => Ok(Self::NotSupported),
+            "Machine" if owner.required("outputMode")?.text()? == "AUDIO" => Ok(Self::NotSupported),
             _ => Err(node.unsupported("the NOT_SUPPORTED time behavior")),
         };
         let raw = node.text()?;

@@ -28,6 +28,54 @@ function voice(at) {
 }
 
 test(
+  'an inactive Machine only normalizes unsupported timing when activating score output',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const doc = new BlueProject(createRequire(import.meta.url)('../target/node/blue_data_wasm.js'));
+    t.after(() => doc.close());
+    const inactive = voice(0).replace(
+      '<outputMode>',
+      '<timeBehavior>-1</timeBehavior><repeatPoint>1.25</repeatPoint><outputMode>',
+    );
+    const xml = readFileSync(fixture, 'utf8').replace('</soundLayer>', inactive + '</soundLayer>');
+    assert.ok(doc.load(xml, 'machine.blue', 'legacy').ok);
+    const machine = doc.scoreObjectPropertiesTargets().find((row) => row.kind === 'machine');
+    assert.equal(machine.timeBehavior, 'NOT_SUPPORTED');
+    assert.equal(machine.repeatPoint.beats, 1.25);
+    const { scoreMode, language, editEnabled } = doc.machineSound(machine.id);
+    const configure = (output) => {
+      const { document, revision } = doc.patch(null, {});
+      return {
+        document,
+        revision,
+        target: machine.id,
+        op: {
+          type: 'machine',
+          edit: {
+            type: 'setConfiguration',
+            output,
+            scoreMode,
+            language,
+            editEnabled: !editEnabled,
+          },
+        },
+      };
+    };
+    const stale = configure('SCORE');
+    assert.ok(doc.applySoundObject(configure('AUDIO')));
+    assert.throws(() => doc.applySoundObject(stale));
+    assert.deepEqual(doc.scoreObjectProperties(machine.id), machine);
+    assert.ok(doc.applySoundObject(configure('SCORE')));
+    assert.deepEqual(doc.scoreObjectProperties(machine.id), { ...machine, timeBehavior: 'SCALE' });
+  },
+);
+
+test(
   'Machine authoring and private automation keep same-ID placements independent',
   {
     skip:

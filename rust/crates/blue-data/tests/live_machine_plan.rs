@@ -623,6 +623,41 @@ fn pattern_machine_templates_with_parameters_compile_in_both_modes() {
 const PATTERNS: &str = include_str!("../../../fixtures/pattern-machines.blue");
 
 #[test]
+fn pattern_audio_ignores_inactive_timing_for_every_controlled_occurrence() {
+    let xml = PATTERNS.replace("BOTH", "AUDIO");
+    let plain = load(&xml);
+    let reference = plan(&plain);
+    let disk = plain.to_disk_csd().unwrap();
+    let realtime = plain.to_csd().unwrap();
+    assert_eq!(reference.controls.len(), 12);
+    for mode in ["-1", "NOT_SUPPORTED"] {
+        let original = load(&xml.replace(
+            "<timeBehavior>2</timeBehavior>",
+            &format!("<timeBehavior>{mode}</timeBehavior><repeatPoint>1.25</repeatPoint>"),
+        ));
+        let saved = original.project().unwrap().checked_save_xml().unwrap();
+        assert_eq!(saved.matches("<timeBehavior>-1</timeBehavior>").count(), 2);
+        let reopened = load(&saved);
+        assert_eq!(
+            reopened.project().unwrap().checked_save_xml().unwrap(),
+            saved
+        );
+        for doc in [&original, &reopened] {
+            assert_eq!(doc.to_disk_csd().unwrap(), disk);
+            assert_eq!(doc.to_csd().unwrap(), realtime);
+            let pass = plan(doc);
+            assert_eq!(pass.playback.csd_text, reference.playback.csd_text);
+            assert_eq!(pass.controls.len(), reference.controls.len());
+            for (control, prior) in pass.controls.iter().zip(&reference.controls) {
+                assert_eq!(control.channel, prior.channel);
+                assert_eq!(control.value, prior.value);
+                assert!(control.manual_locked);
+            }
+        }
+    }
+}
+
+#[test]
 fn pattern_machine_rows_keep_controls_private_across_overlap_reorder_and_reload() {
     use blue_data::project::LayerEdit;
     for output in ["AUDIO", "BOTH"] {

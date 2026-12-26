@@ -459,6 +459,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **224. [Nested library XML](specs/project-xml/evidence.md#phase-224-nested-library-xml).** Rust reads three nested Java folder aliases. Both clients now retain mixed sibling order on exchange and preserve new same-name sibling folders during manual import. Keep older index ties and original Java writer evidence separate.
 - **225. [Reference and time limits](specs/project-xml/evidence.md#phase-225-reference-and-time-limits).** Keep source keys distinct from generated IDs. Check the two mixed ordinal conventions, automation ownership, project PPQ and large coordinates on native and WebAssembly.
 - **225b. [Explicit timing](specs/project-xml/evidence.md#phase-225b-explicit-timing).** Retain the unsupported timing sentinel and repeat point on Zak and embedded CSD objects. Normalize inert Comment and AudioFile markers.
+- **226. [Inactive Machine timing](specs/project-xml/evidence.md#phase-226-inactive-machine-timing).** Preserve Audio Machine and Sound timing across transfer and recurring Pattern rows. Restore the exact mode on undo after enabling Score or Both.
 
 ### Desktop follow-ups
 

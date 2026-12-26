@@ -260,6 +260,139 @@ fn targets(doc: &ProjectDocument) -> Vec<String> {
 }
 
 #[test]
+fn audio_machine_keeps_inactive_timing_until_score_output_is_enabled() {
+    use blue_data::project::{MachineEdit, MachineOutput, TimeBehavior};
+
+    let plain = load(&layer(&machine("0"))).to_disk_csd().unwrap();
+    let save = |doc: &ProjectDocument| doc.project().unwrap().checked_save_xml().unwrap();
+    for (raw, output) in [
+        ("-1", MachineOutput::Score),
+        ("NOT_SUPPORTED", MachineOutput::Both),
+    ] {
+        let xml = layer(&machine("0")).replace(
+            "<outputMode>",
+            &format!(
+                "<timeBehavior>{raw}</timeBehavior><repeatPoint>1.25</repeatPoint><outputMode>"
+            ),
+        );
+        let mut doc = load(&xml);
+        let before = save(&doc);
+        assert!(before.contains("<timeBehavior>-1</timeBehavior>"));
+        assert_eq!(save(&load(&before)), before);
+        assert_eq!(doc.to_disk_csd().unwrap(), plain);
+        assert_eq!(
+            doc.to_csd().unwrap(),
+            load(&layer(&machine("0"))).to_csd().unwrap()
+        );
+        let key = targets(&doc).remove(0);
+        let timing = doc.object_properties(&key).unwrap();
+        assert_eq!(timing.time_behavior, TimeBehavior::NotSupported);
+        assert_eq!(timing.repeat_point.unwrap().beats, 1.25);
+        let sound = doc.machine_sound(&key).unwrap();
+        let configure = |output| MachineEdit::SetConfiguration {
+            output,
+            score_mode: sound.score_mode,
+            language: sound.language,
+            edit_enabled: sound.edit_enabled,
+        };
+        assert!(
+            edit(&mut doc, &key, configure(MachineOutput::Audio))
+                .unwrap()
+                .is_none()
+        );
+        let mut reserved = load(&xml.replace(">gain</objectName>", ">MACHINE_ID</objectName>"));
+        let reserved_key = targets(&reserved).remove(0);
+        let snapshot = save(&reserved);
+        let revision = reserved.revision();
+        assert_eq!(
+            edit(&mut reserved, &reserved_key, configure(MachineOutput::Both)).unwrap_err(),
+            blue_data::project::EditError::ReservedMachineControl
+        );
+        assert_eq!(save(&reserved), snapshot);
+        assert_eq!(reserved.revision(), revision);
+
+        let change = edit(&mut doc, &key, configure(output)).unwrap().unwrap();
+        let after = save(&doc);
+        let active = doc.object_properties(&key).unwrap();
+        assert_eq!(active.time_behavior, TimeBehavior::Scale);
+        assert_eq!(active.repeat_point, timing.repeat_point);
+        assert_eq!(save(&load(&after)), after);
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(save(&doc), before);
+        assert_eq!(doc.object_properties(&key).unwrap(), timing);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&doc), after);
+
+        assert_eq!(targets(&doc), [key]);
+
+        // Direct active sentinels still lack a safe score transform.
+        let bad = xml.replace(
+            ">AUDIO<",
+            if output == MachineOutput::Both {
+                ">BOTH<"
+            } else {
+                ">SCORE<"
+            },
+        );
+        let revision = doc.revision();
+        let failure = doc.load_xml(&bad, "active.blue", "active");
+        assert!(!failure.ok);
+        assert!(
+            failure
+                .diagnostics
+                .last()
+                .unwrap()
+                .issue
+                .path
+                .ends_with("/timeBehavior[1]")
+        );
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(save(&doc), after);
+    }
+}
+
+#[test]
+fn activating_a_machine_preserves_an_authored_repeat_and_its_events() {
+    use blue_data::project::{MachineEdit, MachineOutput, TimeBehavior};
+
+    let voice = machine("0")
+        .replace(
+            "<outputMode>",
+            "<timeBehavior>3</timeBehavior><repeatPoint>1.25</repeatPoint><outputMode>",
+        )
+        .replace("<noteText/>", "<noteText>i1 0 0.5 337 0.05</noteText>");
+    let mut doc = load(&layer(&voice));
+    let key = targets(&doc).remove(0);
+    let initial = doc.object_properties(&key).unwrap();
+    assert_eq!(initial.time_behavior, TimeBehavior::Repeat);
+    let sound = doc.machine_sound(&key).unwrap();
+    let change = edit(
+        &mut doc,
+        &key,
+        MachineEdit::SetConfiguration {
+            output: MachineOutput::Score,
+            score_mode: sound.score_mode,
+            language: sound.language,
+            edit_enabled: sound.edit_enabled,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let score = doc.to_disk_csd().unwrap();
+    assert_eq!(score.matches("\t337\t0.05").count(), 2);
+    assert_eq!(doc.object_properties(&key).unwrap(), initial);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.object_properties(&key).unwrap(), initial);
+    assert_eq!(
+        doc.machine_sound(&key).unwrap().output,
+        MachineOutput::Audio
+    );
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.to_disk_csd().unwrap(), score);
+    assert_eq!(doc.object_properties(&key).unwrap(), initial);
+}
+
+#[test]
 fn editable_private_lanes_keep_same_ids_isolated_across_csd_history_and_reload() {
     use blue_data::project::{ChangeKind, EditError, MachineEdit, ScoreLinePoint};
 

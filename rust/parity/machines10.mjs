@@ -20,6 +20,16 @@ export function machineCases({ add, canonical, replace }) {
       patternGroup.replaceAll('BOTH', mode) + '  </score>',
     );
     add('controlled Pattern Machine single ' + mode, rows.replaceAll('11001', '1'));
+    if (mode === 'AUDIO') {
+      const inactive = rows
+        .replaceAll('11001', '1')
+        .replaceAll(
+          '<timeBehavior>2</timeBehavior><outputMode>AUDIO',
+          '<timeBehavior>-1</timeBehavior><outputMode>AUDIO',
+        );
+      assert.equal(inactive.match(/<timeBehavior>-1<\/timeBehavior>/g)?.length, 2);
+      add('controlled Pattern Machine single with inactive timing', inactive);
+    }
     add('controlled Pattern Machine recurring ' + mode, rows, {
       patternOracle: mode === 'AUDIO' ? 'audio' : undefined,
     });
@@ -79,6 +89,17 @@ ${legacy ? '' : '<outputMode>AUDIO</outputMode><scoreGeneration mode="CSOUND_SCO
   const silent = replace(canonical, 'i1 0 2 440 0.2', 'i1 0 2 440 0');
   const place = (voices) => replace(silent, '</soundLayer>', voices + '</soundLayer>');
   add('automated Machine tone', place(voice(0)));
+  for (const mode of ['-1', 'NOT_SUPPORTED']) {
+    const timing = `<timeBehavior>${mode}</timeBehavior><repeatPoint>1.25</repeatPoint>`;
+    add(
+      `Legacy Sound retains inactive timing ${mode}`,
+      place(voice(0, true).replace('<instrument ', timing + '<instrument ')),
+    );
+    add(
+      `Audio Machine retains inactive timing ${mode}`,
+      place(voice(0).replace('<outputMode>', timing + '<outputMode>')),
+    );
+  }
   add('repeated automated Machine', place(voice(0) + voice(1)));
   add(
     'clipped automated Machine',

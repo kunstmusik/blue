@@ -11,7 +11,7 @@ use crate::project::{
     instrument::machine_controls::MachineControlHistory,
     mixer::{Curve, Parameter, Resolution},
     opcode::OpcodeListAction,
-    score::Content,
+    score::{Content, TimeBehavior},
     xml::valid_text,
 };
 use serde::{Deserialize, Serialize};
@@ -204,7 +204,7 @@ pub(in crate::project) struct MachineUndo(Inverse);
 
 #[derive(Clone, Debug)]
 enum Inverse {
-    Configuration(Configuration),
+    Configuration(Configuration, TimeBehavior),
     InterfaceEditEnabled(bool),
     Texts(Vec<MachineTextChange>),
     Control(MachineControlHistory),
@@ -369,6 +369,7 @@ impl Machine {
         &mut self,
         edit: &MachineEdit,
         channels: Vec<String>,
+        behavior: &mut TimeBehavior,
     ) -> Result<Option<MachineUndo>, EditError> {
         let inverse = match edit {
             MachineEdit::Opcode { .. } => return Err(EditError::UnsupportedSoundObjectContent),
@@ -408,7 +409,15 @@ impl Machine {
                 if *output == MachineOutput::Both && self.template.machine_has_reserved_control() {
                     return Err(EditError::ReservedMachineControl);
                 }
-                Inverse::Configuration(next)
+                // Activating the score path resets only the inactive sentinel.
+                // Swap it with the configuration so undo restores the original XML.
+                let timing =
+                    if *output != MachineOutput::Audio && *behavior == TimeBehavior::NotSupported {
+                        TimeBehavior::Scale
+                    } else {
+                        *behavior
+                    };
+                Inverse::Configuration(next, timing)
             }
             MachineEdit::SetText { field, value } => {
                 if self.text_mut(*field) == value {
@@ -539,14 +548,19 @@ impl Machine {
             }
         };
         let mut undo = MachineUndo(inverse);
-        self.restore(&mut undo);
+        self.restore(&mut undo, behavior);
         Ok(Some(undo))
     }
 
-    pub(in crate::project) fn restore(&mut self, saved: &mut MachineUndo) {
+    pub(in crate::project) fn restore(
+        &mut self,
+        saved: &mut MachineUndo,
+        behavior: &mut TimeBehavior,
+    ) {
         match &mut saved.0 {
             Inverse::Opcode(_) => unreachable!("Machine UDO restore requires placement row keys"),
-            Inverse::Configuration(next) => {
+            Inverse::Configuration(next, timing) => {
+                mem::swap(behavior, timing);
                 let previous = self.configuration();
                 self.output = next.output.name().into();
                 self.scripted = next.score_mode == MachineScoreMode::Script;
