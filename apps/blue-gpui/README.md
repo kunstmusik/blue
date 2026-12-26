@@ -175,6 +175,18 @@ the next launch offers **Later**, **Recover** or **Discard Copy** for the
 private copy. When opening a project, a newer unclaimed `.blue~` also
 offers recovery. Blue never removes that foreign file for you.
 
+You can also choose a `.blue~` copy through the regular **Open** picker on
+Welcome or in the File menu, or drop it onto Blue. Blue identifies it as a
+recovery copy even if the original is newer. If a recent project is missing,
+Blue checks for a surviving copy beside it. Choose **Cancel** to leave it
+alone or **Recover** to open it. Active, changed or unreadable copies cannot
+be recovered through this prompt.
+
+The recovered project is marked modified. The first Save opens **Save As**.
+Blue suggests the original name and folder for a sibling backup. If the
+original still exists, choose another `.blue` filename. Recovering or saving
+does not remove the sibling or add the backup to Recent Projects.
+
 Recovery opens a new unsaved project without the original's script or
 audio permissions. Use Save As, preferably in the original folder if the
 project uses relative paths. Check media references before playing.

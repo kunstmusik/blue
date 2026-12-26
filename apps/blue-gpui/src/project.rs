@@ -252,7 +252,19 @@ impl ProjectEditor {
     }
 
     pub(crate) fn save_directory(&self) -> Option<&Path> {
-        self.session.save_directory()
+        self.session
+            .save_directory()
+            .or_else(|| self.recovery.save_hint.as_deref()?.parent())
+    }
+
+    pub(crate) fn save_name(&self) -> &str {
+        self.recovery
+            .save_hint
+            .as_deref()
+            .filter(|_| self.path().is_none())
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled.blue")
     }
 
     pub(crate) fn source_directory(&self) -> Option<SourceDirectory> {

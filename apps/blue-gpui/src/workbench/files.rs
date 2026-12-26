@@ -97,6 +97,15 @@ pub(crate) fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, Str
     Ok(path)
 }
 
+pub(crate) use super::file_drop::follow_external_drags;
+
+pub(crate) fn open_path(path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_absolute() && crate::recovery::is_backup(&path) {
+        return Ok(path);
+    }
+    project_path(path, false)
+}
+
 pub(crate) fn pick_project(
     project_folder: Option<PathBuf>,
     window: &mut Window,
@@ -114,7 +123,7 @@ pub(crate) fn pick_project(
             .await
             .map_err(|e| e.to_string())?
             .and_then(|mut paths| paths.pop())
-            .map(|path| project_path(path, false))
+            .map(open_path)
             .transpose()
     }
 }
@@ -245,10 +254,17 @@ impl Workbench {
     }
 
     fn open_in_new_window(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || self.project_has_modal(window, cx) {
+        if self.picking
+            || window.has_active_prompt()
+            || self.frame_prompt_active(cx)
+            || self.project_has_modal(window, cx)
+        {
             return;
         }
-        match project_path(path, false) {
+        match open_path(path) {
+            Ok(path) if crate::recovery::is_backup(&path) => {
+                crate::recovery::open_backup(path, window, cx)
+            }
             Ok(path) => {
                 let preview = ProjectEditor::open(path.clone(), true);
                 if preview.history().is_some() {
@@ -304,7 +320,11 @@ impl Workbench {
     }
 
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) {
+        if self.picking
+            || !Self::owns_window(window, cx)
+            || self.frame_prompt_active(cx)
+            || window.has_active_prompt()
+        {
             return;
         }
         self.picking = true;
@@ -323,6 +343,9 @@ impl Workbench {
                     return;
                 }
                 match result {
+                    Ok(Some(path)) if crate::recovery::is_backup(&path) => {
+                        crate::recovery::open_backup(path, window, cx)
+                    }
                     Ok(Some(path)) => {
                         crate::open_workbench(Input::from(ProjectEditor::open(path, true)), cx)
                     }
@@ -514,11 +537,12 @@ impl Workbench {
             .unwrap_or_else(|| PathBuf::from("."));
         let source = project.read(cx).source_directory();
         let executor = cx.background_executor().clone();
+        let name = project.read(cx).save_name().to_owned();
         let selection = crate::file_dialog::save_path(
             crate::file_dialog::specs::PROJECT_SAVE
                 .request()
                 .starting_folder(Some(directory))
-                .suggested_name(Some("Untitled.blue")),
+                .suggested_name(Some(&name)),
             window,
             cx,
         );

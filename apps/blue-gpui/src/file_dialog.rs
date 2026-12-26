@@ -105,6 +105,7 @@ impl<'a> Request<'a> {
 
 // ── Shared filter slices ──────────────────────────────────────────────────────
 
+pub(crate) const PROJECT_OPEN_EXTENSIONS: &[&str] = &["blue", "blue~"];
 const BLUE_PROJECT_FILTERS: &[Filter] = &[Filter {
     name: "Blue Project",
     extensions: &["blue"],
@@ -472,7 +473,10 @@ pub(crate) mod specs {
     pub(crate) const PROJECT_OPEN: Spec = Spec {
         kind: Kind::OpenFile,
         title: "Open Blue Project",
-        filters: BLUE_PROJECT_FILTERS,
+        filters: &[Filter {
+            name: "Blue Project or Recovery Copy",
+            extensions: PROJECT_OPEN_EXTENSIONS,
+        }],
         all_files: false,
         category: Category::Project,
     };
@@ -1815,7 +1819,8 @@ fn prod_after_tests() {
             assert_eq!(recorded[0].kind, Kind::OpenFile);
             assert_eq!(recorded[0].title, "Open Blue Project");
             assert_eq!(recorded[0].category, Category::Project);
-            assert_eq!(recorded[0].filters, BLUE_PROJECT_FILTERS);
+            assert_eq!(recorded[0].filters[0].extensions, ["blue", "blue~"]);
+            assert_eq!(specs::PROJECT_SAVE.filters[0].extensions, ["blue"]);
             assert!(!recorded[0].all_files);
             assert_eq!(recorded[0].starting_folder, Some(canonical.clone()));
         });

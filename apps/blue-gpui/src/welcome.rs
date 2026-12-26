@@ -52,6 +52,13 @@ impl Welcome {
         crate::window_content_id(window, cx) == Some(cx.entity_id())
     }
 
+    pub(crate) fn accepts_action(window: &mut Window, cx: &mut Context<Self>) -> bool {
+        Self::owns_window(window, cx)
+            && !crate::recovery::question_pending(cx.entity_id(), cx)
+            && !window.has_active_prompt()
+            && !window.has_active_dialog(cx)
+    }
+
     fn sync_native_menu(window: &Window, cx: &mut Context<Self>) {
         if window.is_window_active() && Self::owns_window(window, cx) {
             crate::controls::deselect(cx);
@@ -62,13 +69,13 @@ impl Welcome {
     }
 
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.picking && Self::owns_window(window, cx) && !window.has_active_dialog(cx) {
+        if !self.picking && Self::accepts_action(window, cx) {
             Self::enter_workbench(ProjectEditor::new_project(cx), window, cx);
         }
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
         self.picking = true;
@@ -97,7 +104,7 @@ impl Welcome {
     }
 
     fn open_example_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
         self.picking = true;
@@ -125,7 +132,7 @@ impl Welcome {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
         self.picking = true;
@@ -150,7 +157,7 @@ impl Welcome {
     }
 
     fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
         match files::project_path(path, false) {
@@ -160,7 +167,7 @@ impl Welcome {
     }
 
     fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
         let window_handle = window.window_handle();
@@ -177,6 +184,9 @@ impl Welcome {
     }
 
     fn load_project(path: PathBuf, window: &mut Window, cx: &mut App) {
+        if crate::recovery::is_backup(&path) {
+            return crate::recovery::open_backup(path, window, cx);
+        }
         let preview = ProjectEditor::open(path.clone(), true);
         if preview.history().is_some() {
             Self::enter_workbench(preview, window, cx);
@@ -198,10 +208,19 @@ impl Welcome {
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let checks = PlaybackChecks::default();
-        div()
+        files::follow_external_drags(div())
             .id("welcome")
             .debug_selector(|| "welcome".into())
             .track_focus(&self.focus)
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let [path] = files.paths()
+                    && !this.picking
+                    && Self::accepts_action(window, cx)
+                    && let Ok(path) = files::open_path(path.clone())
+                {
+                    Self::load_project(path, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewProject, window, cx| {
                 this.new_project(window, cx);
             }))
@@ -223,7 +242,11 @@ impl Render for Welcome {
             .on_action(cx.listener(|this, _: &ImportOrcSco, window, cx| {
                 this.open_source(files::Request::OrcSco, window, cx);
             }))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|_, _: &CloseWindow, window, cx| {
+                if Self::accepts_action(window, cx) {
+                    window.remove_window();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

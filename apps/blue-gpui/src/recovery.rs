@@ -2,6 +2,8 @@
 //! accepted discard invalidates the pending task before releasing its records.
 mod cleanup;
 mod offer;
+mod question;
+pub(crate) use question::question_pending;
 mod sidecar;
 mod store;
 #[cfg(test)]
@@ -16,6 +18,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use store::Lease;
+
+pub(crate) use offer::open_backup;
+pub(crate) use sidecar::is_backup;
 
 struct Location {
     root: PathBuf,
@@ -101,6 +106,8 @@ pub(crate) struct Recovery {
     running: bool,
     pending: Option<Task<()>>,
     original: Option<PathBuf>,
+    // Only a selected or checked sibling supplies a Save As suggestion.
+    pub(crate) save_hint: Option<PathBuf>,
 }
 
 #[derive(Default)]

@@ -103,7 +103,10 @@ impl SoundFontViewer {
             })
             .on_drop(cx.listener(
                 |viewer, drag: &crate::workbench::file_manager::FileDrag, window, cx| {
-                    if crate::workbench::file_drop::has_extension(&drag.0.path, &["blue"]) {
+                    if crate::workbench::file_drop::has_extension(
+                        &drag.0.path,
+                        crate::file_dialog::PROJECT_OPEN_EXTENSIONS,
+                    ) {
                         crate::workbench::file_drop::receive_listed(
                             viewer,
                             drag,

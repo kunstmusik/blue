@@ -32,6 +32,14 @@ pub(crate) struct Candidate {
     length: u64,
 }
 
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        // An unrelated child can still have a duplicate between fork and
+        // exec. The last owner ends its lease here, even if that copy lingers.
+        let _ = self.lease.as_file().unlock();
+    }
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Unverified temporary CSD")
 }

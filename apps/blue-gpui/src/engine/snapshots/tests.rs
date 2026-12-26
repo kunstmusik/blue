@@ -72,6 +72,24 @@ fn interruption_releases_lease_and_review_is_exclusive_and_optional() {
 }
 
 #[test]
+fn a_duplicate_descriptor_cannot_extend_the_review_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("csd");
+    let run = Candidate::create_in(&root, TEXT).unwrap();
+    let duplicate = run.lease.as_file().try_clone().unwrap();
+    assert!(scan(&root).unwrap().is_empty());
+    drop(run);
+    let mut review = scan(&root).unwrap();
+    assert_eq!(review.len(), 1);
+    drop(duplicate);
+    assert!(scan(&root).unwrap().is_empty());
+    assert!(matches!(
+        review.pop().unwrap().remove().unwrap(),
+        Removal::Deleted
+    ));
+}
+
+#[test]
 fn replacement_before_or_after_review_and_unowned_snapshots_survive() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("csd");

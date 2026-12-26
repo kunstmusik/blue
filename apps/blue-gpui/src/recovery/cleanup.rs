@@ -233,6 +233,12 @@ const CHOICES: [&str; 4] = [
 ];
 
 async fn ask(mut files: Vec<Candidate>, owner: Option<EntityId>, cx: &mut AsyncWindowContext) {
+    if files.is_empty() {
+        return;
+    }
+    let Ok(Some(_claim)) = cx.update(|window, cx| super::question::claim(owner, window, cx)) else {
+        return;
+    };
     while !files.is_empty() {
         let batch: Vec<_> = files.drain(..files.len().min(PAGE)).collect();
         let notice = match &batch[0] {

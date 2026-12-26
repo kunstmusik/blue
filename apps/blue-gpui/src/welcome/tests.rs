@@ -705,3 +705,152 @@ fn welcome_open_example_uses_managed_library_and_ignores_stale_reply(cx: &mut Te
     assert_ne!(old, replacement);
     assert_welcome(&mut view2, &replacement);
 }
+
+#[gpui::test]
+fn recovery_open_older_backup_keeps_the_original_and_suggests_its_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    init(cx, &dir.path().join("recents"));
+    let original = dir.path().join("song.BLUE");
+    let backup = dir.path().join("song.BLUE~");
+    fs::write(&backup, START).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&backup)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    fs::write(&original, "original").unwrap();
+    let (handle, mut view, welcome) = open(cx);
+    for answer in ["Cancel", "Recover"] {
+        click(&mut view, "welcome-open");
+        cx.simulate_path_prompt_response(|_| Some(vec![backup.clone()]));
+        view.run_until_parked();
+        let (_, detail) = view.pending_prompt().unwrap();
+        assert!(detail.contains("Recovery copy") && detail.contains("song.BLUE~"));
+        assert!(!detail.contains("newer"));
+        view.simulate_prompt_answer(answer);
+        view.run_until_parked();
+        if answer == "Cancel" {
+            assert_welcome(&mut view, &welcome);
+            assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        }
+    }
+    let recovered = cx.read(|cx| cx.windows().into_iter().find(|h| *h != handle).unwrap());
+    let mut view = VisualTestContext::from_window(recovered, cx);
+    let project = view.update(|window, cx| {
+        window.activate_window();
+        let root = window.root::<Root>().flatten().unwrap();
+        let shell = crate::window_content(root.read(cx), cx)
+            .downcast::<Workbench>()
+            .ok()
+            .unwrap();
+        shell.read(cx).script_project().unwrap()
+    });
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert!(editor.history().unwrap().dirty());
+        assert!(editor.path().is_none() && editor.directory().is_none());
+        assert!(editor.track_audio_root().is_none());
+        assert!(!editor.java_enabled() && !editor.javascript_enabled());
+        assert!(recents::paths(cx).is_empty());
+    });
+    let destination = dir.path().join("saved.blue");
+    for choice in [None, Some(&backup), Some(&original), Some(&destination)] {
+        key(&mut view, "s");
+        assert!(cx.did_prompt_for_new_path());
+        let dialogs = cx.update(crate::file_dialog::recorded_dialogs);
+        let save = dialogs.last().unwrap();
+        assert_eq!(save.suggested_name.as_deref(), Some("song.BLUE"));
+        assert!(
+            same_file::is_same_file(save.starting_folder.as_ref().unwrap(), dir.path()).unwrap()
+        );
+        cx.simulate_new_path_selection(|_| choice.cloned());
+        view.run_until_parked();
+        if cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("OK");
+            view.run_until_parked();
+        }
+        assert_eq!(fs::read_to_string(&original).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), START);
+        if choice != Some(&destination) {
+            assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+            assert!(cx.read(|cx| recents::paths(cx).is_empty()));
+        }
+    }
+    assert_eq!(view.document_path().as_ref(), Some(&destination));
+    cx.read(|cx| assert_eq!(recents::paths(cx), [destination]));
+}
+
+#[gpui::test]
+fn recovery_missing_recent_project_and_explicit_drop_check_the_reply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    init(cx, &dir.path().join("recents"));
+    let original = dir.path().join("lost.blue");
+    let backup = dir.path().join("lost.blue~");
+    fs::write(&backup, START).unwrap();
+    cx.update(|cx| recents::record(&original, cx));
+    let (_, mut view, welcome) = open(cx);
+    view.dispatch_action(crate::OpenRecentProject {
+        path: original.clone(),
+    });
+    view.run_until_parked();
+    let (_, detail) = view.pending_prompt().unwrap();
+    assert!(detail.contains("could not be found") && detail.contains("save it as a .blue file"));
+    fs::write(&original, "appeared").unwrap();
+    view.simulate_prompt_answer("Recover");
+    view.run_until_parked();
+    assert!(view.pending_prompt().unwrap().1.contains("changed"));
+    view.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_welcome(&mut view, &welcome);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    fs::remove_file(&original).unwrap();
+    crate::test_support::drop_files(&mut view, "welcome-new", std::slice::from_ref(&backup));
+    assert!(
+        view.pending_prompt()
+            .unwrap()
+            .1
+            .contains("could not be found")
+    );
+    view.simulate_prompt_answer("Recover");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    assert!(!original.exists());
+    assert_eq!(fs::read_to_string(&backup).unwrap(), START);
+    cx.read(|cx| assert_eq!(recents::paths(cx), [original]));
+}
+
+#[gpui::test]
+fn recovery_reply_cannot_open_from_a_replaced_welcome(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    init(cx, &dir.path().join("recents"));
+    let path = dir.path().join("late.blue~");
+    fs::write(&path, START).unwrap();
+    let (_, mut view, old) = open(cx);
+    key(&mut view, "o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.run_until_parked();
+    view.dispatch_action(crate::CloseWindow);
+    view.run_until_parked();
+    assert_welcome(&mut view, &old);
+    assert!(view.pending_prompt().is_some());
+    let replacement = view.update(|window, cx| {
+        let replacement = cx.new(|cx| Welcome::new(window, cx));
+        window.replace_root(cx, |window, cx| Root::new(replacement.clone(), window, cx));
+        replacement
+    });
+    view.simulate_prompt_answer("Recover");
+    view.run_until_parked();
+    view.update(|window, cx| old.update(cx, |_, cx| assert!(!Welcome::accepts_action(window, cx))));
+    assert_welcome(&mut view, &replacement);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    assert!(cx.read(|cx| recents::paths(cx).is_empty()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), START);
+    fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap()
+        .try_lock()
+        .unwrap();
+}

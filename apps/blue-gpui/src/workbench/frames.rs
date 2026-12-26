@@ -379,8 +379,40 @@ impl Workbench {
         }
     }
 
+    fn prompt_owner(&self) -> EntityId {
+        match &self.playback {
+            super::Playback::Project(editor) => editor.entity_id(),
+            super::Playback::Editor(source, _) | super::Playback::SourceOnly(source) => {
+                source.entity_id()
+            }
+        }
+    }
+
+    pub(crate) fn recovery_prompt_key(window: &mut Window, cx: &mut App) -> Option<EntityId> {
+        if let Some(owner) = super::file_drop::window_owner(window, cx) {
+            let shell = owner.read(cx);
+            if shell.retired
+                || shell.picking
+                || shell.frame_prompt_active(cx)
+                || shell.script_prompt_open(cx)
+            {
+                return None;
+            }
+            return Some(shell.prompt_owner());
+        }
+        let root = window.root::<component::Root>().flatten()?;
+        let content = crate::window_content(root.read(cx), cx);
+        if let Ok(welcome) = content.clone().downcast::<crate::welcome::Welcome>()
+            && welcome.read(cx).picking
+        {
+            return None;
+        }
+        Some(content.entity_id())
+    }
+
     pub(super) fn frame_prompt_active(&self, cx: &App) -> bool {
-        self.clips_modal.active()
+        crate::recovery::question_pending(self.prompt_owner(), cx)
+            || self.clips_modal.active()
             || matches!(&self.playback,super::Playback::Project(project) if project.read(cx).prompt_active())
     }
 

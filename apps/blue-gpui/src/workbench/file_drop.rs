@@ -1,6 +1,6 @@
 //! Files dragged from the File Manager or the operating system. A release is
 //! the only authority a drop has: it reads or copies the one file it names and
-//! never grants execution. A `.blue` project opens in its own window from any
+//! never grants execution. A project or recovery copy opens in its own window from any
 //! target, so it never replaces the current project.
 use super::{Workbench, file_manager::FileDrag, files, frames::Frame};
 use gpui_kit::*;
@@ -58,7 +58,7 @@ pub(super) fn offers(dragged: &[PathBuf], extensions: &[&str]) -> bool {
 }
 
 fn project(dragged: &[PathBuf]) -> Option<&PathBuf> {
-    offers(dragged, &["blue"]).then(|| &dragged[0])
+    offers(dragged, crate::file_dialog::PROJECT_OPEN_EXTENSIONS).then(|| &dragged[0])
 }
 
 /// Accept file drops on an element. An element with its own `can_drop` must
@@ -150,8 +150,24 @@ pub(super) fn receive_listed<V: 'static>(
     };
     let expected = revision(view, window, cx);
     let entry = drag.0.clone();
-    let is_project = has_extension(&entry.path, &["blue"]);
-    let checked = cx.background_spawn(async move { entry.revalidate() });
+    let is_project = has_extension(&entry.path, crate::file_dialog::PROJECT_OPEN_EXTENSIONS);
+    let checked = cx.background_spawn(async move {
+        // A listed recovery copy must never become an ordinary project after
+        // canonicalization, even when its link still has the listed target.
+        let backup = crate::recovery::is_backup(&entry.path);
+        if backup && !entry.path.symlink_metadata()?.is_file() {
+            return Err(std::io::Error::other(
+                "Choose a regular recovery copy, not a link.",
+            ));
+        }
+        let path = entry.revalidate()?;
+        if backup && !crate::recovery::is_backup(&path) {
+            return Err(std::io::Error::other(
+                "The recovery copy changed. Refresh the folder.",
+            ));
+        }
+        Ok(path)
+    });
     cx.spawn_in(window, async move |view, cx| {
         let result = checked.await;
         let _ = view.update_in(cx, |view, window, cx| {
@@ -178,7 +194,7 @@ pub(super) fn receive_listed<V: 'static>(
 /// file drag events do not change that, so a drop after a shortcut would be
 /// lost. One mouse move at the drag position restores targeting. A window root
 /// applies this once.
-pub(super) fn follow_external_drags<E: InteractiveElement>(element: E) -> E {
+pub(crate) fn follow_external_drags<E: InteractiveElement>(element: E) -> E {
     element.on_drag_move(|_: &DragMoveEvent<ExternalPaths>, window, cx| {
         if window.last_input_was_keyboard() {
             window.defer(cx, |window, cx| {
@@ -202,7 +218,7 @@ pub(super) fn open_if_project(dragged: &[PathBuf], window: &mut Window, cx: &mut
     true
 }
 
-fn window_owner(window: &Window, cx: &App) -> Option<Entity<Workbench>> {
+pub(super) fn window_owner(window: &Window, cx: &App) -> Option<Entity<Workbench>> {
     let root = window.root::<gpui_kit::component::Root>().flatten()?;
     let view = crate::window_content(root.read(cx), cx);
     view.clone().downcast::<Workbench>().ok().or_else(|| {

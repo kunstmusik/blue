@@ -545,3 +545,108 @@ fn newer_recording_owns_the_track_and_bin_before_listed_validation_returns(
         assert!(!xml().contains("Newer.wav"), "{target}");
     }
 }
+
+#[gpui::test]
+fn recovery_project_drop_and_file_open_never_bind_the_backup_as_a_project(cx: &mut TestAppContext) {
+    let (dir, _, mut view) = test_support::open_score(cx, SINE, true);
+    let backup = dir.path().join("other.blue~");
+    fs::write(&backup, "<bad>").unwrap();
+    let before = view.document_path();
+    drop_files(
+        &mut view,
+        "timeline-lane-0-0",
+        std::slice::from_ref(&backup),
+    );
+    said(&mut view, cx, "Cannot recover");
+    fs::write(&backup, SINE).unwrap();
+    drop_files(
+        &mut view,
+        "timeline-lane-0-0",
+        std::slice::from_ref(&backup),
+    );
+    assert!(view.pending_prompt().unwrap().1.contains("other.blue~"));
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    view.dispatch_action(crate::OpenProject);
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![backup.clone()]));
+    view.run_until_parked();
+    assert!(view.pending_prompt().unwrap().1.contains("other.blue~"));
+    view.simulate_prompt_answer("Recover");
+    view.run_until_parked();
+    assert_eq!(view.document_path(), before);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    assert_eq!(fs::read_to_string(backup).unwrap(), SINE);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn listed_recovery_link_never_opens_its_project_or_records_a_recent(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = test_support::open_score(cx, SINE, true);
+    let project = dir.path().join("real.blue");
+    let link = dir.path().join("alias.blue~");
+    fs::write(&project, SINE).unwrap();
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let drag = listed_file(&link);
+    cx.update(|cx| crate::recents::install_at(dir.path().join("recents"), cx));
+    let before = cx.read(|cx| cx.windows());
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            super::receive_listed(owner, &drag, None, window, cx, |_, _, _, _| {
+                panic!("recovery copy reached a panel")
+            });
+        });
+    });
+    view.run_until_parked();
+    said(&mut view, cx, "regular recovery copy");
+    cx.read(|cx| {
+        assert_eq!(cx.windows(), before);
+        assert!(crate::recents::paths(cx).is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_late_recovery_candidate_or_error_cannot_replace_a_pending_question(cx: &mut TestAppContext) {
+    let (dir, _, mut view) = test_support::open_score(cx, SINE, true);
+    let backup = dir.path().join("late.blue~");
+    let missing = dir.path().join("missing.blue~");
+    fs::write(&backup, SINE).unwrap();
+    cx.update(|cx| cx.set_prompt_builder(gpui_kit::fallback_prompt_renderer));
+    let mut question = view.update(|window, cx| {
+        crate::recovery::open_backup(backup.clone(), window, cx);
+        crate::recovery::open_backup(missing, window, cx);
+        window.prompt(
+            gpui_kit::PromptLevel::Warning,
+            "Save changes?",
+            None,
+            &["Cancel", "Save"],
+            cx,
+        )
+    });
+    view.run_until_parked();
+    assert_eq!(question.try_recv(), Ok(None));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    File::options()
+        .read(true)
+        .write(true)
+        .open(backup)
+        .unwrap()
+        .try_lock()
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_recovery_question_reserves_its_project_until_the_reply(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = test_support::open_score(cx, SINE, true);
+    let backup = dir.path().join("hold.blue~");
+    fs::write(&backup, SINE).unwrap();
+    view.update(|window, cx| crate::recovery::open_backup(backup, window, cx));
+    view.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).frame_prompt_active(cx)));
+    view.dispatch_action(crate::OpenProject);
+    view.run_until_parked();
+    assert!(view.pending_prompt().unwrap().1.contains("hold.blue~"));
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert!(!cx.read(|cx| shell.read(cx).frame_prompt_active(cx)));
+}

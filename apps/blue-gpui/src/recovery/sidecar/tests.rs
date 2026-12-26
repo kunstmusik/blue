@@ -1,6 +1,10 @@
 use super::*;
 use std::time::{Duration, SystemTime};
 
+fn newer(original: &Path) -> io::Result<Option<String>> {
+    Ok(read(original)?.map(|backup| backup.xml))
+}
+
 fn project(root: &Path) -> PathBuf {
     let path = root.join("song.blue");
     fs::write(&path, "original").unwrap();
@@ -173,4 +177,99 @@ fn changed_source_before_first_capture_or_during_staging_never_creates_a_backup(
     assert!(Sidecar::prepare(&path, "new", "original").is_err());
     assert!(!sibling(&path).unwrap().exists());
     assert_eq!(fs::read_to_string(path).unwrap(), "replaced");
+}
+
+#[test]
+fn recovery_explicit_older_copy_still_requires_an_inactive_regular_sibling() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("score.BluE");
+    let backup = sibling(&path).unwrap();
+    fs::write(&path, "original").unwrap();
+    fs::write(&backup, "older").unwrap();
+    let file = File::options().write(true).open(&backup).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+    assert!(read(&path).unwrap().is_none());
+    file.try_lock().unwrap();
+    assert!(read(&backup).is_err());
+    file.unlock().unwrap();
+    let candidate = read(&backup).unwrap().unwrap();
+    assert_eq!(candidate.original, path);
+    assert!(candidate.verify().is_ok());
+    assert!(file.try_lock().is_err());
+    drop(candidate);
+    file.set_len(LIMIT as u64 + 1).unwrap();
+    assert!(read(&backup).is_err());
+    file.set_len(5).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(
+        read(&backup)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Cannot access the original")
+    );
+}
+
+#[test]
+fn recovery_rechecks_original_presence_and_sibling_identity_on_reply() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("score.blue");
+    let backup = sibling(&path).unwrap();
+    fs::write(&backup, "copy").unwrap();
+    let candidate = read(&path).unwrap().unwrap();
+    assert_eq!(candidate.xml, "copy");
+    fs::write(&path, "new original").unwrap();
+    assert!(candidate.verify().is_err());
+    let candidate = read(&backup).unwrap().unwrap();
+    fs::rename(&backup, temp.path().join("moved")).unwrap();
+    fs::write(&backup, "copy").unwrap();
+    assert!(candidate.verify().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_rejects_linked_names_and_in_place_edits_even_with_restored_time() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("score.blue");
+    let backup = sibling(&path).unwrap();
+    fs::write(&backup, "copy").unwrap();
+    let candidate = read(&backup).unwrap().unwrap();
+    let time = backup.metadata().unwrap().modified().unwrap();
+    fs::write(&backup, "edit").unwrap();
+    File::options()
+        .write(true)
+        .open(&backup)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert!(candidate.verify().is_err());
+    symlink(temp.path().join("absent"), &path).unwrap();
+    assert!(read(&backup).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    symlink(&path, &backup).unwrap();
+    assert!(read(&backup).is_err());
+}
+
+#[test]
+fn recovery_rechecks_original_bytes_with_restored_timestamp_and_bounds_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = project(temp.path());
+    let backup = sibling(&path).unwrap();
+    fs::write(&backup, "copy").unwrap();
+    let candidate = read(&backup).unwrap().unwrap();
+    let time = path.metadata().unwrap().modified().unwrap();
+    fs::write(&path, "modified").unwrap();
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    assert!(candidate.verify().is_err());
+    drop(candidate);
+    file.set_len(LIMIT as u64 + 1).unwrap();
+    assert_eq!(
+        read(&backup).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
 }

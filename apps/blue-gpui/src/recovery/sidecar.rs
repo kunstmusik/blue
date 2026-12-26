@@ -187,37 +187,176 @@ impl Sidecar {
     }
 }
 
-/// Only offer strictly newer copies, as in Java Blue's OpenProjectAction.
-/// The caller must validate the XML and keep the reopened document unsaved.
-pub(super) fn newer(original: &Path) -> io::Result<Option<String>> {
-    let path = sibling(original)?;
-    regular(original)?;
-    let source = FileVersion::new(File::open(original)?)?;
+/// A reader holds the lock through the prompt but never adopts the file for
+/// writing or retirement. Revalidate both names after the user answers.
+pub(super) struct Backup {
+    pub(super) original: PathBuf,
+    path: PathBuf,
+    pub(super) xml: String,
+    source: Option<(FileVersion, String)>,
+    reader: SharedRead,
+    directory: Handle,
+    explicit: bool,
+}
+
+struct SharedRead(FileVersion);
+
+impl Drop for SharedRead {
+    fn drop(&mut self) {
+        // A subprocess can briefly inherit this descriptor during spawn.
+        // Release our lock explicitly even if another copy is still open.
+        let _ = self.0.identity.as_file().unlock();
+    }
+}
+
+// The original may be corrupt or non-UTF-8. Keep only a digest while asking.
+fn original_digest(version: &FileVersion) -> io::Result<String> {
+    let len = version.metadata.len();
+    if len > LIMIT as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The original project exceeds the 64 MiB recovery limit.",
+        ));
+    }
+    let mut file = version.identity.as_file();
+    file.rewind()?;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != len {
+        return Err(conflict());
+    }
+    Ok(blue_host::sha256_hex(&bytes))
+}
+
+impl Backup {
+    pub(super) fn detail(&self) -> String {
+        let original = self.original.display();
+        let status = if self.source.is_none() {
+            format!("The original project could not be found at {original}.")
+        } else if self.explicit {
+            format!("The original project at {original} will stay unchanged.")
+        } else {
+            format!("This copy is newer than {original}.")
+        };
+        format!(
+            "Recovery copy: {}\n{status}\n\nRecover opens a separate unsaved project. Use Save As to save it as a .blue file.",
+            self.path.display()
+        )
+    }
+
+    pub(super) fn verify(&self) -> io::Result<()> {
+        verify_bytes(self.reader.0.identity.as_file(), &self.xml)?;
+        if let Some((source, digest)) = &self.source
+            && original_digest(source)? != *digest
+        {
+            return Err(conflict());
+        }
+        self.check_paths()
+    }
+
+    fn check_paths(&self) -> io::Result<()> {
+        let original_unchanged = match &self.source {
+            Some((source, _)) => source.check_path(&self.original)?,
+            None => {
+                matches!(self.original.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            }
+        };
+        if !original_unchanged
+            || directory(&self.path)? != self.directory
+            || !self.reader.0.check_path(&self.path)?
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn is_backup(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("blue~"))
+}
+
+pub(super) fn read(request: &Path) -> io::Result<Option<Backup>> {
+    let explicit = is_backup(request);
+    let original = if explicit {
+        // Preserve native path bytes and the exact case of the ASCII suffix.
+        let extension = request
+            .extension()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix('~'))
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        request.with_extension(extension)
+    } else {
+        request.to_owned()
+    };
+    let path = sibling(&original)?;
     match regular(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => return Ok(None),
         result => result?,
+    };
+    let directory = directory(&path)?;
+    let source = match regular(&original) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        result => Some(
+            result
+                .and_then(|_| FileVersion::new(File::open(&original)?))
+                .map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!(
+                            "Cannot access the original project {}: {e}",
+                            original.display()
+                        ),
+                    )
+                })?,
+        ),
     };
     let version = FileVersion::new(File::open(&path)?)?;
     let file = version.identity.as_file();
     match file.try_lock_shared() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::WouldBlock) if !explicit => return Ok(None),
+        Err(TryLockError::WouldBlock) => {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "The recovery copy is in use.",
+            ));
+        }
         Err(e) => return Err(e.into()),
     }
-    if version.metadata.modified()? <= source.metadata.modified()? {
+    let reader = SharedRead(version);
+    let version = &reader.0;
+    let file = version.identity.as_file();
+    if !explicit
+        && let Some(source) = &source
+        && version.metadata.modified()? <= source.metadata.modified()?
+    {
         return Ok(None);
     }
     if !(1..=LIMIT as u64).contains(&version.metadata.len()) {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a nonempty recovery copy of at most 64 MiB.",
+        ));
     }
+    let source = source
+        .map(|source| original_digest(&source).map(|digest| (source, digest)))
+        .transpose()?;
     let mut xml = String::new();
     file.take(version.metadata.len() + 1)
         .read_to_string(&mut xml)?;
-    if xml.len() as u64 != version.metadata.len()
-        || !version.check_path(&path)?
-        || !source.check_path(original)?
-    {
+    if xml.len() as u64 != version.metadata.len() {
         return Err(conflict());
     }
-    Ok(Some(xml))
+    let backup = Backup {
+        original,
+        path,
+        xml,
+        source,
+        reader,
+        directory,
+        explicit,
+    };
+    backup.check_paths()?;
+    Ok(Some(backup))
 }
