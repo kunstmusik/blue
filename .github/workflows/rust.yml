@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: '0'
@@ -115,6 +115,15 @@ jobs:
       - name: Test the physical MIDI service without opening hardware
         run: 'cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::'
 
+      - name: Test Windows engine host and loopback transport without audio
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: media::waveform::tests::reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant \
+            | tee "$RUNNER_TEMP/engine-tests.log"
+          grep -F "loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "loopback_tcp_bound_probes_both_ports_before_reporting_ready ... ok" "$RUNNER_TEMP/engine-tests.log"
+
   gpui:
     runs-on: macos-15
     timeout-minutes: 45
@@ -135,21 +144,26 @@ jobs:
         run: |
           rustup toolchain install "$(node ../../rust/toolchain.mjs gpui --version)" --profile minimal --component rustfmt,clippy
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Cache Cargo registry and desktop dependencies
+      - name: Cache desktop Cargo registry
         uses: actions/cache@v5
         with:
-          # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue-gpui/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gpui-registry-
+      - name: Cache desktop dependency builds for this toolchain and dependency graph
+        uses: actions/cache@v5
+        with:
+          # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
+          path: |
             apps/blue-gpui/target/debug/build/*
             !apps/blue-gpui/target/debug/build/blue-data
             !apps/blue-gpui/target/debug/build/blue-gpui
             !apps/blue-gpui/target/debug/build/blue-host
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-gpui-
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
       - name: Check the independent desktop dependency inventory
         run: node ../../scripts/rust-licenses.mjs gpui
       - name: Check desktop assets and font notices
@@ -181,33 +195,54 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            fontconfig fonts-dejavu-core openjdk-17-jre-headless
+          mkdir -p "$HOME/.local/share/fonts"
+          cp assets/fonts/*.ttf "$HOME/.local/share/fonts/"
+          fc-cache "$HOME/.local/share/fonts"
+          java -version
       - name: Report the checked-in desktop toolchain
         run: rustc -vV
-      - name: Cache Cargo registry and desktop dependencies
+      - name: Cache desktop Cargo registry
         uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue-gpui/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gpui-registry-
+      - name: Cache desktop dependency builds for this toolchain and dependency graph
+        uses: actions/cache@v5
+        with:
+          # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
+          path: |
             apps/blue-gpui/target/debug/build/*
             !apps/blue-gpui/target/debug/build/blue-data
             !apps/blue-gpui/target/debug/build/blue-gpui
             !apps/blue-gpui/target/debug/build/blue-host
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-headless-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-gpui-headless-
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
       # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
       - name: Build the desktop binary
         run: cargo build --locked --bin Blue
-      - name: Test project files, authoring and layout using simulated windows
+      - name: Check Linux desktop including test and zoom code
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features zoom-probe -- -D warnings
+      - name: Run the full Linux headless suite
+        if: runner.os == 'Linux'
+        run: cargo test --locked --bin Blue
+      - name: Test Windows project files, authoring and layout using simulated windows
+        if: runner.os == 'Windows'
         run: |
           set -o pipefail
           cargo test --locked --bin Blue --features gpui-kit/test-support -- --exact \
+            file_dialog::tests::starting_folder_resolution_canonicalizes_and_omits_missing \
             engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
             workbench::files_test::welcome_new_project_saves_and_reopens_blank \
             workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \
             workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
             | tee "$RUNNER_TEMP/desktop-tests.log"
-          grep -F "test result: ok. 4 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"
+          grep -F "test result: ok. 5 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"

@@ -3,8 +3,10 @@ use blue_data::project::ProjectDocument;
 use gpui_kit::{self as gpui, TestAppContext};
 
 const SIGNAL: &str = include_str!("../../../../../../rust/fixtures/bsb-controls.blue");
+#[cfg(target_os = "macos")]
 const HIDDEN: &str =
     include_str!("../../../../../../examples/pieces/stevenYi/09_hidden_laws/hidden_laws.blue");
+#[cfg(target_os = "macos")]
 const PATTERNS: &str =
     include_str!("../../../../../../examples/general/patternsLayerGroupExample.blue");
 

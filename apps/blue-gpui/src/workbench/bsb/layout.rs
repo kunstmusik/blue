@@ -158,7 +158,7 @@ impl Layout {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     fn measure(interface: &BsbInterface, measure: &Measure) -> Self {
         Self::measure_widgets(&interface.widgets, measure, SCROLL_PADDING)
     }
