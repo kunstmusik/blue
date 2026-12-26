@@ -25,3 +25,9 @@ Blue SHALL compare the same authoring workflow against Electron with per-step re
 - **WHEN** the composer saves that project, makes a further edit, undoes it to clean, closes the project and reopens the saved file
 - **THEN** the reopened project is clean with the same authored order, targets, maps and generated events
 - **AND** the evidence identifies simulated input, picker substitutions, native interactions and blocked steps separately for each application
+
+#### Scenario: Choose a placement time behavior or time format
+
+- **WHEN** a composer opens an enabled time choice by clicking its label, center or chevron
+- **THEN** the same named selector opens across the displayed field
+- **AND** Escape dismisses it without an edit and a disabled control does not accept a choice

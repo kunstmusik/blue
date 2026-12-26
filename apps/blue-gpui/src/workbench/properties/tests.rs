@@ -47,6 +47,75 @@ fn set_text(
 }
 
 #[gpui::test]
+fn property_menus_open_across_the_label_center_and_chevron(cx: &mut TestAppContext) {
+    use gpui_kit::{Role, base::test_support::snapshots, point, test::TestWindowExt};
+
+    let (pane, mut view) = open(cx);
+    let [mut binding, _] = bindings();
+    binding.properties.time_behavior = TimeBehavior::Scale;
+    let _subscription = view.update(|_, cx| {
+        cx.subscribe(&pane, |_, _: &ProjectOperation, _| {
+            panic!("navigating or dismissing a menu must not emit a project edit")
+        })
+    });
+    view.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.set_projection(Some(binding), false, window, cx);
+        });
+    });
+    view.run_until_parked();
+
+    let formats = |cx: &gpui::App| {
+        let panel = pane.read(cx);
+        [Field::Start, Field::Duration, Field::Repeat].map(|field| panel.input(field).smpte)
+    };
+    let initial = cx.read(formats);
+    for (selector, name) in [
+        ("score-properties-start-format", "Start Time format"),
+        (
+            "score-properties-duration-format",
+            "Subjective Duration format",
+        ),
+        ("score-properties-behavior", "Time Behavior"),
+    ] {
+        let frame = view.debug_bounds(selector).unwrap();
+        let button = view.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .find(|node| node.role() == Some(Role::Button) && node.label() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name} button"))
+                .bounds()
+        });
+        for x in [
+            frame.left() + px(15.),
+            frame.center().x,
+            frame.right() - px(15.),
+        ] {
+            let at = point(x, frame.center().y);
+            assert!(button.contains(&at), "{name} missed {at:?} in {frame:?}");
+            view.simulate_click(at, Default::default());
+            view.run_until_parked();
+            view.update(|window, _| {
+                assert!(window.try_find("popup-menu").is_some(), "{name} at {at:?}");
+            });
+            view.simulate_keystrokes("down escape");
+            view.run_until_parked();
+            view.update(|window, _| assert!(window.try_find("popup-menu").is_none()));
+            assert_eq!(cx.read(formats), initial);
+        }
+    }
+
+    let repeat = view.debug_bounds("score-properties-repeat-format").unwrap();
+    view.simulate_click(
+        point(repeat.right() - px(15.), repeat.center().y),
+        Default::default(),
+    );
+    view.run_until_parked();
+    view.update(|window, _| assert!(window.try_find("popup-menu").is_none()));
+    assert_eq!(cx.read(formats), initial);
+}
+
+#[gpui::test]
 fn retained_zak_timing_keeps_repeat_dormant_during_rename(cx: &mut TestAppContext) {
     let (pane, mut view) = open(cx);
     let [mut binding, _] = bindings();

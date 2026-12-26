@@ -379,6 +379,27 @@ impl PianoRollEditor {
         self.painted_cursor.get()
     }
 
+    /// Locate a visible pitch row in the measured editor, including an empty roll.
+    #[cfg(test)]
+    pub(in crate::workbench) fn grid_point(
+        &self,
+        beat: f64,
+        octave: i64,
+        degree: i64,
+    ) -> Option<Point<Pixels>> {
+        let space = self.scroll.measured.get()?;
+        let pitch = octave * space.domain.degrees + degree;
+        let row = space
+            .rows()
+            .find(|&row| space.domain.pitch_at_row(row) == pitch)?;
+        let at = space.bounds.origin
+            + point(
+                px(space.x(beat) as f32),
+                px((space.y(row) + space.row_px / 2.) as f32),
+            );
+        space.contains_grid(at).then_some(at)
+    }
+
     #[cfg(test)]
     pub(crate) fn note_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
         let note = self.binding.as_ref()?.roll.notes.get(index)?;

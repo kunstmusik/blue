@@ -12,9 +12,9 @@ Use two new GenericInstruments with distinct assignments and short deterministic
 
 Reorder a group and a populated layer. Verify note and layer changes independently through Undo and Redo. Check that the correct nested editor and assignment remain reachable. Save, make a durable edit, undo to clean, close and reopen that file. Compare the persisted project, maps, order and generated realtime and disk events against the authored inputs. Preserve the exact saved input or a reproducible recipe and digest for the next check.
 
-## UI scope
+## Electron UI reference
 
-No visible change. This slice tests existing controls. If a defect requires a visible fix, capture the running reference and scope the fix before implementation. Keep the blocked step open through its retest.
+The running reference at 92d8cc222 supplied 18 offline captures per size, including the PolyObject properties view. Preserve the layout of the existing controls. Scope any defect to the blocked step and compare the running reference before integration. Keep the blocked step open through its retest.
 
 Use `packages/blue-app/src/renderer/components/workbench/WorkbenchShell.tsx`, `packages/blue-app/src/renderer/components/workbench/panels/ScorePanel.tsx` and the PianoRoll and PatternObject editors as the Electron references. Compare dark 1200 × 768 at 100% and 900 × 650 at 120% with matched display scale, viewport, project and state. Record revisions and observed limits, including nested insertion separately from dragging an existing note.
 
@@ -25,3 +25,15 @@ Use `packages/blue-app/src/renderer/components/workbench/WorkbenchShell.tsx`, `p
 ## Constitution and license review
 
 Original GPL-3.0-or-later desktop tests and documentation within Blue under LICENSING.md. Reuse existing Blue test patterns and disposable inputs. No imported material, inventory or notice changes. No new runtime, build or packaging dependencies, Node requirements, helper responsibilities or native integrations. Preserve the canonical project, history and publication boundaries. No engine, script or device access in ordinary checks. Keep later audio opt-in on the private managed server with isolated output. Distinguish simulated checks from macOS, Linux and Windows native interaction.
+
+## Electron interaction baseline
+
+The comparison used disposable offline profiles on macOS in dark mode at 2×, at 1200 × 768 with 100% zoom and 900 × 650 with 120%. The eight reviewed source files matched 92d8cc222. Other export files differed. The actual main and renderer SHA-256 prefixes were `c5d7460d40eb` and `e180e7542cf5`. Playwright drove the running Electron UI with simulated input, collecting 18 views per size. This comparison did not start an engine.
+
+From Welcome choose New Project, open Orchestra and enter two assignments and their instrument bodies. Add and reorder a group, create a second layer and set tempo to 120 with a change to 60 at beat 2. Change the meter from 3/4 to 7/8 at bar 2. Place the four-beat PolyObject at beat zero. Its properties did not expose the GPUI Time Behavior choice. Inside the group the Add SoundObject → PianoRoll command dismissed without a visible placement at either size. The before and after PNGs matched byte-for-byte within each run and re-entry from Root still showed an empty lane. This is the first blocked comparison for note editing. The cause was not established.
+
+Independently a sibling PatternObject layer moved up and the Edit menu's Undo and Redo restored and reversed the visible order. Properties showed “No properties available” after Redo. No equivalent pattern-step editing, save, reopen, physical interaction or sound claim. Keep exchange-authored-composition task 1.5 separate.
+
+## Property menu correction
+
+The first run left Scale selected. At 1300 × 920 with a 166 × 26 Time Behavior field, the Kit button's measured accessible bounds covered only 67 × 24 at the left. Clicking the field center did nothing. Clicking 15 logical pixels from its left edge opened the menu and let the same simulation complete. At both reference sizes the restored GPUI Score Object Properties view showed the complete dropdown frame. Electron's Score Object Properties for a PolyObject omitted Time Behavior. Retain Blue's existing choice, field frame, right chevron and keyboard behavior. Stretch the trigger's wrapper inside that frame. Verify the left, middle and chevron for Time Behavior, Start Time format and Subjective Duration format, cancellation and read-only behavior. Do not change serialized data or add a second click target.

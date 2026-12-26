@@ -388,7 +388,11 @@ fn menu(
     interaction: u64,
     view: WeakEntity<ScoreObjectProperties>,
 ) -> Div {
+    // Kit wraps the button in an auto-sized popup trigger. Stretch that
+    // wrapper so the full-width button and popup anchor span the field.
     control()
+        .flex_col()
+        .items_stretch()
         .relative()
         .debug_selector(move || id.into())
         .child(

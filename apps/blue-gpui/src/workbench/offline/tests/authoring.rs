@@ -1,3 +1,4 @@
+mod controls;
 mod exchange;
 mod library_instrument;
 
