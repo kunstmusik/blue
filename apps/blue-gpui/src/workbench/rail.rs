@@ -20,10 +20,11 @@ type RailItem = (PanelId, DockPlacement, &'static str);
 pub(super) fn dock_height_and_rail_size(
     viewport: Size<Pixels>,
     rem: Pixels,
+    project_messages: Rems,
 ) -> (Pixels, Size<Pixels>) {
     let top = transport::Layout::for_viewport(viewport, rem).height_rem()
         + crate::menus::row_rem(viewport.height, rem);
-    let height = (viewport.height - rem * top).max(px(0.));
+    let height = (viewport.height - rem * top - project_messages.to_pixels(rem)).max(px(0.));
     let rail = size(
         unit(SIDE).to_pixels(rem).min(viewport.width * 0.18),
         // At maximum zoom reserve room for both Kit tab bars, the note
@@ -61,8 +62,12 @@ impl Workbench {
         }
 
         let slideout = self.slideout(cx);
-        let (_, rail) =
-            dock_height_and_rail_size(crate::window_frame::content_size(window), window.rem_size());
+        let viewport = crate::window_frame::content_size(window);
+        let (_, rail) = dock_height_and_rail_size(
+            viewport,
+            window.rem_size(),
+            self.project_message_height(viewport.height, window.rem_size(), cx),
+        );
         let side = rail.width;
         let active = slideout.as_ref().map(|(id, _, _, _)| *id);
         let [left, right, bottom] = [

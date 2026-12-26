@@ -494,38 +494,39 @@ impl Workbench {
         file: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(tab) = self.pane_for(key, cx) else {
-            return;
+            return false;
         };
         if window.has_active_dialog(cx) {
             window.activate_window();
-            return;
+            return false;
         }
         // Revealing a sibling can detach Mixer before its input receives
         // Blur, including when a floating frame dispatches the command.
         if key != PanelKey::Mixer && !self.settle_mixer(None, window, cx) {
-            return;
+            return false;
         }
         if self.slideout(cx).is_some_and(|(_, _, _, pane)| pane != tab) {
             self.dismiss_slideout(window, cx);
             if self.slideout(cx).is_some() {
-                return;
+                return false;
             }
         }
         let id = tab.entity_id().into();
         self.preferences.focus_file = None;
         if self.queue_reveal(id, true) {
             self.preferences.focus_file = file;
-            return;
+            return true;
         }
         if self.reveal_floating_with_file(id, true, file.clone(), cx) {
-            return;
+            return true;
         }
         self.show_panel(id, window, cx);
         window.activate_window();
         self.focus_panel(id, window, cx);
         self.load_panel_file(id, file, window, cx);
+        true
     }
 
     pub(super) fn focus_panel(&self, id: PanelId, window: &mut Window, cx: &mut App) {

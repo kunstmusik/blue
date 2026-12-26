@@ -20,6 +20,7 @@ mod presentation;
 mod project_code;
 #[cfg(test)]
 mod project_code_test;
+mod project_messages;
 mod project_properties;
 mod project_sounds;
 mod rail;
@@ -2180,6 +2181,7 @@ impl Workbench {
     }
 
     fn show_output(&self, window: &mut Window, cx: &mut App) {
+        self.select_output_view(false, cx);
         self.show_panel(self.output, window, cx);
     }
 
@@ -2479,6 +2481,7 @@ impl Render for Workbench {
             el.child(crate::menus::row(window, cx, checks))
         })
         .child(self.transport_bar(transport::Layout::new(window), cx))
+        .children(self.project_messages(window, cx))
         .child(
             self.rail_layout(
                 self.edge_drop_targets(

@@ -19,6 +19,7 @@ use std::{cell::Cell, rc::Rc};
 
 #[cfg(test)]
 mod output_tests;
+mod project_messages;
 
 enum OutputTarget {
     Notice,
@@ -38,6 +39,7 @@ pub struct Output {
     heading: SharedString,
     messages: SharedString,
     failed: bool,
+    project: project_messages::ProjectMessages,
     diagnostics: Vec<SharedString>,
     message: SharedString,
     syntax: Option<(String, Rgba)>,
@@ -83,6 +85,7 @@ impl Output {
             status,
             messages: player.read(cx).messages(),
             failed: player.read(cx).failed,
+            project: Default::default(),
             diagnostics: Vec::new(),
             message: SharedString::default(),
             syntax: None,
@@ -138,7 +141,9 @@ impl Output {
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
-        if let Some((_, selected)) = &self.selected {
+        if !self.project.visible
+            && let Some((_, selected)) = &self.selected
+        {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.messages[selected.clone()].to_owned(),
             ));
@@ -148,13 +153,18 @@ impl Output {
     }
 
     fn copy_all(&self, cx: &mut Context<Self>) {
-        if !self.messages.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.messages.to_string()));
+        let text = if self.project.visible {
+            &self.project.text
+        } else {
+            &self.messages
+        };
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
-        if !self.messages.is_empty() {
+        if !self.project.visible && !self.messages.is_empty() {
             self.cleared = self.published;
             self.has_notice = false;
             self.target = None;
@@ -166,7 +176,10 @@ impl Output {
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        if !self.messages.is_empty() {
+        if self.project.visible {
+            self.project.selected = true;
+            cx.notify();
+        } else if !self.messages.is_empty() {
             self.selected = Some((self.published.1, 0..self.messages.len()));
             cx.notify();
         }
@@ -183,7 +196,15 @@ impl Output {
         match event.keystroke.key.as_str() {
             "a" if shortcut => self.select_all(cx),
             "c" if shortcut => self.copy(cx),
-            "escape" if self.selected.is_some() && m == Modifiers::default() => {
+            "escape" if self.project.selected && m == Modifiers::default() => {
+                self.project.selected = false;
+                cx.notify();
+            }
+            "escape"
+                if !self.project.visible
+                    && self.selected.is_some()
+                    && m == Modifiers::default() =>
+            {
                 self.selected = None;
                 cx.notify();
             }
@@ -194,17 +215,21 @@ impl Output {
     }
 
     fn sync_project(&mut self, project: &ProjectEditor) -> bool {
-        if self.diagnostics == project.diagnostics() && self.message == project.message {
+        let diagnostics = &project.diagnostics()[project.load_warnings().len()..];
+        if self.diagnostics == diagnostics && self.message == project.message {
             return false;
         }
         self.diagnostics.clear();
         self.diagnostics
-            .extend(project.diagnostics().iter().map(SharedString::from));
+            .extend(diagnostics.iter().map(SharedString::from));
         self.message = project.message.clone().into();
         true
     }
 
     pub fn observe_project(&mut self, project: &Entity<ProjectEditor>, cx: &mut Context<Self>) {
+        let warnings = project.read(cx).load_warnings();
+        self.project.count = warnings.len();
+        self.project.text = warnings.join("\n\n").into();
         self.sync_project(project.read(cx));
         cx.observe(project, |this, project, cx| {
             if this.sync_project(project.read(cx)) {
@@ -231,6 +256,35 @@ impl Render for Output {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.line_height =
             window.pixel_snap(unit(TextRole::Body.line_height()).to_pixels(window.rem_size()));
+        let root = div()
+            .id("output-log")
+            .debug_selector(|| "output-log".into())
+            .role(accesskit::Role::Log)
+            .key_context("OutputLog")
+            .aria_label(if self.project.visible {
+                "Project Messages"
+            } else {
+                "Engine output"
+            })
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(palette::BACKGROUND))
+            .border_1()
+            .border_color(rgb(palette::BACKGROUND))
+            .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+            .p_2()
+            .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, _: &crate::ClearOutput, _, cx| this.clear(cx)))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| this.select_all(cx)))
+            .children(self.message_controls(cx));
+        if self.project.visible {
+            return root.child(self.project_log(cx));
+        }
         // Resolve once per frame so an append and notice arriving together
         // cannot leave competing scroll requests in GPUI.
         match self.target.take() {
@@ -371,29 +425,7 @@ impl Render for Output {
                         }),
                     )),
             );
-        div()
-            .id("output-log")
-            .debug_selector(|| "output-log".into())
-            .role(accesskit::Role::Log)
-            .key_context("OutputLog")
-            .aria_label("Engine output")
-            .track_focus(&self.focus)
-            .tab_index(0)
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(palette::BACKGROUND))
-            .border_1()
-            .border_color(rgb(palette::BACKGROUND))
-            .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-            .p_2()
-            .on_key_down(cx.listener(Self::key))
-            .on_action(cx.listener(|this, _: &crate::ClearOutput, _, cx| this.clear(cx)))
-            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| this.select_all(cx)))
-            .child(toolbar)
-            .child(log)
+        root.child(toolbar).child(log)
     }
 }
 

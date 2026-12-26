@@ -355,7 +355,13 @@ The log follows new messages when you are near the bottom. Scroll up to read ear
 With the log focused, use Cmd/Ctrl+A to select the current text, then Cmd/Ctrl+C to copy
 the retained selection. New messages stay outside that selection. Press Escape to release it
 and return to the bottom to resume following. **Copy All** includes newer messages.
-**Clear** (Cmd/Ctrl+L) clears the view. Old messages can expire as the log fills.
+**Clear** (Cmd/Ctrl+L) clears the engine view. Old messages can expire as the log fills.
+
+When Blue reports compatibility warnings on Open, choose **View Messages**.
+**Output → Project Messages** keeps the load details for the current document
+even after clearing the engine log. Use **Copy All** to copy just those
+warnings. If the window is too short for a separate notice, open **Output**
+to see the count on the Project Messages tab.
 
 ## Edit project UDOs
 

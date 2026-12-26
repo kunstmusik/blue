@@ -305,6 +305,12 @@ impl ProjectEditor {
         &self.session.diagnostics
     }
 
+    /// Only a successful load establishes this immutable prefix. Failed
+    /// loads and subsequent generation errors stay on the diagnostic path.
+    pub(crate) fn load_warnings(&self) -> &[String] {
+        &self.session.diagnostics[..self.session.warnings]
+    }
+
     pub(crate) fn generation_revision(&self) -> u64 {
         self.session.generation_revision
     }
