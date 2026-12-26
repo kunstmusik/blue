@@ -63,6 +63,42 @@ impl Timeline {
         .max(0.)
     }
 
+    pub(super) fn creation_beat(
+        &self,
+        axis: Axis,
+        transport: &Transport,
+        x: Pixels,
+        window: &Window,
+    ) -> f64 {
+        let beat = self.pointer_beat(axis, x, window);
+        let scale = axis.pixels_per_beat();
+        let floor = transport.snap_creation_beat_at_scale(beat, scale);
+        let nearest = transport.snap_beat_at_scale(beat, scale);
+        if nearest == floor {
+            return floor;
+        }
+        // GPUI rounds the scroll offset during layout and the line during paint.
+        // Match an exact painted edge, without widening the hit area or snapping
+        // to hidden subdivisions that happen to share the same device pixel.
+        let origin = self.scroll.bounds().left() + window.pixel_snap(self.scroll.offset().x);
+        let rem = window.rem_size();
+        let offset = axis.x(nearest);
+        if offset > 0.
+            && offset < axis.width().min(MAX_CUE_X)
+            && window.pixel_snap(origin + rem * offset) == x
+        {
+            let padding = px(1.) / rem;
+            let candidates = transport.snap_guides(scale)(
+                axis.beat(offset - padding),
+                axis.beat(offset + padding),
+            );
+            if candidates.iter().any(|tick| axis.x(*tick) == offset) {
+                return nearest;
+            }
+        }
+        floor
+    }
+
     fn preview(
         &mut self,
         axis: Axis,

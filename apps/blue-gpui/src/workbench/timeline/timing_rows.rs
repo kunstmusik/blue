@@ -120,6 +120,7 @@ impl Timeline {
         &self,
         axis: Axis,
         transport: &Transport,
+        guides: &Rc<crate::workbench::timeline::guides::Guides>,
         editable: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -136,7 +137,9 @@ impl Timeline {
                         rows.child(self.tempo_regions(axis, transport, view, editable, cx))
                             .when(view.tempo_visible, |rows| {
                                 rows.child(
-                                    self.tempo_graph_track(axis, transport, view, editable, cx),
+                                    self.tempo_graph_track(
+                                        axis, guides, transport, view, editable, cx,
+                                    ),
                                 )
                             })
                     })

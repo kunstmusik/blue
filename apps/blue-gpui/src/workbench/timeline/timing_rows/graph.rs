@@ -41,6 +41,7 @@ impl Timeline {
     pub(super) fn tempo_graph_track(
         &self,
         axis: Axis,
+        guides: &Rc<crate::workbench::timeline::guides::Guides>,
         transport: &Transport,
         view: &Rc<ScoreTimingView>,
         editable: bool,
@@ -58,7 +59,8 @@ impl Timeline {
         let base = transport.patch.clone();
         let graph = timing_track(axis)
             .debug_selector(|| "timeline-tempo-graph".into())
-            .bg(rgb(palette::CANVAS))
+            .bg(rgb(palette::TEMPO_CANVAS))
+            .child(guides.background(palette::TEMPO_GRID, px(0.5)))
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -425,16 +427,6 @@ fn paint_graph(
     });
     let mut path = PathBuilder::stroke(unit(2.).to_pixels(rem));
     let mut previous: Option<(TempoPoint, Point<Pixels>)> = None;
-    let step = rem * axis.spacing;
-    let first_grid = ((clip.left() - bounds.left()) / step).floor().max(0.) as usize;
-    let last_grid = (((clip.right() - bounds.left()) / step).ceil() as usize).min(axis.ticks);
-    for tick in first_grid..=last_grid {
-        let x = bounds.left() + step * tick as f32;
-        window.paint_quad(fill(
-            Bounds::new(point(x, clip.top()), size(px(1.), clip.size.height)),
-            rgb(palette::GRID_LINE),
-        ));
-    }
     for value in points.clone() {
         let at = center(value, bounds, axis, rem);
         if let Some((last, position)) = previous {

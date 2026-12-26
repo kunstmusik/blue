@@ -23,7 +23,7 @@ impl MeterChange {
     fn scale(self) -> f64 {
         4.0 / f64::from(self.denominator)
     }
-    fn length(self) -> f64 {
+    pub(crate) fn length(self) -> f64 {
         f64::from(self.numerator) * self.scale()
     }
 }

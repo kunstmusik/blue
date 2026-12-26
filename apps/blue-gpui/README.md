@@ -1008,7 +1008,10 @@ A plain click on the empty marker row sets the render start.
 
 Use **Snap** to switch the grid on or off. The adjacent arrow selects a grid
 value. Hold Shift during a move to bypass snapping. Time and sample grids use
-the initial tempo. Frame snapping follows the project clock. Marker edits,
+the initial tempo. Frame snapping follows the project clock. The SoundObject
+layers and tempo graph show the active grid. At a dense setting Blue hides
+some lines for readability. Every subdivision remains available for snapping.
+Marker edits,
 row visibility and grid changes are saved in the project and support undo.
 Starting a drag on the edited object, using Mute, Solo or the time ruler, and starting ordinary Score playback apply pending project text first. Invalid text stays available for correction.
 

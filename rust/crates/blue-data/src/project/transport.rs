@@ -1,3 +1,5 @@
+mod guides;
+
 use super::{EditError, ProjectDocument, timing::TimeState};
 use crate::time::{
     Curve, MeterChange, SnapMode, TempoMap, TempoPoint, TimeContext, TimeInput, TimePosition,
@@ -48,6 +50,8 @@ pub struct Transport {
     piano_roll_sample_rate: f64,
     #[serde(skip)]
     initial_tempo: f64,
+    #[serde(skip)]
+    minimum_tempo: f64,
 }
 
 // The Electron score editor reads the positive base-10 prefix of the
@@ -230,6 +234,14 @@ impl Transport {
         self.snap_at_scale(beat, pixels_per_beat, SnapMode::Floor)
     }
 
+    fn snap_step_at_scale(&self, pixels_per_beat: f64) -> Option<f64> {
+        self.state.snap_step(
+            self.context.sample_rate,
+            60. / self.initial_tempo,
+            pixels_per_beat,
+        )
+    }
+
     fn snap_at_scale(&self, beat: f64, pixels_per_beat: f64, mode: SnapMode) -> f64 {
         let beat = beat.max(0.);
         if self.state.snap_uses_frames() {
@@ -242,11 +254,7 @@ impl Transport {
             .filter(|beat| beat.is_finite())
             .unwrap_or(beat);
         }
-        let Some(step) = self.state.snap_step(
-            self.context.sample_rate,
-            60. / self.initial_tempo,
-            pixels_per_beat,
-        ) else {
+        let Some(step) = self.snap_step_at_scale(pixels_per_beat) else {
             return beat;
         };
         if self.state.snap_uses_meter() && beat.is_finite() {
@@ -316,6 +324,15 @@ impl ProjectDocument {
         };
         Some(Transport {
             initial_tempo: p.score.timing.initial_tempo(),
+            minimum_tempo: if p.score.timing.state.snap_uses_frames() {
+                points
+                    .iter()
+                    .map(|point| point.bpm)
+                    .reduce(f64::min)
+                    .unwrap_or(60.)
+            } else {
+                60.
+            },
             relative_tempo: points.is_empty() && render_clock.is_some(),
             render_clock,
             patch: TransportPatch {
@@ -692,5 +709,109 @@ mod tests {
         assert_eq!(view.beat_at(2.), 4.);
         assert_eq!(view.project_seconds_at(4.), 4.);
         assert_eq!(view.project_beat_at(2.), 2.);
+    }
+
+    #[test]
+    fn snap_guides_match_visible_electron_subdivisions_and_gesture_destinations() {
+        let make = |value: &str| {
+            transport(
+                &format!(
+                    r#"<timeState version="2"><snapEnabled>true</snapEnabled><snapValue>{value}</snapValue><smpteFrameRate>29.97</smpteFrameRate></timeState>
+            <timeContext><tempoMap><enabled>true</enabled>
+            <tempoPoint beat="0" tempo="120" curve="LINEAR"/><tempoPoint beat="2" tempo="60"/>
+            </tempoMap><meterMap>
+            <measureMeterPair><measureNumber>1</measureNumber><meter><numBeats>3</numBeats><beatLength>4</beatLength></meter></measureMeterPair>
+            <measureMeterPair><measureNumber>2</measureNumber><meter><numBeats>7</numBeats><beatLength>8</beatLength></meter></measureMeterPair>
+            </meterMap></timeContext>"#
+                ),
+                "",
+            )
+        };
+        for (name, scale, count) in [
+            ("BAR", 100., 4),
+            ("AUTO", 100., 25),
+            ("AUTO", 20., 8),
+            ("AUTO", 10., 4),
+            ("SIXTEENTH", 100., 49),
+            ("BEAT", 100., 13),
+            ("EIGHTH_TRIPLET", 100., 73),
+            ("ONE_MS", 100., 151),
+            ("SAMPLE", 100., 151),
+            ("FRAME", 100., 115),
+        ] {
+            let view = make(name);
+            let guides = view.snap_guides(scale);
+            let full = guides(0., 12.);
+            assert_eq!(full.len(), count, "{name} at {scale}");
+            assert_eq!(
+                guides(3.136, 8.86),
+                full.iter()
+                    .copied()
+                    .filter(|x| (3.136..=8.86).contains(x))
+                    .collect::<Vec<_>>()
+            );
+            for beat in full {
+                assert!(
+                    (view.snap_beat_at_scale(beat, scale) - beat).abs() < 1e-8,
+                    "{name} at {beat}"
+                );
+            }
+        }
+        assert_eq!(make("BAR").snap_guides(100.)(0., 12.), [0., 3., 6.5, 10.]);
+        assert_eq!(make("AUTO").snap_guides(20.)(0., 7.), [0., 2., 3., 5., 6.5]);
+        assert!((make("FRAME").snap_guides(100.)(0., 1.)[1] - 0.1910727965998756).abs() < 1e-9);
+        assert_eq!(make("BEAT").snap_guides(100.)(6., 7.), [6., 7.]);
+    }
+
+    #[test]
+    fn snap_guides_include_frame_zero_with_a_late_decelerating_ramp() {
+        let view = snap_transport_with_tempo(
+            r#"<tempoPoint beat="2" tempo="120" curve="LINEAR"/><tempoPoint beat="3" tempo="30"/>"#,
+        );
+        let guides = view.snap_guides(100.);
+        let from_zero = guides(0., 8.);
+        assert_eq!(from_zero.first(), Some(&2.));
+        assert_eq!(from_zero, guides(0.5, 8.));
+        assert_eq!(from_zero, guides(2., 8.));
+    }
+
+    #[test]
+    fn snap_guides_thin_dense_meter_changes_without_hiding_later_bars() {
+        use std::fmt::Write;
+        let mut score = String::from(
+            "<timeState><snapEnabled>true</snapEnabled><snapValue>BAR</snapValue></timeState><timeContext><meterMap>",
+        );
+        for number in 1..=16_385 {
+            let (beats, unit) = if number == 16_385 { (4, 4) } else { (1, 256) };
+            write!(score, "<measureMeterPair><measureNumber>{number}</measureNumber><meter><numBeats>{beats}</numBeats><beatLength>{unit}</beatLength></meter></measureMeterPair>").unwrap();
+        }
+        score.push_str("</meterMap></timeContext>");
+        let guides = transport(&score, "").snap_guides(1.);
+        let full = guides(0., 800.);
+        assert_eq!(
+            full,
+            (0..=100).map(|n| f64::from(n * 8)).collect::<Vec<_>>()
+        );
+        assert_eq!(guides(4., 804.), full[1..]);
+    }
+
+    #[test]
+    fn snap_guides_bound_dense_windows_and_skip_unsafe_coordinates() {
+        let disabled = transport(
+            "<timeState><snapEnabled>false</snapEnabled><snapValue>FRAME</snapValue></timeState>",
+            "",
+        );
+        assert!(disabled.snap_guides(100.)(0., 4.).is_empty());
+        for name in ["SAMPLE", "AUTO", "BAR", "FRAME"] {
+            let view = snap_transport(name);
+            let guides = view.snap_guides(100.);
+            assert!(guides(5., 3.).is_empty());
+            assert!(guides(0., f64::INFINITY).is_empty());
+            assert!(view.snap_guides(f64::NAN)(0., 1.).is_empty());
+            let far = guides(1_000_000., 1_000_010.);
+            assert!(!far.is_empty() && far.len() <= 126);
+            assert!(far.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(guides(0., f64::MAX).len() <= 16_384);
+        }
     }
 }

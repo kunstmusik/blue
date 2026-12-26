@@ -2,6 +2,7 @@ mod add_layer;
 mod audio_gestures;
 mod breadcrumbs;
 mod file_drops;
+mod guides;
 mod header_context;
 mod layer_selection_tests;
 mod object_properties;

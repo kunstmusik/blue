@@ -201,8 +201,7 @@ impl Timeline {
         cx: &App,
     ) -> Option<PastePoint> {
         let transport = self.project.read(cx).transport()?;
-        let beat = self.pointer_beat(axis, x, window);
-        let start = transport.snap_creation_beat_at_scale(beat, axis.pixels_per_beat());
+        let start = self.creation_beat(axis, transport, x, window);
         Some(PastePoint { layer, start })
     }
 

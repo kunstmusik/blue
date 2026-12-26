@@ -1,7 +1,7 @@
 //! Csound beats, musical time and elapsed time. One beat is one quarter note.
 //! Position indices start at one. Durations count from zero in the first meter.
 mod meter;
-mod smpte;
+pub(crate) mod smpte;
 mod tempo;
 
 pub use meter::{MeterChange, MusicalPosition};

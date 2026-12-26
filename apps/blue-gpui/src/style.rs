@@ -90,6 +90,8 @@ pub(crate) mod palette {
     pub(crate) const TIMING_REGION_DISABLED: u32 = 0x1e1e28;
     pub(crate) const TIMING_REGION_HOVER: u32 = 0x50506e;
     pub(crate) const TIMING_REGION_EDGE: u32 = 0x646478;
+    pub(crate) const TEMPO_CANVAS: u32 = 0x1a1a2d;
+    pub(crate) const TEMPO_GRID: u32 = 0x333333;
     pub(crate) const TEMPO_CURVE: u32 = 0x22c55e;
     pub(crate) const TEMPO_CURVE_DISABLED: u32 = 0x555555;
     pub(crate) const TEMPO_POINT_ACTIVE_EDGE: u32 = 0xff0000;

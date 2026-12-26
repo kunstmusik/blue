@@ -6,9 +6,9 @@
 use super::SnapMode;
 
 // Match the TypeScript bound, which keeps frame indices multiplied by 1001 exact.
-const MAX_FRAME: u64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) / 1001;
+pub(crate) const MAX_FRAME: u64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) / 1001;
 
-fn physical_rate(rate: f64) -> (f64, f64) {
+pub(crate) fn physical_rate(rate: f64) -> (f64, f64) {
     match rate {
         23.976 => (24_000., 1001.),
         29.97 => (30_000., 1001.),

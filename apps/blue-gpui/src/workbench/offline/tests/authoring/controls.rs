@@ -567,3 +567,109 @@ pub(super) fn reopened(cx: &mut TestAppContext) -> (TempDir, Entity<Workbench>, 
 fn compose_through_desktop_controls_save_and_reopen(cx: &mut TestAppContext) {
     let _ = reopened(cx);
 }
+
+#[gpui::test]
+fn snap_the_reopened_study_on_score_and_tempo_then_save_again(cx: &mut TestAppContext) {
+    let (_dir, _shell, mut view) = reopened(cx);
+    let path = view.document_path().unwrap();
+    let (_, project) = workbench(&mut view);
+    let timing = |doc: &ProjectDocument| doc.score_timing().unwrap();
+    let xml = |doc: &ProjectDocument| doc.project().unwrap().save_xml();
+    let mut score = read(&mut view, &project, ProjectDocument::keyed_score_timeline);
+    let mut map = read(&mut view, &project, timing);
+    let pattern = score[0].layers[0].objects[0].key.clone();
+    let child = &score[0].layers[1].objects[0].layers[0].objects[0].key;
+    let roll = child.to_opaque_id();
+    let notes = read(&mut view, &project, |doc| {
+        doc.piano_note_keys(&roll).unwrap()
+    });
+    let revision = read(&mut view, &project, ProjectDocument::revision);
+    let expand = !map.tempo_visible;
+    cx.read(|cx| {
+        let state = project.read(cx).marker_state().unwrap();
+        assert!(!state.snap_enabled);
+        assert_eq!(state.snap_value, "BEAT");
+    });
+    click(&mut view, "timeline-snap-toggle");
+    assert!(cx.read(|cx| project.read(cx).marker_state().unwrap().snap_enabled));
+    if expand {
+        click(&mut view, "timeline-tempo-expand");
+        map.tempo_visible = true;
+    }
+    view.update(|window, _| window.refresh());
+    view.run_until_parked();
+    let before_move = read(&mut view, &project, ProjectDocument::revision);
+    assert_eq!(before_move, revision + 1 + u32::from(expand));
+
+    // Drag the four-beat Pattern 0.83 beats. Its sibling PolyObject and the
+    // nested PianoRoll keep their original timing and runtime identities.
+    click(&mut view, FIRST);
+    let block = view.debug_bounds(FIRST).unwrap();
+    let from = block.center();
+    let beat = block.size.width / 4.;
+    let to = from + point(beat * 0.83, px(0.));
+    drag(&mut view, from, to, false);
+    score[0].layers[0].objects[0].start_beat = 1.;
+    let check_move = |doc: &ProjectDocument| {
+        assert_eq!(doc.keyed_score_timeline(), score);
+        assert_eq!(doc.piano_note_keys(&roll).unwrap(), notes);
+    };
+    read(&mut view, &project, check_move);
+    assert_eq!(read(&mut view, &project, timing), map);
+    cx.read(|cx| assert_eq!(project.read(cx).inspected_object(), Some(&pattern)));
+
+    // Beat 2.83 should land on the 7/8 downbeat.
+    let graph = view.debug_bounds("timeline-tempo-graph").unwrap();
+    let at = point(graph.left() + beat * 2.83, graph.center().y);
+    view.simulate_click(at, Modifiers::default());
+    view.run_until_parked();
+    let changed = read(&mut view, &project, timing);
+    assert_eq!(changed.tempo_points.len(), 3);
+    assert_eq!(changed.tempo_points[2].beat, 3.);
+    map.tempo_points.push(changed.tempo_points[2]);
+    assert_eq!(changed, map);
+    read(&mut view, &project, check_move);
+    assert_eq!(
+        read(&mut view, &project, ProjectDocument::revision),
+        before_move + 2
+    );
+
+    let edited = read(&mut view, &project, xml);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    read(&mut view, &project, check_move);
+    read(&mut view, &project, check_timing);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let _ = read(&mut view, &project, verify);
+    let settings = 1 + u32::from(expand);
+    for _ in 0..settings {
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+    }
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert!(history.undo_label().is_none());
+    });
+    for _ in 0..settings {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+    }
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    read(&mut view, &project, check_move);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(read(&mut view, &project, xml), edited);
+    shortcut(&mut view, "s");
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    shortcut(&mut view, "shift-w");
+    click(&mut view, "welcome-open");
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    view.run_until_parked();
+    let (_, next) = workbench(&mut view);
+    assert_ne!(next, project);
+    assert_eq!(read(&mut view, &next, xml), edited);
+    crate::recents::flush(cx);
+}

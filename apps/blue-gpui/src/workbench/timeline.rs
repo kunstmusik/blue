@@ -7,6 +7,7 @@ use crate::style::{BlueTypography, TextRole};
 use curves::{CurveDisplay, CurveFrame};
 mod drag;
 mod files;
+mod guides;
 mod layer_controls;
 mod layer_selection;
 mod manager;
@@ -324,6 +325,7 @@ struct ScorePaint<'a> {
     layout: &'a ScoreLayout,
     selection: &'a Rc<[String]>,
     highlighted: &'a HashSet<&'a str>,
+    guides: &'a Rc<guides::Guides>,
     curves: &'a Rc<CurveFrame>,
     ranges: &'a RangeLayout,
 }
@@ -347,6 +349,8 @@ pub(super) struct Timeline {
     owner: WeakEntity<super::Workbench>,
     #[cfg(test)]
     work: TimelineWork,
+    #[cfg(test)]
+    guide_probe: Option<guides::Probe>,
     pub(super) roll_draft: bool,
     pub(super) mixer_draft: bool,
     pub(super) follow_playhead: bool,
@@ -662,6 +666,8 @@ impl Timeline {
         Self {
             #[cfg(test)]
             work: TimelineWork::default(),
+            #[cfg(test)]
+            guide_probe: None,
             owner,
             player,
             playhead: None,
@@ -1228,7 +1234,11 @@ impl Timeline {
             .w(rems(axis.width()))
             .h_full()
             .bg(rgb(palette::CANVAS))
-            .when(section.kind != SectionKind::Patterns, |lane| {
+            .when(
+                matches!(section.kind, SectionKind::Poly | SectionKind::Nested),
+                |lane| lane.child(paint.guides.background(palette::GRID_LINE, px(1.))),
+            )
+            .when(track, |lane| {
                 lane.children((0..=axis.ticks).map(|i| {
                     // Fixed one-pixel grid lines are separators only.
                     div()
@@ -1638,7 +1648,15 @@ impl Render for Timeline {
             .iter()
             .map(String::as_str)
             .collect();
+        // Nested placement gestures also use the project snap at their local scale.
+        let guides = Rc::new(guides::Guides::new(
+            axis,
+            project.transport(),
+            #[cfg(test)]
+            self.guide_probe.clone(),
+        ));
         let paint = ScorePaint {
+            guides: &guides,
             host: window.window_handle(),
             root: crate::window_content_id(window, cx),
             axis,
@@ -1691,7 +1709,7 @@ impl Render for Timeline {
             .flex_col()
             .flex_none()
             .when_some(transport, |el, transport| {
-                el.child(self.score_timing_tracks(axis, transport, editable, cx))
+                el.child(self.score_timing_tracks(axis, transport, &guides, editable, cx))
             })
             .when_some(marker_state.filter(|_| markers_visible), |el, state| {
                 el.child(self.marker_row(axis, state, processors_editable, cx))

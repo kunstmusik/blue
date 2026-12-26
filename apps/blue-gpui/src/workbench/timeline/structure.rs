@@ -522,9 +522,12 @@ impl Timeline {
                 let Some(transport) = this.project.read(cx).transport() else {
                     return;
                 };
-                let raw = this.pointer_beat(clips_scope.axis, window.mouse_position().x, window);
-                let beat =
-                    transport.snap_creation_beat_at_scale(raw, clips_scope.axis.pixels_per_beat());
+                let beat = this.creation_beat(
+                    clips_scope.axis,
+                    transport,
+                    window.mouse_position().x,
+                    window,
+                );
                 clips_transfer::place(origin, Some(drag), placement, Some(beat), window, cx);
             }))
             .on_drop(cx.listener(drop))
@@ -678,24 +681,22 @@ impl Timeline {
                         track,
                     } => {
                         let axis = scope.axis;
-                        let Some(t) = s.project.read(cx).transport() else {
+                        let raw = s.pointer_beat(axis, event.position.x, window);
+                        let Some(point) =
+                            s.paste_point(axis, layer.clone(), event.position.x, window, cx)
+                        else {
                             return;
                         };
-                        let raw = s.pointer_beat(axis, event.position.x, window);
-                        let start = t.snap_creation_beat_at_scale(raw, axis.pixels_per_beat());
-                        let paste =
-                            s.paste_point(axis, layer.clone(), event.position.x, window, cx);
+                        let start = point.start;
                         let mut requests = Vec::new();
-                        if let Some(point) = &paste {
-                            if let Some(command) = s.paste_command(point, window, cx) {
-                                requests.push(("Paste", command));
-                            }
-                            if *poly && let Some(command) = s.paste_as_poly_command(point, cx) {
-                                requests.push(("Paste as PolyObject", command));
-                            }
-                            if let Some(command) = s.paste_bsb_command(point, cx) {
-                                requests.push(("Paste BSB As Machine", command));
-                            }
+                        if let Some(command) = s.paste_command(&point, window, cx) {
+                            requests.push(("Paste", command));
+                        }
+                        if *poly && let Some(command) = s.paste_as_poly_command(&point, cx) {
+                            requests.push(("Paste as PolyObject", command));
+                        }
+                        if let Some(command) = s.paste_bsb_command(&point, cx) {
+                            requests.push(("Paste BSB As Machine", command));
                         }
                         let mut options = vec![(
                             "GenericScore",
