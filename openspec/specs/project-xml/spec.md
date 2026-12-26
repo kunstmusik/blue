@@ -186,8 +186,13 @@ The shared reader SHALL accept the short and fully qualified ZakLineObject and F
 
 #### Scenario: Ambiguous Zak timing
 
+- **WHEN** competing behavior fields or duplicate repeat positions occur on a Zak object
+- **THEN** refuse to choose between them and leave the active project unchanged.
+
+#### Scenario: Explicit historical Zak timing
+
 - **WHEN** a Zak object explicitly supplies `-1` or `NOT_SUPPORTED` for its time behavior
-- **THEN** the reader reports unsupported timing at the field and leaves the active document intact
+- **THEN** retain the sentinel and any repeat point across saves. Zak generation continues to use placement coordinates.
 
 #### Scenario: Frozen original
 
@@ -426,9 +431,14 @@ The Score and standalone XML readers MUST accept the Electron CSDSoundObject typ
 - **WHEN** a standalone or independent shared copy is placed and the project is reopened
 - **THEN** the user can copy, remove, undo and redo that placement while its stored text and processor chain stay out of unsupported editors.
 
+#### Scenario: Historical timing in retained content
+
+- **WHEN** the embedded CSD uses either the named unsupported behavior or its numeric negative-one equivalent
+- **THEN** preserve the explicit behavior and any repeat point without enabling compilation.
+
 #### Scenario: Malformed payload
 
-- **WHEN** a duplicate, nested or unknown payload field is encountered or either NOT_SUPPORTED timing sentinel occurs with or without a repeat point
+- **WHEN** a duplicate, nested or unknown payload field is encountered or the timing value is outside the supported forms
 - **THEN** reject the input with a source diagnostic and preserve the active document.
 
 ### Requirement: Project migration coverage and release gate
@@ -529,3 +539,27 @@ The portable and maintained reference loaders SHALL preserve explicit identities
 
 - **WHEN** project time metadata or coordinates would require unsupported rounding or a conflicting time base
 - **THEN** loading fails with a diagnostic and the prior document remains intact.
+
+### Requirement: Explicit historical Score timing
+
+The maintained writer SHALL preserve an explicitly unsupported timing mode and any authored repeat point on Zak and embedded CSD objects through load, copy and repeated saves. A reader that cannot represent this combination safely MUST diagnose it before replacing the project.
+
+#### Scenario: Retained value in properties
+
+- **WHEN** an imported Zak object has an explicit unsupported mode
+- **THEN** identify the retained state without presenting it as an available edit. Allow a normal mode change with undo back to the retained state.
+
+#### Scenario: Sentinel and repeat point
+
+- **WHEN** a numeric or named unsupported mode and a typed repeat point are present
+- **THEN** the writer emits the equivalent sentinel and repeat position on each save.
+
+#### Scenario: No explicit override
+
+- **WHEN** an object uses its normal default behavior
+- **THEN** normal timing behavior and the existing default encoding remain intact.
+
+#### Scenario: Fixed Comment and AudioFile timing
+
+- **WHEN** Comment or AudioFile declares the historical unsupported mode or the scalar disabled repeat marker
+- **THEN** the native and WASM readers preserve fixed timing and canonicalize those markers away. Refuse any actual repeat position or editable timing mode before publication.

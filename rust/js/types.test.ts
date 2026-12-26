@@ -1091,6 +1091,11 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
       project.applyScoreObjectProperties({
         ...patch,
+        // @ts-expect-error a retained timing sentinel cannot be selected by an edit
+        op: { type: 'setTimeBehavior', behavior: 'NOT_SUPPORTED' },
+      });
+      project.applyScoreObjectProperties({
+        ...patch,
         // @ts-expect-error property edits cannot replay history
         op: { type: 'restore' },
       });

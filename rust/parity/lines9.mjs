@@ -66,6 +66,19 @@ export function lineCases({ add, canonical, replace }) {
     },
   );
   add(
+    'zak sentinel and dormant repeat preserve clipped phases',
+    zakScore
+      .replaceAll(
+        '<zakSpace>',
+        '<timeBehavior>NOT_SUPPORTED</timeBehavior><repeatPoint>0.25</repeatPoint><zakSpace>',
+      )
+      .replace('<renderStartTime>0', '<renderStartTime>0.5')
+      .replace('<renderEndTime>-1', '<renderEndTime>1.5'),
+    {
+      csdIncludes: ['i2\t0.0\t1\t0.25\t0.75\t1', 'i2\t0.5\t0.5\t0\t0.25\t2'],
+    },
+  );
+  add(
     'zak line phases with open end',
     replace(zakScore, '<renderStartTime>0', '<renderStartTime>1.5'),
     {

@@ -252,7 +252,7 @@ impl ScoreObjectProperties {
         let selected = BEHAVIORS
             .iter()
             .find(|(behavior, _)| *behavior == value)
-            .map_or("", |(_, label)| *label);
+            .map_or("Not supported", |(_, label)| *label);
         menu(
             "score-properties-behavior",
             "Time Behavior",

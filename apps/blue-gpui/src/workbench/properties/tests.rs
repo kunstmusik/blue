@@ -47,6 +47,32 @@ fn set_text(
 }
 
 #[gpui::test]
+fn retained_zak_timing_keeps_repeat_dormant_during_rename(cx: &mut TestAppContext) {
+    let (pane, mut view) = open(cx);
+    let [mut binding, _] = bindings();
+    binding.properties.kind = blue_data::project::ObjectPropertiesKind::ZakLineObject;
+    binding.properties.time_behavior = TimeBehavior::NotSupported;
+    binding.properties.repeat_point = Some(binding.properties.duration);
+    assert!(!binding.repeat_enabled());
+    view.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.set_projection(Some(binding), false, window, cx);
+            set_text(pane, Field::Name, "Curve", window, cx);
+            let Some(ProjectOperation::ObjectProperties(patch)) = pane.prepare_draft(cx).unwrap()
+            else {
+                panic!("Expected a rename");
+            };
+            assert_eq!(
+                patch.op,
+                ObjectPropertyEdit::Rename {
+                    name: "Curve".into()
+                }
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn draft_checks_input_and_does_not_reparse_unchanged_display(cx: &mut TestAppContext) {
     let (pane, mut view) = open(cx);
     let [mut binding, _] = bindings();

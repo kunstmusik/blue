@@ -1130,9 +1130,6 @@ impl Object {
         let mut fields = BASIC_FIELDS.to_vec();
         fields.extend(placement::START_FIELDS);
         fields.extend(placement::DURATION_FIELDS);
-        if matches!(kind, "Comment" | "AudioFile") {
-            fields.retain(|f| !matches!(*f, "timeBehavior" | "repeatPoint"));
-        }
         fields.extend(extra);
         let mut attrs = vec!["type"];
         if library {
@@ -1172,6 +1169,7 @@ impl Object {
                 0x404040
             },
             behavior,
+            kind,
             context,
         )?;
         let content = match kind {

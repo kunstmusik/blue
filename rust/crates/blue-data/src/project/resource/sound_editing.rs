@@ -195,6 +195,7 @@ fn beats(key: Key, value: &str) -> Result<f64, String> {
 
 fn behavior_label(behavior: TimeBehavior) -> &'static str {
     match behavior {
+        TimeBehavior::NotSupported => "Not supported",
         TimeBehavior::Scale => "Scale",
         TimeBehavior::Repeat => "Repeat",
         TimeBehavior::RepeatClassic => "Repeat (Classic)",

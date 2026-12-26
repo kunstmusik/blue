@@ -400,6 +400,9 @@ fn prepare_property(
             }
             Value::Duration(duration)
         }
+        Edit::SetTimeBehavior {
+            behavior: TimeBehavior::NotSupported,
+        } => return Err(EditError::ObjectTimeBehaviorUnavailable),
         Edit::SetTimeBehavior { behavior } => Value::Behavior(*behavior),
         Edit::EnableRepeatPoint | Edit::DisableRepeatPoint | Edit::SetRepeatPoint { .. } => {
             if !matches!(

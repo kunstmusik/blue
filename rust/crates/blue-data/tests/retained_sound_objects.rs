@@ -121,10 +121,10 @@ fn malformed_nested_data_cannot_replace_a_loaded_document() {
         ZAK.replace("channel=\"0\"", "channel=\"-1\""),
         ZAK.replace("channel=\"0\"", "channel=\"0\" name=\"line\""),
         ZAK.replace("0.5,0.75", "0.5,2"),
-        ZAK.replace("<zakSpace>", "<timeBehavior>-1</timeBehavior><zakSpace>"),
+        ZAK.replace("<zakSpace>", "<timeBehavior>-2</timeBehavior><zakSpace>"),
         ZAK.replace(
             "<zakSpace>",
-            "<timeBehavior>NOT_SUPPORTED</timeBehavior><zakSpace>",
+            "<timeBehavior>UNKNOWN</timeBehavior><zakSpace>",
         ),
         ZAK.replace("1,1", "0.1,1"),
         frozen(ZAK).replace("<numChannels>2", "<numChannels>0"),
@@ -345,6 +345,107 @@ fn clipped_repeat_cannot_skip_a_reachable_embedded_csd() {
 }
 
 #[test]
+fn historical_timing_survives_movement_and_replay_without_changing_generation() {
+    use blue_data::project::{SelectionEdit, SelectionMove};
+    for original in [ZAK, EMBEDDED] {
+        let baseline = load(&placed(original));
+        let kind = if original == ZAK {
+            "ZakLineObject"
+        } else {
+            "CSDSoundObject"
+        };
+        let saved = save(&baseline);
+        let (_, body) = saved.split_once(&format!("{kind}\"")).unwrap();
+        let (fields, _) = body.split_once("</soundObject>").unwrap();
+        assert!(fields.contains("<timeBehavior>0</timeBehavior>"));
+        for mode in ["-1", "NOT_SUPPORTED"] {
+            let xml = original.replacen(
+                '>',
+                &format!(
+                    r#"><timeBehavior>{mode}</timeBehavior><repeatPoint type="FRAME"><frameCount>240</frameCount></repeatPoint>"#
+                ),
+                1,
+            );
+            let mut doc = load(&placed(&xml));
+            let before = save(&doc);
+            assert!(before.contains("<timeBehavior>-1</timeBehavior>"));
+            assert!(before.contains("<frameCount>240</frameCount>"));
+            assert_eq!(save(&load(&before)), before);
+            if original == ZAK {
+                assert_eq!(doc.to_csd().unwrap(), baseline.to_csd().unwrap());
+                assert_eq!(doc.to_disk_csd().unwrap(), baseline.to_disk_csd().unwrap());
+            } else {
+                for result in [doc.to_csd(), doc.to_disk_csd()] {
+                    assert!(result.unwrap_err().path.ends_with("/csdText"));
+                }
+            }
+            let timeline = doc.keyed_score_timeline();
+            let layer = &timeline[0].layers[0];
+            let movement = doc.selection_patch(SelectionEdit::Move {
+                moves: vec![SelectionMove {
+                    target: layer.objects[1].key.to_opaque_id(),
+                    layer: layer.key.to_opaque_id(),
+                }],
+                delta: 1.,
+            });
+            let change = doc
+                .submit(ProjectOperation::Selection(movement))
+                .unwrap()
+                .unwrap();
+            let after = save(&doc);
+            assert_ne!(after, before);
+            assert!(after.contains("<timeBehavior>-1</timeBehavior>"));
+            assert!(after.contains("<frameCount>240</frameCount>"));
+            assert_eq!(save(&load(&after)), after);
+            let undo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(save(&doc), before);
+            assert_eq!(doc.keyed_score_timeline(), timeline);
+            doc.replay(&undo.inverse).unwrap();
+            assert_eq!(save(&doc), after);
+        }
+    }
+}
+
+#[test]
+fn zak_history_can_restore_but_public_edits_cannot_introduce_the_sentinel() {
+    use blue_data::project::{EditError, ObjectPropertyEdit, TimeBehavior};
+    let input = ZAK.replace(
+        "<zakSpace>",
+        "<timeBehavior>-1</timeBehavior><repeatPoint>1</repeatPoint><zakSpace>",
+    );
+    let mut doc = load(&placed(&input));
+    let before = save(&doc);
+    let target = doc.object_properties_targets().pop().unwrap();
+    assert_eq!(target.time_behavior, TimeBehavior::NotSupported);
+    let patch = |doc: &ProjectDocument, behavior| {
+        ProjectOperation::ObjectProperties(doc.object_properties_patch(
+            target.id.clone(),
+            ObjectPropertyEdit::SetTimeBehavior { behavior },
+        ))
+    };
+    let change = doc
+        .submit(patch(&doc, TimeBehavior::Repeat))
+        .unwrap()
+        .unwrap();
+    let after = save(&doc);
+    assert_eq!(
+        doc.object_properties(&target.id).unwrap().repeat_point,
+        target.repeat_point
+    );
+    assert_eq!(
+        doc.submit(patch(&doc, TimeBehavior::NotSupported))
+            .unwrap_err(),
+        EditError::ObjectTimeBehaviorUnavailable
+    );
+    assert_eq!(save(&doc), after);
+    let undo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.object_properties(&target.id).unwrap(), target);
+    assert_eq!(save(&doc), before);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}
+
+#[test]
 fn malformed_embedded_csd_reports_the_original_path_without_replacing_the_document() {
     let mut doc = load(&placed(EMBEDDED));
     let before = save(&doc);
@@ -353,12 +454,12 @@ fn malformed_embedded_csd_reports_the_original_path_without_replacing_the_docume
     let timeline = doc.keyed_score_timeline();
     for (bad, suffix) in [
         (
-            "<timeBehavior>-1</timeBehavior><repeatPoint>1</repeatPoint>",
+            "<timeBehavior>-2</timeBehavior><repeatPoint>1</repeatPoint>",
             "timeBehavior[1]",
         ),
         (
-            "<timeBehavior>NOT_SUPPORTED</timeBehavior><repeatPoint>1</repeatPoint>",
-            "timeBehavior[1]",
+            "<timeBehavior>NOT_SUPPORTED</timeBehavior><timeBehavior>0</timeBehavior>",
+            "timeBehavior[2]",
         ),
         ("<csdText/><csdText/>", "csdText[2]"),
         ("<csdText><nested/></csdText>", "csdText[1]/nested[1]"),

@@ -1089,7 +1089,8 @@ export interface ScoreObjectProperties {
   backgroundColor: number;
   start: ScoreObjectTime;
   duration: ScoreObjectTime;
-  timeBehavior: ScoreObjectTimeBehavior;
+  /** Historical Zak lines can retain this sentinel, which cannot be selected by edits. */
+  timeBehavior: ScoreObjectTimeBehavior | 'NOT_SUPPORTED';
   repeatPoint: ScoreObjectTime | null;
 }
 

@@ -30,7 +30,18 @@ export const embeddedCsd = object(
     payload,
 );
 
+const explicitTiming = (mode) =>
+  `<timeBehavior>${mode}</timeBehavior><repeatPoint type="FRAME"><frameCount>240</frameCount></repeatPoint>`;
+
 export const retainedObjects = [
+  ...['-1', 'NOT_SUPPORTED'].flatMap((mode) => [
+    [`Zak timing ${mode}`, zak(explicitTiming(mode) + current)],
+    [`CSD timing ${mode}`, csd(explicitTiming(mode) + payload)],
+  ]),
+  ['Zak sentinel alone', zak('<timeBehavior>-1</timeBehavior>')],
+  ['CSD sentinel alone', csd('<timeBehavior>NOT_SUPPORTED</timeBehavior>')],
+  ['Zak duplicate mode', zak(explicitTiming('-1') + '<timeBehavior>0</timeBehavior>'), true],
+  ['CSD duplicate repeat', csd(explicitTiming('-1') + '<repeatPoint>2</repeatPoint>'), true],
   ['Zak defaults', object('ZakLineObject')],
   ['Zak ordered channels', numbered],
   [
@@ -67,6 +78,19 @@ export const retainedObjects = [
   ['Zak negative space', zak('<zakSpace>-1</zakSpace>'), true],
   ['Zak repeated space', zak('<zakSpace>1</zakSpace><zakSpace>2</zakSpace>'), true],
   ['Zak unexpected point member', zak(current.replace('x="0"', 'x="0" z="1"')), true],
+  ...['Comment', 'AudioFile'].flatMap((type) =>
+    ['-1', 'NOT_SUPPORTED'].flatMap((mode) => [
+      [type + ' fixed timing ' + mode, object(type, '<timeBehavior>' + mode + '</timeBehavior>')],
+      [
+        type + ' disabled repeat ' + mode,
+        object(type, '<timeBehavior>' + mode + '</timeBehavior><repeatPoint>-1.0</repeatPoint>'),
+      ],
+    ]),
+  ),
+  ...['Comment', 'AudioFile'].map((type) => [
+    type + ' disabled repeat alone',
+    object(type, '<repeatPoint>-1</repeatPoint>'),
+  ]),
   ['Frozen defaults', object('FrozenSoundObject')],
   ['Frozen filename and source', frozen(media + source)],
   ['Frozen recursive source', frozen(media + frozen(numbered))],
@@ -102,27 +126,39 @@ export const retainedObjects = [
   ['CSD foreign type', object('other.CSDSoundObject', payload), true],
 ];
 
-// In Electron the unsupported sentinel drops both fields, then returns
-// with different timing on the next save. Do not publish this lossy form.
-export async function checkEmbeddedCsdTiming({ page, rust, readProjectXml }) {
-  const project = (behavior) =>
-    '<blueData version="2.10.1"><soundObjectLibrary><soundObject type="CSDSoundObject" objRefId="doc"><timeBehavior>' +
-    behavior +
-    '</timeBehavior><repeatPoint>1</repeatPoint><csdText>; inert</csdText></soundObject></soundObjectLibrary></blueData>';
-  const invalid = ['-1', 'NOT_SUPPORTED'].map(project);
-  const library = (xml) => xml.match(/<soundObjectLibrary>[\s\S]*?<\/soundObjectLibrary>/)[0];
-  for (const xml of invalid) {
-    const first = readProjectXml(xml).value.saveToString();
-    const second = readProjectXml(first).value.saveToString();
-    assert.doesNotMatch(library(first), /<timeBehavior>|<repeatPoint>/);
-    assert.match(library(second), /<timeBehavior>0<\/timeBehavior>/);
-    assert.match(library(second), /<repeatPoint>-1\.0<\/repeatPoint>/);
-    const { report } = await rust(xml, undefined, page);
-    assert.equal(report.ok, false);
-    assert.equal(
-      report.diagnostics.at(-1).path,
-      '/blueData/soundObjectLibrary[1]/soundObject[1]/timeBehavior[1]',
-    );
+export async function checkEmbeddedCsdTiming({ page, inspect, rust }) {
+  const project = (type, mode) =>
+    '<blueData version="2.10.1"><soundObjectLibrary>' +
+    `<soundObject type="${type}" objRefId="doc">${explicitTiming(mode)}</soundObject>` +
+    '</soundObjectLibrary></blueData>';
+  const invalid = [];
+  for (const type of ['CSDSoundObject', 'ZakLineObject']) {
+    for (const mode of ['-1', 'NOT_SUPPORTED']) {
+      const reports = await inspect(project(type, mode), page, false, (xml) => {
+        const library = xml.match(/<soundObjectLibrary>[\s\S]*?<\/soundObjectLibrary>/)[0];
+        assert.match(library, /<timeBehavior>-1<\/timeBehavior>/);
+        assert.match(library, /<repeatPoint type="FRAME">\s*<frameCount>240<\/frameCount>/);
+      });
+      assert.ok(reports.original.ok && reports.canonical.ok);
+    }
+    invalid.push(project(type, '-2'), project(type, 'UNKNOWN'));
   }
-  return { initial: project('0'), invalid };
+  // Comment and AudioFile omit timing on save. Never silently drop
+  // an active repeat or turn a transform into a fixed mode.
+  for (const type of ['Comment', 'AudioFile']) {
+    const typed = project(type, '-1');
+    const withoutRepeat = typed.replace(/<repeatPoint[^]*?<\/repeatPoint>/, '');
+    for (const xml of [
+      typed,
+      typed.replace(/<repeatPoint[^]*?<\/repeatPoint>/, '<repeatPoint>1</repeatPoint>'),
+      withoutRepeat.replace('>-1<', '>0<'),
+      withoutRepeat.replace('>-1<', '>NONE<'),
+    ]) {
+      const { report } = await rust(xml, undefined, page);
+      assert.equal(report.ok, false);
+      assert.match(report.diagnostics.at(-1).path, /\/(timeBehavior|repeatPoint)\[1\]/);
+      invalid.push(xml);
+    }
+  }
+  return { initial: project('CSDSoundObject', '-1'), invalid };
 }

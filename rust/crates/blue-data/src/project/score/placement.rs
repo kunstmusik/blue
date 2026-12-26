@@ -23,14 +23,20 @@ impl SoundObjectFields {
         name: &str,
         color: i32,
         default_behavior: TimeBehavior,
+        kind: &str,
         context: &TimeContext,
     ) -> Result<Self> {
         let behavior = node
             .one("timeBehavior")
-            .map(|field| TimeBehavior::read(field, default_behavior))
+            .map(|field| TimeBehavior::read(field, kind))
             .transpose()?
             .unwrap_or(default_behavior);
         let repeat = if let Some(repeat) = node.one("repeatPoint") {
+            if matches!(kind, "Comment" | "AudioFile")
+                && !matches!(repeat.text()?.trim(), "-1" | "-1.0")
+            {
+                return Err(repeat.unsupported("a repeat point on a fixed-time object"));
+            }
             if repeat.attr("type").is_some() {
                 Some(Coordinate::read(repeat, true, context)?)
             } else {
@@ -163,6 +169,10 @@ impl SoundObjectFields {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TimeBehavior {
+    /// Retained XML only. Public edits may select a normal mode but cannot
+    /// introduce this sentinel. Private inverses restore it on undo.
+    #[serde(skip_deserializing)]
+    NotSupported = -1,
     Scale = 0,
     RepeatClassic = 1,
     None = 2,
@@ -180,17 +190,19 @@ impl TimeBehavior {
         }
     }
 
-    fn read(node: &Element, default: Self) -> Result<Self> {
-        // A frozen wrapper always has fixed timing, including when an older
-        // writer explicitly supplied the NOT_SUPPORTED sentinel.
-        let unsupported = || {
-            if default == Self::None {
-                Ok(Self::None)
-            } else {
-                Err(node.unsupported("the NOT_SUPPORTED time behavior"))
-            }
+    fn read(node: &Element, kind: &str) -> Result<Self> {
+        // Zak curves use placement coordinates directly. Embedded CSD is
+        // inert. Other scalable objects need separate transform semantics.
+        let unsupported = || match kind {
+            "Comment" | "AudioFile" | "FrozenSoundObject" => Ok(Self::None),
+            "ZakLineObject" | "CSDSoundObject" => Ok(Self::NotSupported),
+            _ => Err(node.unsupported("the NOT_SUPPORTED time behavior")),
         };
         let raw = node.text()?;
+        if matches!(kind, "Comment" | "AudioFile") && !matches!(raw.trim(), "-1" | "NOT_SUPPORTED")
+        {
+            return Err(node.unsupported("an editable mode on a fixed-time object"));
+        }
         if raw == "NOT_SUPPORTED" {
             return unsupported();
         }
