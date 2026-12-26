@@ -38,7 +38,36 @@ const sendEditTypes = new Set([
   'pasteSend',
 ]);
 
+function addTwoTapCase(add) {
+  const taps = readProjectXml(
+    readFileSync(new URL('../fixtures/live-two-tap.blue', import.meta.url), 'utf8'),
+    { kind: 'project', label: 'two-tap' },
+  );
+  assert.ok(taps.ok, JSON.stringify(taps.diagnostics));
+  const mixer = taps.value.getMixer();
+  for (const [index, { channel }] of channelsOf(mixer).entries()) {
+    setChannelParameterIds(channel, `strip-${index}`);
+    channel.getSends().forEach((send, slot) => {
+      send.getLevelParameter().setUniqueId(`send-${index}-${slot}`);
+    });
+  }
+  const graph = projectLiveRoutingMixer(mixer);
+  assert.deepEqual(validateLiveRouting(graph), []);
+  const sends = graph.flatMap((strip) => strip.sends);
+  assert.equal(new Set(sends.map((send) => send.id)).size, 3);
+  assert.deepEqual(
+    sends.map(({ tap, destination, amount, enabled }) => [tap, destination, amount, enabled]),
+    [
+      ['pre', 'Room', 0.5, true],
+      ['post', 'Room', 0.25, true],
+      ['post', 'Master', 0.125, false],
+    ],
+  );
+  add('two-tap source and disabled return Send', taps.value.saveToString());
+}
+
 export function mixerCases({ add }) {
+  addTwoTapCase(add);
   const gain = readProjectXml(
     readFileSync(new URL('../fixtures/automation-gain.blue', import.meta.url), 'utf8'),
     { kind: 'project', label: 'automation' },

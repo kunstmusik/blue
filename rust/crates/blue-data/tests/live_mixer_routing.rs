@@ -853,7 +853,7 @@ fn fixed_post_send_edits_keep_their_owner_chains_and_stock_fader_control() {
 }
 
 #[test]
-fn fixed_routes_reject_pre_sends_and_feedback_even_when_the_send_is_off() {
+fn fixed_routes_admit_a_source_pre_send_and_reject_disabled_feedback() {
     let xml = include_str!("../../../fixtures/live-send-study.blue");
     let pre = xml.replace(
         "<effectsChain bin=\"pre\"/>\n        <effectsChain bin=\"post\">",
@@ -861,7 +861,10 @@ fn fixed_routes_reject_pre_sends_and_feedback_even_when_the_send_is_off() {
     );
     let doc = load(&pre, "pre-sends");
     let plan = doc.to_realtime_engine_plan().unwrap();
-    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    assert_eq!(
+        doc.prepare_live_mixer_routing(&plan).unwrap().graph.chains[0],
+        [1024]
+    );
 
     let doc = load(xml, "send-validation");
     let plan = doc.to_realtime_engine_plan().unwrap();
@@ -910,4 +913,214 @@ fn independent_bsb_control_and_send_keep_ordinary_playback() {
     probe("gain-id", 0.5);
     let send = &doc.mixer_snapshot().channels[0].post[0];
     probe(&send.send.as_ref().unwrap().parameter_id, 0.5);
+}
+
+#[test]
+fn two_taps_keep_distinct_owners_across_moves_and_undo() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue");
+    let mut doc = load(xml, "two-tap");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    assert_eq!(
+        fixed
+            .csd_text
+            .matches("ga_bluesub_Room_0\t+=\tga_bluemix_0_0 * kMixSendGain")
+            .count(),
+        2
+    );
+    assert!(!fixed.csd_text.contains("blueMixerRouteSend"));
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let initial = &startup.graph;
+    assert!(initial.valid_fixed_layout());
+    assert_eq!(initial.chains[0], [1024]);
+    assert_eq!(initial.chains[1], [1025]);
+    assert_eq!(initial.chains[3], [1026]);
+    assert!(!initial.sends[2].enabled);
+    let mut invalid = initial.clone();
+    invalid.chains.swap(2, 3);
+    assert!(!invalid.valid_fixed_layout());
+    let (_, body) = startup.csd_text.split_once("instr BlueMixer").unwrap();
+    let (_, from_pre) = body.split_once("blueMixerRouteSend 1024").unwrap();
+    let (between, _) = from_pre.split_once("blueMixerRouteSend 1025").unwrap();
+    assert!(between.contains("ga_bluemix_0_0 *= ktempdb"));
+    assert!(!body.contains("ga_bluesub_Room_0\t+="));
+    let source = &doc.mixer_snapshot().channels[0];
+    let pre = &source.pre[0];
+    let post = &source.post[0];
+    let parameter = &pre.send.as_ref().unwrap().parameter_id;
+    assert_eq!(startup.send_token(&pre.id), Some(1024));
+    assert_eq!(startup.send_token(&post.id), Some(1025));
+    let before = startup.live_state(&plan, &doc).unwrap();
+    assert_eq!(before.send_preview(&pre.id, parameter, 0.7).unwrap(), 0.7);
+    assert!(before.manual_preview(&pre.id, parameter, 0.7).is_err());
+    assert!(before.send_preview(&post.id, parameter, 0.7).is_err());
+    let op = doc.mixer_patch(MixerEdit::MoveEntry {
+        target: pre.id.clone(),
+        tap: MixerTap::Post,
+        index: 0,
+    });
+    let moved = doc.submit(ProjectOperation::Mixer(op)).unwrap().unwrap();
+    assert_eq!(
+        &doc.live_mixer_routing_candidate(&startup).unwrap(),
+        initial
+    );
+    let during = startup.installed_controls(&plan, &doc).unwrap();
+    assert!(during.send_preview(&pre.id, parameter, 0.7).is_err());
+    assert!(during.manual_preview(&pre.id, parameter, 0.7).is_err());
+    assert!(
+        during
+            .send_preview(&post.id, &post.send.as_ref().unwrap().parameter_id, 0.6)
+            .is_ok()
+    );
+    doc.replay(&moved.inverse).unwrap();
+    let restored = startup.live_state(&plan, &doc).unwrap();
+    assert_eq!(restored.send_preview(&pre.id, parameter, 0.7).unwrap(), 0.7);
+}
+
+#[test]
+fn a_replacement_on_the_same_tap_waits_and_undo_restores_preview_authority() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue");
+    let mut doc = load(xml, "replace");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let channels = doc.mixer_snapshot().channels;
+    let pre = &channels[0].pre[0];
+    let submit = |doc: &mut ProjectDocument, edit| {
+        let op = ProjectOperation::Mixer(doc.mixer_patch(edit));
+        doc.submit(op).unwrap().unwrap()
+    };
+    let amount = |value| MixerEdit::SetSendAmount {
+        target: pre.id.clone(),
+        amount: value,
+    };
+    submit(&mut doc, amount(0.65));
+    let heard = doc.live_mixer_routing_candidate(&startup).unwrap();
+    assert_eq!(heard.sends[0].amount, 0.65);
+    assert_eq!(heard.sends[1].amount, 0.25);
+    let saved = doc.project().unwrap().save_xml();
+    let removed = submit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: pre.id.clone(),
+        },
+    );
+    let added = submit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: channels[0].id.clone(),
+            tap: MixerTap::Pre,
+            destination: channels[1].id.clone(),
+        },
+    );
+    let replacement = &doc.mixer_snapshot().channels[0].pre[0];
+    assert_ne!(replacement.id, pre.id);
+    assert_eq!(startup.send_token(&replacement.id), None);
+    let state = startup.installed_controls(&plan, &doc).unwrap();
+    let parameter = &replacement.send.as_ref().unwrap().parameter_id;
+    assert!(state.send_preview(&replacement.id, parameter, 0.8).is_err());
+    assert!(
+        state
+            .manual_preview(&replacement.id, parameter, 0.8)
+            .is_err()
+    );
+    assert_eq!(doc.live_mixer_routing_candidate(&startup).unwrap(), heard);
+    doc.replay(&added.inverse).unwrap();
+    let redo = doc.replay(&removed.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    assert_eq!(doc.mixer_snapshot().channels[0].pre[0].id, pre.id);
+    let state = startup.live_state(&plan, &doc).unwrap();
+    assert_eq!(
+        state
+            .send_preview(&pre.id, &pre.send.as_ref().unwrap().parameter_id, 0.8)
+            .unwrap(),
+        0.8
+    );
+    submit(&mut doc, amount(0.3));
+    assert!(doc.replay(&redo.inverse).is_err());
+    assert_eq!(
+        doc.live_mixer_routing_candidate(&startup).unwrap().sends[0].amount,
+        0.3
+    );
+}
+
+#[test]
+fn pre_sends_outside_the_fixed_source_profile_keep_ordinary_playback() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue");
+    let send =
+        "<send><sendChannel>Room</sendChannel><level>0.5</level><enabled>true</enabled></send>";
+    let automated = send.replace("</send>",r#"<parameter name="Send Amount" uniqueId="autopre" min="0" max="1" value="0.5" bdresolution="-1" automationEnabled="true"/></send>"#);
+    for input in [
+        xml.replace(send, &format!("{send}{send}")),
+        xml.replace(send, &automated),
+        xml.replace(
+            "<level>-12</level>",
+            &format!(r#"<level>-12</level><effectsChain bin="pre">{send}</effectsChain>"#),
+        ),
+    ] {
+        assert_ne!(input, xml);
+        let doc = load(&input, "unsupported");
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+        assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    }
+}
+
+#[test]
+fn disabled_pre_keeps_its_token_when_post_sends_are_reordered() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue")
+        .replacen(
+            "<enabled>true</enabled></send>",
+            "<enabled>false</enabled></send>",
+            1,
+        )
+        .replacen(
+            "<effectsChain bin=\"post\">",
+            r#"<effectsChain bin="post">
+          <send><sendChannel>Room</sendChannel><level>0.75</level><enabled>true</enabled></send>"#,
+            1,
+        );
+    let mut doc = load(&xml, "tap-order");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let graph = &startup.graph;
+    assert_eq!(graph.chains[0], [1024]);
+    assert_eq!(graph.chains[1], [1025, 1026]);
+    assert_eq!(graph.sends[0].gate, 0.);
+    assert_eq!(graph.sends[1].gate, 1.);
+    let source = &doc.mixer_snapshot().channels[0];
+    let submit = |doc: &mut ProjectDocument, edit| {
+        let op = ProjectOperation::Mixer(doc.mixer_patch(edit));
+        doc.submit(op).unwrap().unwrap()
+    };
+    submit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: source.post[1].id.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    assert_eq!(
+        doc.mixer_snapshot().channels[0].post[0].id,
+        source.post[1].id
+    );
+    submit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: source.post[1].id.clone(),
+            amount: 0.6,
+        },
+    );
+    submit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: source.pre[0].id.clone(),
+            enabled: true,
+        },
+    );
+    let current = doc.live_mixer_routing_candidate(&startup).unwrap();
+    assert_eq!(current.chains, graph.chains);
+    assert_eq!(current.sends[0].gate, 1.);
+    assert_eq!(current.sends[1].amount, 0.75);
+    assert_eq!(current.sends[2].amount, 0.6);
 }

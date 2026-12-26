@@ -103,6 +103,8 @@ pub struct EngineLiveState {
     /// Effects and Sends that are on and have no code in the pass.
     uncompiled: Vec<String>,
     routed_sends: Option<Arc<HashSet<String>>>,
+    /// Only startup owners still on their compiled strip and tap may preview.
+    previewable_sends: HashSet<String>,
     machines: Arc<Machines>,
 }
 
@@ -344,6 +346,7 @@ impl EnginePlan {
             switches,
             uncompiled,
             routed_sends: None,
+            previewable_sends: HashSet::new(),
         })
     }
 
@@ -615,18 +618,14 @@ impl EngineLiveState {
             .collect()
     }
 
-    /// Validate a transient preview value for a routed post-fader Send amount.
+    /// Validate a transient preview value for a routed Send amount.
     pub fn send_preview(
         &self,
         owner: &str,
         parameter_id: &str,
         value: f64,
     ) -> Result<f64, LiveControlError> {
-        if !self
-            .routed_sends
-            .as_ref()
-            .is_some_and(|sends| sends.contains(owner))
-        {
+        if !self.previewable_sends.contains(owner) {
             return Err(LiveControlError::Unsupported);
         }
         let parameter = self
@@ -800,6 +799,9 @@ impl EngineLiveState {
     /// be offered again.
     pub fn told(mut self, after: &Self) -> Self {
         self.uncompiled.clone_from(&after.uncompiled);
+        // Keep pending values for the next commit, but a new gesture
+        // must use the document's current Send owners and tap positions.
+        self.previewable_sends.clone_from(&after.previewable_sends);
         self.switches.clone_from(&after.switches);
         self
     }
@@ -810,7 +812,12 @@ impl EngineLiveState {
         self
     }
 
-    pub(in crate::project) fn with_native_routes(mut self, sends: Arc<HashSet<String>>) -> Self {
+    pub(in crate::project) fn with_native_routes(
+        mut self,
+        sends: Arc<HashSet<String>>,
+        previewable: HashSet<String>,
+    ) -> Self {
+        self.previewable_sends = previewable;
         self.writable.retain(|(owner, _), _| !sends.contains(owner));
         // Keep the stock gate image for automation admission, including the
         // first edit after native Bind. The route owner publishes gate writes.

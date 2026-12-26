@@ -108,12 +108,17 @@ fn a_metered_mixer_score_is_shared_and_keeps_its_live_writer() {
 
 #[test]
 fn a_metered_score_with_sends_uses_the_ordinary_writer_and_its_meter_layout() {
-    let doc = metered(SENDS);
-    let (player, request) = built(&doc, true);
-    assert!(request.plan.playback.mixer_gate_bindings.is_some());
-    assert!(request.shared.is_none() && !request.shared_writer);
-    assert!(request.mixer.is_some() && player.live.is_some());
-    assert!(request.meters.is_some());
+    for xml in [
+        SENDS,
+        include_str!("../../../../../rust/fixtures/live-two-tap.blue"),
+    ] {
+        let doc = metered(xml);
+        let (player, request) = built(&doc, true);
+        assert!(request.plan.playback.mixer_gate_bindings.is_some());
+        assert!(request.shared.is_none() && !request.shared_writer);
+        assert!(request.mixer.is_some() && player.live.is_some());
+        assert!(request.meters.is_some());
+    }
 }
 
 #[test]

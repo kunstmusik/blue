@@ -280,7 +280,7 @@ impl Session {
         value: f64,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        let mut incarnation = self
+        let incarnation = self
             .control_incarnation(token, kind)
             .ok_or(DeliveryError::Unsupported)?;
         for attempt in 0..2 {
@@ -320,19 +320,47 @@ impl Session {
                         .send(Request::RouteStatus, &[], deadline)
                         .and_then(status)
                         .map_err(DeliveryError::Unresolved)?;
+                    // A new route may change destinations. The preview owner
+                    // still holds the old cancellation amounts, so never
+                    // rebase over a change to those values or their owners.
+                    let snapshot = observed.mixer.snapshot.ok_or(DeliveryError::Fenced)?;
+                    let tokens: Vec<_> =
+                        self.effect.owners.iter().map(super::Owner::token).collect();
                     if !observed.mixer.ready
                         || !observed.mixer.cold
-                        || observed.epoch != self.startup.graph.ingress_epoch
                         || observed.mixer.generation != self.generation
+                        || observed.mixer.audible <= self.base
+                        || observed.mixer.audible < receipt.audible
+                        || snapshot.document != self.startup.document
+                        || snapshot.rate != self.rate
+                        || !matches_chains(
+                            &snapshot.chains,
+                            &self.startup.graph,
+                            self.startup.post_site,
+                            &tokens,
+                        )
+                    {
+                        return Err(DeliveryError::Fenced);
+                    }
+                    let refreshed = LiveMixerRoutingGraph {
+                        ingress_epoch: observed.epoch,
+                        strips: observed.strips,
+                        sends: observed.sends,
+                        chains: self.startup.graph.chains.clone(),
+                    };
+                    if !self.accepts(&refreshed)
+                        || !refreshed.valid_fixed_layout()
+                        || self
+                            .audible
+                            .sends
+                            .iter()
+                            .zip(&refreshed.sends)
+                            .any(|(before, now)| before.amount != now.amount)
                     {
                         return Err(DeliveryError::Fenced);
                     }
                     self.base = observed.mixer.audible;
-                    self.audible.strips = observed.strips;
-                    self.audible.sends = observed.sends;
-                    incarnation = self
-                        .control_incarnation(token, kind)
-                        .ok_or(DeliveryError::Unsupported)?;
+                    self.audible = refreshed;
                 }
                 wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
                     let detail = if receipt.detail.is_empty() {

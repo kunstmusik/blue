@@ -79,7 +79,13 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            assert_eq!(proposed_graph, graph_bytes(graph(output)));
+            if mode == "routing-pre-retry" {
+                let mut expected = pre_graph();
+                expected.sends[0].amount = 0.75;
+                assert_eq!(proposed_graph, graph_bytes(expected));
+            } else {
+                assert_eq!(proposed_graph, graph_bytes(graph(output)));
+            }
             (fence, true)
         } else {
             (payload, false)
@@ -95,7 +101,10 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode.starts_with("routing-snapshot")
+            if mode == "routing-pre-retry" {
+                assert_eq!(&fence[34..38], &[1, 0, 0, 4]);
+                assert_eq!(&fence[38..], &[0; 1022]);
+            } else if mode.starts_with("routing-snapshot")
                 || mode == "routing-keeps-effect"
                 || mode == "routing-cold-reject"
             {
@@ -121,7 +130,7 @@ impl Script {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
-            0x48 if mode == "routing-reject" && request == 1 => 7,
+            0x48 if matches!(mode, "routing-reject" | "routing-pre-retry") && request == 1 => 7,
             0x48 if mode == "routing-cold-reject" => {
                 let mut body = receipt(7, base, request, revision);
                 body[41] = 1; // Native failed cold slot plus one.
@@ -192,14 +201,20 @@ impl Script {
             mixer.extend_from_slice(&[0; 30]); // Empty document and no applied receipt.
         } else {
             mixer.extend_from_slice(&9_u16.to_le_bytes());
-            mixer.extend_from_slice(b"host-test");
+            mixer.extend_from_slice(if mode == "routing-control-other-doc" {
+                b"else-test"
+            } else {
+                b"host-test"
+            });
             for field in [1_u64, 2, 64] {
                 mixer.extend_from_slice(&field.to_le_bytes());
             }
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode.starts_with("routing-control-") {
+        if mode == "routing-pre-retry" || (self.audible != 0 && mode == "routing-control-site") {
+            mixer.extend_from_slice(&[1, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        } else if mode.starts_with("routing-control-") {
             // Site 0 empty, site 1 carries Send token 1024 (0x0400), sites 2..5 empty.
             mixer.extend_from_slice(&[0, 0, 1, 0, 0, 4, 0, 0, 0, 0, 0, 0]);
         } else {
@@ -224,7 +239,18 @@ impl Script {
             1
         };
         let mut report = graph_with_send(output, mode.starts_with("routing-control-"));
-        if mode == "routing-startup-mismatch" {
+        if mode == "routing-pre-retry" {
+            report = pre_graph();
+        }
+        if self.audible != 0 && mode == "routing-control-incarnation" {
+            report.sends[0].incarnation += 1;
+        }
+        if self.audible != 0 && mode == "routing-control-amount" {
+            report.sends[0].amount = 0.375;
+        }
+        if mode == "routing-startup-mismatch"
+            || (self.audible != 0 && mode == "routing-control-strip")
+        {
             report.strips[0].incarnation += 1;
         }
         bytes.extend_from_slice(&graph_bytes(report));
@@ -259,7 +285,14 @@ impl Script {
         match mode {
             "routing-control-pending" => control_receipt(2, self.audible, request, desired),
             "routing-control-applied" => control_receipt(3, self.audible, request, desired),
-            "routing-control-stale-once" if self.controls == 1 => {
+            "routing-control-stale-once"
+            | "routing-control-site"
+            | "routing-control-incarnation"
+            | "routing-control-amount"
+            | "routing-control-strip"
+            | "routing-control-other-doc"
+                if self.controls == 1 =>
+            {
                 assert_eq!(base, 0);
                 self.audible = 1;
                 control_receipt(5, self.audible, request, desired)
@@ -518,20 +551,26 @@ fn routing_recovery_authenticates_adoption_and_retires_uncertain_performance() {
 }
 
 fn start_with_send(config: EngineConfig) -> Result<EngineSession, EngineError> {
+    start_with_graph(config, graph_with_send(2, true))
+}
+
+fn pre_graph() -> LiveMixerRoutingGraph {
+    let mut graph = graph_with_send(2, true);
+    graph.chains.swap(0, 1);
+    graph
+}
+
+fn start_with_graph(
+    config: EngineConfig,
+    graph: LiveMixerRoutingGraph,
+) -> Result<EngineSession, EngineError> {
     EngineSession::start_worker(
         config,
         pass(1),
         program(),
         None,
         Some(Preparation::LiveRouting(
-            LiveRoutingPreparation::new(
-                "host-test",
-                1,
-                graph_with_send(2, true),
-                5,
-                Default::default(),
-            )
-            .unwrap(),
+            LiveRoutingPreparation::new("host-test", 1, graph, 5, Default::default()).unwrap(),
         )),
     )
 }
@@ -614,5 +653,71 @@ fn routing_control_handles_every_outcome_and_retries_stale_once() {
         Err(DeliveryError::Unresolved(EngineError::Protocol(_)))
     ));
     assert_reaped(&trace);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn changed_control_ownership_fences_the_retry_even_in_the_same_generation() {
+    let private = Private::new().unwrap();
+    for mode in [
+        "routing-control-site",
+        "routing-control-incarnation",
+        "routing-control-amount",
+        "routing-control-strip",
+        "routing-control-other-doc",
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut run = start_with_send(config).unwrap();
+        assert!(
+            matches!(
+                run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75),
+                Err(DeliveryError::Fenced)
+            ),
+            "{mode}"
+        );
+        run.stop().unwrap();
+        let codes = fs::read(trace).unwrap();
+        let ops: Vec<_> = codes
+            .into_iter()
+            .skip_while(|code| *code != 0x4c)
+            .filter(|code| matches!(code, 0x47 | 0x4c))
+            .collect();
+        assert_eq!(ops, [0x4c, 0x47], "{mode}");
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn refused_pre_amount_keeps_the_base_for_an_explicit_retry() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-pre-retry");
+    let mut run = start_with_graph(config, pre_graph()).unwrap();
+    let publish = |run: &mut EngineSession, revision| {
+        let mut graph = pre_graph();
+        graph.sends[0].amount = 0.75;
+        run.deliver_routing(
+            revision,
+            RoutedMixerEdit {
+                graph,
+                effect: LiveMixerCandidate::default(),
+            },
+            Arc::new(AtomicU32::new(revision)),
+        )
+    };
+    assert!(matches!(
+        publish(&mut run, 2),
+        Err(DeliveryError::Rejected(_))
+    ));
+    assert!(run.state().unwrap().running);
+    assert_eq!(publish(&mut run, 3).unwrap().unwrap().audible_revision, 1);
+    run.stop().unwrap();
+    let ops: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|code| matches!(code, 0x48 | 0x49))
+        .collect();
+    assert_eq!(ops, [0x48, 0x48, 0x49]);
     fs::remove_dir_all(&private.dir).unwrap();
 }

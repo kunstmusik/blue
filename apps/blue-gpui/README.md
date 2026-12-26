@@ -1247,7 +1247,7 @@ processors qualify. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
 The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
-and destination changes on an existing post-fader send. Changes apply on commit.
+and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. Moving a Send between taps requires replay.
 See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)
 for the supported routing and scheduled BlueSynthBuilder profiles.
 

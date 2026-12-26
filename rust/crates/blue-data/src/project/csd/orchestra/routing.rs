@@ -314,7 +314,7 @@ pub(super) fn generate(
             "sub"
         };
         let owner = crate::project::csd::playback::gates::channel_identity(kind, c);
-        let post_start = processing.apply_channel(o, c, &owner, &buses[i], &mut body)?;
+        let [pre_end, post_start] = processing.apply_channel(o, c, &owner, &buses[i], &mut body)?;
         let post_end = body.len();
         if i == last {
             master_post = [post_start, post_end];
@@ -351,7 +351,7 @@ pub(super) fn generate(
             positions.strips.push(StripPositions {
                 slot: stored_slot,
                 gate,
-                dsp: [start, post_start, post_end, body.len()],
+                dsp: [start, pre_end, post_start, post_end, body.len()],
             });
         }
         if i != last {

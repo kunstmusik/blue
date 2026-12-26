@@ -187,7 +187,7 @@ impl Processing {
         owner: &str,
         bus: &[String],
         body: &mut String,
-    ) -> Result<usize, CompileError> {
+    ) -> Result<[usize; 2], CompileError> {
         let mut post = String::new();
         for (index, chain) in c.chains.iter().enumerate() {
             let dst = if index == 0 { &mut *body } else { &mut post };
@@ -256,6 +256,7 @@ impl Processing {
                 }
             }
         }
+        let pre_end = body.len();
         let param = &self.names[&c.ids[0]];
         writeln!(body, "ktempdb = ampdb({param})").unwrap();
         for v in bus {
@@ -263,7 +264,7 @@ impl Processing {
         }
         let post_start = body.len();
         body.push_str(&post);
-        Ok(post_start)
+        Ok([pre_end, post_start])
     }
 }
 fn crossfade(dst: &mut String, dry: &[String], wet: &[String], amount: &str) {

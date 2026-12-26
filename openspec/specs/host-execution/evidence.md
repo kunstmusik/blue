@@ -372,3 +372,23 @@ The blue-host parameter observation unit and scripted peer tests on macOS cover 
 On macOS and Linux, run the two ignored `track_apply_` tests in the Blue binary with the managed engine, libzmq and the fixture’s null driver. In simultaneous projects a refused body followed by a corrected +550 Hz edit left the held 261.626 Hz component above 0.1 at 5.1–5.35 s. The changed project measured above 0.1 at 879.628 Hz and below 0.01 at 329.628 Hz. The control project measured the inverse. Both checks used real PCM without hardware output.
 
 The host returns the request supplying the preceding voice with each confirmation. Host and desktop unit tests simulate rollback after a second idempotent Apply, failed preparation, an intervening undo and a newer publication. A different body cannot reuse the same revision. The engine test for pause and close confirms reapplication without a second history edit. The native fault fixture’s vco2 opcode was refused by the scheduled allowlist. Initialization rollback is covered by deterministic Rust tests here, without an end-to-end Csound fault claim. The engine protocol and packaged runtime are unchanged.
+
+## Phase 207a Live pre-fader Sends
+
+See [profile and exclusions](../csd-generation/evidence.md#phase-207a-pre-fader-sends). With libzmq 4.3.5, Csound 7 and the local macOS engine, the five ignored [live routing tests](../../../rust/crates/blue-host/tests/live_mixer_routing.rs) passed using paced null capture.
+
+| State                                                   | Master left RMS | Master right RMS |
+| ------------------------------------------------------- | --------------: | ---------------: |
+| Dry plus both Sends                                     |        0.099230 |         0.049615 |
+| Post only                                               |        0.014176 |         0.007088 |
+| Pre at 0.5 with dry fader at −96 dB                     |        0.028353 |         0.014176 |
+| Pre committed at 0.375                                  |        0.021265 |         0.010632 |
+| Undo to 0.5                                             |        0.028353 |         0.014176 |
+| Pre retargeted through −12 dB return, also after replay |        0.007123 |         0.003561 |
+| Pre bypassed with fader down                            |      0.00000112 |       0.00000056 |
+| Muted                                                   |               0 |                0 |
+| Ordinary Balance fallback at 0.25                       |        0.099230 |         0.035439 |
+
+Independent dry, Pre and Post windows and the deliberately unequal return gains check the summed result for residual and doubled writes. These are Master captures. No individual bus capture or shared-transport audio measurement. The production metered Play selection test and portable startup checks verify the ordinary writer fallback independently.
+
+The four opt-in scripted engine tests under `unix::tests::routing` passed. A refused Pre graph retains its base through explicit retry. A stale preview can rebase once only if the document, rate, active layout, epoch, generation, incarnations and restoration amounts agree. A changed site, incarnation, document or Send amount ends after the control request and status read. These are controlled replies, separate from PCM. The desktop deferred-move case first failed when a fresh gesture could target a moved Pre Send. It now covers cancel, restore, deferral while held, the unaffected Post, blocked renewal, undo and release of the old gesture. macOS `pnpm rust:ui:verify` passed 1,927 ordinary tests with 115 ignored plus Clippy and build. No new rendering surface. No physical output or Windows or Linux audio run for this change.

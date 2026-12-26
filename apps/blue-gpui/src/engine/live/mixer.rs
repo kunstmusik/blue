@@ -1197,6 +1197,100 @@ mod tests {
     }
 
     #[test]
+    fn deferred_pre_send_move_retires_preview_even_when_the_original_route_still_sounds() {
+        use crate::engine::live::{Delivery, Write};
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../rust/fixtures/live-two-tap.blue"),
+                "pre.blue",
+                "two-tap"
+            )
+            .ok
+        );
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(layout, ..) = &startup else {
+            panic!("expected native routing");
+        };
+        let live = Live::new(plan.clone(), layout.live_state(&plan, &doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let mut player = crate::engine::Player::default();
+        player.live = Some(live);
+        player.position = Some(0.5);
+        let channels = doc.mixer_snapshot().channels;
+        let strip = &channels[0];
+        let pre = &strip.pre[0];
+        let post = &strip.post[0];
+        let token = layout.send_token(&pre.id).unwrap();
+        let target = |entry: &blue_data::project::MixerEntry| {
+            vec![(
+                entry.id.clone(),
+                entry.send.as_ref().unwrap().parameter_id.clone(),
+                0.71,
+            )]
+        };
+        let mut delivery = Delivery::default();
+        let mut drain = || {
+            let mut heard = vec![];
+            delivery
+                .drain(&plan, &queue, |write| {
+                    let Write::RoutingControl(id, amount) = write else {
+                        panic!("expected only a Send control");
+                    };
+                    heard.push((id, amount));
+                    Ok(())
+                })
+                .unwrap();
+            heard
+        };
+        let preview = player
+            .preview(&plan.document, doc.revision(), target(pre))
+            .unwrap();
+        assert_eq!(drain(), [(token, 0.71)]);
+        drop(preview);
+        assert_eq!(drain(), [(token, layout.graph.sends[0].amount)]);
+        let held = player
+            .preview(&plan.document, doc.revision(), target(pre))
+            .unwrap();
+        assert_eq!(drain(), [(token, 0.71)]);
+        let op = doc.mixer_patch(MixerEdit::MoveEntry {
+            target: pre.id.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        });
+        let moved = doc.submit(ProjectOperation::Mixer(op)).unwrap().unwrap();
+        player.live.as_mut().unwrap().defer(&doc, "queue saturated");
+        assert!(!held.update(target(pre)));
+        assert_eq!(drain(), [(token, layout.graph.sends[0].amount)]);
+        assert!(
+            player
+                .preview(&plan.document, doc.revision(), target(pre))
+                .is_none()
+        );
+        assert!(
+            player
+                .preview(&plan.document, doc.revision(), target(post))
+                .is_some()
+        );
+        doc.replay(&moved.inverse).unwrap();
+        player
+            .live
+            .as_mut()
+            .unwrap()
+            .defer(&doc, "queue still saturated");
+        let restored = player
+            .preview(&plan.document, doc.revision(), target(pre))
+            .unwrap();
+        assert!(!held.update(target(pre)));
+        drop(held);
+        assert_eq!(drain(), [(token, 0.71)]);
+        drop(restored);
+        assert_eq!(drain(), [(token, layout.graph.sends[0].amount)]);
+    }
+
+    #[test]
     fn routed_send_previews_precede_commit_respect_barriers_restore_and_handle_refusal() {
         use crate::engine::live::{Delivery, Write};
 

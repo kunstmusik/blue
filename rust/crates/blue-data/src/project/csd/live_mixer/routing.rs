@@ -87,7 +87,7 @@ impl Strips {
     /// that leads to a new bus. Removing a bus sets the routes to it to
     /// Master; they stay on its strip until a route is set elsewhere. Should the result still be no valid graph, the
     /// last valid routes stay, so that Mute, Solo and amounts still apply.
-    fn mixer(&self, doc: &ProjectDocument, mixer: &Mixer) -> (Mixer, Vec<String>) {
+    fn mixer(&self, doc: &ProjectDocument, mixer: &Mixer) -> (Mixer, Vec<String>, HashSet<String>) {
         let slot_of: HashMap<_, _> = mixer
             .channels()
             .map(|(slot, _)| (doc.identities.mixer_channel_key(slot), slot))
@@ -117,19 +117,28 @@ impl Strips {
                 .filter(|_| !removal)
                 .cloned()
         };
-        let mut send_keys = self.send_keys.iter();
+        let mut send_keys = self.send_keys.as_slice();
+        let mut previewable = HashSet::new();
         let mut waiting = vec![];
         let strips = (next.sources.iter_mut())
             .chain(&mut next.subs)
             .chain([&mut next.master]);
         for (key, strip) in self.strip_keys.iter().zip(strips) {
-            let sends: Vec<_> = send_keys.by_ref().take(post_sends(strip).count()).collect();
+            let sends = [MixerTap::Pre, MixerTap::Post].map(|tap| {
+                let count = strip.chains[tap.slot()]
+                    .iter()
+                    .filter(|e| matches!(e, Entry::Send(_)))
+                    .count();
+                let (keys, rest) = send_keys.split_at(count);
+                send_keys = rest;
+                keys
+            });
             let Some(&slot) = slot_of.get(key) else {
                 // No button is left to release its Solo.
                 strip.solo = false;
                 continue;
             };
-            // A Send that arrived on this channel, or left its Post chain, has
+            // A Send that arrived on this channel, or left its compiled tap, has
             // no place in its strip.
             for (tap, chain) in [MixerTap::Pre, MixerTap::Post]
                 .into_iter()
@@ -138,7 +147,7 @@ impl Strips {
                 let keys = doc.identities.mixer_entry_keys(slot, tap);
                 for (key, entry) in keys.iter().zip(chain) {
                     if let Entry::Send(send) = entry
-                        && !(tap == MixerTap::Post && sends.contains(&key))
+                        && !sends[tap.slot()].contains(key)
                     {
                         waiting.push(waits(mixer, key, send));
                     }
@@ -146,21 +155,24 @@ impl Strips {
             }
             let mut channel = channels[&slot].clone();
             let now = std::mem::replace(&mut channel.chains, std::mem::take(&mut strip.chains));
-            let keys = doc.identities.mixer_entry_keys(slot, MixerTap::Post);
-            let entries = channel.chains[MixerTap::Post.slot()].iter_mut();
-            let strip_sends = entries.filter_map(|entry| match entry {
-                Entry::Send(send) => Some(send),
-                _ => None,
-            });
-            for (send, sent) in strip_sends.zip(sends) {
-                let found = keys.iter().position(|key| key == sent);
-                if let Some(Entry::Send(now)) = found.map(|at| &now[MixerTap::Post.slot()][at]) {
-                    let kept = std::mem::replace(send, now.clone());
-                    send.target = translate(&now.target, &kept.target).unwrap_or_else(|| {
-                        let target = destination(mixer, &now.target);
-                        waiting.push(format!("route:{sent:?}:{target}"));
-                        kept.target
-                    });
+            for (tap, sends) in [MixerTap::Pre, MixerTap::Post].into_iter().zip(sends) {
+                let keys = doc.identities.mixer_entry_keys(slot, tap);
+                let entries = channel.chains[tap.slot()].iter_mut();
+                let strip_sends = entries.filter_map(|entry| match entry {
+                    Entry::Send(send) => Some(send),
+                    _ => None,
+                });
+                for (send, sent) in strip_sends.zip(sends) {
+                    let found = keys.iter().position(|key| key == sent);
+                    if let Some(Entry::Send(now)) = found.map(|at| &now[tap.slot()][at]) {
+                        previewable.insert(doc.mixer_entry_id(*sent));
+                        let kept = std::mem::replace(send, now.clone());
+                        send.target = translate(&now.target, &kept.target).unwrap_or_else(|| {
+                            let target = destination(mixer, &now.target);
+                            waiting.push(format!("route:{sent:?}:{target}"));
+                            kept.target
+                        });
+                    }
                 }
             }
             if slot != MixerChannelSlot::Master {
@@ -208,7 +220,7 @@ impl Strips {
         if doc.revision >= shape.0 {
             *shape = (doc.revision, next.clone());
         }
-        (next, waiting)
+        (next, waiting, previewable)
     }
 
     /// The graph for a revision.
@@ -280,7 +292,7 @@ impl LiveMixerRoutingStartup {
         let project = doc
             .compilable()
             .map_err(|_| LiveControlError::StaleDocument)?;
-        let (_, mut waiting) = self.strips.mixer(doc, &project.mixer);
+        let (_, mut waiting, previewable) = self.strips.mixer(doc, &project.mixer);
         if doc.master_post_chain(&project.mixer).is_err() {
             // Without names, so that renaming an effect says nothing.
             let chain: Vec<_> = (project.mixer.master.chains[MixerTap::Post.slot()].iter())
@@ -307,7 +319,7 @@ impl LiveMixerRoutingStartup {
         plan.project_controls(doc, Some(&mixer), true).map(|state| {
             state
                 .with_waiting(waiting)
-                .with_native_routes(self.send_owners.clone())
+                .with_native_routes(self.send_owners.clone(), previewable)
         })
     }
 
@@ -315,7 +327,7 @@ impl LiveMixerRoutingStartup {
         self.send_owners.contains(owner)
     }
 
-    /// The routed `MIXER_ROUTING_CONTROL` token for a post-fader Send owned by
+    /// The routed `MIXER_ROUTING_CONTROL` token for a Send owned by
     /// this startup graph.
     pub fn send_token(&self, owner: &str) -> Option<u16> {
         self.send_tokens.get(owner).copied()
@@ -428,7 +440,10 @@ impl LiveMixerRoutingGraph {
         let mut sends = self.sends.iter().enumerate();
         for (site, row) in self.chains.iter().enumerate() {
             let owner = site / 2;
-            if !row.is_empty() && (owner >= master || site % 2 == 0) {
+            if !row.is_empty()
+                && (owner >= master
+                    || (site % 2 == 0 && (self.strips[owner].role != 0 || row.len() != 1)))
+            {
                 return false;
             }
             for &token in row {
@@ -514,7 +529,7 @@ impl ProjectDocument {
         let initial = self.master_post_chain(mixer)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
-            error("Live routing needs stereo output, panning off and only fixed post-fader Sends outside Master Post.")
+            error("Live routing needs stereo output, panning off and only fixed Sends (at most one Pre per source, none on submixes) outside Master Post.")
         })?;
         let quantum = project.properties.ksmps.trim().parse::<usize>().ok();
         // Match the engine's 128 MiB PCM scratch bound before advertising
@@ -540,7 +555,7 @@ impl ProjectDocument {
             &initial,
         )
         .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
-        let send_keys: Vec<_> = post_send_keys(self, mixer).collect();
+        let send_keys: Vec<_> = fixed_send_keys(self, mixer).collect();
         let send_owners = send_keys
             .iter()
             .map(|key| self.mixer_entry_id(*key))
@@ -569,7 +584,7 @@ impl ProjectDocument {
             send_owners: Arc::new(send_owners),
             startup_sends: Arc::new(
                 (mixer.channels())
-                    .flat_map(|(_, channel)| post_sends(channel))
+                    .flat_map(|(_, channel)| fixed_sends(channel))
                     .map(|send| (send.id.clone(), send.enabled))
                     .collect(),
             ),
@@ -615,34 +630,38 @@ impl ProjectDocument {
     }
 }
 
-fn post_sends(channel: &Channel) -> impl Iterator<Item = &MixerSend> {
-    channel.chains[MixerTap::Post.slot()]
+fn fixed_sends(channel: &Channel) -> impl Iterator<Item = &MixerSend> {
+    channel
+        .chains
         .iter()
+        .flatten()
         .filter_map(|entry| match entry {
             Entry::Send(send) => Some(send),
             Entry::Effect(_) => None,
         })
 }
 
-fn post_send_keys<'a>(
+fn fixed_send_keys<'a>(
     doc: &'a ProjectDocument,
     mixer: &'a Mixer,
 ) -> impl Iterator<Item = NodeId> + 'a {
     mixer
         .channels()
         .filter(|(slot, _)| *slot != MixerChannelSlot::Master)
-        .flat_map(|(slot, _)| {
-            doc.identities
-                .mixer_entry_keys(slot, MixerTap::Post)
-                .iter()
-                .copied()
+        .flat_map(move |(slot, _)| {
+            [MixerTap::Pre, MixerTap::Post]
+                .into_iter()
+                .flat_map(move |tap| doc.identities.mixer_entry_keys(slot, tap).iter().copied())
         })
 }
 
 /// Startup admits only what the engine graph can express in full. A later
 /// revision may hold automation, panning or Mixer switches that wait for the
 /// next Play, so it only has to keep the graph's structure.
-fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph, CompileError> {
+pub(super) fn authored_graph(
+    mixer: &Mixer,
+    startup: bool,
+) -> Result<LiveMixerRoutingGraph, CompileError> {
     let channels: Vec<_> = mixer.channels().collect();
     if mixer.subs.is_empty() || channels.len() > MAX_SITES / 2 {
         return Err(error(
@@ -664,15 +683,12 @@ fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph,
     if (startup && (!mixer.enabled || mixer.panning))
         || channels.iter().any(|(slot, channel)| {
             (startup && channel.automation[LEVEL_INDEX].enabled)
-                || !channel.chains[MixerTap::Pre.slot()].is_empty()
-                || (*slot != MixerChannelSlot::Master
-                    && channel.chains[MixerTap::Post.slot()].iter().any(|entry| {
-                        !matches!(entry, Entry::Send(send) if !startup || !send.automation.enabled)
-                    }))
+                || !super::fixed_taps(*slot, channel)
+                || (startup && fixed_sends(channel).any(|send| send.automation.enabled))
         })
     {
         return Err(error(
-            "Live routing needs an enabled Mixer with fixed post-fader Sends outside Master Post and no panning or mixer automation.",
+            "Live routing needs an enabled Mixer with fixed Sends (at most one Pre per source, none on submixes) outside Master Post and no panning or mixer automation.",
         ));
     }
     if target_name(&mixer.master.output) != mixer.master.name {
@@ -700,30 +716,32 @@ fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph,
             MixerChannelSlot::Master => 2,
         };
         if role != 2 {
-            for entry in &channel.chains[MixerTap::Post.slot()] {
-                let Entry::Send(send) = entry else {
-                    unreachable!("qualified fixed Send")
-                };
-                if graph.sends.len() == usize::from(SEND_OFFSET) {
-                    return Err(error("Live routing exceeds the engine Send capacity."));
+            for (tap, chain) in channel.chains.iter().enumerate() {
+                for entry in chain {
+                    let Entry::Send(send) = entry else {
+                        unreachable!("qualified fixed Send")
+                    };
+                    if graph.sends.len() == usize::from(SEND_OFFSET) {
+                        return Err(error("Live routing exceeds the engine Send capacity."));
+                    }
+                    let token = SEND_OFFSET + graph.sends.len() as u16;
+                    graph.chains[index * 2 + tap].push(token);
+                    graph.sends.push(LiveMixerRouteSend {
+                        token,
+                        destination: names
+                            .get(target_name(&send.target))
+                            .copied()
+                            .unwrap_or(NO_OUTPUT),
+                        incarnation: SLOT_EPOCH,
+                        enabled: send.enabled,
+                        amount: send.level,
+                        gate: if send.enabled {
+                            f64::from(gates.next().unwrap())
+                        } else {
+                            0.0
+                        },
+                    });
                 }
-                let token = SEND_OFFSET + graph.sends.len() as u16;
-                graph.chains[index * 2 + MixerTap::Post.slot()].push(token);
-                graph.sends.push(LiveMixerRouteSend {
-                    token,
-                    destination: names
-                        .get(target_name(&send.target))
-                        .copied()
-                        .unwrap_or(NO_OUTPUT),
-                    incarnation: SLOT_EPOCH,
-                    enabled: send.enabled,
-                    amount: send.level,
-                    gate: if send.enabled {
-                        f64::from(gates.next().unwrap())
-                    } else {
-                        0.0
-                    },
-                });
             }
         } else if !route.sends.is_empty() {
             return Err(error(
@@ -752,6 +770,34 @@ fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph,
     Ok(graph)
 }
 
+fn emit_sends(
+    output: &mut String,
+    graph: &LiveMixerRoutingGraph,
+    slot: usize,
+    tap: MixerTap,
+    bus: &str,
+) -> Option<()> {
+    for &token in &graph.chains[slot * 2 + tap.slot()] {
+        let send = graph.sends.get(usize::from(token - SEND_OFFSET))?;
+        writeln!(
+            output,
+            "kBlueSendGate{token} init {}\n\
+            kBlueSendTarget, kBlueSendAmount, kBlueSendGate blueMixerRouteSend {token}\n\
+            kBlueSendGate{token} += limit(kBlueSendGate - kBlueSendGate{token}, -kMixGateStep, kMixGateStep)\n\
+            if kBlueSendTarget >= 0 then",
+            send.gate,
+        ).unwrap();
+        for lane in 0..STEREO {
+            writeln!(
+                output,
+                "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate{token})"
+            ).unwrap();
+        }
+        output.push_str("endif\n");
+    }
+    Some(())
+}
+
 fn startup_csd(
     stock: &str,
     layout: &Layout,
@@ -762,7 +808,7 @@ fn startup_csd(
 ) -> Option<String> {
     let positions = layout.routing.as_ref()?;
     let [insert, bind, output_bus, complete] = layout.insertions;
-    let [post, post_end] = layout.master_post;
+    let [post, master_end] = layout.master_post;
     let header = stock.get(insert..bind)?;
     if !header.starts_with("\tinstr BlueMixer\t") || !header.ends_with('\n') {
         return None;
@@ -838,7 +884,7 @@ fn startup_csd(
     );
     for (ordinal, position) in positions.strips.iter().enumerate() {
         let slot = position.slot;
-        let [start, send_start, send_end, end] = position.dsp;
+        let [start, pre_end, post_start, post_end, end] = position.dsp;
         let gate = position.gate;
         let branch = if ordinal == 0 { "if" } else { "elseif" };
         let bus = buses.get(slot)?;
@@ -859,28 +905,14 @@ fn startup_csd(
         if strip.role == 2 {
             output.push_str(stock.get(start..post)?);
             emit_post(&mut output, post_site, initial);
-            output.push_str(stock.get(post_end..end)?);
+            output.push_str(stock.get(master_end..end)?);
         } else {
-            output.push_str(stock.get(start..send_start)?);
-            for &token in &graph.chains[slot * 2 + MixerTap::Post.slot()] {
-                let send = graph.sends.get(usize::from(token - SEND_OFFSET))?;
-                writeln!(
-                    output,
-                    "kBlueSendGate{token} init {}\n\
-                    kBlueSendTarget, kBlueSendAmount, kBlueSendGate blueMixerRouteSend {token}\n\
-                    kBlueSendGate{token} += limit(kBlueSendGate - kBlueSendGate{token}, -kMixGateStep, kMixGateStep)\n\
-                    if kBlueSendTarget >= 0 then",
-                    send.gate,
-                ).unwrap();
-                for lane in 0..STEREO {
-                    writeln!(
-                        output,
-                        "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate{token})"
-                    ).unwrap();
-                }
-                output.push_str("endif\n");
-            }
-            output.push_str(stock.get(send_end..end)?);
+            // Replace both static Send spans. Preserve the stock fader
+            // between them and the output gate and meters after Post.
+            emit_sends(&mut output, graph, slot, MixerTap::Pre, bus)?;
+            output.push_str(stock.get(pre_end..post_start)?);
+            emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
+            output.push_str(stock.get(post_end..end)?);
             output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
             for lane in 0..STEREO {
                 writeln!(

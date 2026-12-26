@@ -5,7 +5,7 @@ mod routing;
 use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
     EnginePlan, MixerTap,
-    mixer::{Effect, Entry, Mixer, MixerChannelSlot},
+    mixer::{Channel, Effect, Entry, Mixer, MixerChannelSlot},
     xml::number,
 };
 pub(in crate::project) use routing::Strips;
@@ -75,7 +75,8 @@ pub(super) struct RoutingPositions {
 pub(super) struct StripPositions {
     pub(super) slot: usize,
     pub(super) gate: usize,
-    pub(super) dsp: [usize; 4],
+    /// Boundaries of Pre, fader, Post and the gated strip output.
+    pub(super) dsp: [usize; 5],
 }
 
 impl RoutingPositions {
@@ -192,6 +193,16 @@ impl ProjectDocument {
         if uses_reserved_names(&playback.csd_text) {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
+        // The desktop prepares this fixed-rack fallback before negotiating
+        // routing. Keep its stock Pre writes only for qualified Pre projects.
+        if project
+            .mixer
+            .sources
+            .iter()
+            .any(|source| !source.chains[MixerTap::Pre.slot()].is_empty())
+        {
+            routing::authored_graph(&project.mixer, true)?;
+        }
         validate_send_profile(self, &project.mixer)?;
         let initial = self.master_post_chain(&project.mixer)?;
         let post_site = layout.site_count - 1;
@@ -267,20 +278,33 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
         && mixer.enabled
         && !mixer.panning
         && sites <= MAX_SITES
-        && mixer.master.chains[MixerTap::Pre.slot()].is_empty()
-        && mixer.sources.iter().chain(&mixer.subs).all(|channel| {
-            channel.chains[MixerTap::Pre.slot()].is_empty()
-                && channel.chains[MixerTap::Post.slot()]
-                    .iter()
-                    .all(|entry| matches!(entry, Entry::Send(_)))
-        }))
+        && mixer
+            .channels()
+            .all(|(slot, channel)| fixed_taps(slot, channel)))
     .then_some(sites)
+}
+
+// Only the Master Post rack admits processors. Each source may also
+// have one Pre Send. The routing startup checks automation separately.
+fn fixed_taps(slot: MixerChannelSlot, channel: &Channel) -> bool {
+    let pre = &channel.chains[MixerTap::Pre.slot()];
+    if slot == MixerChannelSlot::Master {
+        return pre.is_empty();
+    }
+    pre.len() <= usize::from(matches!(slot, MixerChannelSlot::Source(_)))
+        && channel
+            .chains
+            .iter()
+            .flatten()
+            .all(|entry| matches!(entry, Entry::Send(_)))
 }
 
 fn validate_send_profile(doc: &ProjectDocument, mixer: &Mixer) -> Result<(), CompileError> {
     let has_send = mixer.sources.iter().chain(&mixer.subs).any(|channel| {
-        channel.chains[MixerTap::Post.slot()]
+        channel
+            .chains
             .iter()
+            .flatten()
             .any(|entry| matches!(entry, Entry::Send(_)))
     });
     if has_send

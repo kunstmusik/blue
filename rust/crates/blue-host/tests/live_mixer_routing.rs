@@ -566,3 +566,274 @@ fn fixed_post_send_level_bypass_and_retarget_change_pcm_in_one_pass() {
         previous = receipt.sample_frame;
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn two_taps_follow_their_own_gain_and_gates_before_and_after_replay() {
+    use blue_host::engine::MixerRouteControlKind;
+    let (dir, mut config) = two_tap_config();
+    let capture = config.capture_path.clone().unwrap();
+    let fixture = include_str!("../../../fixtures/live-two-tap.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(fixture, "sends.blue", "routed-sends").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut run = EngineSession::start_live_routing(config.clone(), &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let [source, room, delay, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let pre = &source.pre[0].id;
+    let post = &source.post[0].id;
+    let level = doc.mixer_control_parameter_id(&source.id, None).unwrap();
+    let fader = plan
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == level)
+        .unwrap();
+    let token = startup.send_token(pre).unwrap();
+    let preview = |run: &mut EngineSession, amount| {
+        run.write_mixer_routing_control(token, MixerRouteControlKind::Send, amount)
+            .unwrap();
+        let frame = run.state().unwrap().sample_frames;
+        master_windows(run, frame)
+    };
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        let receipt = run
+            .publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.sample_frame % QUANTUM, 0);
+        master_windows(run, receipt.sample_frame)
+    };
+    let enable = |target: &String, enabled| MixerEdit::SetEntryEnabled {
+        target: target.clone(),
+        enabled,
+    };
+    let pre_control = plan.controls.iter().find(|c| c.owner == *pre).unwrap();
+    assert!(matches!(
+        run.write_controls(vec![(pre_control.channel.clone(), 0.1)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        run.write_mixer_routing_control(token, MixerRouteControlKind::Send, 1.1),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    let frame = run.state().unwrap().sample_frames;
+    let initial = master_windows(&mut run, frame);
+    let louder = preview(&mut run, 0.75);
+    let cancel = preview(&mut run, 0.5);
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: room.id.clone(),
+            muted: None,
+            solo: Some(true),
+        },
+    );
+    let sends_only = publish(&mut run, &doc);
+    edit(&mut doc, enable(pre, false));
+    let post_only = publish(&mut run, &doc);
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: room.id,
+            muted: None,
+            solo: Some(false),
+        },
+    );
+    let direct_post = publish(&mut run, &doc);
+    let bypass_post = edit(&mut doc, enable(post, false));
+    let dry = publish(&mut run, &doc);
+    doc.replay(&bypass_post.inverse).unwrap();
+    edit(&mut doc, enable(pre, true));
+    let restored = publish(&mut run, &doc);
+
+    // The ordinary fader affects dry and Post only.
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.id.clone(),
+            level: -96.,
+        },
+    );
+    run.write_controls(vec![(fader.channel.clone(), -96.)])
+        .unwrap();
+    let frame = run.state().unwrap().sample_frames;
+    let pre_only = master_windows(&mut run, frame);
+    let amount = edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: pre.clone(),
+            amount: 0.375,
+        },
+    );
+    let committed = publish(&mut run, &doc);
+    doc.replay(&amount.inverse).unwrap();
+    let undone_amount = publish(&mut run, &doc);
+    let route = edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: pre.clone(),
+            destination: delay.id,
+        },
+    );
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision() + 1)),
+        ),
+        Err(DeliveryError::Fenced)
+    ));
+    let frame = run.state().unwrap().sample_frames;
+    let stale = master_windows(&mut run, frame);
+    let switched = publish(&mut run, &doc);
+    let bypass = edit(&mut doc, enable(pre, false));
+    let silent = publish(&mut run, &doc);
+    doc.replay(&bypass.inverse).unwrap();
+    let recovered = publish(&mut run, &doc);
+    let mute = edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source.id,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let muted = publish(&mut run, &doc);
+    doc.replay(&mute.inverse).unwrap();
+    let redo = doc.replay(&route.inverse).unwrap();
+    let returned = publish(&mut run, &doc);
+    doc.replay(&redo.inverse).unwrap();
+    let switched_again = publish(&mut run, &doc);
+    assert_eq!(run.state().unwrap().pass_id, Some(pass));
+    run.stop().unwrap();
+
+    let pcm = fs::read(capture).unwrap();
+    let baseline = stereo_rms(&pcm, dry);
+    let expected_dry = 0.16 * 10_f64.powf(-6.0 / 20.) / std::f64::consts::SQRT_2;
+    assert!(
+        (baseline[0] - expected_dry).abs() < 0.0001
+            && (baseline[1] - expected_dry / 2.).abs() < 0.0001
+    );
+    let via_delay = 0.5 * 10_f64.powf(-12.0 / 20.);
+    let check = |pcm: &[u8], frame, expected: f64| {
+        let rms = stereo_rms(pcm, frame);
+        eprintln!("Two taps frame {frame}: rms {rms:?}, expected ratio {expected}");
+        for lane in 0..2 {
+            assert!((rms[lane] / baseline[lane] - expected).abs() < 0.001);
+        }
+    };
+    for (frame, expected) in [
+        (initial, 1.75),
+        (louder, 2.),
+        (cancel, 1.75),
+        (sends_only, 0.75),
+        (post_only, 0.25),
+        (direct_post, 1.25),
+        (restored, 1.75),
+        (pre_only, 0.5),
+        (committed, 0.375),
+        (undone_amount, 0.5),
+        (stale, 0.5),
+        (switched, via_delay),
+        (silent, 0.),
+        (recovered, via_delay),
+        (muted, 0.),
+        (returned, 0.5),
+        (switched_again, via_delay),
+    ] {
+        check(&pcm, frame, expected);
+    }
+
+    let second = dir.0.join("second.bin");
+    config.capture_path = Some(second.clone());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fresh = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut run = EngineSession::start_live_routing(config, &plan, &fresh, 2).unwrap();
+    let replayed = master_windows(&mut run, 0);
+    run.stop().unwrap();
+    check(&fs::read(second).unwrap(), replayed, via_delay);
+}
+
+fn two_tap_config() -> (Scratch, EngineConfig) {
+    let dir = Scratch(env::temp_dir().join(format!(
+        "blue-live-taps-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let capture = dir.0.join("master.bin");
+    let path = |key| PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("Supply {key}")));
+    let mut config = EngineConfig::new(path("BLUE_ENGINE_PATH"), path("BLUE_ZMQ_LIBRARY"));
+    config.capture_path = Some(capture);
+    config.paced_capture = true;
+    config.working_directory = Some(dir.0.clone());
+    config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+
+    (dir, config)
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn two_taps_with_balance_fall_back_to_ordinary_playback() {
+    let (_dir, config) = two_tap_config();
+    let capture = config.capture_path.clone().unwrap();
+    let xml = include_str!("../../../fixtures/live-two-tap.blue")
+        .replace("<mixer>", r#"<mixer panningEnabled="true">"#)
+        .replacen(
+            "<level>0</level>",
+            "<level>0</level><pan>0.25</pan><stereoPanMode>balance</stereoPanMode>",
+            1,
+        );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "balance.blue", "balance").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    assert!(plan.playback.panner_bindings.is_some());
+    assert!(!plan.playback.csd_text.contains("blueMixerRouteSend"));
+    let mut run = EngineSession::start_plan(config, &plan, 1).unwrap();
+    let first = master_windows(&mut run, 0);
+    run.stop().unwrap();
+    let rms = stereo_rms(&fs::read(capture).unwrap(), first);
+    // Balance halves only the right dry signal. Both sends precede pan.
+    let dry = 0.16 * 10_f64.powf(-6.0 / 20.) / std::f64::consts::SQRT_2;
+    eprintln!("Balance stereo RMS {rms:?}");
+    assert!((rms[0] / dry - 1.75).abs() < 0.001);
+    assert!((rms[1] / (dry * 0.5) - 1.25).abs() < 0.001);
+}
+
+#[test]
+fn two_taps_keep_shared_transport_outside_the_live_routing_profile() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(xml, "sends.blue", "two-taps").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(
+        doc.prepare_scheduled_score()
+            .unwrap_err()
+            .message
+            .contains("dry source strip")
+    );
+    assert!(
+        doc.prepare_stock_score(&plan)
+            .unwrap_err()
+            .message
+            .contains("live bindings")
+    );
+    let (shared, parked) = doc.prepare_live_input_plan().unwrap();
+    assert!(doc.prepare_live_mixer_routing(&parked).is_err());
+    assert!(doc.prepare_live_mixer_startup(&parked).is_err());
+    assert!(!shared.startup.csd_text.contains("blueMixerRouteSend"));
+    assert_eq!(
+        shared
+            .startup
+            .csd_text
+            .matches("ga_bluesub_Room_0\t+=\tga_bluemix_0_0 * kMixSendGain")
+            .count(),
+        2
+    );
+    assert!(doc.prepare_live_mixer_routing(&plan).is_ok());
+}
