@@ -179,8 +179,15 @@ impl Workbench {
         {
             let id = pane.entity_id().into();
             let host = self.active_panel(id, cx).then(|| self.panel_window(id, cx));
+            let rails = self.rails.read(cx);
+            let area = rails
+                .host(id)
+                .map_or_else(|| self.area.clone(), |(_, area)| area);
+            let visible = rails.active(id).is_some()
+                || super::score_panel::visible_tab(area.read(cx), id).is_some();
             let surface = view.read(cx).surface.clone();
             view.update(cx, |view, cx| {
+                view.blue_x7_host_changed(host.filter(|_| visible), cx);
                 view.cancel_blue_x7_gesture(cx);
                 view.python_test_host_changed(host, cx);
             });

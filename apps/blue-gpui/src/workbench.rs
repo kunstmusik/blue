@@ -367,6 +367,9 @@ impl Workbench {
                     if let Some(mixer) = &this.mixer {
                         mixer.update(cx, |mixer, cx| mixer.update_meters(cx));
                     }
+                    if let Some(orchestra) = &this.orchestra {
+                        orchestra.update(cx, |view, cx| view.update_blue_x7_values(&player, cx));
+                    }
                     // A background failure must not displace a sibling tab
                     // that still owns unsaved text. Output remains available.
                     if (player.read(cx).failed || player.read(cx).new_notice)

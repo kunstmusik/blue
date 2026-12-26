@@ -2,7 +2,7 @@ pub(crate) mod input;
 mod machine_apply;
 pub(crate) use machine_apply::MachineApplyStatus;
 mod live;
-pub(crate) use live::{MixerStartup, Preview};
+pub(crate) use live::{AutomatedSubscription, MixerStartup, Preview};
 mod meter;
 pub(crate) mod offline;
 mod output;

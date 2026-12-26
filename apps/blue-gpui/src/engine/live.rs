@@ -10,8 +10,10 @@ use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
 
 mod automation;
 mod mixer;
+mod observation;
 use super::machine_apply;
 pub(crate) use mixer::MixerStartup;
+pub(crate) use observation::AutomatedSubscription;
 
 enum Pending {
     Controls(EngineLiveUpdate),
@@ -98,6 +100,7 @@ struct Overlay {
 
 #[derive(Default)]
 struct Desired {
+    readback: Option<observation::Readback>,
     mixer: mixer::Mailbox,
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
     /// The graph and rack last queued for the route owner.
@@ -145,6 +148,7 @@ impl Queue {
     // committed project values, which the next pass starts from.
     pub(super) fn finish_pass(&self) -> Result<(), String> {
         let mut desired = self.lock();
+        desired.readback = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
         desired.changed = true;
@@ -287,7 +291,11 @@ impl Live {
     /// Whatever the pass cannot take stays in the project with a notice.
     /// Returns whether this edit raised one.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> bool {
-        let mut earlier = self.queue.lock().notice.take();
+        let mut earlier = {
+            let mut desired = self.queue.lock();
+            desired.readback = None;
+            desired.notice.take()
+        };
         if let Err(reason) = self.try_commit(doc, kind) {
             self.defer(doc, &reason);
         }

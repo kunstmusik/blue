@@ -2,6 +2,7 @@
 //! edits carry the assignment, document and revision to Workbench.
 mod algorithm;
 mod envelope;
+mod observation;
 mod sysex;
 
 use super::{BeginField, FieldKind, Orchestra, code_frame, code_repository, menu::Scope};
@@ -53,6 +54,7 @@ pub(super) struct Editor {
     voice: Option<BlueX7View>,
     section: Section,
     operator: u8,
+    observation: observation::Observation,
     envelope: envelope::Gesture,
 }
 
@@ -63,12 +65,15 @@ impl Editor {
             voice: None,
             section: Section::Global,
             operator: 0,
+            observation: Default::default(),
             envelope: envelope::Gesture::new(cx),
         }
     }
 
     pub(super) fn field_value(&self, voice: &BlueX7View, control: &BlueX7Control) -> Option<i64> {
-        if control.key == "lfo.pitchModulationSensitivity" {
+        if let Some(value) = self.effective(control) {
+            Some(value)
+        } else if control.key == "lfo.pitchModulationSensitivity" {
             self.shared_display(voice.operator_pms)
         } else {
             Some(control.value)
@@ -94,6 +99,7 @@ impl Editor {
             self.operator = 0;
         }
         self.voice = target.and_then(|id| project.history()?.document().blue_x7(id).ok());
+        self.page_changed();
     }
 }
 
@@ -186,7 +192,10 @@ impl Orchestra {
                     move |this, _, window, cx| {
                         if target.current(this, window, cx) && !this.finish_blue_x7_press(cx) {
                             this.blue_x7.envelope.active = None;
-                            this.blue_x7.section = section;
+                            if this.blue_x7.section != section {
+                                this.blue_x7.section = section;
+                                this.blue_x7.page_changed();
+                            }
                             cx.notify();
                         }
                     },
@@ -367,9 +376,11 @@ impl View<'_, '_> {
 
     fn common(&self) -> Div {
         let (_, algorithm) = self.control("common.algorithm");
-        let transpose = self.control("common.transpose").1.value - 24;
-        let algorithm_number = algorithm.value;
-        let diagram = self.diagram_button("blue-x7-diagram", "Diagram", algorithm_number);
+        let transpose = self.shown(self.control("common.transpose").1) - 24;
+        let algorithm_number = self.shown(algorithm);
+        // The modal can outlast the pass. Highlight the saved algorithm there
+        // while the inline topology follows confirmed automation.
+        let diagram = self.diagram_button("blue-x7-diagram", "Diagram", algorithm.value);
         let fields = div()
             .when_else(self.wide, |el| el.flex_1(), |el| el.w_full().flex_none())
             .min_w_0()
@@ -437,15 +448,11 @@ impl View<'_, '_> {
                             .child(format!("Algorithm {algorithm_number}")),
                     )
                     .child(
-                        self.diagram_button(
-                            "blue-x7-change-algorithm",
-                            "Change…",
-                            algorithm_number,
-                        )
-                        .px_0()
-                        .border_0()
-                        .bg(rgb(palette::BACKGROUND))
-                        .text_color(rgb(palette::PRIMARY)),
+                        self.diagram_button("blue-x7-change-algorithm", "Change…", algorithm.value)
+                            .px_0()
+                            .border_0()
+                            .bg(rgb(palette::BACKGROUND))
+                            .text_color(rgb(palette::PRIMARY)),
                     ),
             )
             .child(
@@ -485,7 +492,7 @@ impl View<'_, '_> {
                         .child(row_with_gap(8.).flex_wrap().children((1..=6).map(|i| {
                             let key = format!("operator.{i}.enabled");
                             let (_, control) = self.control(&key);
-                            let on = control.value != 0;
+                            let on = self.shown(control) != 0;
                             self.set_button(
                                 &key,
                                 format!("Op {i}: {}", if on { "ON" } else { "OFF" }),
@@ -529,14 +536,17 @@ impl View<'_, '_> {
             .gap(unit(4.));
         for i in 0..6 {
             let target = self.target.clone();
-            let on = self.control(&format!("operator.{}.enabled", i + 1)).1.value != 0;
+            let on = self.shown(self.control(&format!("operator.{}.enabled", i + 1)).1) != 0;
             let text = format!("Op {}{}", i + 1, if on { "" } else { " (Muted)" });
             tabs = tabs.child(
                 tab(format!("blue-x7-operator-{}", i + 1), text, selected == i).on_click(
                     self.cx.listener(move |this, _, window, cx| {
                         if target.current(this, window, cx) && !this.finish_blue_x7_press(cx) {
                             this.blue_x7.envelope.active = None;
-                            this.blue_x7.operator = i;
+                            if this.blue_x7.operator != i {
+                                this.blue_x7.operator = i;
+                                this.blue_x7.page_changed();
+                            }
                             cx.notify();
                         }
                     }),
@@ -644,6 +654,13 @@ impl View<'_, '_> {
             .children(rows)
     }
 
+    fn shown(&self, control: &BlueX7Control) -> i64 {
+        self.orchestra
+            .blue_x7
+            .effective(control)
+            .unwrap_or(control.value)
+    }
+
     fn control(&self, key: &str) -> (usize, &BlueX7Control) {
         self.voice
             .controls
@@ -728,7 +745,7 @@ impl View<'_, '_> {
     ) -> AnyElement {
         let (_, control) = self.control(key);
         let items: Vec<SharedString> = labels.into_iter().map(Into::into).collect();
-        let value = control.value;
+        let value = self.shown(control);
         let min = control.min;
         let text = items
             .get((value - min) as usize)
@@ -770,7 +787,9 @@ impl View<'_, '_> {
 
     fn toggle(&self, key: &str, text: &'static str) -> Stateful<Div> {
         let (_, control) = self.control(key);
-        let displayed = if key == "common.oscillatorKeySync" {
+        let displayed = if let Some(value) = self.orchestra.blue_x7.effective(control) {
+            Some(value != 0)
+        } else if key == "common.oscillatorKeySync" {
             self.orchestra
                 .blue_x7
                 .shared_display(self.voice.operator_sync)

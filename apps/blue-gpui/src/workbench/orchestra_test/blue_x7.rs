@@ -247,3 +247,231 @@ fn blue_x7_voice_edits_reach_the_playing_performance_as_single_batches(cx: &mut 
     view.dispatch_action(crate::SaveProject);
     assert_eq!(sent(&mut view), Some(vec![]));
 }
+
+#[gpui::test]
+fn only_the_visible_automated_operator_follows_confirmed_readback(cx: &mut TestAppContext) {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+    const KEY: &str = "operator.1.outputLevel";
+    const FINE: &str = "operator.1.frequencyFine";
+    let (_dir, shell, project, mut view) = setup(cx);
+    create(&mut view);
+    click(&mut view, "orchestra-add");
+    click(&mut view, "orchestra-add-blue-x7");
+    click(&mut view, "instrument-3");
+    // Assign level last so Undo releases it while fine remains live.
+    for key in [FINE, KEY] {
+        view.update(|window, cx| {
+            let editor = project.read(cx);
+            let doc = editor.document().unwrap();
+            let snapshot = doc.automation_snapshot();
+            let param = snapshot
+                .parameters
+                .into_iter()
+                .find(|p| p.name == key && Some(p.owner.as_str()) == editor.selected_instrument())
+                .unwrap();
+            let op = doc.automation_patch(
+                snapshot.layers[0].id.clone(),
+                AutomationEdit::Assign {
+                    owner: param.owner,
+                    id: param.id,
+                    enable: true,
+                },
+            );
+            shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(
+                    ProjectOperation::Automation(op).into(),
+                    window,
+                    cx
+                ))
+            });
+        });
+        view.run_until_parked();
+    }
+    click(&mut view, "tab-operators");
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let shown = |cx: &TestAppContext, key: &str| {
+        cx.read(|cx| {
+            shell
+                .read(cx)
+                .orchestra
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .blue_x7_display(key)
+                .unwrap()
+        })
+    };
+    let display = |cx: &TestAppContext| shown(cx, KEY);
+    let history = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let h = project.read(cx).history().unwrap();
+            (
+                h.position(),
+                h.dirty(),
+                h.document().project().unwrap().save_xml(),
+            )
+        })
+    };
+    let rebuilds = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            shell
+                .read(cx)
+                .timeline
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .score_rebuild_count()
+        })
+    };
+    let initial_rebuilds = rebuilds(cx);
+    let before = history(cx);
+    let saved = cx.read(|cx| fixed(project.read(cx), KEY));
+    let saved_fine = cx.read(|cx| fixed(project.read(cx), FINE));
+    assert_eq!(display(cx), saved);
+    let start = |view: &mut VisualTestContext| {
+        view.update(|_, cx| {
+            let doc = project.read(cx).document().unwrap().clone();
+            player.update(cx, |p, cx| {
+                p.enable_preview_test(&doc);
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+    };
+    let tick = |view: &mut VisualTestContext| {
+        view.update(|_, cx| player.update(cx, |_, cx| cx.notify()));
+        view.run_until_parked();
+    };
+    // The batch uses the voice parameter order (output level, then fine),
+    // independent of the order in which the lanes were assigned.
+    let sample = |view: &mut VisualTestContext, values: Option<Vec<Option<f64>>>| {
+        let mut called = false;
+        view.update(|_, cx| {
+            player.update(cx, |p, cx| {
+                p.test_automated_read(|channels| {
+                    called = true;
+                    if let Some(values) = &values {
+                        assert_eq!(channels.len(), values.len());
+                    }
+                    values
+                });
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        assert!(called);
+    };
+    let inactive = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            player
+                .read(cx)
+                .test_automated_read(|_| panic!("hidden control was polled"))
+        })
+    };
+    start(&mut view);
+    assert_eq!(display(cx), saved);
+    sample(&mut view, Some(vec![Some(23.), None]));
+    assert_eq!(display(cx), 23);
+    click(&mut view, KEY);
+    cx.read(|cx| {
+        assert!(
+            !shell
+                .read(cx)
+                .orchestra
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .has_blue_x7_field()
+        )
+    });
+    // Missing one channel must clear only that slot, even after it
+    // previously reported a value. A failed request clears both.
+    sample(&mut view, Some(vec![None, Some(57.)]));
+    assert_eq!(display(cx), saved);
+    assert_eq!(shown(cx, FINE), 57);
+    sample(&mut view, None);
+    assert_eq!(shown(cx, FINE), saved_fine);
+    assert_eq!(display(cx), saved);
+    sample(&mut view, Some(vec![Some(84.), Some(47.)]));
+    assert_eq!(display(cx), 84);
+    assert!(history(cx) == before);
+    assert_eq!(
+        cx.read(|cx| player.read(cx).take_committed_values()),
+        Some(vec![])
+    );
+    assert_eq!(rebuilds(cx), initial_rebuilds);
+    click(&mut view, "blue-x7-operator-2");
+    tick(&mut view);
+    inactive(cx);
+    assert_eq!(display(cx), saved);
+    click(&mut view, "blue-x7-operator-1");
+    tick(&mut view);
+    sample(&mut view, Some(vec![Some(23.), None]));
+    click(&mut view, "instrument-4");
+    tick(&mut view);
+    inactive(cx);
+    assert_eq!(display(cx), cx.read(|cx| fixed(project.read(cx), KEY)));
+    click(&mut view, "instrument-3");
+    click(&mut view, "tab-operators");
+    tick(&mut view);
+    sample(&mut view, Some(vec![Some(84.), Some(47.)]));
+    // A sample available before hiding must not appear after re-show.
+    cx.read(|cx| {
+        player
+            .read(cx)
+            .test_automated_read(|_| Some(vec![Some(55.), Some(33.)]))
+    });
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    tick(&mut view);
+    inactive(cx);
+    assert_eq!(display(cx), saved);
+    super::show(&mut view, &shell);
+    tick(&mut view);
+    assert_eq!(display(cx), saved);
+    assert_eq!(shown(cx, FINE), saved_fine);
+    sample(&mut view, Some(vec![Some(23.), None]));
+    assert_eq!(display(cx), 23);
+    assert!(history(cx) == before);
+
+    // Remove and restore automation on the same pass. Simulate delivery of
+    // each prioritized control write before the worker samples again.
+    let drain = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        view.update(|_, cx| {
+            player.update(cx, |p, cx| {
+                p.take_written();
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+    };
+    view.dispatch_action(crate::UndoProject);
+    drain(&mut view);
+    sample(&mut view, Some(vec![Some(48.)]));
+    assert_eq!(display(cx), saved);
+    assert_eq!(shown(cx, FINE), 48);
+    view.dispatch_action(crate::RedoProject);
+    drain(&mut view);
+    assert_eq!(display(cx), saved);
+    // Re-enabling a released lane cannot distinguish a staged fallback
+    // from an exported value until a fresh pass proves the binding.
+    sample(&mut view, Some(vec![None, Some(61.)]));
+    assert_eq!(display(cx), saved);
+    assert_eq!(shown(cx, FINE), 61);
+    start(&mut view);
+    assert_eq!(shown(cx, FINE), saved_fine, "replay drops the old sample");
+    sample(&mut view, Some(vec![Some(42.), Some(13.)]));
+    assert_eq!(display(cx), 42);
+    assert_eq!(shown(cx, FINE), 13);
+    let restored = history(cx);
+    view.update(|_, cx| {
+        player.update(cx, |p, cx| {
+            p.stop();
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(display(cx), saved);
+    assert!(history(cx) == restored);
+}

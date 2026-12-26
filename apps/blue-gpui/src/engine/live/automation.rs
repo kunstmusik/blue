@@ -192,6 +192,137 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn automated_readback_is_paced_and_never_reaches_a_replacement_editor() {
+        use crate::engine::Player;
+        use std::time::{Duration, Instant};
+        let (doc, live) = project();
+        let (owner, id) = lane_ids(&live);
+        let channel = gain(&live.plan).channel.clone();
+        let queue = live.queue();
+        let mut player = Player::default();
+        player.set_test_elapsed(Some(1.));
+        player.live = Some(live);
+        let poll = |subscription: &mut _, owner: &str| {
+            player.automated_values(
+                subscription,
+                doc.document_id(),
+                doc.revision(),
+                owner,
+                std::slice::from_ref(&id),
+            )
+        };
+        let mut editor = None;
+        let now = Instant::now();
+        let mut due = now;
+        assert_eq!(poll(&mut editor, &owner), None);
+        queue.observe_due(&mut due, now, Some(7), |pass, channels| {
+            assert_eq!(pass, 7);
+            assert_eq!(channels, std::slice::from_ref(&channel));
+            Some(vec![Some(-12.)])
+        });
+        for _ in 0..20 {
+            assert_eq!(poll(&mut editor, &owner), Some(vec![Some(-12.)]));
+            queue.observe_due(
+                &mut due,
+                now + Duration::from_millis(49),
+                Some(7),
+                |_, _| panic!("too soon"),
+            );
+        }
+        let later = due;
+        queue.observe_due(&mut due, later, Some(7), |_, _| {
+            // Drop the visible lease and reselect even the same owner while
+            // the host is busy. No queue lock crosses the call.
+            assert_eq!(poll(&mut editor, "sibling"), None);
+            assert!(editor.is_none());
+            assert_eq!(poll(&mut editor, &owner), None);
+            Some(vec![Some(-9.)])
+        });
+        assert_eq!(poll(&mut editor, &owner), None);
+        player.test_automated_read(|_| Some(vec![Some(-10.)]));
+        assert_eq!(poll(&mut editor, &owner), Some(vec![Some(-10.)]));
+        player.test_automated_read(|_| None);
+        assert_eq!(poll(&mut editor, &owner), None);
+        drop(editor);
+        player.test_automated_read(|_| panic!("detached"));
+    }
+
+    #[test]
+    fn automated_readback_expires_across_edits_loop_stop_and_replay() {
+        use crate::engine::Player;
+        let (mut doc, live) = project();
+        let (owner, id) = lane_ids(&live);
+        let queue = live.queue();
+        let mut player = Player::default();
+        player.set_test_elapsed(Some(1.));
+        player.live = Some(live);
+        let mut editor = None;
+        let mut poll = |player: &Player, doc: &ProjectDocument| {
+            player.automated_values(
+                &mut editor,
+                doc.document_id(),
+                doc.revision(),
+                &owner,
+                std::slice::from_ref(&id),
+            )
+        };
+        assert_eq!(poll(&player, &doc), None);
+        let mut due = std::time::Instant::now();
+        queue.observe_due(&mut due, std::time::Instant::now(), Some(1), |_, _| {
+            apply_edit(
+                &mut doc,
+                player.live.as_mut().unwrap(),
+                Edit::Lane(AutomationEdit::Remove {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                }),
+            );
+            Some(vec![Some(-9.)])
+        });
+        assert_eq!(poll(&player, &doc), None);
+        player.test_automated_read(|_| panic!("write takes priority"));
+        let mut worker = Delivery::default();
+        worker
+            .drain(&player.live.as_ref().unwrap().plan, &queue, |_| Ok(()))
+            .unwrap();
+        player.test_automated_read(|_| None);
+        assert_eq!(poll(&player, &doc), None);
+        apply_edit(
+            &mut doc,
+            player.live.as_mut().unwrap(),
+            Edit::Lane(AutomationEdit::Assign {
+                owner: owner.clone(),
+                id: id.clone(),
+                enable: true,
+            }),
+        );
+        worker
+            .drain(&player.live.as_ref().unwrap().plan, &queue, |_| Ok(()))
+            .unwrap();
+        assert_eq!(poll(&player, &doc), None);
+        player.test_automated_read(|_| {
+            queue.finish_pass().unwrap();
+            Some(vec![Some(-11.)])
+        });
+        assert_eq!(poll(&player, &doc), None);
+        player.live.as_mut().unwrap().epoch = 1;
+        assert_eq!(poll(&player, &doc), None);
+        player.test_automated_read(|_| Some(vec![Some(-15.)]));
+        assert_eq!(poll(&player, &doc), Some(vec![Some(-15.)]));
+        let mut due = std::time::Instant::now();
+        queue.observe_due(&mut due, std::time::Instant::now(), Some(2), |_, _| {
+            player.stop();
+            assert_eq!(poll(&player, &doc), None);
+            player.enable_preview_test(&doc);
+            assert_eq!(poll(&player, &doc), None);
+            Some(vec![Some(-17.)])
+        });
+        assert_eq!(poll(&player, &doc), None);
+        player.test_automated_read(|_| Some(vec![Some(-21.)]));
+        assert_eq!(poll(&player, &doc), Some(vec![Some(-21.)]));
+    }
+
+    #[test]
     fn overlapping_batches_remain_indivisible_until_replaced() {
         let (_, live) = project();
         let mut worker = Delivery::default();

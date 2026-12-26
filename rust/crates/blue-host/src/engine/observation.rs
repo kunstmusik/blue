@@ -33,7 +33,7 @@ pub(super) fn meter_manifest(manifest: &str) -> Result<(usize, Vec<String>), Eng
     Ok((outputs, request))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Observations {
     active: bool,
     native_pass: Option<u64>,
@@ -102,6 +102,10 @@ impl Observations {
         self.ksmps = Some(state.ksmps);
         self.stopped = stopped;
         Ok(())
+    }
+
+    pub(super) fn performing(&self, native_pass: u64) -> bool {
+        self.active && !self.stopped && self.frames > 0 && self.native_pass == Some(native_pass)
     }
 
     pub(super) fn disable_meters(&mut self) {
@@ -184,8 +188,11 @@ mod tests {
         let mut tracker = Observations::project(&capabilities(), None).unwrap();
         let mut state = running();
         tracker.observe(&state).unwrap();
+        assert!(!tracker.performing(37));
         state.sample_frames = 128;
         tracker.observe(&state).unwrap();
+        assert!(tracker.performing(37));
+        assert!(!tracker.performing(38));
         state.sample_frames = 64;
         assert!(tracker.observe(&state).is_err());
         state.sample_frames = 256;
@@ -200,6 +207,7 @@ mod tests {
         assert!(tracker.observe(&state).is_err());
         state.csound_errors = Some(0);
         tracker.observe(&state).unwrap();
+        assert!(!tracker.performing(37));
         assert!(tracker.observe(&running()).is_err());
     }
     #[test]

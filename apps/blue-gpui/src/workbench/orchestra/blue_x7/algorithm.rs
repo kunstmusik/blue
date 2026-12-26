@@ -90,7 +90,9 @@ pub(super) fn diagram(number: i64, height: f32, view: Option<&View<'_, '_>>) -> 
             let id = format!("operator.{}.enabled", i + 1);
             let carrier = spec.ops[i].2;
             let control = view.map(|view| view.control(&id).1);
-            let on = control.is_none_or(|control| control.value != 0);
+            let on = view
+                .zip(control)
+                .is_none_or(|(view, control)| view.shown(control) != 0);
             let xy = fit_point(point(p.x - BOX, p.y - BOX));
             let box_style = div()
                 .absolute()

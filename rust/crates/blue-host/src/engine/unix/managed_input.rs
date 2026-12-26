@@ -271,16 +271,22 @@ impl Peer<'_> {
         let identity = input.identity(request);
         let bytes = wire::evaluate(identity, language, text);
         let deadline = deadline.min(Instant::now() + self.deadline);
-        let reply =
-            match self.request_while(Request::ProjectEvaluate, &bytes, deadline, false, guard) {
-                Ok(Some(reply)) => reply,
-                Ok(None) => return Err(DeliveryError::Fenced),
-                Err(EngineError::Rejected { message, .. }) => {
-                    input.evaluation = request;
-                    return Err(DeliveryError::Rejected(message));
-                }
-                Err(error) => return Err(DeliveryError::Unresolved(error)),
-            };
+        let reply = match self.request_while(
+            Request::ProjectEvaluate,
+            &bytes,
+            deadline,
+            false,
+            guard,
+            super::TICK,
+        ) {
+            Ok(Some(reply)) => reply,
+            Ok(None) => return Err(DeliveryError::Fenced),
+            Err(EngineError::Rejected { message, .. }) => {
+                input.evaluation = request;
+                return Err(DeliveryError::Rejected(message));
+            }
+            Err(error) => return Err(DeliveryError::Unresolved(error)),
+        };
         input.evaluation = request;
         wire::evaluation_reply(reply, identity, language).map(ResultValue::Evaluation)
     }

@@ -12,6 +12,7 @@ pub(super) use mixer::{
     Startup as LiveMixerPreparation, routing::Startup as LiveRoutingPreparation,
 };
 mod orchestra;
+mod parameters;
 mod scheduled;
 #[cfg(windows)]
 mod staged_file;
@@ -875,6 +876,7 @@ struct Peer<'a> {
     child: &'a mut OwnedChild,
     private: &'a mut Private,
     control: Socket<'a>,
+    parameters: parameters::Reader<'a>,
     standby: Option<Socket<'a>>,
     writes: delivery::Writes,
     automations: automation::InstalledAutomations,
@@ -928,6 +930,7 @@ impl<'a> Peer<'a> {
             child,
             private,
             control,
+            parameters: Default::default(),
             standby: None,
             writes: Default::default(),
             automations: Default::default(),
@@ -985,7 +988,7 @@ impl<'a> Peer<'a> {
         deadline: Instant,
         cleanup: bool,
     ) -> Result<&[u8], EngineError> {
-        self.request_while(kind, payload, deadline, cleanup, &|| true)?
+        self.request_while(kind, payload, deadline, cleanup, &|| true, TICK)?
             .ok_or(EngineError::Protocol(
                 "unconditional engine request withdrawn",
             ))
@@ -998,6 +1001,7 @@ impl<'a> Peer<'a> {
         deadline: Instant,
         cleanup: bool,
         can_send: &dyn Fn() -> bool,
+        tick: Duration,
     ) -> Result<Option<&[u8]>, EngineError> {
         let message = protocol::request(kind, payload)?;
         let was_clean = self.clean;
@@ -1015,7 +1019,7 @@ impl<'a> Peer<'a> {
             if self.control.send(&message)? {
                 break;
             }
-            thread::sleep(TICK);
+            thread::sleep(tick);
         }
         loop {
             self.check(cleanup, deadline, kind.name())?;
@@ -1028,7 +1032,7 @@ impl<'a> Peer<'a> {
                 self.clean = result.is_ok() || matches!(result, Err(EngineError::Rejected { .. }));
                 return result.map(Some);
             }
-            thread::sleep(TICK);
+            thread::sleep(tick);
         }
     }
 
@@ -1328,6 +1332,9 @@ impl<'a> Peer<'a> {
                 "START did not reach a performance state",
             ));
         }
+        if config.project.is_some() && has("batch-channels-v1") {
+            self.parameters.qualify(program.channels);
+        }
         match layout {
             Some(Preparation::LiveMixer(startup)) => self.admit_mixer(startup, state, deadline),
             Some(Preparation::LiveRouting(startup)) => self.admit_routing(startup, state, deadline),
@@ -1400,7 +1407,11 @@ impl<'a> Peer<'a> {
         }
     }
 
-    fn actions(&mut self, input: Receiver<Command>) -> Result<(), EngineError> {
+    fn actions(
+        &mut self,
+        input: Receiver<Command>,
+        context: &'a Context<'a>,
+    ) -> Result<(), EngineError> {
         loop {
             self.cancellation.check()?;
             self.check(
@@ -1420,6 +1431,11 @@ impl<'a> Peer<'a> {
             };
             let deadline = Instant::now() + self.deadline;
             let (action, answer) = match command {
+                Command::ObserveAutomated(pass, names, until, answer) => {
+                    let sample = self.observe_automated(context, pass, &names, until.min(deadline));
+                    let _ = answer.send(sample);
+                    continue;
+                }
                 Command::State(action, answer) => (action, answer),
                 Command::ScheduledState(answer) => {
                     if self.track_media.is_some() {
@@ -1675,7 +1691,11 @@ impl<'a> Peer<'a> {
                             let _ = answer.send(Err(error));
                             continue;
                         }
-                        reply => protocol::ack(reply?).and_then(|()| self.state(deadline)),
+                        reply => {
+                            protocol::ack(reply?)?;
+                            self.parameters.written(&name);
+                            self.state(deadline)
+                        }
                     }
                 }
                 Action::Wait(timeout) => self.wait(timeout),
@@ -1790,7 +1810,7 @@ pub(super) fn run(
             .admit(program, &config, &context, preparation, deadline)
             .and_then(|_| {
                 if report.send(peer.private.name.clone()).is_ok() {
-                    peer.actions(input)
+                    peer.actions(input, &context)
                 } else {
                     Ok(())
                 }

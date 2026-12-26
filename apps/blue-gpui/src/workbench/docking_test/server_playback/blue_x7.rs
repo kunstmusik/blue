@@ -333,3 +333,150 @@ fn live_blue_x7_edits_reach_powered_project_audio(cx: &mut TestAppContext) {
     assert!((pitch.1 / held.1 - 1.).abs() < 0.02 && (pitch.0 / level.0 - 1.).abs() < 0.02);
     assert!((next.1 / held.1 - 2.).abs() < 0.04 && (next.0 / level.0 - 1.).abs() < 0.02);
 }
+
+/// A confirmed channel sample must follow the running line. Neither plateau
+/// matches the saved control or the other plateau. Verify the actual signal too.
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null capture"]
+fn automated_blue_x7_tracks_rendered_plateaus_without_editing(cx: &mut TestAppContext) {
+    use blue_data::project::AutomationEdit;
+    const KEY: &str = "operator.1.outputLevel";
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&project(), "level.blue", "level").ok);
+    let snapshot = doc.automation_snapshot();
+    let parameter = snapshot
+        .parameters
+        .into_iter()
+        .find(|p| p.name == KEY)
+        .unwrap();
+    let owner = parameter.owner;
+    let id = parameter.id;
+    let apply = |doc: &mut ProjectDocument, edit| {
+        let patch = doc.automation_patch(snapshot.layers[0].id.clone(), edit);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+    };
+    apply(
+        &mut doc,
+        AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    let points = doc
+        .automation_snapshot()
+        .parameters
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .points;
+    assert!(points.len() <= 1, "{points:?}");
+    for (index, (time, value)) in [(0., 70.), (0.3, 55.), (2.5, 55.), (2.8, 84.), (6., 84.)]
+        .into_iter()
+        .enumerate()
+    {
+        let owner = owner.clone();
+        let id = id.clone();
+        let edit = if index < points.len() {
+            AutomationEdit::MovePoint {
+                owner,
+                id,
+                index,
+                time,
+                value,
+            }
+        } else {
+            AutomationEdit::InsertPoint {
+                owner,
+                id,
+                index,
+                time,
+                value,
+            }
+        };
+        apply(&mut doc, edit);
+    }
+    let xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ShowOrchestra);
+    cx.run_until_parked();
+    click_transport(cx, "tab-operators");
+    let read = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let shell = shell.read(cx);
+            shell
+                .orchestra
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .blue_x7_display(KEY)
+                .unwrap()
+        })
+    };
+    assert_eq!(read(cx), 90);
+    let path = dir.path().join("plateaus.pcm");
+    let player = capture(&shell, cx, &path);
+    click_transport(cx, "blue-play");
+    let mut confirmed = [0; 2];
+    let mut previous = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        drive(cx);
+        let at = cx.read(|cx| player.read(cx).elapsed().unwrap_or_default());
+        let displayed = read(cx);
+        seen.insert(displayed);
+        if let Some((timestamp, value)) = cx.read(|cx| player.read(cx).test_channel_sample())
+            && previous != Some(timestamp)
+        {
+            previous = Some(timestamp);
+            for (i, (window, expected)) in [(0.6..2.2, 55), (3.4..4.7, 84)].into_iter().enumerate()
+            {
+                if window.contains(&at) && value == expected as f64 && displayed == expected {
+                    confirmed[i] += 1;
+                }
+            }
+        }
+        if at >= 4.8 {
+            break;
+        }
+        cx.read(|cx| {
+            let p = player.read(cx);
+            assert!(
+                p.active() && Instant::now() < deadline,
+                "{} {} {at} {seen:?}",
+                p.status(),
+                p.messages()
+            );
+        });
+    }
+    let (status, log, _) = finish_observing(&player, cx, 7., |_| {});
+    assert_eq!(status, "Finished", "{log}");
+    assert_eq!(read(cx), 90);
+    cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(
+            history
+                .document()
+                .project()
+                .unwrap()
+                .checked_save_xml()
+                .unwrap(),
+            xml
+        );
+    });
+    let low = tone(&path, 0.8..1.9);
+    let high = tone(&path, 3.4..4.6);
+    eprintln!("Observed {seen:?}, confirmations {confirmed:?}, captured {low:?} {high:?}");
+    assert!(low.0 > 0. && high.0 > low.0 * 2.);
+    assert!((low.1 - 220.).abs() < 5. && (high.1 - 220.).abs() < 5.);
+    assert!(confirmed.into_iter().all(|n| n >= 2), "{seen:?}");
+}

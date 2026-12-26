@@ -535,6 +535,12 @@ struct RoutedMixerEdit {
 
 type Answer = Result<EngineState, EngineError>;
 enum Command {
+    ObserveAutomated(
+        u64,
+        Vec<Option<String>>,
+        std::time::Instant,
+        SyncSender<Option<Vec<Option<f64>>>>,
+    ),
     State(Action, SyncSender<Answer>),
     Delivery(Delivery, SyncSender<DeliveryResult>),
     ScheduledState(SyncSender<Result<ScheduledState, EngineError>>),
@@ -1145,6 +1151,64 @@ impl EngineSession {
 
     pub fn state(&mut self) -> Answer {
         self.call(Action::State)
+    }
+
+    /// Sample one batch from a confirmed ordinary Project Play pass, in input
+    /// order. Supply the last running EngineState's native pass_id. The owning
+    /// playback worker coalesces editor demand and discards superseded results.
+    /// An unavailable batch returns None. In a successful batch, slots without
+    /// installed automation or with possible staged values remain None.
+    pub fn observe_automated(
+        &mut self,
+        native_pass: u64,
+        channels: &[String],
+    ) -> Option<Vec<Option<f64>>> {
+        use std::{sync::mpsc::TrySendError, time::Instant};
+
+        let deadline = Instant::now() + Duration::from_millis(40);
+        if native_pass == 0 || channels.is_empty() || channels.len() > MAX_WRITE_CHANNELS {
+            return None;
+        }
+        let mut names = HashSet::new();
+        if channels
+            .iter()
+            .any(|name| name.len() > 63 || !names.insert(name))
+        {
+            return None;
+        }
+        let eligible: Vec<_> = channels
+            .iter()
+            .map(|name| {
+                self.automation_channels
+                    .contains(name)
+                    .then(|| name.clone())
+            })
+            .collect();
+        if eligible.iter().all(Option::is_none) {
+            return None;
+        }
+        // The zero-capacity rendezvous may not yet be listening after State.
+        // Full returns the unsent command. Once accepted, never submit again.
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let mut command = Command::ObserveAutomated(native_pass, eligible, deadline, send);
+        loop {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            match self.commands.try_send(command) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return None,
+                Err(TrySendError::Full(unsent)) => {
+                    command = unsent;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remaining.min(Duration::from_millis(1)));
+                }
+            }
+        }
+        let values = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()??;
+        (Instant::now() < deadline).then_some(values)
     }
 
     pub fn set_channel(&mut self, name: &str, value: f64) -> Result<(), EngineError> {

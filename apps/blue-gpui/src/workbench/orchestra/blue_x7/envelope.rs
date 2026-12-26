@@ -134,7 +134,7 @@ impl View<'_, '_> {
             let (_, rate) = self.control(&keys[i].0);
             let (_, level) = self.control(&keys[i].1);
             editable[i] = !rate.automated && !level.automated;
-            (rate.value, level.value)
+            (self.shown(rate), self.shown(level))
         });
         let geometry = Geometry::new(self.orchestra, window);
         let active = self

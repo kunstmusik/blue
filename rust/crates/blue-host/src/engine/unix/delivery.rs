@@ -54,7 +54,11 @@ impl<'a> Peer<'a> {
     pub(super) fn deliver(&mut self, action: Delivery, deadline: Instant) -> DeliveryResult {
         match action {
             Delivery::Controls(entries) if self.writes.ordered => {
-                self.ordered(&batch_set(&entries), deadline)
+                self.ordered(&batch_set(&entries), deadline)?;
+                for (name, _) in entries {
+                    self.parameters.written(&name);
+                }
+                Ok(())
             }
             Delivery::Controls(_) => Err(DeliveryError::Unsupported),
             Delivery::Gates(signature, vector) => self.gates(&signature, &vector, deadline),
@@ -225,7 +229,7 @@ fn write_failure(error: EngineError) -> DeliveryError {
     }
 }
 
-fn append_name(bytes: &mut Vec<u8>, name: &str) {
+pub(super) fn append_name(bytes: &mut Vec<u8>, name: &str) {
     bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
     bytes.extend_from_slice(name.as_bytes());
 }

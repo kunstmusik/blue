@@ -122,7 +122,11 @@ fn scripted_peer() {
     let mut bytes = vec![0; 65536];
     loop {
         let Some(n) = control.recv(&mut bytes).unwrap() else {
-            thread::sleep(TICK);
+            thread::sleep(if mode.starts_with("automation-read-") {
+                Duration::from_millis(1)
+            } else {
+                TICK
+            });
             continue;
         };
         assert!(n >= 5);
@@ -190,6 +194,47 @@ fn scripted_peer() {
             }
             9 if mode.starts_with("mixer-") => (0, mixer::capabilities(mode != "mixer-old")),
             0x40..=0x44 if mode.starts_with("mixer-") => (0, mixer.reply(&mode, code, &bytes[5..n])),
+            9 if mode.starts_with("automation-read-") => {
+                let mut capabilities: serde_json::Value =
+                    serde_json::from_str(protocol::CAPABILITIES).unwrap();
+                let features = capabilities["features"].as_array_mut().unwrap();
+                features.push("ordinary-terminal-v1".into());
+                if mode != "automation-read-disabled" {
+                    features.push("batch-channels-v1".into());
+                }
+                features.push("batch-gate-writes-v1".into());
+                (0, serde_json::to_vec(&capabilities).unwrap())
+            }
+            8 if mode.starts_with("automation-read-") => {
+                state_requests += 1;
+                let frames = (state_requests - 1) * 32;
+                let pass = if mode == "automation-read-stale" && state_requests == 3 {2} else {1};
+                (0, format!(r#"{{"state":"running","stopReason":"none","engineCreated":true,"running":true,"sampleFrames":{frames},"sampleRate":48000,"ksmps":32,"sequence":4,"passId":{pass},"lastError":""}}"#).into_bytes())
+            }
+            0x15 if mode.starts_with("automation-read-") => {
+                if matches!(mode.as_str(), "automation-read-late" | "automation-read-cancel") {
+                    // Release only after the optional read has given up.
+                    while !trace_path.with_extension("release").exists() {
+                        thread::sleep(TICK);
+                    }
+                }
+                match mode.as_str() {
+                    "automation-read-rejected" => (1, b"missing channel".to_vec()),
+                    "automation-read-invalid" => (0, vec![1, 0]),
+                    _ => {
+                        let values: &[f64] = match &bytes[5..n] {
+                            b"\x02\0\x03\0two\x03\0one" => &[62., 41.],
+                            b"\x01\0\x03\0one" => &[41.],
+                            _ => panic!("unexpected parameter batch"),
+                        };
+                        let mut reply = (values.len() as u16).to_le_bytes().to_vec();
+                        for value in values {
+                            reply.extend(value.to_le_bytes());
+                        }
+                        (0, reply)
+                    }
+                }
+            }
             9 if mode == "bad-meter" => (0,protocol::CAPABILITIES.replace("\"engine-state-v1\"", "\"engine-state-v1\",\"ordinary-terminal-v1\",\"ordinary-meter-windows-v1\"").into_bytes()),
             8 if mode == "bad-meter" => {
                 state_requests += 1;
@@ -370,7 +415,7 @@ fn scripted_peer() {
                             thread::sleep(Duration::from_millis(300));
                             receipt.push(4);
                         }
-                        "ordered-gates" | "ordered-bad-echo" => receipt.push(0),
+                        "ordered-gates" | "ordered-bad-echo" | "automation-read-live" => receipt.push(0),
                         _ => receipt.push(4),
                     }
                 } else {
@@ -911,6 +956,157 @@ fn test_automation(name: &str, value: f64) -> AutomationUpdate {
             points: vec![(0., value), (2., value)],
         },
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn parameter_observation_requires_qualified_exports_and_current_automation() {
+    let private = Private::new().unwrap();
+    let (mut config, trace) = scripted(&private, "automation-read-live");
+    config.project = Some(Default::default());
+    let mut engine = EngineSession::start(config, pass(9), automation_program()).unwrap();
+    let names = ["two".into(), "one".into()];
+    let startup = fs::read(&trace).unwrap();
+    assert_eq!(engine.observe_automated(1, &names), None); // before first block
+    assert_eq!(fs::read(&trace).unwrap(), startup);
+    let native = engine.state().unwrap().pass_id.unwrap();
+    let confirmed = fs::read(&trace).unwrap();
+    assert_eq!(engine.observe_automated(9, &names), None);
+    for invalid in [
+        vec![],
+        vec!["fixed".into()],
+        vec!["missing".into()],
+        vec!["manual".into()],
+        vec!["one".into(), "one".into()],
+    ] {
+        assert_eq!(engine.observe_automated(native, &invalid), None);
+    }
+    assert_eq!(fs::read(&trace).unwrap(), confirmed);
+    assert_eq!(
+        engine.observe_automated(native, &names),
+        Some(vec![Some(62.), Some(41.)])
+    );
+    engine.delete_automation("two".into()).unwrap();
+    assert_eq!(
+        engine.observe_automated(native, &names),
+        Some(vec![None, Some(41.)])
+    );
+    engine
+        .create_automations(vec![test_automation("two", 0.75)])
+        .unwrap();
+    assert_eq!(
+        engine.observe_automated(native, &names),
+        Some(vec![Some(62.), Some(41.)])
+    );
+    engine.delete_automation("two".into()).unwrap();
+    engine.write_controls(vec![("two".into(), 0.5)]).unwrap();
+    engine
+        .create_automations(vec![test_automation("two", 0.75)])
+        .unwrap();
+    // A previously written channel may have a staged fallback.
+    assert_eq!(engine.observe_automated(native, &names[..1]), None);
+    let mixed = ["fixed", "two", "one", "missing", "manual"].map(String::from);
+    assert_eq!(
+        engine.observe_automated(native, &mixed),
+        Some(vec![None, None, Some(41.), None, None])
+    );
+    assert_eq!(
+        engine.observe_automated(native, &names[1..]),
+        Some(vec![Some(41.)])
+    );
+    engine.stop().unwrap();
+    assert_eq!(
+        fs::read(trace)
+            .unwrap()
+            .iter()
+            .filter(|&&code| code == 0x15)
+            .count(),
+        5
+    );
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn parameter_observation_failure_leaves_commands_and_stop_usable() {
+    let private = Private::new().unwrap();
+    for mode in [
+        "automation-read-disabled",
+        "automation-read-rejected",
+        "automation-read-invalid",
+        "automation-read-stale",
+        "automation-read-late",
+    ] {
+        let (mut config, trace) = scripted(&private, mode);
+        config.project = Some(Default::default());
+        let mut engine = EngineSession::start(config, pass(9), automation_program()).unwrap();
+        let native = engine.state().unwrap().pass_id.unwrap();
+        let names = ["one".into()];
+        let before = fs::read(&trace).unwrap();
+        assert_eq!(engine.observe_automated(native, &names), None, "{mode}");
+        if mode == "automation-read-disabled" {
+            assert_eq!(fs::read(&trace).unwrap(), before);
+        }
+        if mode == "automation-read-late" {
+            fs::write(trace.with_extension("release"), []).unwrap();
+        }
+        assert_eq!(engine.observe_automated(native, &names), None);
+        engine
+            .update_automations(vec![test_automation("one", 0.75)])
+            .unwrap();
+        assert!(engine.state().unwrap().running);
+        if mode == "automation-read-late" {
+            // State completed after the failed pipe retired. Request a new
+            // sample with a different shape once backoff has elapsed.
+            let prior = fs::read(&trace).unwrap();
+            thread::sleep(parameters::BACKOFF);
+            assert_eq!(
+                engine.observe_automated(native, &["two".into(), "one".into()]),
+                Some(vec![Some(62.), Some(41.)])
+            );
+            assert_eq!(&fs::read(&trace).unwrap()[prior.len()..], &[0x13, 0x15, 8]);
+        }
+        engine.stop().unwrap();
+        let codes = fs::read(trace).unwrap();
+        assert_eq!(
+            codes.iter().filter(|&&code| code == 0x15).count(),
+            usize::from(mode != "automation-read-disabled")
+                + usize::from(mode == "automation-read-late"),
+            "{mode}"
+        );
+        assert!(codes.ends_with(&[6, 7]));
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn parameter_observation_cancellation_drops_the_pending_reply() {
+    let private = Private::new().unwrap();
+    let (mut config, trace) = scripted(&private, "automation-read-cancel");
+    config.project = Some(Default::default());
+    let cancelled = config.cancelled.clone();
+    let mut engine = EngineSession::start(config, pass(9), automation_program()).unwrap();
+    let native = engine.state().unwrap().pass_id.unwrap();
+    let cancel = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !fs::read(&trace).unwrap().contains(&0x15) {
+            assert!(
+                Instant::now() < deadline,
+                "parameter observation was never sent"
+            );
+            thread::sleep(TICK);
+        }
+        cancelled.store(true, Ordering::Release);
+        fs::write(trace.with_extension("release"), []).unwrap();
+    });
+    assert_eq!(engine.observe_automated(native, &["one".into()]), None);
+    cancel.join().unwrap();
+    assert!(matches!(engine.state(), Err(EngineError::Cancelled)));
+    fs::remove_dir_all(&private.dir).unwrap();
 }
 
 #[cfg(unix)]

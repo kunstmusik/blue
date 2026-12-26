@@ -1055,6 +1055,10 @@ the single voice or select a bank slot to replace the voice and its post code.
 Bank selection keeps the current output switches. A single dump enables all six.
 The assignment, instrument name, comment and parameter bindings stay in place.
 Undo restores the prior voice. An import during playback does not stop it.
+During managed Project Play, automated BlueX7 controls are read-only and
+show the latest confirmed engine reading. They show the saved value when
+no current reading is available and after Stop. The display does not change
+the stored voice. A pitch setting can affect the next note only.
 
 For an existing BlueSynthBuilder, **Interface** opens in performance mode.
 Dragging a bank slider keeps control of that member until release, even if

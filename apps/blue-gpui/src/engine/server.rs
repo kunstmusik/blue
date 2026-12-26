@@ -749,6 +749,7 @@ impl Request {
             if base.engine_helper().is_some() {
                 self.queue.serve_machines();
             }
+            let mut observation_due = Instant::now();
             let mut failed = FailedEffects::default();
             // The pass ran to its end, but Csound counted the failed starts.
             let mut ended_with_failed_effects = false;
@@ -821,6 +822,27 @@ impl Request {
                     format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
                 })?;
                 machines.send(&base, &self.queue, &mut session);
+                if cancelled.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                let native_pass = state.pass_id.filter(|_| {
+                    state.lifecycle == Lifecycle::Running
+                        && state.running
+                        && state.sample_frames > 0
+                });
+                self.queue.observe_due(
+                    &mut observation_due,
+                    Instant::now(),
+                    native_pass,
+                    |id, channels| {
+                        let values = session.observe_automated(id, channels);
+                        if cancelled.load(Ordering::Acquire) {
+                            None
+                        } else {
+                            values
+                        }
+                    },
+                );
                 thread::park_timeout(Duration::from_millis(16));
             }
             if cancelled.load(Ordering::Acquire) {
