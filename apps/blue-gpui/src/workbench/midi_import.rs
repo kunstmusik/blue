@@ -14,7 +14,7 @@ use dialog::{MidiImportDialog, Origin};
 
 impl Workbench {
     pub(super) fn import_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.file_action_blocked(window, cx) {
             return;
         }
         self.picking = true;

@@ -105,7 +105,7 @@ pub(in crate::workbench) fn on_open(
                     return;
                 };
                 if editor.read(cx).track_audio_root().is_some() {
-                    shell.discover_missing_audio(window, cx);
+                    shell.discover_missing_audio(startup, window, cx);
                 } else {
                     shell.ask_audio_folder(false, startup, window, cx);
                 }
@@ -176,7 +176,6 @@ impl Workbench {
             cx,
         );
         cx.spawn_in(window, async move |owner, cx| {
-            let _startup = startup;
             let folder = if matches!(question.await, Ok(1)) {
                 request.pick(&owner, cx).await
             } else {
@@ -190,14 +189,23 @@ impl Workbench {
                 match folder {
                     Ok(Some(root)) => {
                         editor.update(cx, |editor, cx| editor.grant_audio_folder(root, cx));
-                        shell.scan_audio(manual, window, cx);
+                        shell.scan_audio(manual, startup, window, cx);
                     }
                     Ok(None) => {}
-                    Err(e) => files::alert(
-                        &format!("Cannot open the audio folder. {e}\nTry again from Missing Audio Assets."),
-                        window,
-                        cx,
-                    ),
+                    Err(e) => {
+                        let claim = crate::recovery::claim_project_question(editor.entity_id(), cx);
+                        let answer = window.prompt(
+                            PromptLevel::Warning,
+                            "Blue project",
+                            Some(&format!("Cannot open the audio folder. {e}\nTry again from Missing Audio Assets.")),
+                            &["OK"],
+                            cx,
+                        );
+                        window.spawn(cx, async move |_| {
+                            let _hold = (claim, startup);
+                            _ = answer.await;
+                        }).detach();
+                    }
                 }
             });
         }).detach();

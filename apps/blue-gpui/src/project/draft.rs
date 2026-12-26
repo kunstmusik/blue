@@ -489,6 +489,12 @@ impl ProjectEditor {
             })
     }
 
+    /// Capture a destination decision without disabling the property inspector.
+    /// The source continues to own local edits until the composer chooses Replace.
+    pub(crate) fn draft_snapshot(&self, cx: &App) -> impl PartialEq + 'static + use<> {
+        (self.revision, self.draft_values(cx))
+    }
+
     pub(crate) fn begin_prompt(&mut self, cx: &mut Context<Self>) -> Option<EditSnapshot> {
         if self.prompt.is_some() {
             return None;

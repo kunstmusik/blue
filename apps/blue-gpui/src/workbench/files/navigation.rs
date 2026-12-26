@@ -1,13 +1,18 @@
 //! A project belongs to its primary Workbench. Floating panels forward
 //! commands there and never add a stop to the project cycle.
 use super::{Input, Playback, ProjectEditor, Workbench, open_path};
+mod destination;
 use crate::{project::ProjectSession, recovery, welcome::Welcome};
+pub(super) use destination::Replacement;
+use destination::{Choice, Review, decide, install};
 use gpui_kit::{component::WindowExt, *};
 use std::{
     cell::Cell,
+    collections::{HashSet, VecDeque},
     future::poll_fn,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     task::{Poll, Waker},
 };
 
@@ -111,6 +116,7 @@ pub(crate) fn open_prepared(
 
 fn open_window(
     editor: ProjectEditor,
+    skip_sibling: bool,
     source: EntityId,
     window: &mut Window,
     cx: &mut App,
@@ -118,7 +124,7 @@ fn open_window(
     let path = editor
         .path()
         .map_or_else(String::new, |path| path.display().to_string());
-    let opening = open_prepared(Input::from(editor), false, cx);
+    let opening = open_prepared(Input::from(editor), skip_sibling, cx);
     window.spawn(cx, async move |cx| {
         if let Err(error) = opening.await
             && let Ok(task) = cx.update(|w, cx| {
@@ -135,10 +141,11 @@ fn open_window(
     })
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Owner {
     id: EntityId,
     window: AnyWindowHandle,
+    editor: EntityId,
     path: Option<PathBuf>,
     editable: bool,
 }
@@ -169,6 +176,7 @@ fn owners(window: &Window, cx: &App) -> Vec<Owner> {
             projects.push(Owner {
                 id: shell.entity_id(),
                 window: handle,
+                editor: project.entity_id(),
                 path: editor.path().map(Path::to_owned),
                 editable: editor.history().is_some(),
             });
@@ -223,9 +231,10 @@ impl Workbench {
 
 enum Selection {
     Refused(String),
-    Existing(EntityId),
-    Pending,
-    New(Box<ProjectSession>),
+    Existing(Owner, Review),
+    Repeated,
+    Backup,
+    New(Box<ProjectSession>, Option<Review>, bool),
 }
 
 fn same_file(path: &Path, candidate: &Path) -> bool {
@@ -257,35 +266,86 @@ pub(crate) fn project_target(path: PathBuf) -> Result<PathBuf, String> {
             path.display()
         ));
     }
-    if path.is_symlink() {
-        super::project_path(blue_host::conventional_path(&target), false)
+    let target = blue_host::conventional_path(&target);
+    // Pin directory links too. Otherwise moving an alias after Open would
+    // redirect both the owner's subsequent Save and duplicate detection.
+    let mut same_parent = path.parent() == target.parent();
+    if cfg!(target_os = "macos") && (path.starts_with("/tmp") || path.starts_with("/var")) {
+        // Preserve macOS's conventional system aliases only if the entire
+        // remaining path matches. A link below either prefix must be pinned.
+        same_parent |= target.strip_prefix("/private").ok() == path.strip_prefix("/").ok();
+    }
+    if path.is_symlink() || !same_parent {
+        super::project_path(target, false)
     } else {
         Ok(path)
     }
 }
 
-fn resolve(path: PathBuf, projects: &[Owner], pending: Option<PathBuf>, copy: bool) -> Selection {
-    let path = match project_target(path) {
+fn matching_owner<'a>(path: &Path, projects: &'a [Owner], source: EntityId) -> Option<&'a Owner> {
+    projects
+        .iter()
+        .filter(|p| p.path.as_ref().is_some_and(|other| same_file(path, other)))
+        .min_by_key(|p| (p.id != source, !p.editable))
+}
+
+// Match the launch policy. Explicit recovery is a separate request even
+// when the original is newer. Reserve it in either order, including Welcome.
+fn explicit_sibling(original: &Path, backups: &[PathBuf]) -> bool {
+    let mut sibling = original.as_os_str().to_owned();
+    sibling.push("~");
+    let sibling = Path::new(&sibling);
+    backups.iter().any(|backup| {
+        backup == sibling
+            || (backup.file_name() == sibling.file_name()
+                && backup.parent().zip(sibling.parent()).is_some_and(|(a, b)| {
+                    a.is_dir() && b.is_dir() && same_file::is_same_file(a, b).unwrap_or(false)
+                }))
+    })
+}
+
+fn resolve(
+    selected: PathBuf,
+    projects: &[Owner],
+    source: EntityId,
+    seen: &VecDeque<Arc<same_file::Handle>>,
+    backups: &[PathBuf],
+) -> Selection {
+    // Check backups by their exact requested names. A rejected .blue~ link
+    // is not a review of its target, which may have a different original.
+    if recovery::is_backup(&selected) {
+        return Selection::Backup;
+    }
+    let path = match project_target(selected.clone()) {
         Ok(path) => path,
         Err(error) => return Selection::Refused(error),
     };
-    if !copy && path.is_file() {
-        if pending.is_some_and(|p| same_file(&path, &p)) {
-            return Selection::Pending;
-        }
-        if let Some(owner) = projects
-            .iter()
-            .filter(|p| {
-                p.path
-                    .as_ref()
-                    .is_some_and(|candidate| same_file(&path, candidate))
-            })
-            .min_by_key(|p| !p.editable)
-        {
-            return Selection::Existing(owner.id);
-        }
+    let review = Review::capture(selected, &path);
+    if review
+        .as_ref()
+        .is_some_and(|file| seen.contains(&file.original))
+    {
+        return Selection::Repeated;
     }
-    Selection::New(Box::new(ProjectSession::open(path, true, None, None)))
+    if path.is_file()
+        && let Some(owner) = matching_owner(&path, projects, source)
+    {
+        return match review {
+            Some(review) => Selection::Existing(owner.clone(), review),
+            None => Selection::Refused(format!(
+                "Could not confirm the identity of {}.",
+                path.display()
+            )),
+        };
+    }
+    let skip_sibling = explicit_sibling(&path, backups);
+    let session = ProjectSession::open(path, true, None, None);
+    if let Some(review) = &review
+        && !review.same_target()
+    {
+        return Selection::Refused("The selected file changed. Open it again.".to_owned());
+    }
+    Selection::New(Box::new(session), review, skip_sibling)
 }
 
 enum Step {
@@ -293,12 +353,13 @@ enum Step {
     Retry,
     Stop,
     Question(Task<()>),
+    Decision(Task<Option<EntityId>>),
 }
 
 /// Reserve the first valid Welcome path for the end. Replacing Welcome
 /// earlier would invalidate later recovery questions. Resolve it again
 /// after those answers in case another window opened or saved it meanwhile.
-pub(crate) fn open_projects(paths: Vec<PathBuf>, copy: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_projects(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     let Some(source) = crate::window_content_id(window, cx) else {
         return;
     };
@@ -321,7 +382,7 @@ pub(crate) fn open_projects(paths: Vec<PathBuf>, copy: bool, window: &mut Window
         let _watch = watch;
         let Ok(batch) = handle.update(cx, move |_, window, cx| {
             window.spawn(cx, async move |cx| {
-                run_batch(paths, copy, welcome, source, cx).await;
+                run_batch(paths, welcome, source, cx).await;
             })
         }) else {
             return;
@@ -333,14 +394,33 @@ pub(crate) fn open_projects(paths: Vec<PathBuf>, copy: bool, window: &mut Window
 
 async fn run_batch(
     paths: Vec<PathBuf>,
-    copy: bool,
     welcome: bool,
-    source: EntityId,
+    mut source: EntityId,
     cx: &mut AsyncWindowContext,
 ) {
-    let mut paths = paths.into_iter();
+    let backups: Arc<[PathBuf]> = paths
+        .iter()
+        .filter(|p| p.is_absolute() && recovery::is_backup(p))
+        .cloned()
+        .collect();
+    let mut names = HashSet::new();
+    let mut paths = paths
+        .into_iter()
+        .filter(|p| names.insert(p.clone()))
+        .collect::<Vec<_>>()
+        .into_iter();
     let mut first: Option<PathBuf> = None;
-    while let Some(path) = paths.next().or_else(|| first.take()) {
+    // Keep the checked identities, not aliases which may be redirected
+    // while a prompt is up. Bound descriptor use on large batches. Older
+    // entries still have the normal live-owner and exact-path checks.
+    const MAX_IDENTITIES: usize = 64;
+    let mut seen = VecDeque::new();
+    let mut decided = false;
+    loop {
+        let reserved = paths.len() == 0;
+        let Some(path) = paths.next().or_else(|| first.take()) else {
+            return;
+        };
         let Ok(true) = cx.update(|w, cx| available(source, w, cx)) else {
             return;
         };
@@ -353,23 +433,21 @@ async fn run_batch(
             task.await;
             continue;
         }
-        if recovery::is_backup(&path) {
-            let Ok(task) = cx.update(|w, cx| recovery::check_backup(path, None, w, cx)) else {
-                return;
-            };
-            task.await;
-            continue;
-        }
         loop {
             let Ok(snapshot) = cx.update(|w, cx| owners(w, cx)) else {
                 return;
             };
-            let pending = first.clone();
+            let prior = if reserved {
+                VecDeque::new()
+            } else {
+                seen.clone()
+            };
             let file = path.clone();
+            let explicit = backups.clone();
             let (snapshot, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = resolve(file, &snapshot, pending, copy);
+                    let result = resolve(file, &snapshot, source, &prior, &explicit);
                     (snapshot, result)
                 })
                 .await;
@@ -378,25 +456,33 @@ async fn run_batch(
                     return Step::Stop;
                 }
                 // A competing Open, Close or Save As can change the answer.
-                if !copy && owners(window, cx) != snapshot {
+                if owners(window, cx) != snapshot {
                     return Step::Retry;
                 }
+                let mut remember = |review: &Review| {
+                    if seen.len() == MAX_IDENTITIES {
+                        seen.pop_front();
+                    }
+                    seen.push_back(review.original.clone());
+                };
                 match result {
                     Selection::Refused(message) => {
                         return Step::Question(warning(source, &message, window, cx));
                     }
-                    Selection::Pending => {}
-                    Selection::Existing(id) => {
-                        if let Some(owner) = snapshot.iter().find(|p| p.id == id) {
-                            activate(owner.window, window, cx);
-                            if owner.editable
-                                && let Some(file) = &owner.path
-                            {
-                                crate::recents::record(file, cx);
-                            }
-                        }
+                    Selection::Repeated => return Step::Done,
+                    Selection::Backup => {
+                        return Step::Question(recovery::check_backup(
+                            path.clone(),
+                            None,
+                            window,
+                            cx,
+                        ));
                     }
-                    Selection::New(session) => {
+                    Selection::Existing(owner, review) => {
+                        remember(&review);
+                        return decide(source, review, Choice::Existing(owner), window, cx);
+                    }
+                    Selection::New(session, review, skip_sibling) => {
                         let editor = ProjectEditor::new(*session);
                         if editor.history().is_none() {
                             let message = format!(
@@ -404,6 +490,9 @@ async fn run_batch(
                                 path.display(),
                                 editor.diagnostics().join("\n")
                             );
+                            if skip_sibling {
+                                return Step::Question(warning(source, &message, window, cx));
+                            }
                             return Step::Question(recovery::check_backup(
                                 path.clone(),
                                 Some(message),
@@ -411,30 +500,56 @@ async fn run_batch(
                                 cx,
                             ));
                         }
+                        let Some(review) = review else {
+                            return Step::Question(warning(
+                                source,
+                                "The selected file changed. Open it again.",
+                                window,
+                                cx,
+                            ));
+                        };
+                        remember(&review);
                         if welcome && first.is_none() {
                             if paths.len() == 0 {
                                 let signal = Rc::new(Signal::default());
-                                let startup = Startup {
-                                    signal: signal.clone(),
-                                    skip_sibling: false,
-                                };
-                                let view = cx.new(|cx| {
-                                    Workbench::new_with_startup(
-                                        Input::from(editor),
-                                        Some(startup),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                crate::replace_document_content(view.into(), window, cx);
+                                install(
+                                    editor,
+                                    Startup {
+                                        signal: signal.clone(),
+                                        skip_sibling,
+                                    },
+                                    window,
+                                    cx,
+                                );
                                 return Step::Question(window.spawn(cx, async move |_| {
                                     signal.until(std::future::pending()).await
                                 }));
-                            } else {
-                                first = editor.path().map(Path::to_owned);
                             }
+                            first = editor.path().map(Path::to_owned);
+                        } else if !decided
+                            && let Some(current) = snapshot.iter().find(|o| o.id == source)
+                        {
+                            decided = true;
+                            return decide(
+                                source,
+                                review,
+                                Choice::New {
+                                    editor: Box::new(editor),
+                                    current: current.clone(),
+                                    more: paths.len() > 0,
+                                    skip_sibling,
+                                },
+                                window,
+                                cx,
+                            );
                         } else {
-                            return Step::Question(open_window(editor, source, window, cx));
+                            return Step::Question(open_window(
+                                editor,
+                                skip_sibling,
+                                source,
+                                window,
+                                cx,
+                            ));
                         }
                     }
                 }
@@ -443,6 +558,10 @@ async fn run_batch(
             match outcome {
                 Ok(Step::Retry) => continue,
                 Ok(Step::Question(task)) => task.await,
+                Ok(Step::Decision(task)) => {
+                    let Some(next) = task.await else { return };
+                    source = next;
+                }
                 Ok(Step::Done) => {}
                 Ok(Step::Stop) | Err(_) => return,
             }

@@ -277,6 +277,14 @@ impl FrameRoute {
             _ => None,
         };
         let (undo, redo) = owner.history_actions(project, cx);
+        // Recent Projects carries its actual path. Route the action through the
+        // owning workbench before prompting, just like the project picker.
+        let route = self.clone();
+        body = body.on_action(move |action: &crate::OpenRecentProject, window, cx| {
+            if window.window_handle() == route.frame {
+                route.defer(Box::new(action.clone()), cx);
+            }
+        });
         let actions = project_actions(owner, project, undo, redo, cx);
         body = project_key_bindings(body, undo, redo, window, cx);
         for action in actions {
@@ -405,7 +413,6 @@ fn project_actions(
     let area = owner.area.read(cx);
     let mut actions: Vec<Box<dyn Action>> = vec![
         Box::new(OpenProject),
-        Box::new(crate::OpenAnotherCopy),
         Box::new(crate::PreviousProject),
         Box::new(crate::NextProject),
         Box::new(crate::OpenExample),

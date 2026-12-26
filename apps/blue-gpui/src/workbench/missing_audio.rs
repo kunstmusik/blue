@@ -111,6 +111,9 @@ struct Repair {
     busy: bool,
     message: Option<String>,
     _observe: Subscription,
+    // Keep the next file from racing this modal. Closing the repair view
+    // releases the startup lease, including Escape and owner shutdown.
+    _startup: Option<files::Startup>,
 }
 
 impl Drop for Repair {
@@ -159,6 +162,7 @@ impl Workbench {
         &self,
         scope: Scope,
         paths: Vec<String>,
+        startup: Option<files::Startup>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -171,6 +175,7 @@ impl Workbench {
             })
             .collect();
         let dialog = cx.new(|cx| Repair {
+            _startup: startup,
             _observe: cx.observe(&scope.editor, |repair: &mut Repair, _, cx| {
                 if !repair.scope.project_current(cx) {
                     repair.scope.audio.cancelled.store(true, Ordering::Release);
@@ -238,17 +243,28 @@ impl Workbench {
             self.offer_audio_folder(true, window, cx);
             return;
         }
-        self.scan_audio(true, window, cx);
+        self.scan_audio(true, None, window, cx);
     }
 
-    pub(super) fn discover_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn discover_missing_audio(
+        &mut self,
+        startup: Option<files::Startup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.audio_scan_ready(window, cx) {
-            self.scan_audio(false, window, cx);
+            self.scan_audio(false, startup, window, cx);
         }
     }
 
     // Manual and automatic scans stay nonmodal until the result arrives.
-    fn scan_audio(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn scan_audio(
+        &mut self,
+        manual: bool,
+        startup: Option<files::Startup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_missing_audio_discovery();
         let Some((scope, paths)) = self.missing_audio_scope(window, cx) else {
             return;
@@ -284,9 +300,13 @@ impl Workbench {
                         return;
                     }
                     match result {
-                        Ok(rows) if !rows.is_empty() => {
-                            shell.open_missing_audio_dialog(scope.clone(), rows, window, cx)
-                        }
+                        Ok(rows) if !rows.is_empty() => shell.open_missing_audio_dialog(
+                            scope.clone(),
+                            rows,
+                            startup,
+                            window,
+                            cx,
+                        ),
                         Ok(_) if manual => files::alert("No unresolved audio files.", window, cx),
                         Err(error) if manual => files::alert(&error, window, cx),
                         _ => {}

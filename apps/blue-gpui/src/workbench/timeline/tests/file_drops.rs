@@ -278,6 +278,9 @@ fn project_file_on_a_layer_opens_beside_the_current_one_without_grants(cx: &mut 
     fs::write(&other, test_support::SINE).unwrap();
     let windows = cx.update(|cx| cx.windows().len());
     drop_files(&mut view, LANE, std::slice::from_ref(&other));
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows);
+    cx.simulate_prompt_answer("Open in New Window");
+    view.run_until_parked();
     assert_eq!(cx.update(|cx| cx.windows().len()), windows + 1);
     cx.read(|cx| {
         assert_eq!(study.project.read(cx).path(), Some(study.file.as_path()));
@@ -411,6 +414,9 @@ fn detached_score_window_takes_recordings_and_projects(cx: &mut TestAppContext) 
     fs::write(&other, test_support::SINE).unwrap();
     let windows = cx.update(|cx| cx.windows().len());
     drop_files(&mut child, LANE, std::slice::from_ref(&other));
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows);
+    cx.simulate_prompt_answer("Open in New Window");
+    view.run_until_parked();
     assert_eq!(cx.update(|cx| cx.windows().len()), windows + 1);
 }
 

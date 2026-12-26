@@ -526,7 +526,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_export_project(cx) || !Self::owns_window(window, cx) {
+        if !self.can_export_project(cx) || self.file_action_blocked(window, cx) {
             return;
         }
         let Playback::Project(project) = &self.playback else {

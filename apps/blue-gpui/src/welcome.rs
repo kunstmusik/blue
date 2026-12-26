@@ -74,7 +74,7 @@ impl Welcome {
         }
     }
 
-    fn open_project(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
@@ -92,7 +92,7 @@ impl Welcome {
                     }
                     welcome.picking = false;
                     match result {
-                        Ok(Some(paths)) => files::open_projects(paths, copy, window, cx),
+                        Ok(Some(paths)) => files::open_projects(paths, window, cx),
                         Ok(None) => {}
                         Err(message) => files::alert(&message, window, cx),
                     }
@@ -184,7 +184,7 @@ impl Welcome {
     }
 
     fn load_project(path: PathBuf, window: &mut Window, cx: &mut App) {
-        files::open_projects(vec![path], false, window, cx);
+        files::open_projects(vec![path], window, cx);
     }
 
     fn enter_workbench(preview: ProjectEditor, window: &mut Window, cx: &mut App) {
@@ -212,10 +212,7 @@ impl Render for Welcome {
                 this.new_project(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenProject, window, cx| {
-                this.open_project(false, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::OpenAnotherCopy, window, cx| {
-                this.open_project(true, window, cx);
+                this.open_project(window, cx);
             }))
             .on_action(cx.listener(|this, action: &OpenRecentProject, window, cx| {
                 this.open_recent(action.path.clone(), window, cx);

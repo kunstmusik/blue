@@ -7,6 +7,7 @@ use std::rc::{Rc, Weak};
 pub(super) enum Intent {
     Window,
     Project,
+    Replace(super::navigation::Replacement),
     Quit(Quit),
 }
 
@@ -169,7 +170,7 @@ impl Workbench {
             })
     }
 
-    fn request_close(
+    pub(super) fn request_close(
         &mut self,
         intent: Intent,
         window: &mut Window,
@@ -270,16 +271,26 @@ impl Workbench {
             && !self.effect_editing(cx)
     }
 
+    pub(super) fn retire_document(&mut self, cx: &mut Context<Self>) {
+        if let Playback::Project(project) = &self.playback {
+            project.update(cx, |p, cx| p.recovery.retire(cx));
+        }
+        self.retire_project(cx.entity_id(), cx);
+    }
+
     pub(super) fn finish_close(
         &mut self,
         intent: Intent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Playback::Project(project) = &self.playback {
-            project.update(cx, |p, cx| p.recovery.retire(cx));
+        if let Intent::Replace(replacement) = intent {
+            // Approval is provisional until the selected file and all
+            // document owners have been checked again after the last save.
+            replacement.approved(self, window, cx);
+            return;
         }
-        self.retire_project(cx.entity_id(), cx);
+        self.retire_document(cx);
         if matches!(intent, Intent::Project)
             && !cx
                 .windows()

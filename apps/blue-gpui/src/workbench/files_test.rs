@@ -10,6 +10,13 @@ use std::{fs, path::Path};
 
 use crate::test_support::UNTITLED as START;
 
+mod opening;
+
+fn answer(view: &mut VisualTestContext, button: &str) {
+    view.simulate_prompt_answer(button);
+    view.run_until_parked();
+}
+
 fn install_recents(cx: &mut TestAppContext, path: &Path) {
     cx.update(|cx| recents::install_at(path.to_owned(), cx));
 }
@@ -495,18 +502,9 @@ fn competing_windows_preserve_conflicting_edits_for_save_as(cx: &mut TestAppCont
     fs::write(&file, START).unwrap();
     let (first_shell, mut first_view) =
         open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
-    first_view.dispatch_action(crate::OpenAnotherCopy);
-    first_view.run_until_parked();
-    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
-    first_view.run_until_parked();
-    let second_window = cx.read(|cx| {
-        cx.windows()
-            .into_iter()
-            .find(|h| *h != first_shell.read(cx).main_window)
-            .unwrap()
-    });
-    let mut second_view = VisualTestContext::from_window(second_window, cx);
-    let second_shell = workbench(&mut second_view);
+    // Simulate a competing writer from outside interactive Open.
+    let (second_shell, mut second_view) =
+        open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
     let first = project(cx, &first_shell);
     let second = project(cx, &second_shell);
 
@@ -703,6 +701,8 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
         Some(vec![file.clone()])
     });
     view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    answer(&mut view, "Open in New Window");
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
     if cfg!(target_os = "macos") {
         assert!(view.debug_bounds("blue-file").is_none());
@@ -961,6 +961,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     let bounds = welcome.debug_bounds("welcome-recent-0").unwrap();
     welcome.simulate_click(bounds.center(), Modifiers::default());
     welcome.run_until_parked();
+    answer(&mut welcome, "Switch to Project");
     assert_eq!(workbench(&mut trusted_view), trusted);
     assert_eq!(
         cx.read(|cx| cx.active_window()),
@@ -968,8 +969,12 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     );
     assert!(welcome.debug_bounds("welcome-open").is_some());
     welcome.update(|window, _| window.activate_window());
-    welcome.dispatch_action(crate::OpenAnotherCopy);
-    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+    let other = dir.path().join("untrusted.blue");
+    fs::write(&other, START).unwrap();
+    cx.update(|cx| recents::record(&other, cx));
+    welcome.run_until_parked();
+    let bounds = welcome.debug_bounds("welcome-recent-0").unwrap();
+    welcome.simulate_click(bounds.center(), Modifiers::default());
     welcome.run_until_parked();
     let reopened = workbench(&mut welcome);
     let reopened_project = project(cx, &reopened);
@@ -979,7 +984,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
         assert!(!reopened_project.read(cx).java_enabled());
         assert!(reopened_project.read(cx).history().is_some());
         assert!(!reopened.read(cx).player.read(cx).active());
-        assert_eq!(recents::paths(cx), [file]);
+        assert_eq!(recents::paths(cx), [other, file]);
     });
 }
 
@@ -1178,6 +1183,7 @@ fn open_example_copies_to_user_library_edits_saves_reopens_and_reverts(cx: &mut 
     assert!(audio_beside.is_file());
     cx.simulate_path_prompt_response(|_| Some(vec![chosen_blue.clone()]));
     view.run_until_parked();
+    answer(&mut view, "Open in New Window");
 
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
     let handles = cx.read(|cx| cx.windows());
@@ -1299,6 +1305,7 @@ fn open_example_copies_to_user_library_edits_saves_reopens_and_reverts(cx: &mut 
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| Some(vec![outside.clone()]));
     example_view.run_until_parked();
+    answer(&mut example_view, "Open in New Window");
     cx.read(|cx| assert_eq!(recents::paths(cx).first(), Some(&outside)));
 
     // Cancelling the file selector changes nothing.
@@ -1498,17 +1505,11 @@ fn open_example_update_prompt_update_keep_current_and_cancel(cx: &mut TestAppCon
     );
 }
 
-#[gpui::test]
-fn save_recovery_after_quit_with_a_detached_draft_and_a_competing_window(cx: &mut TestAppContext) {
-    init(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("shared.blue");
-    let copy = dir.path().join("recovered.blue");
-    fs::write(&file, START).unwrap();
-    let (shell, mut main) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
-    let (other, mut second) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
-    let local = project(cx, &shell);
-    let peer = project(cx, &other);
+fn detach_score_editor(
+    cx: &mut TestAppContext,
+    shell: &Entity<Workbench>,
+    main: &mut VisualTestContext,
+) -> VisualTestContext {
     main.dispatch_action(crate::ShowScoreEditor);
     main.run_until_parked();
     let id: gpui::component::dock::PanelId = cx.read(|cx| {
@@ -1522,7 +1523,21 @@ fn save_recovery_after_quit_with_a_detached_draft_and_a_competing_window(cx: &mu
     main.update(|w, cx| shell.update(cx, |s, cx| s.float_panels(id, false, w, cx)));
     main.run_until_parked();
     let handle = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
-    let mut child = VisualTestContext::from_window(handle, cx);
+    VisualTestContext::from_window(handle, cx)
+}
+
+#[gpui::test]
+fn save_recovery_after_quit_with_a_detached_draft_and_a_competing_window(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shared.blue");
+    let copy = dir.path().join("recovered.blue");
+    fs::write(&file, START).unwrap();
+    let (shell, mut main) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let (other, mut second) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let local = project(cx, &shell);
+    let peer = project(cx, &other);
+    let mut child = detach_score_editor(cx, &shell, &mut main);
     edit(&mut child, &local, "i1 0 1 660");
     edit(&mut second, &peer, "i1 0 1 440");
 
@@ -1983,6 +1998,13 @@ fn multiple_projects_share_alias_ownership_and_continue_after_errors(cx: &mut Te
     key(&mut other_view, "o");
     cx.simulate_path_prompt_response(|_| Some(vec![alias.clone()]));
     view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.active_window()), Some(other));
+    answer(&mut other_view, "Cancel");
+    assert_eq!(cx.read(|cx| cx.active_window()), Some(other));
+    key(&mut other_view, "o");
+    cx.simulate_path_prompt_response(|_| Some(vec![alias]));
+    other_view.run_until_parked();
+    answer(&mut other_view, "Switch to Project");
     assert_eq!(cx.read(|cx| cx.active_window()), Some(primary));
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
 }
@@ -2003,6 +2025,7 @@ fn multiple_projects_recheck_ownership_after_a_recovery_question(cx: &mut TestAp
     let (owner, _) = open(cx, Input::from(ProjectEditor::open(file, true)));
     cx.simulate_prompt_answer("Cancel");
     welcome.run_until_parked();
+    answer(&mut welcome, "Switch to Project");
     assert!(welcome.debug_bounds("welcome-open").is_some());
     cx.read(|cx| {
         assert_eq!(cx.windows().len(), 2);
@@ -2033,10 +2056,11 @@ fn multiple_projects_await_each_startup_and_reserve_native_warnings(cx: &mut Tes
     newer_backup(&one);
     newer_backup(&two);
     source.update(|w, cx| {
-        super::files::open_projects(vec![one.clone(), two.clone(), bad], false, w, cx);
-        super::files::open_projects(vec![one], false, w, cx);
+        super::files::open_projects(vec![one.clone(), two.clone(), bad], w, cx);
+        super::files::open_projects(vec![one], w, cx);
     });
     source.run_until_parked();
+    answer(&mut source, "Open in New Window");
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
     assert!(cx.pending_prompt().unwrap().1.contains("one.blue~"));
     cx.simulate_prompt_answer("Cancel");
@@ -2061,6 +2085,8 @@ fn multiple_projects_await_each_startup_and_reserve_native_warnings(cx: &mut Tes
     assert_eq!(cx.read(|cx| cx.windows().len()), 3);
     cx.simulate_prompt_answer("OK");
     source.run_until_parked();
+    // The queued second request now finds the first owner.
+    answer(&mut source, "Cancel");
     assert!(!cx.read(|cx| shell.read(cx).frame_prompt_active(cx)));
     assert_eq!(cx.read(|cx| cx.windows().len()), 3);
 }
@@ -2079,10 +2105,11 @@ fn multiple_projects_bind_a_symlink_to_its_checked_target(cx: &mut TestAppContex
     std::os::unix::fs::symlink(&one, &link).unwrap();
     cx.update(|cx| crate::recovery::install_test(root.path().join("private"), cx));
     let initial = source.update(|w, cx| {
-        super::files::open_projects(vec![link.clone()], false, w, cx);
+        super::files::open_projects(vec![link.clone()], w, cx);
         w.window_handle()
     });
     source.run_until_parked();
+    answer(&mut source, "Open in New Window");
     assert!(cx.pending_prompt().unwrap().1.contains("one.blue~"));
     cx.simulate_prompt_answer("Cancel");
     source.run_until_parked();
@@ -2091,8 +2118,9 @@ fn multiple_projects_bind_a_symlink_to_its_checked_target(cx: &mut TestAppContex
     assert_eq!(view.document_path(), Some(one.canonicalize().unwrap()));
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&two, &link).unwrap();
-    source.update(|w, cx| super::files::open_projects(vec![link], false, w, cx));
+    source.update(|w, cx| super::files::open_projects(vec![link], w, cx));
     source.run_until_parked();
+    answer(&mut source, "Open in New Window");
     assert_eq!(cx.read(|cx| cx.windows().len()), 3);
     let editor = project(cx, &workbench(&mut view));
     edit(&mut view, &editor, "i1 0 1 478");
@@ -2113,10 +2141,11 @@ fn multiple_projects_release_a_closed_window_without_waiting_for_a_reply(cx: &mu
     newer_backup(&one);
     cx.update(|cx| crate::recovery::install_test(root.path().join("private"), cx));
     let initial = source.update(|w, cx| {
-        super::files::open_projects(vec![one, two.clone()], false, w, cx);
+        super::files::open_projects(vec![one, two.clone()], w, cx);
         w.window_handle()
     });
     source.run_until_parked();
+    answer(&mut source, "Open in New Window");
     assert!(cx.pending_prompt().unwrap().1.contains("one.blue~"));
     let opened = cx.read(|cx| cx.windows().into_iter().find(|h| *h != initial).unwrap());
     cx.update(|cx| opened.update(cx, |_, w, _| w.remove_window()).unwrap());
@@ -2127,7 +2156,7 @@ fn multiple_projects_release_a_closed_window_without_waiting_for_a_reply(cx: &mu
         Some(two)
     );
     source.update(|w, cx| {
-        super::files::open_projects(vec![root.path().join("one.blue")], false, w, cx);
+        super::files::open_projects(vec![root.path().join("one.blue")], w, cx);
         w.remove_window();
     });
     source.run_until_parked();

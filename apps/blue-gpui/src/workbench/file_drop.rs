@@ -1,7 +1,7 @@
 //! Files dragged from the File Manager or the operating system. A release is
 //! the only authority a drop has: it reads or copies the one file it names and
-//! never grants execution. A project or recovery copy opens in its own window from any
-//! target, so it never replaces the current project.
+//! never grants execution. A project uses its owning window’s ordinary Open
+//! decisions. A recovery copy always follows the guarded recovery workflow.
 use super::{Workbench, file_manager::FileDrag, files, frames::Frame};
 use gpui_kit::*;
 use std::{

@@ -100,6 +100,9 @@ fn project_file_opens_a_window_from_any_target_and_a_broken_one_does_not(cx: &mu
     });
     view.simulate_event(gpui_kit::FileDropEvent::Submit { position });
     view.run_until_parked();
+    assert_eq!(count(cx), before);
+    view.simulate_prompt_answer("Open in New Window");
+    view.run_until_parked();
     assert_eq!(count(cx), before + 1);
     let initial = view.update(|window, _| {
         window.activate_window();
@@ -107,6 +110,9 @@ fn project_file_opens_a_window_from_any_target_and_a_broken_one_does_not(cx: &mu
     });
     drop_files(&mut view, "timeline-lane-0-0", &[alias]);
     assert_eq!(count(cx), before + 1);
+    assert_eq!(cx.read(|cx| cx.active_window()), Some(initial));
+    view.simulate_prompt_answer("Switch to Project");
+    view.run_until_parked();
     assert_ne!(cx.read(|cx| cx.active_window()), Some(initial));
     cx.read(|cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
@@ -670,17 +676,11 @@ fn project_alias_cannot_open_a_recovery_copy_as_an_ordinary_project(cx: &mut Tes
     std::os::unix::fs::symlink(&backup, &link).unwrap();
     cx.update(|cx| crate::recents::install_at(dir.path().join("recents"), cx));
     let before = cx.read(|cx| cx.windows());
-    for copy in [false, true] {
-        if copy {
-            view.dispatch_action(crate::OpenAnotherCopy);
-        } else {
-            view.dispatch_action(crate::OpenProject);
-        }
-        view.run_until_parked();
-        cx.simulate_path_prompt_response(|_| Some(vec![link.clone()]));
-        view.run_until_parked();
-        said(&mut view, cx, "points to a recovery copy");
-    }
+    view.dispatch_action(crate::OpenProject);
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![link.clone()]));
+    view.run_until_parked();
+    said(&mut view, cx, "points to a recovery copy");
     drop_files(&mut view, "timeline-lane-0-0", std::slice::from_ref(&link));
     said(&mut view, cx, "points to a recovery copy");
     let drag = listed_file(&link);

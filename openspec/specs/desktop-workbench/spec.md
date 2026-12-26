@@ -88,7 +88,7 @@ The local macOS application bundle SHALL declare the existing Blue icon and carr
 
 ### Requirement: Workbench project files
 
-With no file, Blue SHALL show New Project, Open a .blue Project and any recent files. The first new editable project opens in place from Welcome. New and Open from a workbench MUST create independent windows for new projects. File menus and shortcuts SHALL support Save and Save As. First Save and Save As MUST use unused paths and retarget only on success. Cancellation, stale pickers, close and quit MUST protect edits. Java settings SHALL remain scoped to the original project.
+With no file, Blue SHALL show New Project, Open a .blue Project and any recent files. New SHALL replace Welcome or open a fresh window from a workbench. Open SHALL follow the identity and destination checks. File menus and shortcuts SHALL support Save and Save As. First Save and Save As MUST use unused paths and retarget only on success. Cancellation, stale pickers, close and quit MUST protect edits. Java settings SHALL remain scoped to the original project.
 
 #### Scenario: First save
 
@@ -98,7 +98,7 @@ With no file, Blue SHALL show New Project, Open a .blue Project and any recent f
 #### Scenario: Existing project
 
 - **WHEN** a composer explicitly opens a project for editing and saves
-- **THEN** the desktop applies the existing conflict checks to that file and keeps the original window's edits independent
+- **THEN** the desktop applies the existing conflict checks to that file and keeps any other project window's edits independent
 
 #### Scenario: Save As with a competing writer
 
@@ -129,7 +129,7 @@ With no file, Blue SHALL show New Project, Open a .blue Project and any recent f
 
 #### Scenario: Choose a project
 
-- **WHEN** the composer chooses Open or selects a recent file
+- **WHEN** the composer chooses an unowned file from Welcome using Open or a recent entry
 - **THEN** a valid .blue project opens for editing without starting audio or inheriting permission to execute Java
 - **AND** cancellation or failure leaves the welcome screen available, with an explanation on failure
 - **AND** closing or replacing the welcome screen prevents late picker responses from opening a document
@@ -3360,7 +3360,7 @@ The application File menu SHALL include a `Recent Projects` submenu after `Rende
 #### Scenario: Opening a valid or stale recent project
 
 - **WHEN** a user selects a recent project from `File → Recent Projects`
-- **THEN** an already open project receives focus, a new valid editable project replaces `Welcome` in place or opens a new `Workbench` window and moves to the top, while a stale or invalid project shows an alert without opening a broken window or altering the list
+- **THEN** apply the same already-open and destination checks as File Open. A newly opened editable project moves to the top. A stale or invalid project without a recoverable backup shows an alert without opening a broken window or altering the list
 
 #### Scenario: Clearing recent projects and persistence failure
 
@@ -3757,7 +3757,7 @@ The workbench SHALL accept one file dragged from the File Manager or the operati
 #### Scenario: Project file
 
 - **WHEN** a `.blue` file is dropped on the workbench
-- **THEN** Blue focuses the existing owner of that file or opens a new window without any script or audio grant and leaves current edits untouched
+- **THEN** Blue uses the same already-open and destination checks as File Open without inheriting script or audio grants or losing unresolved edits
 
 ### Requirement: Script permission prompt
 
@@ -4990,7 +4990,7 @@ Blue SHALL accept multiple project selections from Welcome and File Open, resolv
 #### Scenario: Another copy
 
 - **WHEN** the composer selects a file already open for editing
-- **THEN** ordinary Open focuses its owner and Open Another Copy instead permits an independent edit from disk with the usual conflict checks and no inherited grants
+- **THEN** inform the user when it is already open in the current project, or offer a switch to the existing owner without creating another editor
 
 #### Scenario: Recovery alias
 
@@ -5237,3 +5237,54 @@ The desktop SHALL guard application text and essential controls against contrast
 - **WHEN** a reviewed foreground or background has partial opacity
 - **THEN** its contrast is measured after compositing the layers in paint order
 - **AND** the check leaves project-authored colors unchanged
+
+### Requirement: One project Open command
+
+Blue SHALL offer a single ordinary project Open action and ask before switching or replacing an existing project. Recents and project drops SHALL use the same identity and destination policy.
+
+#### Scenario: One way to open a project
+
+- **WHEN** the user chooses File → Open… or Cmd/Ctrl+O from a main or detached frame
+- **THEN** offer the same project picker, with a separate Open Example Project command and no independent copy action
+
+#### Scenario: Already open in this project
+
+- **WHEN** a selected file is owned by the initiating project
+- **THEN** say that it is already open here and keep its current document, edits, focus and playback
+
+#### Scenario: Already open elsewhere
+
+- **WHEN** a different project window owns that file
+- **THEN** identify the project as already open and offer Switch to Project and Cancel, activating its unchanged owner only after explicit confirmation
+
+#### Scenario: Choose the destination
+
+- **WHEN** a new valid project is selected
+- **THEN** open it directly from Welcome or offer Replace Current Project, Open in New Window and Cancel from a project window
+
+#### Scenario: A safe replacement
+
+- **WHEN** the user chooses Replace Current Project
+- **THEN** resolve unsaved project and library work using normal close safeguards and replace the current project in the same window only on success
+
+#### Scenario: Stale or unsuccessful open
+
+- **WHEN** the user cancels, a save fails, a conflict arises or a prompt goes stale
+- **THEN** leave the current document and unresolved edits intact without redirecting the request or granting access
+
+#### Scenario: Multiple files and recovery
+
+- **WHEN** the user opens several files or a recovery copy
+- **THEN** preserve per-file checks, coalesce aliases within the batch, offer replacement at most once and keep recovery safeguards and startup questions in order
+
+#### Scenario: The initiating owner remains the destination
+
+- **WHEN** an earlier choice in a batch switches to another open project
+- **THEN** the replacement choice for a new file still belongs to the initiating project and must identify that project
+- **AND** cancellation of a switch skips that entry while cancelling the destination or replacement flow ends the remaining batch without undoing completed opens
+
+#### Scenario: Read-only and standalone windows
+
+- **WHEN** the selected project is already open in a read-only preview
+- **THEN** identify that mode in the already-open decision without granting write or execution permission
+- **AND** a standalone CSD window can open an unowned project separately without replacing the CSD

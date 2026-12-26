@@ -337,6 +337,30 @@ fn native_checks_update_without_reinstalling_menus(cx: &mut TestAppContext) {
 fn file_menu_recent_projects_empty_populated_and_clear_order() {
     let empty_menus = super::application();
     let file = empty_menus.iter().find(|menu| menu.name == "File").unwrap();
+    let opens = file
+        .items
+        .iter()
+        .filter_map(|entry| match entry {
+            gpui::MenuItem::Action { name, action, .. } if name.starts_with("Open") => {
+                Some((name.to_string(), action.as_any().type_id()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        opens,
+        [
+            ("Open…".into(), std::any::TypeId::of::<crate::OpenProject>()),
+            (
+                "Open Example Project…".into(),
+                std::any::TypeId::of::<crate::OpenExample>()
+            ),
+            (
+                "Open CSD Demo".into(),
+                std::any::TypeId::of::<crate::OpenDemo>()
+            ),
+        ]
+    );
     let render_idx = file
         .items
         .iter()

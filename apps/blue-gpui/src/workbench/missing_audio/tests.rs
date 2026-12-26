@@ -304,7 +304,7 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     click(&mut view, "missing-audio-close");
     view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.discover_missing_audio(window, cx);
+            shell.discover_missing_audio(None, window, cx);
         });
         editor.update(cx, |project, cx| {
             let document = project.history().unwrap().document();
@@ -324,7 +324,7 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     // Closing the window while discovery is in flight sets the cancellation token cleanly.
     let token = view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.discover_missing_audio(window, cx);
+            shell.discover_missing_audio(None, window, cx);
             shell.missing_audio_discovery.clone().unwrap()
         })
     });
@@ -348,7 +348,7 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             assert!(shell.missing_audio_discovery.is_none());
-            shell.discover_missing_audio(window, cx);
+            shell.discover_missing_audio(None, window, cx);
             assert!(shell.missing_audio_discovery.is_none());
         });
     });
@@ -357,7 +357,7 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     click(&mut view, "missing-audio-close");
     let token = view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.discover_missing_audio(window, cx);
+            shell.discover_missing_audio(None, window, cx);
             let token = shell.missing_audio_discovery.clone().unwrap();
             shell.show_missing_audio(window, cx);
             assert!(shell.missing_audio_discovery.is_some());
@@ -389,6 +389,8 @@ fn file_open_offers_a_session_folder_then_repairs_a_moved_recording(cx: &mut Tes
     first.dispatch_action(crate::OpenProject);
     first.run_until_parked();
     cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+    first.run_until_parked();
+    cx.simulate_prompt_answer("Open in New Window");
     first.run_until_parked();
     let original = first.update(|window, _| window.window_handle());
     let handle = cx.read(|cx| cx.windows().into_iter().find(|w| *w != original).unwrap());
@@ -752,4 +754,59 @@ fn media_folder_change_invalidates_waveform_and_replays_without_relink(cx: &mut 
     let reopened = ProjectEditor::open(file, true);
     assert_eq!(paths(&reopened), ["source.wav"]);
     assert_eq!(reopened.project_properties().unwrap().media_folder, "other");
+}
+
+#[gpui::test]
+fn file_open_batch_waits_for_repair_before_opening_the_next_project(cx: &mut TestAppContext) {
+    file_open_batch(cx, true);
+}
+
+#[gpui::test]
+fn file_open_batch_waits_for_an_invalid_folder_warning(cx: &mut TestAppContext) {
+    file_open_batch(cx, false);
+}
+
+fn file_open_batch(cx: &mut TestAppContext, valid_folder: bool) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media.blue");
+    let next = dir.path().join("next.blue");
+    fs::write(&media, TRACK_MEDIA).unwrap();
+    fs::write(&next, test_support::UNTITLED).unwrap();
+    let (_, mut view) = test_support::open(cx, crate::Input::from(ProjectEditor::untitled()));
+    view.dispatch_action(crate::OpenProject);
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![media.clone(), next.clone()]));
+    view.run_until_parked();
+    view.simulate_prompt_answer("Replace Current Project");
+    view.run_until_parked();
+    let folder = if valid_folder {
+        dir.path().to_owned()
+    } else {
+        dir.path().join("vanished")
+    };
+    choose_folder(&mut view, Some(folder));
+    assert_eq!(view.document_path(), Some(media));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    if valid_folder {
+        click(&mut view, "missing-audio-close");
+    } else {
+        assert!(
+            view.pending_prompt()
+                .unwrap()
+                .1
+                .contains("Cannot open the audio folder")
+        );
+        view.simulate_prompt_answer("OK");
+        view.run_until_parked();
+    }
+    let first = view.update(|w, _| w.window_handle());
+    let second = cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        cx.windows().into_iter().find(|h| *h != first).unwrap()
+    });
+    assert_eq!(
+        VisualTestContext::from_window(second, cx).document_path(),
+        Some(next)
+    );
 }

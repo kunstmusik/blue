@@ -446,3 +446,48 @@ fn project_redo_keeps_the_inspector_draft_and_existing_history_branch(cx: &mut T
         assert!(history.redo_label().is_none());
     });
 }
+
+#[gpui::test]
+fn cancelled_open_keeps_the_detached_property_draft(cx: &mut TestAppContext) {
+    let (dir, shell, editor, mut main) = setup(cx, TARGETS);
+    let next = dir.path().join("next.blue");
+    std::fs::write(&next, TARGETS).unwrap();
+    click(&mut main, SECOND);
+    let panel = cx.read(|cx| {
+        shell
+            .read(cx)
+            .pane_for(crate::workbench::PanelKey::Properties, cx)
+            .unwrap()
+            .entity_id()
+            .into()
+    });
+    main.update(|window, cx| {
+        shell.update(cx, |s, cx| s.float_panels(panel, false, window, cx));
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.run_until_parked();
+    replace_field(&mut child, NAME, "Keep this name");
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    main.dispatch_action(crate::OpenProject);
+    main.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![next]));
+    main.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    cx.simulate_prompt_answer("Cancel");
+    main.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    click(&mut child, DURATION);
+    cx.read(|cx| {
+        let key = group(&editor, cx).to_opaque_id();
+        let properties = editor
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .object_properties(&key)
+            .unwrap();
+        assert_eq!(properties.name, "Keep this name");
+    });
+}

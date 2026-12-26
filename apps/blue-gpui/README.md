@@ -129,10 +129,11 @@ for editing in the same window. Opening a project here allows no scripts by itse
 Cancelling the picker or choosing an unreadable file leaves the screen open.
 
 You can select several projects at once. Blue asks about recovery copies
-and reports errors one file at a time. A project that is already open for
-editing comes to the front. Use **File → Open Another Copy…** to edit a
-separate copy with independent undo. If one copy saves first, the other
-checks for a conflict. **File → Previous Project** and **Next Project**
+and reports errors one file at a time. When a project is already open,
+Blue tells you if it is in this window or offers to switch to its window.
+For a different project, choose **Open in New Window** or **Replace
+Current Project**. Replacement checks for unsaved work first. From Welcome,
+the first project opens directly. **File → Previous Project** and **Next Project**
 cycle through project windows and skip detached panels.
 
 Set **Settings → General → Work Directory** to choose a default folder for
@@ -154,20 +155,19 @@ The sample in `samples/Untitled.blue` has a five-note score and a quiet
 sine instrument for trying playback. The sample scales its score to four beats. Changing a single note's duration
 can change its share of the phrase while the overall length stays fixed.
 
-| File command     | macOS       | Windows and Linux |
-| ---------------- | ----------- | ----------------- |
-| New Project      | Cmd+N       | Ctrl+N            |
-| Open for Editing | Cmd+O       | Ctrl+O            |
-| Save             | Cmd+S       | Ctrl+S            |
-| Save As          | Cmd+Shift+S | Ctrl+Shift+S      |
-| Close Project    | Cmd+Shift+W | Ctrl+Shift+W      |
-| Close Window     | Cmd+W       | Ctrl+W            |
+| File command  | macOS       | Windows and Linux |
+| ------------- | ----------- | ----------------- |
+| New Project   | Cmd+N       | Ctrl+N            |
+| Open…         | Cmd+O       | Ctrl+O            |
+| Save          | Cmd+S       | Ctrl+S            |
+| Save As       | Cmd+Shift+S | Ctrl+Shift+S      |
+| Close Project | Cmd+Shift+W | Ctrl+Shift+W      |
+| Close Window  | Cmd+W       | Ctrl+W            |
 
 On macOS, use **File** in the system menu bar. On Windows and Linux, use
 **File** in the menu row above the transport. In very narrow windows the
 row collapses to **Menu**.
-From an open document, New and Open create separate windows. Opening
-an already edited project brings its window forward unless you request another copy.
+From an open document, **New Project** creates a separate window.
 You can launch Blue with several local paths or file URIs. Relative paths start
 in the caller’s working directory. Supply runtime options for one project at a time.
 Opening a positional `.blue` path from the command line remains read-only unless you add

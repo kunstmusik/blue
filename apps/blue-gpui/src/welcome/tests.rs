@@ -519,13 +519,27 @@ fn file_menu_recent_projects_syncs_opens_clears_and_handles_failures(cx: &mut Te
         )
     });
 
-    // Opening a valid recent entry from Workbench opens a second Workbench window.
+    // From a project, cancelling leaves both the owner and the recent order intact.
     let items = recent_submenu(cx);
     let second_action = match &items[2] {
         OwnedMenuItem::Action { action, .. } => action.boxed_clone(),
         _ => panic!("expected action for second.blue"),
     };
+    view.update(|window, cx| window.dispatch_action(second_action.boxed_clone(), cx));
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert_project(cx, handle, &mut view, Some(&first));
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(
+            recents::paths(cx),
+            [first.clone(), stale.clone(), second.clone()]
+        );
+    });
     view.update(|window, cx| window.dispatch_action(second_action, cx));
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Open in New Window");
     view.run_until_parked();
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
     cx.read(|cx| {

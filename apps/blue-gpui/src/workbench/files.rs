@@ -16,11 +16,10 @@ pub(crate) use sources::{
 pub(crate) use sources::{Prepared, Request, open_example, open_source};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 22] {
-    [
+fn items(recents: &[PathBuf]) -> Vec<MenuItem> {
+    vec![
         MenuItem::action("New Project", crate::NewProject),
-        MenuItem::action("Open for Editing…", crate::OpenProject),
-        MenuItem::action("Open Another Copy…", crate::OpenAnotherCopy),
+        MenuItem::action("Open…", crate::OpenProject),
         MenuItem::action("Open Example Project…", crate::OpenExample),
         MenuItem::action("Import CSD…", crate::ImportCsd),
         MenuItem::action("Import ORC/SCO…", crate::ImportOrcSco),
@@ -34,6 +33,8 @@ fn items() -> [MenuItem; 22] {
         MenuItem::action("Render to Disk", crate::RenderToDisk),
         MenuItem::action("Render to Disk and Play", crate::RenderAndPlay),
         MenuItem::action("Render to Disk and Open", crate::RenderAndOpen),
+        MenuItem::separator(),
+        MenuItem::submenu(recent_projects_menu(recents)),
         MenuItem::separator(),
         MenuItem::action("Previous Project", crate::PreviousProject),
         MenuItem::action("Next Project", crate::NextProject),
@@ -68,15 +69,7 @@ fn recent_projects_menu(recents: &[PathBuf]) -> Menu {
 }
 
 pub(crate) fn menu(recents: &[PathBuf]) -> Menu {
-    let mut entries = Vec::from(items());
-    let recent_pos = 16;
-    entries.splice(
-        recent_pos..recent_pos,
-        [
-            MenuItem::separator(),
-            MenuItem::submenu(recent_projects_menu(recents)),
-        ],
-    );
+    let mut entries = items(recents);
     if !cfg!(target_os = "macos") {
         let settings_pos = entries.len() - 2;
         entries.splice(
@@ -141,6 +134,16 @@ pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
 }
 
 impl Workbench {
+    /// Native sheets can reserve the owner without occupying GPUI's prompt slot.
+    /// Check the reservation even when a command comes from another frame.
+    pub(super) fn file_action_blocked(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.picking
+            || !Self::owns_window(window, cx)
+            || self.frame_prompt_active(cx)
+            || window.has_active_prompt()
+            || self.project_has_modal(window, cx)
+    }
+
     pub(super) fn open_recent_project(
         &mut self,
         path: PathBuf,
@@ -148,36 +151,46 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if Self::owns_window(window, cx) {
-            self.open_in_new_window(path, window, cx);
+            self.request_open(path, window, cx);
         }
     }
 
-    /// A dropped project may come from a detached editor. It opens without
-    /// any grant and leaves this window's project alone.
+    /// A detached panel may receive the drop. The main project window owns
+    /// all destination, close and recovery decisions for the request.
     pub(super) fn open_dropped_project(
         &mut self,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.owns_project_window(window, cx) {
-            self.open_in_new_window(path, window, cx);
+        if Self::owns_window(window, cx) {
+            self.request_open(path, window, cx);
+        } else if self.owns_project_window(window, cx)
+            && !window.has_active_prompt()
+            && !window.has_active_dialog(cx)
+        {
+            let frame = window.window_handle();
+            let main = self.main_window;
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                super::frames::with_main(&owner, main, cx, |this, window, cx| {
+                    if this.frames.contains_window(frame) {
+                        this.request_open(path, window, cx);
+                    }
+                });
+            });
         }
     }
 
-    fn open_in_new_window(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking
-            || window.has_active_prompt()
-            || self.frame_prompt_active(cx)
-            || self.project_has_modal(window, cx)
-        {
+    fn request_open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_blocked(window, cx) {
             return;
         }
-        open_projects(vec![path], false, window, cx);
+        open_projects(vec![path], window, cx);
     }
 
     pub(super) fn clear_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || self.project_has_modal(window, cx) {
+        if self.file_action_blocked(window, cx) {
             return;
         }
         let window_handle = window.window_handle();
@@ -213,12 +226,8 @@ impl Workbench {
         }
     }
 
-    pub(super) fn open_project(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking
-            || !Self::owns_window(window, cx)
-            || self.frame_prompt_active(cx)
-            || window.has_active_prompt()
-        {
+    pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_blocked(window, cx) {
             return;
         }
         self.picking = true;
@@ -237,7 +246,7 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok(Some(paths)) => open_projects(paths, copy, window, cx),
+                    Ok(Some(paths)) => open_projects(paths, window, cx),
                     Ok(None) => {}
                     Err(e) => alert(&e, window, cx),
                 }
@@ -247,7 +256,7 @@ impl Workbench {
     }
 
     pub(super) fn open_example_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.file_action_blocked(window, cx) {
             return;
         }
         self.picking = true;
@@ -259,7 +268,7 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok(Some(path)) => open_projects(vec![path], false, window, cx),
+                    Ok(Some(path)) => open_projects(vec![path], window, cx),
                     Ok(None) => {}
                     Err(error) => alert(&error, window, cx),
                 }
@@ -273,7 +282,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+        if self.file_action_blocked(window, cx) {
             return;
         }
         self.picking = true;
@@ -329,11 +338,7 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        if self.picking
-            || self.project_has_modal(window, cx)
-            || !Self::owns_window(window, cx)
-            || !Self::can_revert(project.read(cx), cx)
-        {
+        if self.file_action_blocked(window, cx) || !Self::can_revert(project.read(cx), cx) {
             return;
         }
         if self.library_pending(cx) {
@@ -408,7 +413,14 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        if self.picking || !Self::owns_window(window, cx) || project.read(cx).history().is_none() {
+        // Save As can retire an open Mixer draft. Only competing owner
+        // decisions and pickers must prevent it from starting.
+        if self.picking
+            || !Self::owns_window(window, cx)
+            || self.frame_prompt_active(cx)
+            || window.has_active_prompt()
+            || project.read(cx).history().is_none()
+        {
             return;
         }
         let project = project.clone();

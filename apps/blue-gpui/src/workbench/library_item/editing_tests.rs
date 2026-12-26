@@ -1030,6 +1030,54 @@ fn library_shutdown_quit_visits_each_owner_and_stops_on_cancel(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn library_shutdown_replacement_keeps_both_drafts_on_cancel(cx: &mut TestAppContext) {
+    use crate::workbench::Playback;
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let other = dir.path().join("other.blue");
+    std::fs::write(&other, test_support::SINE).unwrap();
+    let (item, project) = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let Playback::Project(project) = &owner.playback else {
+                panic!()
+            };
+            let project = project.clone();
+            let input = project.read(cx).draft.as_ref().unwrap().score.clone();
+            input.update(cx, |editor, cx| editor.set_value("i1 0 2 660", window, cx));
+            owner.present_item(content(super::tests::user_node()), window, cx);
+            (owner.library_panels().unwrap().item.clone(), project)
+        })
+    });
+    view.run_until_parked();
+    comments(&item, &mut view, "unsaved");
+    for discard in [false, true] {
+        view.dispatch_action(crate::OpenProject);
+        view.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
+        view.run_until_parked();
+        cx.simulate_prompt_answer("Replace Current Project");
+        view.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            "1 Library editor has unsaved changes."
+        );
+        if discard {
+            cx.simulate_prompt_answer("Discard");
+            view.run_until_parked();
+            assert!(cx.pending_prompt().unwrap().0.contains("Save changes"));
+        }
+        cx.simulate_prompt_answer("Cancel");
+        view.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert_eq!(shell.read(cx).library_pending(cx), !discard);
+            assert!(project.read(cx).pending(cx));
+            assert!(!shell.read(cx).retired);
+        });
+    }
+    assert_eq!(std::fs::read_to_string(other).unwrap(), test_support::SINE);
+}
+
+#[gpui::test]
 fn library_shutdown_revert_waits_for_library_then_project_confirmation(cx: &mut TestAppContext) {
     use crate::workbench::Playback;
     let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);

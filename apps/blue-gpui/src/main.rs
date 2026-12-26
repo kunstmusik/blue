@@ -51,7 +51,6 @@ gpui::actions!(
         ShowManual,
         NewProject,
         OpenProject,
-        OpenAnotherCopy,
         PreviousProject,
         NextProject,
         NoRecentProjects,
@@ -343,7 +342,7 @@ fn bind_actions(cx: &mut App) {
             }
             if let Some(active) = cx.active_window() {
                 _ = active.update(cx, |_, window, cx| {
-                    workbench::files::open_projects(vec![path], false, window, cx)
+                    workbench::files::open_projects(vec![path], window, cx)
                 });
             } else {
                 alert_active_or_log("Open a Blue window before choosing a recent project.", cx);
@@ -623,7 +622,7 @@ fn launch_welcome(
     }
     recovery::discover_then(None, false, owner, window, cx, move |window, cx| {
         if window_content_id(window, cx) == Some(owner) {
-            workbench::files::open_projects(backups, false, window, cx);
+            workbench::files::open_projects(backups, window, cx);
         }
     });
     welcome

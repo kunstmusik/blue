@@ -2296,10 +2296,7 @@ impl Render for Workbench {
             )
         })
         .on_action(cx.listener(|this, _: &crate::OpenProject, window, cx| {
-            this.open_project(false, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &crate::OpenAnotherCopy, window, cx| {
-            this.open_project(true, window, cx);
+            this.open_project(window, cx);
         }))
         .on_action(cx.listener(|this, _: &crate::PreviousProject, window, cx| {
             this.cycle_project(false, window, cx);

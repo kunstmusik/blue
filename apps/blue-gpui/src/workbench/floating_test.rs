@@ -741,6 +741,9 @@ fn detached_open_uses_the_original_picker_after_child_refresh(cx: &mut TestAppCo
     let prior = cx.read(|cx| cx.windows());
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     main.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), prior.len());
+    cx.simulate_prompt_answer("Open in New Window");
+    main.run_until_parked();
     let opened = cx.read(|cx| {
         let windows = cx.windows();
         assert_eq!(windows.len(), 3);
