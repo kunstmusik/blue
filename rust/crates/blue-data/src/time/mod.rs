@@ -4,6 +4,7 @@ mod meter;
 pub(crate) mod smpte;
 mod tempo;
 
+pub(crate) use meter::MeterMap;
 pub use meter::{MeterChange, MusicalPosition};
 use serde::{Deserialize, Serialize};
 pub use smpte::format_smpte;
@@ -67,6 +68,14 @@ pub struct TimeDuration(pub TimeValue);
 pub enum TimeInput {
     Position(TimePosition),
     Duration(TimeDuration),
+}
+
+impl TimeInput {
+    fn value(self) -> TimeValue {
+        match self {
+            Self::Position(TimePosition(value)) | Self::Duration(TimeDuration(value)) => value,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -143,38 +152,17 @@ impl TimeContext {
         input: TimeInput,
         rate: Option<&str>,
     ) -> Result<ResolvedTime, &'static str> {
-        let (value, first) = match input {
-            TimeInput::Position(TimePosition(value)) => (value, 1),
-            TimeInput::Duration(TimeDuration(value)) => (value, 0),
-        };
-        let musical = |bar, beat, fraction| match input {
-            TimeInput::Position(_) => self.meters.position(bar, beat, fraction),
-            TimeInput::Duration(_) => Ok(self.meters.duration(bar, beat, fraction)),
-        };
         let from_beats = |beats| (beats, self.tempo.beats_to_seconds(beats));
         let from_seconds = |seconds| (self.tempo.seconds_to_beats(seconds), seconds);
-        let (beats, seconds) = match value {
+        let (beats, seconds) = match input.value() {
             TimeValue::Beats(n) => {
                 if matches!(input, TimeInput::Duration(_)) && n < 0.0 {
                     return Err("negative duration");
                 }
                 from_beats(n)
             }
-            TimeValue::Bbt(bar, beat, ticks) => {
-                from_beats(musical(bar, beat, f64::from(ticks) / PPQ)?)
-            }
-            TimeValue::Bbst(bar, beat, sixteenth, ticks) => {
-                if !(first..first + 4).contains(&sixteenth) {
-                    return Err("invalid sixteenth");
-                }
-                let total = f64::from(sixteenth - first) * (PPQ / 4.0) + f64::from(ticks);
-                from_beats(musical(bar, beat, total / PPQ)?)
-            }
-            TimeValue::Bbf(bar, beat, fraction) => {
-                if fraction >= 100 {
-                    return Err("hundredths must be below 100");
-                }
-                from_beats(musical(bar, beat, f64::from(fraction) / 100.0)?)
+            TimeValue::Bbt(..) | TimeValue::Bbst(..) | TimeValue::Bbf(..) => {
+                from_beats(self.meters.musical_beats(input)?)
             }
             TimeValue::Time(h, m, s, ms) => {
                 if m >= 60 || s >= 60 || ms >= 1000 {
@@ -216,5 +204,33 @@ impl TimeContext {
             frames: frames as i64,
             smpte,
         })
+    }
+}
+
+impl MeterMap {
+    /// Resolve a musical coordinate without requiring tempo, sample rate or a safe frame index.
+    pub(crate) fn musical_beats(&self, input: TimeInput) -> Result<f64, &'static str> {
+        let musical = |bar, beat, fraction| match input {
+            TimeInput::Position(_) => self.position(bar, beat, fraction),
+            TimeInput::Duration(_) => Ok(self.duration(bar, beat, fraction)),
+        };
+        match input.value() {
+            TimeValue::Bbt(bar, beat, ticks) => musical(bar, beat, f64::from(ticks) / PPQ),
+            TimeValue::Bbst(bar, beat, sixteenth, ticks) => {
+                let first = u32::from(matches!(input, TimeInput::Position(_)));
+                if !(first..first + 4).contains(&sixteenth) {
+                    return Err("invalid sixteenth");
+                }
+                let total = f64::from(sixteenth - first) * (PPQ / 4.0) + f64::from(ticks);
+                musical(bar, beat, total / PPQ)
+            }
+            TimeValue::Bbf(bar, beat, fraction) => {
+                if fraction >= 100 {
+                    return Err("hundredths must be below 100");
+                }
+                musical(bar, beat, f64::from(fraction) / 100.0)
+            }
+            _ => Err("expected a musical coordinate"),
+        }
     }
 }

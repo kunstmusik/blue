@@ -820,3 +820,9 @@ The [timing edit](../../../rust/crates/blue-data/src/project/timing/editing.rs) 
 [Time entry](../../../rust/crates/blue-data/src/project/timing/object_time.rs) rejects malformed labels and omitted drop frames. Tests exercise extended hours, rational rates, minute and ten-minute transitions and tempo changes. A typed TIME marker in 24 fps frame 02 stores 84 ms. Electron’s nearest 83 ms falls into frame 01 on reopen. This correction is limited to frame entry. The ramp round trip recognizes a whole millisecond only when conversion back gives the exact input beat. Existing markers, dragged values and subframe object positions do not get snapped by display edits.
 
 See [desktop checks](../desktop-workbench/evidence.md#phase-241-smpte-editing) for the UI and remaining limits.
+
+## Phase 252b Retain tempo anchors during edits
+
+The [XML comparisons](../project-xml/evidence.md#phase-252b-musical-tempo-positions) cover retained bar-relative positions. `node rust/toolchain.mjs portable test --locked -p blue-data --test all score_timing_editing` passed 14 cases. A 60 → 120 ramp ends at bar 2 beat 1. Changing 4/4 to 7/8 moves that endpoint from beat 4 to 3.5. A placement authored at frame 132300 remains at that frame while its projected beat moves from 4 to 4.25. The tests check the placement key through edit, undo, rejected anchor removal, no-op, redo and canonical reload geometry. A beat-only BPM change retains the original fields. Removing a retained anchor with a beat-only edit fails before publication.
+
+Adversarial review prompted the dependent frame test, preservation of the missing discriminator diagnostic, and an extreme 8 kHz case. Resolving a musical position through the meter alone avoids imposing a synthetic 44.1 kHz frame limit. The native checks cover bar 3,200,000,001 in 64/4 as well as conflicting, invalid and unsupported input. These changes introduce no new wire operation or editor. No release, platform or audible claims.

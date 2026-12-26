@@ -263,7 +263,8 @@ pub(in crate::project) fn migrate_tempo(root: &mut Element, score: &mut Element)
         ));
     }
     if let Some(map) = context.one("tempoMap") {
-        if TempoSettings::read(map)? != TempoSettings::read(&legacy)? {
+        let meters = super::read_meters(&context)?;
+        if TempoSettings::read(map, &meters)? != TempoSettings::read(&legacy, &meters)? {
             return Err(legacy.issue(
                 "conflict",
                 None,

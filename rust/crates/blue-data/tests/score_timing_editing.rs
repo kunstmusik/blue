@@ -502,3 +502,178 @@ fn smpte_changes_only_display_xml_with_automation_and_audio_clips() {
         assert_eq!(save(&doc), expected);
     }
 }
+
+fn musical_map(point: &str) -> String {
+    XML.replacen(
+        "<score>",
+        &format!(
+            r#"<score><timeContext><tempoMap><enabled>true</enabled>
+    <tempoPoint beat="0" tempo="60" curve="LINEAR"/>{point}
+    </tempoMap></timeContext>"#
+        ),
+        1,
+    )
+}
+
+#[test]
+fn musical_tempo_changes_follow_meter_edits_and_survive_beat_only_bpm_edits() {
+    let phrase = attach_phrase(
+        r#"<startTime type="FRAME"><frameNumber>132300</frameNumber></startTime>"#,
+        r#"<subjectiveDuration type="FRAME"><frameCount>44100</frameCount></subjectiveDuration>"#,
+        "",
+    );
+    let xml = phrase.replacen(
+        "<score>",
+        r#"<score><timeContext><tempoMap><enabled>true</enabled>
+        <tempoPoint beat="0" tempo="60" curve="LINEAR"/>
+        <tempoPoint tempo="120"><timePosition type="BBT"><bar>2</bar><beat>1</beat><ticks>0</ticks></timePosition></tempoPoint>
+        </tempoMap></timeContext>"#,
+        1,
+    );
+    let mut doc = load(&xml);
+    let original = save(&doc);
+    let before = placement(&doc);
+    assert_eq!(before.start.time_base, ObjectTimeBase::Frame);
+    assert_eq!(before.start.beats, 4.);
+    assert_eq!(doc.score_timing().unwrap().tempo_points[1].beat, 4.);
+    let change = apply(
+        &mut doc,
+        ScoreTimingEdit::ReplaceMeters {
+            entries: vec![meter(1, 7, 8)],
+        },
+    );
+    let authored = save(&doc);
+    assert_eq!(doc.score_timing().unwrap().tempo_points[1].beat, 3.5);
+    assert_eq!(doc.transport().unwrap().project_seconds_at(3.5), 2.625);
+    let after = placement(&doc);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.start.time_base, ObjectTimeBase::Frame);
+    assert_eq!(after.start.beats, 4.25);
+    assert!(authored.contains("<frameNumber>132300</frameNumber>"));
+    let reopened = load(&authored);
+    assert_eq!(save(&reopened), authored);
+    assert_eq!(placement(&reopened).start, after.start);
+
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), original);
+    assert_eq!(placement(&doc), before);
+    let removed = doc.score_timing_patch(ScoreTimingEdit::ReplaceTempo {
+        points: vec![tempo(0., 60., Curve::Linear)],
+    });
+    reject(&mut doc, removed, EditError::TimingCoordinate);
+    let unchanged = doc.score_timing_patch(ScoreTimingEdit::ReplaceTempo {
+        points: doc.score_timing().unwrap().tempo_points,
+    });
+    assert!(
+        doc.submit(ProjectOperation::ScoreTiming(unchanged))
+            .unwrap()
+            .is_none()
+    );
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), authored);
+    assert_eq!(placement(&doc), after);
+    let mut points = doc.score_timing().unwrap().tempo_points;
+    points[1].bpm = 91.123456789;
+    points.insert(1, tempo(2., 90., Curve::Constant));
+    apply(
+        &mut doc,
+        ScoreTimingEdit::ReplaceTempo {
+            points: points.clone(),
+        },
+    );
+    let saved = save(&doc);
+    assert!(saved.contains(r#"<timePosition type="BBT">"#));
+    let reopened = load(&saved);
+    assert_eq!(save(&reopened), saved);
+    assert_eq!(reopened.score_timing().unwrap().tempo_points, points);
+    points[2].beat = 4.;
+    let moved = doc.score_timing_patch(ScoreTimingEdit::ReplaceTempo { points });
+    reject(&mut doc, moved, EditError::TimingCoordinate);
+    let collision = doc.score_timing_patch(ScoreTimingEdit::ReplaceMeters {
+        entries: vec![meter(1, 2, 4)],
+    });
+    reject(&mut doc, collision, EditError::InvalidTempoMap);
+}
+
+#[test]
+fn invalid_musical_tempo_positions_do_not_replace_the_project() {
+    let mut doc = load(XML);
+    let prior = save(&doc);
+    for (attr, value, suffix) in [
+        (
+            "",
+            r#"<timePosition type="BBT"><bar>1</bar><beat>1</beat><ticks>0</ticks></timePosition>"#,
+            "tempoPoint[2]",
+        ),
+        (
+            "",
+            r#"<timePosition type="BBF"><bar>1</bar><beat>5</beat><fraction>30</fraction></timePosition>"#,
+            "tempoPoint[2]",
+        ),
+        (
+            r#"beat="4""#,
+            r#"<timePosition type="BBT"><bar>2</bar><beat>1</beat><ticks>0</ticks></timePosition>"#,
+            "@beat",
+        ),
+        (
+            "",
+            r#"<timePosition type="BBST"><bar>2</bar><beat>1</beat><sixteenth>5</sixteenth><ticks>0</ticks></timePosition>"#,
+            "sixteenth[1]",
+        ),
+        (
+            "",
+            r#"<timePosition type="FRAME"><frameNumber>48000</frameNumber></timePosition>"#,
+            "timePosition[1]",
+        ),
+    ] {
+        let bad = musical_map(&format!(
+            r#"<tempoPoint tempo="120" {attr}>{value}</tempoPoint>"#
+        ));
+        let report = doc.load_xml(&bad, "invalid", "invalid");
+        assert!(!report.ok);
+        let path = &report.diagnostics.last().unwrap().issue.path;
+        assert!(path.ends_with(suffix), "{path}");
+        assert_eq!(save(&doc), prior);
+    }
+}
+
+#[test]
+fn missing_tempo_position_discriminator_retains_the_typed_time_error() {
+    let bad = musical_map(
+        r#"<tempoPoint tempo="120"><timePosition><csoundBeats>4</csoundBeats></timePosition></tempoPoint>"#,
+    );
+    let mut doc = load(XML);
+    let report = doc.load_xml(&bad, "invalid", "invalid");
+    assert!(!report.ok);
+    let issue = &report.diagnostics.last().unwrap().issue;
+    assert_eq!(issue.code, "type");
+    assert!(issue.path.ends_with("timePosition[1]/@type"));
+    assert_eq!(issue.value.as_deref(), Some(""));
+}
+
+#[test]
+fn musical_tempo_positions_do_not_require_conversion_to_audio_frames() {
+    let input = musical_map(
+        r#"<tempoPoint tempo="120"><timePosition type="BBT"><bar>3200000001</bar><beat>1</beat><ticks>0</ticks></timePosition></tempoPoint>"#,
+    )
+    .replace("<sampleRate>44100</sampleRate>", "<sampleRate>8000</sampleRate>")
+    .replace("</timeContext>", "<meterMap><measureMeterPair>
+        <measureNumber>1</measureNumber><meter><numBeats>64</numBeats><beatLength>4</beatLength></meter>
+        </measureMeterPair></meterMap></timeContext>");
+    let mut doc = load(&input);
+    let beat = 204_800_000_000.;
+    assert_eq!(doc.score_timing().unwrap().tempo_points[1].beat, beat);
+    for numerator in [4, 64] {
+        apply(
+            &mut doc,
+            ScoreTimingEdit::ReplaceMeters {
+                entries: vec![meter(1, numerator, 4)],
+            },
+        );
+    }
+    assert_eq!(doc.score_timing().unwrap().tempo_points[1].beat, beat);
+    assert_eq!(
+        load(&save(&doc)).score_timing().unwrap().tempo_points[1].beat,
+        beat
+    );
+}

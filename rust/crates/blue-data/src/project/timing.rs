@@ -64,7 +64,9 @@ fn is_drop_frame_rate(rate: f64) -> bool {
     matches!(rate, 29.97 | 59.94)
 }
 
-use crate::time::{Curve, TempoPoint};
+use crate::time::{
+    Curve, MeterMap, TempoPoint, TimeContext, TimeInput, TimePosition, TimeSettings, TimeValue,
+};
 
 use super::xml::{Element, Result, Writer, double, number};
 
@@ -88,7 +90,6 @@ impl ScoreTiming {
         &self,
         sample_rate: u32,
     ) -> std::result::Result<crate::time::TimeContext, &'static str> {
-        use crate::time::{TimeContext, TimeSettings};
         TimeContext::new(TimeSettings {
             sample_rate,
             enabled: self.tempo.enabled,
@@ -98,19 +99,7 @@ impl ScoreTiming {
     }
 
     fn meters(&self) -> std::result::Result<Vec<crate::time::MeterChange>, &'static str> {
-        use crate::time::MeterChange;
-        let checked =
-            |value: i64| u32::try_from(value).map_err(|_| "Meter outside the supported range.");
-        self.meter
-            .iter()
-            .map(|m| {
-                Ok(MeterChange {
-                    bar: checked(m.measure)?,
-                    numerator: checked(m.numerator)?,
-                    denominator: checked(m.denominator)?,
-                })
-            })
-            .collect()
+        MeterChange::converted(&self.meter)
     }
 
     /// Electron's score panel uses the first authored point for its time
@@ -200,9 +189,10 @@ fn read_context_maps(context: &Element) -> Result<(TempoSettings, Vec<MeterChang
         &["tempoMap", "meterMap", "tempo", "smpteFrameRate"],
         &[],
     )?;
+    let meter = read_meters(context)?;
     let tempo_map = context.one("tempoMap");
     let mut tempo = tempo_map
-        .map(TempoSettings::read)
+        .map(|map| TempoSettings::read(map, &meter))
         .transpose()?
         .unwrap_or_default();
     if let Some(scalar) = context.one("tempo") {
@@ -228,11 +218,6 @@ fn read_context_maps(context: &Element) -> Result<(TempoSettings, Vec<MeterChang
         tempo.enabled = true;
         tempo.points[0].bpm = bpm;
     }
-    let meter = context
-        .one("meterMap")
-        .map(MeterChange::read_map)
-        .transpose()?
-        .unwrap_or_else(|| vec![MeterChange::default()]);
     Ok((tempo, meter))
 }
 
@@ -241,6 +226,8 @@ struct TempoSettings {
     enabled: bool,
     visible: bool,
     points: Vec<TempoPoint>,
+    // Sorted by point index. Beat-only maps need no extra allocation.
+    musical: Vec<(usize, TimeValue)>,
 }
 
 impl Default for TempoSettings {
@@ -249,12 +236,13 @@ impl Default for TempoSettings {
             enabled: false,
             visible: false,
             points: vec![DEFAULT_TEMPO],
+            musical: Vec::new(),
         }
     }
 }
 
 impl TempoSettings {
-    fn read(map: &Element) -> Result<Self> {
+    fn read(map: &Element, meters: &[MeterChange]) -> Result<Self> {
         map.shape(
             &[],
             &["enabled", "visible", "tempoPoint", "beatTempoPair"],
@@ -273,12 +261,35 @@ impl TempoSettings {
             ));
         }
         let mut points = Vec::new();
+        let mut musical = Vec::new();
+        let meter_map = std::cell::OnceCell::new();
         let mut previous = -1.0;
         for node in map.many("tempoPoint").chain(map.many("beatTempoPair")) {
             let point = if pairs.is_some() {
                 historical::read_pair(node)?
             } else {
-                read_tempo_point(node)?
+                let (value, bpm, curve) = read_tempo_point(node)?;
+                let beat = if let TimeValue::Beats(beat) = value {
+                    beat
+                } else {
+                    let beat = meter_map
+                        .get_or_init(|| MeterChange::meter_map(meters))
+                        .as_ref()
+                        .map_err(|&error| error)
+                        .and_then(|map| map.musical_beats(TimeInput::Position(TimePosition(value))))
+                        .map_err(|message| {
+                            node.issue(
+                                "value",
+                                Some("timePosition"),
+                                None,
+                                message,
+                                "Use a musical position inside the declared meter.",
+                            )
+                        })?;
+                    musical.push((points.len(), value));
+                    beat
+                };
+                TempoPoint { beat, bpm, curve }
             };
             if point.beat <= previous {
                 return Err(node.issue(
@@ -299,6 +310,7 @@ impl TempoSettings {
             enabled: map.bool_or("enabled", pairs.is_some())?,
             visible: map.bool_or("visible", false)?,
             points,
+            musical,
         })
     }
 
@@ -306,21 +318,25 @@ impl TempoSettings {
         writer.open("tempoMap", &[]);
         writer.leaf("enabled", self.enabled);
         writer.leaf("visible", self.visible);
-        for point in &self.points {
+        let mut musical = self.musical.iter().peekable();
+        for (index, point) in self.points.iter().enumerate() {
             let tempo = number(point.bpm);
             let curve = match point.curve {
                 Curve::Constant => "CONSTANT",
                 Curve::Linear => "LINEAR",
             };
             writer.open("tempoPoint", &[("tempo", &tempo), ("curve", curve)]);
-            write_beats(writer, "timePosition", point.beat);
+            let value = musical
+                .next_if(|(i, _)| *i == index)
+                .map_or(TimeValue::Beats(point.beat), |(_, value)| *value);
+            super::coordinate::write(writer, "timePosition", value, false);
             writer.close("tempoPoint");
         }
         writer.close("tempoMap");
     }
 }
 
-fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
+fn read_tempo_point(node: &Element) -> Result<(TimeValue, f64, Curve)> {
     node.shape(&["tempo", "curve", "beat"], &["timePosition"], &[])?;
     let position = node.one("timePosition");
     let bpm = match node.attr("tempo") {
@@ -362,10 +378,13 @@ fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
         .attr("beat")
         .map(|_| node.attr_number("beat"))
         .transpose()?;
-    let beat = match (position, legacy) {
+    let value = match (position, legacy) {
         (Some(position), legacy) => {
-            let beat = read_beats(position, false)?;
-            if legacy.is_some_and(|legacy| beat != legacy) {
+            if position.attr("type").is_none() {
+                return Err(time_type_issue(position, ""));
+            }
+            let value = super::coordinate::read(position, false)?;
+            if legacy.is_some_and(|beat| value != TimeValue::Beats(beat)) {
                 return Err(node.issue(
                     "conflict",
                     Some("@beat"),
@@ -374,9 +393,14 @@ fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
                     "Keep one consistent position.",
                 ));
             }
-            beat
+            match value {
+                TimeValue::Time(..) | TimeValue::Frame(_) | TimeValue::Seconds(_) => {
+                    return Err(position.unsupported("tempo positions in elapsed time"));
+                }
+                _ => value,
+            }
         }
-        (None, Some(beat)) => beat,
+        (None, Some(beat)) => TimeValue::Beats(beat),
         (None, None) => {
             return Err(node.issue(
                 "cardinality",
@@ -387,7 +411,7 @@ fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
             ));
         }
     };
-    if beat < 0.0 {
+    if matches!(value, TimeValue::Beats(beat) if beat < 0.) {
         return Err(node.issue(
             "value",
             None,
@@ -396,7 +420,7 @@ fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
             "Move the tempo point to a nonnegative position.",
         ));
     }
-    Ok(TempoPoint { beat, bpm, curve })
+    Ok((value, bpm, curve))
 }
 
 #[derive(Retained, Clone, Debug, PartialEq, Eq)]
@@ -416,7 +440,37 @@ impl Default for MeterChange {
     }
 }
 
+fn read_meters(context: &Element) -> Result<Vec<MeterChange>> {
+    Ok(context
+        .one("meterMap")
+        .map(MeterChange::read_map)
+        .transpose()?
+        .unwrap_or_else(|| vec![MeterChange::default()]))
+}
+
 impl MeterChange {
+    fn converted(
+        entries: &[Self],
+    ) -> std::result::Result<Vec<crate::time::MeterChange>, &'static str> {
+        use crate::time::MeterChange;
+        let checked =
+            |value: i64| u32::try_from(value).map_err(|_| "Meter outside the supported range.");
+        entries
+            .iter()
+            .map(|m| {
+                Ok(MeterChange {
+                    bar: checked(m.measure)?,
+                    numerator: checked(m.numerator)?,
+                    denominator: checked(m.denominator)?,
+                })
+            })
+            .collect()
+    }
+
+    fn meter_map(entries: &[Self]) -> std::result::Result<MeterMap, &'static str> {
+        MeterMap::new(Self::converted(entries)?)
+    }
+
     fn read_map(map: &Element) -> Result<Vec<Self>> {
         map.shape(&[], &["measureMeterPair"], &["measureMeterPair"])?;
         let mut entries: Vec<Self> = Vec::new();
@@ -762,6 +816,16 @@ fn read_frame_rate(node: &Element) -> Result<f64> {
     Ok(rate)
 }
 
+fn time_type_issue(node: &Element, token: &str) -> Box<super::xml::Issue> {
+    node.issue(
+        "type",
+        Some("@type"),
+        Some(token),
+        "Unknown or missing typed time discriminator.",
+        "Choose a supported time type and supply its required fields.",
+    )
+}
+
 pub(super) fn read_beats(node: &Element, duration: bool) -> Result<f64> {
     let token = node.attr("type").unwrap_or_default();
     match token {
@@ -771,15 +835,7 @@ pub(super) fn read_beats(node: &Element, duration: bool) -> Result<f64> {
         "BBT" | "BBST" | "BBF" | "TIME" | "SECONDS" | "FRAME" => {
             return Err(node.unsupported("time values in units other than Csound beats"));
         }
-        _ => {
-            return Err(node.issue(
-                "type",
-                Some("@type"),
-                Some(token),
-                "Unknown or missing typed time discriminator.",
-                "Choose a supported time type and supply its required fields.",
-            ));
-        }
+        _ => return Err(time_type_issue(node, token)),
     }
     node.shape(&["type"], &["csoundBeats"], &[])?;
     let field = node.one("csoundBeats").ok_or_else(|| {

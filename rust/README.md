@@ -293,6 +293,11 @@ for its separate build and provenance.
 
 ## Musical time
 
+Tempo points retain authored BBT, BBST and BBF positions. Changing the meter
+recomputes their beat positions. A beat-only tempo replacement can change the
+value or curve at an existing musical anchor. It cannot move or delete that
+anchor. Elapsed-time tempo positions still require an explicit clock rule.
+
 ### Native Rust
 
 Depend on the `blue-data` crate directly. Reuse the immutable context across calls.

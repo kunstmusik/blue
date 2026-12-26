@@ -6,7 +6,7 @@ use crate::{
         operation::{named, named_patch},
         score::timing_geometry::GeometryChange,
     },
-    time::{MeterChange, TempoMap, TempoPoint},
+    time::{MeterChange, TempoMap, TempoPoint, TimeInput, TimePosition},
 };
 use serde::{Deserialize, Serialize};
 use std::{mem, sync::Arc};
@@ -177,12 +177,31 @@ impl ProjectDocument {
             ScoreTimingEdit::SetMeterVisible { visible } => timing.state.meter_visible = *visible,
             ScoreTimingEdit::ReplaceTempo { points } => {
                 validate_tempo(points, before.tempo.points[0].beat)?;
+                // Beat-only callers cannot identify a moved or deleted musical
+                // anchor. Preserve exact matches even when earlier rows changed.
+                for (index, _) in &mut timing.tempo.musical {
+                    let beat = before.tempo.points[*index].beat;
+                    *index = points.partition_point(|point| point.beat < beat);
+                    if points.get(*index).is_none_or(|point| point.beat != beat) {
+                        return Err(EditError::TimingCoordinate);
+                    }
+                }
                 timing.tempo.points.clone_from(points);
             }
             ScoreTimingEdit::ReplaceMeters { entries } => {
                 validate_meters(entries)?;
                 timing.meter = entries.iter().copied().map(PersistedMeter::from).collect();
             }
+        }
+        if timing.meter != before.meter && !timing.tempo.musical.is_empty() {
+            let meters =
+                PersistedMeter::meter_map(&timing.meter).map_err(|_| EditError::InvalidMeterMap)?;
+            for &(index, value) in &timing.tempo.musical {
+                timing.tempo.points[index].beat = meters
+                    .musical_beats(TimeInput::Position(TimePosition(value)))
+                    .map_err(|_| EditError::TimingCoordinate)?;
+            }
+            validate_tempo(&timing.tempo.points, timing.tempo.points[0].beat)?;
         }
         if timing == *before {
             return Ok(None);

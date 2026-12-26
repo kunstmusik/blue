@@ -30,7 +30,7 @@ impl MeterChange {
 
 /// Cached start coordinates in Csound beats. There is always a meter at bar 1.
 #[derive(Retained, Clone, Debug)]
-pub(super) struct MeterMap(Vec<(MeterChange, f64)>);
+pub(crate) struct MeterMap(Vec<(MeterChange, f64)>);
 
 impl MeterMap {
     pub fn new(changes: Vec<MeterChange>) -> Result<Self, &'static str> {
