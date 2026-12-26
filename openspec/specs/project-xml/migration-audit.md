@@ -67,9 +67,9 @@ Each row names the Rust boundary and a targeted check. The historical IDs refer 
 - **G5, named presets**. [TS map loader](../../../packages/blue-data/src/note-processors/note-processor-chain-map.ts) accepts direct named noteProcessorChain alongside npc wrappers. `Chain::read_map` only accepts npc. Check a direct chain with one processor, distinct mixed names and empty names. TS merges one equivalent pair in different forms and rejects repeated same-form entries or disagreement. Compare the canonical wrapper and processor order on reload.
 - **G6, PolyObject attributes**. [TS PolyObject](../../../packages/blue-data/src/sound-objects/poly-object.ts) accepts name, startTime, duration, timeBehavior, backgroundColor and defaultHeightIndex attributes. Rust [Object::read](../../../rust/crates/blue-data/src/project/score.rs) accepts defaultHeightIndex but excludes the first five in its shape. Test `<soundObject type="PolyObject" name="Old" startTime="3" duration="5"/>` at the Score and resource boundaries. Compare duration to subjectiveDuration, beat positions to typed equivalents, behavior names and signed colors. Test each field alone, equivalent dual encodings and disagreement. Keep this at the reusable loader, independent of the pre-2.3.0 root conversion.
 
-### Potential silent change shared by the references
+### Historical comment handling at the baseline
 
-**G7, historical full scale**. Java, TS and Rust scan orchestra text one line at a time. The Rust and TS code recognizes an assignment even when the line lies entirely inside a multiline comment. For a pre-2.1.10 project with empty properties, compare the original globalOrc text below against both generated profile switches and the surviving text. This is a source-derived counterexample awaiting execution. Agreement between loaders cannot establish that a setting was active.
+**G7, historical full scale**. Java, TS and Rust scan orchestra text one line at a time. At the baseline, the Rust and TS readers recognized an assignment even when the line lies entirely inside a multiline comment. For a pre-2.1.10 project with empty properties, compare the original globalOrc text below against both generated profile switches and the surviving text. The [source-aware fix and differential tests](evidence.md#phase-210c-project-upgrades) now cover this counterexample. Agreement between loaders cannot establish that a setting was active.
 
 ```csound
 /*
@@ -113,7 +113,7 @@ Additional audit case G8 covers missing Instance targets inside nested PolyObjec
 
 ## Remaining release checks
 
-The portable loader owns combined upgrade ordering and canonical stability. Extend the paired cases to legacy timing, sample rates, shared library references and automation links in one project. Include both orders and original failure paths. Keep the version overflow distinction in the [source identity results](evidence.md#phase-210f-source-identities).
+The [combined upgrade checks](evidence.md#phase-210g-combined-migrations) cover the two Audio Layer fixture families, competing timing and sample rates, shared library references, automation and both root orders. The original [issue 770](https://github.com/kunstmusik/blue/issues/770) can be checked locally by digest. Keep the version overflow distinction in the [source identity results](evidence.md#phase-210f-source-identities). Extend the mix as additional historical writers surface.
 
 Reconcile every class-local rule in the three linked inventories against the project, disk, Library and Blue Share loaders. The resource origin tests exercise the codec. They do not prove a real storage or transfer round trip. The desktop and host owners must exercise persistence and rejected imports against disposable profiles and verify the previous revision survives.
 

@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
 import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mjs';
+import { combinedCases, combinedFailures, assertCombinedSave } from './combined.mjs';
 import { visitExamples } from './examples.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
 import { checkManifest, makeManifest } from './generation-policy.mjs';
@@ -25,6 +26,7 @@ const { values } = parseArgs({
   options: {
     out: { type: 'string' },
     chromium: { type: 'boolean' },
+    'issue-770': { type: 'string' },
     'compatibility-out': { type: 'string' },
     'desktop-evidence': { type: 'string' },
     'java-case': { type: 'string', multiple: true },
@@ -112,13 +114,13 @@ async function rust(input, reference, page, observeGeneration, expectedRustSave)
         };
       }
     }
-    return { report };
+    return { report, saved };
   } finally {
     wasm.free();
   }
 }
 
-async function inspect(xml, page, observeGeneration = false) {
+async function inspect(xml, page, observeGeneration = false, checkSave) {
   const ts = readProjectXml(xml);
   assert.ok(ts.ok, JSON.stringify(ts.diagnostics));
   const saved = ts.value.saveToString();
@@ -127,9 +129,11 @@ async function inspect(xml, page, observeGeneration = false) {
   assert.ok(reopened.ok && reopened.value.saveToString() === saved, 'unstable TypeScript save');
   const {
     report: original,
+    saved: rustSave,
     canonicalReload,
     portableGeneration,
   } = await rust(xml, saved, page, observeGeneration);
+  if (checkSave) checkSave(rustSave);
   const { report: canonical } = await rust(saved, undefined, page);
   const reports = { typescript: ts.diagnostics, original, canonical };
   return observeGeneration ? { ...reports, canonicalReload, portableGeneration } : reports;
@@ -143,10 +147,26 @@ async function assertAtomicMigration({ initial, invalid }, Binding) {
     if (!JSON.parse(model.loadXml(initial, 'initial', 'legacy')).ok)
       throw new Error('Initial migration fixture failed');
     const saved = model.saveXml();
+    const identity = () => JSON.parse(model.patch(null, '{}')).document;
+    const original = identity();
+    const keys = model.keyedScoreTimeline();
+    const revision = model.revision();
     for (const [index, xml] of invalid.entries()) {
-      if (JSON.parse(model.loadXml(xml, 'invalid', 'legacy')).ok || model.saveXml() !== saved)
+      if (
+        JSON.parse(model.loadXml(xml, 'invalid', 'invalid-' + index)).ok ||
+        identity() !== original ||
+        keys !== model.keyedScoreTimeline() ||
+        model.revision() !== revision ||
+        model.saveXml() !== saved
+      )
         throw new Error('Rejected migration changed the project at case ' + index);
     }
+    if (
+      !JSON.parse(model.loadXml(saved, 'recovery', 'reloaded')).ok ||
+      identity() === original ||
+      model.saveXml() !== saved
+    )
+      throw new Error('Migration did not recover after rejected replacements');
   } finally {
     model.free();
   }
@@ -162,6 +182,32 @@ async function inspectAudioLayers(page) {
       ),
       'utf8',
     );
+  for (const kind of ['java', 'typescript']) {
+    let first;
+    for (const initial of combinedCases(kind, fixture(kind))) {
+      const { original, canonical } = await inspect(initial, page, false, (saved) => {
+        assertCombinedSave(kind, saved);
+        if (first !== undefined)
+          assert.equal(saved, first, kind + ' migration depends on sibling order');
+        first = saved;
+      });
+      assert.ok(original.ok && canonical.ok);
+      const invalid = [];
+      for (const [xml, path, tsPath] of combinedFailures(initial)) {
+        const reference = readProjectXml(xml);
+        assert.equal(reference.ok, false);
+        assert.equal(reference.diagnostics.at(-1).path, tsPath);
+        const { report } = await rust(xml, undefined, page);
+        assert.equal(report.ok, false);
+        assert.equal(report.diagnostics.at(-1).path, path);
+        invalid.push(xml);
+      }
+      execFileSync(native, ['--replacements'], { input: JSON.stringify([initial, invalid]) });
+      await assertAtomicMigration({ initial, invalid }, Project);
+      if (page) await page.evaluate(assertAtomicMigration, { initial, invalid });
+    }
+  }
+  console.log('Combined Audio Layer upgrades passed in both root orders');
   const initial = fixture('java');
   const { valid, invalid } = legacyAudioLayerCases(initial, fixture('typescript'));
   for (const [name, xml, fields] of valid) {
@@ -287,6 +333,33 @@ async function inventory(page) {
       const wasm = await import('/blue_data_wasm.js');
       await wasm.default();
     });
+  }
+  // Keep the issue attachment local and outside all generation and execution paths.
+  if (values['issue-770'] !== undefined) {
+    assert.ok(!compatibility && !values.out, 'Run the attachment probe separately from reports');
+    const original = readFileSync(values['issue-770']);
+    assert.equal(
+      sha256(original),
+      '900d559801538f9462ee53a9c57398e1a3f48763c04cc301e166ad34115c1294',
+      'Expected the original unzipped issue 770 project',
+    );
+    await retainedTraversal(
+      original.toString('utf8'),
+      page,
+      'conflict',
+      'BSB-LINE-ORDER',
+      (saved) => {
+        assert.equal(
+          sha256(saved),
+          'a6bce49b086128aeac47acf4b18ab2d43460266bb39e982a965786d5abf7eda8',
+        );
+      },
+    );
+    console.log(
+      'Issue 770 original and canonical XML passed',
+      page ? 'native, Node and Chromium WASM' : 'native and Node WASM',
+    );
+    return;
   }
   await inspectAudioLayers(page);
   await inspectHistoricalReferences(page);
