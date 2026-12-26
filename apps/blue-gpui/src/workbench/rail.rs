@@ -5,7 +5,7 @@ use crate::style::{palette, unit};
 use gpui_kit::{
     assets::IconName,
     component::{
-        Icon, WindowExt,
+        Icon,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         dock::{DockPlacement, PanelId},
     },
@@ -309,7 +309,9 @@ impl Workbench {
     ) -> Div {
         let title = pane.read(cx).title;
         let label = self.rail_label(id, cx);
+        let session = self.preview_focus.scope.clone();
         div()
+            .track_focus(&self.preview_focus.scope)
             .debug_selector(|| "blue-slideout".into())
             .absolute()
             .flex()
@@ -347,7 +349,8 @@ impl Workbench {
                     // A rail click owns its toggle. Dismissing on its mouse-down
                     // would let the click reopen the just-dismissed slideout.
                     if Self::owns_window(window, cx)
-                        && !window.has_active_dialog(cx)
+                        && this.preview_focus.scope == session
+                        && !this.preview_interaction_active(window, cx)
                         && this
                             .slideout(cx)
                             .is_some_and(|(current, _, _, _)| current == id)

@@ -321,6 +321,7 @@ impl MixerPanel {
 
     fn prepare_draft(
         &mut self,
+        previewing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<ProjectOperation>, ()> {
@@ -338,7 +339,9 @@ impl MixerPanel {
                     },
                     Ok(None) => return Ok(None),
                     Err(message) => {
-                        self.cancel_draft(window, cx);
+                        if !previewing {
+                            self.cancel_draft(window, cx);
+                        }
                         self.status = Some(message.into());
                         cx.notify();
                         return Err(());
@@ -352,7 +355,9 @@ impl MixerPanel {
                     .ok()
                     .filter(|v| v.is_finite() && *v >= 0.)
                 else {
-                    self.cancel_draft(window, cx);
+                    if !previewing {
+                        self.cancel_draft(window, cx);
+                    }
                     self.status = Some("Enter a finite nonnegative number of beats.".into());
                     cx.notify();
                     return Err(());
@@ -445,8 +450,12 @@ impl Workbench {
         {
             return false;
         }
+        // Blur and an outside press can both request settlement. Keep a
+        // rejected preview draft alive through both attempts so the second
+        // one cannot silently dismiss the panel.
+        let previewing = self.rails.read(cx).active(id).is_some();
         let Some(Ok(op)) = self.in_panel_window(id, window, cx, |w, cx| {
-            view.update(cx, |panel, cx| panel.prepare_draft(w, cx))
+            view.update(cx, |panel, cx| panel.prepare_draft(previewing, w, cx))
         }) else {
             return false;
         };

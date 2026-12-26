@@ -322,6 +322,7 @@ impl Workbench {
             &["Cancel", "Render separately"],
             cx,
         );
+        let answer = crate::file_dialog::panel_question(answer, window, cx);
         cx.spawn_in(window, async move |shell, cx| {
             if matches!(answer.await, Ok(1)) {
                 let _ = cx.update(|window, cx| {

@@ -224,6 +224,7 @@ impl Draft {
             &["Cancel", "Remove"],
             cx,
         );
+        let reply = crate::file_dialog::panel_question(reply, window, cx);
         let host = window.window_handle();
         let view = view.downgrade();
         let action = action.clone();

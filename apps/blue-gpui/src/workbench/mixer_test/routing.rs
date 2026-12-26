@@ -201,17 +201,69 @@ fn selecting_the_current_alias_repairs_the_authored_destination_in_one_edit(
     assert_history(cx, &project, false, None);
 }
 
-#[gpui::test]
-fn opening_a_long_output_menu_scrolls_to_the_current_destination(cx: &mut TestAppContext) {
+fn long_output_menu_xml() -> String {
     let channels = (0..18)
         .map(|index| format!(
             "<channel><name>Return {index}</name><outChannel>Master</outChannel><level>0</level></channel>"
         ))
         .collect::<String>();
-    let xml = STUDY.replace(
+    STUDY.replace(
         r#"<channelList list="subChannels">"#,
         &format!(r#"<channelList list="subChannels">{channels}"#),
+    )
+}
+
+#[gpui::test]
+fn mixer_preview_owns_output_choices_above_the_panel(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) =
+        crate::test_support::open_score(cx, &long_output_menu_xml(), true);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "blue-rail-Mixer");
+    let preview = view.debug_bounds("blue-slideout").unwrap();
+    let strip = view.debug_bounds("mixer-main").unwrap();
+    // The horizontally scrolling channel bank maps a vertical wheel to
+    // horizontal movement. Scroll over the fixed Master strip instead.
+    let master = view.debug_bounds("mixer-master").unwrap();
+    let position = gpui::point(master.center().x, strip.top() + px(8.));
+    assert!(strip.contains(&position) && master.contains(&position));
+    view.simulate_mouse_move(position, None, gpui::Modifiers::default());
+    view.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-600.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    let source = view.debug_bounds(SOURCE_OUTPUT).unwrap();
+    let channels = view.debug_bounds("mixer-channels-scroll").unwrap();
+    assert!(
+        strip.contains(&source.center()) && channels.contains(&source.center()),
+        "source {source:?} clipped by {strip:?} or {channels:?}"
     );
+    click(&mut view, SOURCE_OUTPUT);
+    assert!(
+        view.debug_bounds("mixer-output-menu").is_some(),
+        "output menu missing after clicking {source:?}"
+    );
+    key(&mut view, "home");
+    let choice = "mixer-output-choice-0";
+    let at = view.debug_bounds(choice).unwrap().center();
+    assert!(
+        view.debug_bounds("mixer-output-menu")
+            .unwrap()
+            .contains(&at)
+    );
+    assert!(at.y < preview.top(), "{at:?} in {preview:?}");
+    click(&mut view, choice);
+    assert!(view.debug_bounds("blue-slideout").is_some());
+    assert!(view.debug_bounds("mixer-output-menu").is_none());
+    let project = cx.read(|cx| shell.read(cx).script_project().unwrap());
+    assert_history(cx, &project, true, Some("Set Channel Output"));
+}
+
+#[gpui::test]
+fn opening_a_long_output_menu_scrolls_to_the_current_destination(cx: &mut TestAppContext) {
+    let xml = long_output_menu_xml();
     let (_dir, _shell, project, mut view) = setup_with_xml_focus(cx, &xml, "mixer-entry-20-pre-0");
     let before = mixer(cx, &project);
     click(&mut view, SOURCE_OUTPUT);

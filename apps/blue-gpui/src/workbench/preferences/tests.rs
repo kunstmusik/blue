@@ -846,7 +846,7 @@ fn saved_v1_layout_with_mixer_and_output_on_bottom_rail_restores_order_and_exten
         )
     });
 
-    let (_dir2, restored, _) = no_phrase_project(cx);
+    let (_dir2, restored, mut view) = no_phrase_project(cx);
     cx.read(|cx| {
         let s = restored.read(cx);
         let [new_mixer, new_output] =
@@ -857,7 +857,9 @@ fn saved_v1_layout_with_mixer_and_output_on_bottom_rail_restores_order_and_exten
             .filter(|&(_, edge, _)| edge == DockPlacement::Bottom)
             .map(|(id, _, _)| id)
             .collect();
-        assert_eq!(bottom, vec![new_mixer, new_output]);
+        let editor = id(&restored, PanelKey::ScoreEditor, cx);
+        assert_eq!(bottom, vec![new_mixer, new_output, editor]);
+        assert_eq!(Layout::capture(s, cx).unwrap().rails.len(), 2);
         assert!(
             !s.area.read(cx).is_dock_open(DockPlacement::Bottom),
             "expected restored bottom dock collapsed"
@@ -874,6 +876,351 @@ fn saved_v1_layout_with_mixer_and_output_on_bottom_rail_restores_order_and_exten
             unreachable!()
         };
         assert!(!p.read(cx).history().unwrap().dirty());
+    });
+    click_dock(&mut view, "blue-rail-Score Object Editor");
+    cx.read(|cx| {
+        let s = restored.read(cx);
+        assert_eq!(
+            s.slideout(cx).unwrap().0,
+            id(&restored, PanelKey::ScoreEditor, cx)
+        );
+        assert!(!s.area.read(cx).is_dock_open(DockPlacement::Bottom));
+    });
+    view.dispatch_action(crate::ToggleBottomDock);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let s = restored.read(cx);
+        assert!(s.slideout(cx).is_none());
+        assert!(locations::selected(
+            s.area.read(cx),
+            id(&restored, PanelKey::ScoreEditor, cx)
+        ));
+        assert_eq!(
+            s.rail_items(cx).iter().map(|row| row.0).collect::<Vec<_>>(),
+            [PanelKey::Mixer, PanelKey::Output].map(|key| id(&restored, key, cx))
+        );
+    });
+}
+
+fn click_dock(view: &mut VisualTestContext, selector: &'static str) {
+    let target = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    view.simulate_click(target.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn collapsed_dock_chrome_previews_without_changing_splits_or_saved_selection(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    test_support::open_editor_and_output(&mut view);
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    let [output, editor, properties] = cx.read(|cx| {
+        [
+            PanelKey::Output,
+            PanelKey::ScoreEditor,
+            PanelKey::Properties,
+        ]
+        .map(|k| id(&shell, k, cx))
+    });
+    change(&shell, &mut view, |s, w, cx| {
+        s.move_panels(properties, false, DockPlacement::Bottom, w, cx)
+    });
+    let capture = |cx: &TestAppContext| cx.read(|cx| Layout::capture(shell.read(cx), cx).unwrap());
+    let expanded = capture(cx);
+    assert!(matches!(expanded.regions[3].tree, Some(Node::Split { .. })));
+    click_dock(&mut view, "dock-toggle-Bottom");
+    let collapsed = capture(cx);
+    assert!(!collapsed.regions[3].open);
+    assert_eq!(collapsed.regions[3].tree, expanded.regions[3].tree);
+    assert_eq!(collapsed.rails, expanded.rails);
+    let bounds = cx.read(|cx| shell.read(cx).area.read(cx).bounds());
+    for (selector, expected) in [
+        ("blue-rail-Score Object Editor", Some(editor)),
+        ("blue-rail-Output", Some(output)),
+        ("blue-rail-Output", None),
+    ] {
+        click_dock(&mut view, selector);
+        cx.read(|cx| {
+            let s = shell.read(cx);
+            assert_eq!(s.slideout(cx).map(|p| p.0), expected);
+            assert_eq!(s.area.read(cx).bounds(), bounds);
+        });
+        assert_eq!(capture(cx), collapsed);
+    }
+    view.dispatch_action(crate::ToggleBottomDock);
+    view.run_until_parked();
+    assert_eq!(capture(cx).regions[3], expanded.regions[3]);
+    view.dispatch_action(crate::ToggleBottomDock);
+    view.run_until_parked();
+    click_dock(&mut view, "blue-rail-Output");
+    change(&shell, &mut view, |s, w, cx| {
+        s.restore_edge(DockPlacement::Bottom, w, cx)
+    });
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        assert!(s.slideout(cx).is_none());
+        assert!(locations::selected(area, output));
+        assert!(locations::selected(area, properties));
+        assert_eq!(
+            locations::locate(area, editor).unwrap().node,
+            locations::locate(area, output).unwrap().node
+        );
+    });
+}
+
+#[gpui::test]
+fn collapsed_dock_resize_to_zero_uses_the_same_rail(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    test_support::open_editor_and_output(&mut view);
+    let (bottom, height) = cx.read(|cx| {
+        let area = shell.read(cx).area.read(cx);
+        (
+            point(area.bounds().center().x, area.bounds().bottom()),
+            area.dock_size(DockPlacement::Bottom).unwrap(),
+        )
+    });
+    let start = point(bottom.x, bottom.y - height + px(0.5));
+    view.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    for at in [point(start.x, start.y + px(8.)), bottom] {
+        view.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+        view.run_until_parked();
+    }
+    view.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    click_dock(&mut view, "blue-rail-Output");
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        assert_eq!(s.slideout(cx).unwrap().0, s.output);
+        assert!(!s.area.read(cx).is_dock_open(DockPlacement::Bottom));
+        assert_eq!(
+            s.area.read(cx).dock_size(DockPlacement::Bottom),
+            Some(height)
+        );
+    });
+}
+
+#[gpui::test]
+fn collapsed_dock_sides_preview_and_reveal_existing_panel(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    test_support::open_editor_and_output(&mut view);
+    for (edge, selector) in [
+        (DockPlacement::Left, "dock-toggle-Left"),
+        (DockPlacement::Right, "dock-toggle-Right"),
+    ] {
+        change(&shell, &mut view, |s, w, cx| {
+            s.move_panels(s.output, true, edge, w, cx)
+        });
+        click_dock(&mut view, selector);
+        let before = cx.read(|cx| Layout::capture(shell.read(cx), cx).unwrap());
+        click_dock(&mut view, "blue-rail-Output");
+        cx.read(|cx| {
+            let s = shell.read(cx);
+            assert_eq!(s.slideout(cx).unwrap().0, s.output);
+            assert_eq!(Layout::capture(s, cx).unwrap(), before);
+            assert!(!s.area.read(cx).is_dock_open(edge));
+        });
+        view.dispatch_action(crate::ShowOutput);
+        view.run_until_parked();
+        cx.read(|cx| {
+            let s = shell.read(cx);
+            let area = s.area.read(cx);
+            assert!(s.slideout(cx).is_none());
+            assert!(locations::selected(area, s.output));
+            assert_eq!(locations::locate(area, s.output).unwrap().placement, edge);
+            assert!(Layout::capture(s, cx).unwrap().prepare(s, cx).is_some());
+        });
+    }
+}
+
+#[gpui::test]
+fn collapsed_dock_float_transfers_only_the_preview_and_reset_clears_the_rest(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    test_support::open_editor_and_output(&mut view);
+    view.dispatch_action(crate::ToggleBottomDock);
+    view.run_until_parked();
+    click_dock(&mut view, "blue-rail-Output");
+    click_dock(&mut view, "blue-slideout-float");
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        assert!(s.frames.host(s.output).is_some());
+        assert!(s.slideout(cx).is_none());
+        assert!(!s.area.read(cx).is_dock_open(DockPlacement::Bottom));
+        assert!(s.rail_items(cx).iter().all(|row| row.0 != s.output));
+        assert!(Layout::capture(s, cx).unwrap().prepare(s, cx).is_some());
+    });
+    click_dock(&mut view, "blue-rail-Score Object Editor");
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(shell.read(cx).slideout(cx).is_none());
+        assert_score_rails(&shell, cx);
+    });
+}
+
+#[gpui::test]
+fn collapsed_dock_pin_second_tab_restores_three_groups_after_restart(cx: &mut TestAppContext) {
+    check_three_groups(cx, false);
+}
+
+#[gpui::test]
+fn collapsed_dock_pin_retains_a_vertical_subtree_beside_a_horizontal_sibling(
+    cx: &mut TestAppContext,
+) {
+    check_three_groups(cx, true);
+}
+
+fn check_three_groups(cx: &mut TestAppContext, nested: bool) {
+    use super::tree::SplitAxis;
+    use PanelKey::{Markers, Mixer, Output, Properties, ScoreEditor};
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    let tabs = |keys: &[PanelKey], active| Node::Tabs {
+        panels: keys.iter().map(|key| key.name().to_owned()).collect(),
+        active,
+    };
+    let left = tabs(&[ScoreEditor, Output], 0);
+    let top = tabs(&[Properties], 0);
+    let bottom = tabs(&[Mixer, Markers], 1);
+    let (expected, sizes) = if nested {
+        (
+            vec![
+                left,
+                Node::Split {
+                    axis: SplitAxis::Vertical,
+                    children: vec![top, bottom],
+                    sizes: vec![110., 135.],
+                },
+            ],
+            vec![420., 880.],
+        )
+    } else {
+        (vec![left, top, bottom], vec![420., 330., 550.])
+    };
+    change(&shell, &mut view, |s, w, cx| {
+        let mut layout = Layout::capture(s, cx).unwrap();
+        layout.rails.clear();
+        layout
+            .closed
+            .retain(|entry| entry.panel != ScoreEditor.name());
+        layout.regions[3].tree = Some(Node::Split {
+            axis: super::tree::SplitAxis::Horizontal,
+            children: expected.clone(),
+            sizes,
+        });
+        layout.regions[3].open = false;
+        s.apply_layout(layout.prepare(s, cx).unwrap(), w, cx);
+    });
+    click_dock(&mut view, "blue-rail-Markers");
+    click_dock(&mut view, "blue-slideout-pin");
+    let parked = [ScoreEditor, Output, Properties, Mixer].map(|key| key.name());
+    cx.read(|cx| {
+        let saved = Layout::capture(shell.read(cx), cx).unwrap();
+        assert_eq!(saved.regions[3].tree, Some(tabs(&[Markers], 0)));
+        assert_eq!(
+            shell
+                .read(cx)
+                .rail_items(cx)
+                .iter()
+                .map(|row| shell
+                    .read(cx)
+                    .pane_by_id(row.0)
+                    .unwrap()
+                    .read(cx)
+                    .key
+                    .name())
+                .collect::<Vec<_>>(),
+            parked
+        );
+    });
+    view.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    let (_dir2, restored, mut view) = no_phrase_project(cx);
+    change(&restored, &mut view, |s, w, cx| {
+        assert_eq!(
+            s.rail_items(cx)
+                .iter()
+                .map(|row| s.pane_by_id(row.0).unwrap().read(cx).key.name())
+                .collect::<Vec<_>>(),
+            parked
+        );
+        s.restore_edge(DockPlacement::Bottom, w, cx);
+    });
+    cx.read(|cx| {
+        let layout = Layout::capture(restored.read(cx), cx).unwrap();
+        let Some(Node::Split {
+            axis: SplitAxis::Horizontal,
+            children,
+            ..
+        }) = &layout.regions[3].tree
+        else {
+            panic!("Expected three restored groups")
+        };
+        if nested {
+            assert_eq!(children.len(), 2);
+            assert_eq!(children[0], expected[0]);
+            let Node::Split {
+                axis: SplitAxis::Vertical,
+                children: inside,
+                ..
+            } = &children[1]
+            else {
+                panic!("Expected a vertical split beside the first group")
+            };
+            assert_eq!(
+                inside,
+                &[tabs(&[Properties], 0), tabs(&[Mixer, Markers], 1)]
+            );
+        } else {
+            assert_eq!(children, &expected);
+        }
+        assert!(layout.rails.is_empty());
+    });
+}
+
+#[gpui::test]
+fn collapsed_dock_pin_and_close_change_only_the_previewed_tab(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    test_support::open_editor_and_output(&mut view);
+    let [output, editor] =
+        cx.read(|cx| [PanelKey::Output, PanelKey::ScoreEditor].map(|k| id(&shell, k, cx)));
+    view.dispatch_action(crate::ToggleBottomDock);
+    view.run_until_parked();
+    click_dock(&mut view, "blue-rail-Output");
+    click_dock(&mut view, "blue-slideout-close");
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        assert!(s.slideout(cx).is_none());
+        assert!(locations::locate(s.area.read(cx), output).is_none());
+        assert!(!s.area.read(cx).is_dock_open(DockPlacement::Bottom));
+        assert!(s.rail_items(cx).iter().any(|row| row.0 == editor));
+        assert!(Layout::capture(s, cx).unwrap().prepare(s, cx).is_some());
+    });
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleBottomDock);
+    view.run_until_parked();
+    click_dock(&mut view, "blue-rail-Output");
+    view.simulate_keystrokes("shift-escape");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        assert!(s.slideout(cx).is_none());
+        assert_eq!(
+            area.zoomed_group(),
+            Some(locations::locate(area, output).unwrap().node)
+        );
+        assert!(locations::locate(area, editor).is_none());
+        assert!(s.rail_items(cx).iter().any(|row| row.0 == editor));
     });
 }
 

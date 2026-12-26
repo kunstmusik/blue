@@ -231,6 +231,7 @@ impl Editor {
             Some("Use the latest saved tree and discard the unsaved repository changes in this editor."),
             &["Keep Draft", "Use Saved Tree"], cx,
         );
+        let answer = crate::file_dialog::panel_question(answer, window, cx);
         cx.spawn_in(window, async move |owner, cx| {
             let latest = if matches!(answer.await, Ok(1)) {
                 Some(cx.background_executor().spawn(async move { profile.load() }).await)
@@ -317,10 +318,11 @@ impl Editor {
                 } else {
                     "Replace the saved repository with the selected XML?"
                 };
-                Some((path, window.prompt(
+                let answer = window.prompt(
                     PromptLevel::Warning, "Import Code Repository XML?", Some(message),
                     &["Cancel", "Import"], cx,
-                )))
+                );
+                Some((path, crate::file_dialog::panel_question(answer, window, cx)))
             }).flatten();
             let Some((path, answer)) = selected else { return };
             let answer = answer.await;

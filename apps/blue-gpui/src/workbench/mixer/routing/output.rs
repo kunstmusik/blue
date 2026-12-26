@@ -374,6 +374,7 @@ impl OutputMenu {
             .id("mixer-output-menu")
             .debug_selector(|| "mixer-output-menu".into())
             .role(Role::ListBox)
+            .key_context(crate::workbench::preview_focus::PANEL_POPUP)
             .aria_label(label.to_owned())
             .track_focus(&self.focus)
             .track_scroll(&self.scroll)

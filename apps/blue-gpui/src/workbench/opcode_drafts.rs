@@ -211,6 +211,7 @@ impl Workbench {
             &["Cancel", "Remove"],
             cx,
         );
+        let answer = crate::file_dialog::panel_question(answer, window, cx);
         let host = window.window_handle();
         let project = project.downgrade();
         let view = view.downgrade();

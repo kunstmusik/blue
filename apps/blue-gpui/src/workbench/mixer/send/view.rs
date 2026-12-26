@@ -320,6 +320,7 @@ impl SendForm {
             .id("mixer-send-target-list")
             .debug_selector(|| "mixer-send-target-list".into())
             .role(Role::ListBox)
+            .key_context(crate::workbench::preview_focus::PANEL_POPUP)
             .aria_label("Send Channel")
             .track_focus(&dialog.focus.targets)
             .track_scroll(&editor.target_scroll)

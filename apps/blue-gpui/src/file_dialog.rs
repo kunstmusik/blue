@@ -5,7 +5,7 @@
 //! prompts and are recorded for descriptor assertions.
 
 use blue_host::conventional_path;
-use gpui_kit::{App, Global, Task, Window};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, Task, WeakEntity, Window};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use std::{
 };
 
 #[cfg(not(test))]
-use gpui_kit::{AppContext as _, Result};
+use gpui_kit::Result;
 #[cfg(test)]
 use gpui_kit::{PathPromptOptions, Result};
 
@@ -1053,6 +1053,44 @@ fn build_rfd_dialog(
     dialog
 }
 
+// Native pickers and sheets can deactivate their parent without occupying
+// GPUI's prompt slot. Scope the lifetime to the originating frame. Sharing a
+// token covers overlapping requests and dropping a cancelled task releases it.
+#[derive(Default)]
+struct NativeDialogs(HashMap<AnyWindowHandle, WeakEntity<()>>);
+impl Global for NativeDialogs {}
+
+pub(crate) fn active_dialog(window: &Window, cx: &App) -> Option<Entity<()>> {
+    cx.try_global::<NativeDialogs>()?
+        .0
+        .get(&window.window_handle())?
+        .upgrade()
+}
+
+fn dialog_token(window: &Window, cx: &mut App) -> Entity<()> {
+    if let Some(token) = active_dialog(window, cx) {
+        return token;
+    }
+    let token = cx.new(|_| ());
+    let dialogs = cx.default_global::<NativeDialogs>();
+    dialogs.0.retain(|_, dialog| dialog.upgrade().is_some());
+    dialogs.0.insert(window.window_handle(), token.downgrade());
+    token
+}
+
+/// Keep a panel's preview alive while its native question owns focus.
+pub(crate) fn panel_question<F: Future + 'static>(
+    answer: F,
+    window: &Window,
+    cx: &mut App,
+) -> Task<F::Output> {
+    let token = dialog_token(window, cx);
+    cx.spawn(async move |_| {
+        let _dialog = token;
+        answer.await
+    })
+}
+
 pub(crate) fn open_paths(
     request: Request<'_>,
     window: &mut Window,
@@ -1068,10 +1106,10 @@ pub(crate) fn open_paths(
     // on a worker. Never probe or remember an unaccepted path here.
     let remember = request.spec != specs::PROJECT_AUDIO_FOLDER;
     let resolve = starting_folder_resolver(&request, cx);
+    let token = dialog_token(window, cx);
 
     #[cfg(test)]
     {
-        let _ = window;
         let starting_folder = resolve();
         record_request(&request, &starting_folder, cx);
         let prompt = cx.prompt_for_paths(PathPromptOptions {
@@ -1081,6 +1119,7 @@ pub(crate) fn open_paths(
             prompt: Some(request.spec.title.into()),
         });
         cx.spawn(async move |cx| {
+            let _dialog = token;
             let result = prompt.await?;
             if remember && let Ok(Some(paths)) = &result {
                 cx.update(|cx| record_last_folder(category, kind, paths, cx));
@@ -1095,6 +1134,7 @@ pub(crate) fn open_paths(
         let spec = request.spec;
         let suggested_name = request.suggested_name.map(str::to_owned);
         cx.spawn(async move |cx| {
+            let _dialog = token;
             #[cfg(target_os = "linux")]
             check_linux_dialog_backend()?;
             let starting_folder = cx
@@ -1142,15 +1182,16 @@ pub(crate) fn save_path(
     debug_assert!(matches!(request.spec.kind, Kind::SaveFile));
     let category = request.spec.category;
     let resolve = starting_folder_resolver(&request, cx);
+    let token = dialog_token(window, cx);
 
     #[cfg(test)]
     {
-        let _ = window;
         let starting_folder = resolve();
         record_request(&request, &starting_folder, cx);
         let directory = starting_folder.unwrap_or_default();
         let prompt = cx.prompt_for_new_path(&directory, request.suggested_name);
         cx.spawn(async move |cx| {
+            let _dialog = token;
             let result = prompt.await?;
             if let Ok(Some(path)) = &result {
                 cx.update(|cx| {
@@ -1167,6 +1208,7 @@ pub(crate) fn save_path(
         let spec = request.spec;
         let suggested_name = request.suggested_name.map(str::to_owned);
         cx.spawn(async move |cx| {
+            let _dialog = token;
             #[cfg(target_os = "linux")]
             check_linux_dialog_backend()?;
             let starting_folder = cx

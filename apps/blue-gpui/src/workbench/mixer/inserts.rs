@@ -561,6 +561,7 @@ impl MixerPanel {
             &["Cancel", "Remove"],
             cx,
         );
+        let answer = crate::file_dialog::panel_question(answer, window, cx);
         let project = self.project.downgrade();
         let scope = scope.clone();
         cx.spawn(async move |view, cx| {

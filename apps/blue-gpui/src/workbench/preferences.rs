@@ -411,6 +411,7 @@ impl Workbench {
             rails.restore_tabs(plan.rails);
             cx.notify();
         });
+        self.sync_collapsed_docks(cx);
         self.geometry = None;
         self.reflow(window, cx);
         if let Some(id) = self

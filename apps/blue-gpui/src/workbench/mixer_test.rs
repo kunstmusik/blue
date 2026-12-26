@@ -763,3 +763,42 @@ fn pending_tail_is_settled_once_before_gate_and_save_and_survives_failed_publica
     assert_eq!(mixer(cx, &project), saved);
     assert_history(cx, &project, false, Some("Set Extra Render Time"));
 }
+
+#[gpui::test]
+fn mixer_preview_retains_rejected_text_until_explicit_cancellation(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, &linked_study_xml(), true);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "blue-rail-Mixer");
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("-2");
+    view.run_until_parked();
+    click(&mut view, "blue-rail-Output");
+    assert!(view.debug_bounds("mixer-status").is_some());
+    assert!(cx.read(|cx| shell.read(cx).mixer_editing(cx)));
+    let project = cx.read(|cx| shell.read(cx).script_project().unwrap());
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.);
+    assert_history(cx, &project, false, None);
+    click(&mut view, "mixer-extra-render-time");
+    key(&mut view, "escape");
+    click(&mut view, "blue-rail-Output");
+    assert!(cx.read(|cx| {
+        let s = shell.read(cx);
+        s.slideout(cx).is_some_and(|(id, ..)| id == s.output)
+    }));
+}
+
+#[gpui::test]
+fn mixer_preview_owns_insert_menu_above_panel(cx: &mut TestAppContext) {
+    let (_dir, _shell, mut view) = open_score(cx, &linked_study_xml(), true);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "blue-rail-Mixer");
+    let preview = view.debug_bounds("blue-slideout").unwrap();
+    menu(&mut view, "mixer-entry-4-pre-0");
+    let add = view.debug_bounds("mixer-add-effect").unwrap();
+    assert!(add.center().y < preview.top(), "{add:?} {preview:?}");
+    click(&mut view, "mixer-add-effect");
+    assert!(view.debug_bounds("effect-definition-fields").is_some());
+    assert!(view.debug_bounds("blue-slideout").is_some());
+}

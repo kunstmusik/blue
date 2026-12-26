@@ -17,6 +17,7 @@ mod movement;
 mod origin;
 pub(crate) mod preferences;
 mod presentation;
+mod preview_focus;
 mod project_code;
 #[cfg(test)]
 mod project_code_test;
@@ -287,6 +288,7 @@ pub struct Workbench {
     extents: [DockExtent; 3],
     edge_drag: Option<movement::EdgeDrag>,
     rails: Entity<presentation::Rails>,
+    preview_focus: preview_focus::PreviewFocus,
     geometry: Option<(Size<Pixels>, f32)>,
     area: Entity<DockArea>,
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
@@ -357,6 +359,7 @@ impl Workbench {
     ) -> Self {
         let (area, skin) = DockSkin::dock_area("blue", None, window, cx);
         skin.set_panel_style(PanelStyle::TabBar, cx);
+        skin.set_collapsed_tab_bar_visible(false, cx);
         let rails = cx.new(|_| presentation::Rails::default());
         let mut center = vec![];
         let mut bottom = vec![];
@@ -825,6 +828,7 @@ impl Workbench {
         ];
         subscriptions.extend([
             Self::observe_main(cx, &area, window, |this, _, window, cx| {
+                this.sync_collapsed_docks(cx);
                 this.dock_changed(cx);
                 this.show_pending_generation(window, cx);
             }),
@@ -836,6 +840,7 @@ impl Workbench {
                 }
             }),
             Self::observe_main(cx, &rails, window, |this, _, window, cx| {
+                this.retire_hidden_preview(cx);
                 this.geometry = None;
                 this.reflow(window, cx);
                 this.score_panel_layout_changed(cx);
@@ -846,6 +851,7 @@ impl Workbench {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_edge_drag(window, cx);
+                    this.check_preview_focus(window, cx);
                 } else if Self::owns_window(window, cx) {
                     this.select_for_control(window.window_handle(), cx);
                     this.refresh_media(cx);
@@ -898,6 +904,7 @@ impl Workbench {
             geometry: None,
             edge_drag: None,
             rails,
+            preview_focus: preview_focus::PreviewFocus::new(cx),
             area,
             groups,
             locations: Default::default(),

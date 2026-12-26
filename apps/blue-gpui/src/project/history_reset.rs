@@ -91,6 +91,7 @@ impl ProjectEditor {
             &["Cancel", "Allow Once"],
             cx,
         );
+        let answer = crate::file_dialog::panel_question(answer, window, cx);
         window
             .spawn(cx, async move |cx| {
                 let answer = answer.await;

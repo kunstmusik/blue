@@ -124,13 +124,14 @@ pub(crate) fn pick_project(
 }
 
 pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
-    drop(window.prompt(
+    let answer = window.prompt(
         PromptLevel::Warning,
         "Blue project",
         Some(message),
         &["OK"],
         cx,
-    ));
+    );
+    crate::file_dialog::panel_question(answer, window, cx).detach();
 }
 
 impl Workbench {
