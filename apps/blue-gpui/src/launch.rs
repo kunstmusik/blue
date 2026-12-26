@@ -302,6 +302,7 @@ pub(super) fn present(inputs: Vec<WindowInput>, cx: &mut gpui_kit::App) {
     }
     let welcome = documents.is_empty() || !backups.is_empty();
     cx.spawn(async move |cx| {
+        let mut startup = crate::lifecycle::Startup::default();
         for input in documents {
             let explicit = matches!(&input, Input::Project(project)
             if project.path().is_some_and(|path| {
@@ -311,21 +312,20 @@ pub(super) fn present(inputs: Vec<WindowInput>, cx: &mut gpui_kit::App) {
             }));
             let opening =
                 cx.update(|cx| crate::workbench::files::open_prepared(input, explicit, cx));
-            if let Err(error) = opening.await {
-                cx.update(|cx| {
-                    crate::alert_active_or_log(
-                        &format!("Could not open project window. {error}"),
-                        cx,
-                    )
-                });
-            }
+            let result = opening.await;
+            cx.update(|cx| startup.observe(result, cx));
         }
         if welcome {
-            cx.update(|cx| {
-                crate::open_app_window(cx, move |window, cx| {
+            let opening = cx.update(|cx| {
+                crate::open_app_window_task(cx, move |window, cx| {
                     crate::launch_welcome(backups, window, cx)
-                });
+                })
             });
+            let result = opening.await.map(|(handle, _)| handle);
+            cx.update(|cx| startup.observe(result, cx));
+        }
+        if cx.update(|cx| startup.rollback_if_failed(cx)) {
+            std::process::exit(1);
         }
     })
     .detach();

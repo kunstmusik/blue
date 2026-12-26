@@ -56,6 +56,10 @@ opt-level = 2
 [dev-dependencies]
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+signal-hook-registry = "1.4"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [

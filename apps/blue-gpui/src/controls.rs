@@ -68,6 +68,7 @@ struct Target {
 
 #[derive(Default)]
 struct Services {
+    stopping: bool,
     target: Option<Target>,
     monitor: Option<Rc<()>>,
     osc: Option<osc::Server>,
@@ -88,6 +89,19 @@ struct Services {
     edited: std::collections::HashSet<String>,
 }
 impl Global for Services {}
+
+/// Revoke admission immediately. MCP joins its worker threads on drop.
+pub(crate) fn shutdown(cx: &mut App) -> Task<()> {
+    let services = cx.default_global::<Services>();
+    services.stopping = true;
+    services.key_busy = false;
+    services.target = None;
+    services.monitor = None;
+    services.osc = None;
+    let server = services.mcp.take();
+    permission::new_run(cx);
+    cx.background_executor().spawn(async move { drop(server) })
+}
 
 /// Start the servers that are saved as enabled. Failures show in Settings.
 pub(crate) fn start_saved(cx: &mut App) {
@@ -245,6 +259,9 @@ pub(crate) fn set_port(service: Service, port: u16, cx: &mut App) {
 
 pub(crate) fn start(service: Service, preferred: u16, cx: &mut App) {
     let s = cx.default_global::<Services>();
+    if s.stopping {
+        return;
+    }
     match service {
         Service::Osc if s.osc.is_none() => match osc::Server::start(preferred) {
             Ok(server) => {
@@ -278,6 +295,9 @@ pub(crate) fn start(service: Service, preferred: u16, cx: &mut App) {
 
 /// The credential store has answered.
 fn install(found: key::Provision, cx: &mut App) {
+    if cx.default_global::<Services>().stopping {
+        return;
+    }
     let enabled = Service::Mcp.saved(cx).enabled;
     // Another key, or none, ends what the old one was allowed.
     let held = cx.default_global::<Services>().key.as_ref();
@@ -629,3 +649,28 @@ fn generate_csd(request: mcp::Request, owner: &Entity<Workbench>, cx: &mut App) 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lifecycle {
+    use super::{Services, install, key, shutdown};
+    use gpui_kit::{self as gpui, TestAppContext};
+
+    #[gpui::test]
+    fn credential_reply_cannot_restart_a_retired_service(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.default_global::<Services>().key_busy = true;
+            shutdown(cx).detach();
+            install(
+                key::Provision::Ready {
+                    key: "test".into(),
+                    saved: false,
+                },
+                cx,
+            );
+            let services = cx.global::<Services>();
+            assert!(!services.key_busy);
+            assert!(services.key.is_none());
+            assert!(services.mcp.is_none());
+        });
+    }
+}

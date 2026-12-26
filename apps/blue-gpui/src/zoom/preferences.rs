@@ -183,6 +183,11 @@ impl Preferences {
         }
     }
 
+    pub(super) fn close(mut self) -> Option<thread::JoinHandle<()>> {
+        drop(self.sender.take());
+        self.worker.take()
+    }
+
     pub(crate) fn save(&self, level: Level) {
         if self
             .sender
@@ -197,11 +202,15 @@ impl Preferences {
 impl Drop for Preferences {
     fn drop(&mut self) {
         drop(self.sender.take());
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            eprintln!("App zoom writer stopped unexpectedly");
-        }
+        join(self.worker.take());
+    }
+}
+
+pub(super) fn join(worker: Option<thread::JoinHandle<()>>) {
+    if let Some(worker) = worker
+        && worker.join().is_err()
+    {
+        eprintln!("App zoom writer stopped unexpectedly");
     }
 }
 
@@ -239,6 +248,35 @@ mod tests {
             assert_eq!(Preferences::at(path.clone()).1, Level::default());
             assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
         }
+    }
+
+    use gpui_kit::{self as gpui, App, TestAppContext};
+
+    #[gpui::test]
+    fn lifecycle_zoom_writer_drains_after_other_quit_observers(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (release, gate) = mpsc::channel();
+        let (sent, saved) = mpsc::channel();
+        let prefs = Preferences::start(Reporter::default(), move |level| {
+            // Bound a regression that joins before the next observer runs.
+            gate.recv_timeout(Duration::from_secs(3))
+                .map_err(io::Error::other)?;
+            sent.send(level).unwrap();
+            Ok(())
+        });
+        prefs.save(Level(120));
+        cx.update(|cx| {
+            crate::configure(cx);
+            crate::zoom::install(cx, Some((prefs, Level(120))));
+            cx.on_app_quit(move |cx| {
+                assert!(cx.global::<crate::zoom::Zoom>().preferences.is_none());
+                release.send(()).unwrap();
+                async {}
+            })
+            .detach();
+        });
+        cx.update(App::shutdown);
+        assert_eq!(saved.try_recv().unwrap(), Level(120));
     }
 
     #[test]

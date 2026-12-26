@@ -10,6 +10,7 @@ mod file_dialog;
 mod fonts;
 mod history;
 mod launch;
+mod lifecycle;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menus;
@@ -663,12 +664,22 @@ fn main() -> std::io::Result<()> {
     };
     #[cfg(target_os = "macos")]
     macos::install()?;
-    gpui::application()
+    // On Linux GPUI consumes WAYLAND_SOCKET during construction, before
+    // any Blue watchdog thread can access the process environment.
+    let application = gpui::application();
+    #[cfg(unix)]
+    let _signals = lifecycle::signals::install()?;
+    application
         // The last-window observer waits for render workers to clean up.
         // Platform auto-quit could otherwise interrupt an in-flight write.
         .with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(assets::AllAssets)
         .run(move |cx| {
+            #[cfg(target_os = "linux")]
+            if let Err(error) = lifecycle::require_display(cx.compositor_name()) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
             configure(cx);
             zoom::preferences::migrate_legacy();
             preference_warnings::install(cx);
@@ -680,7 +691,7 @@ fn main() -> std::io::Result<()> {
             workbench::install_opcode_scan(cx);
             window_layout::install(cx);
             workbench::preferences::install(cx);
-            controls::start_saved(cx);
+            lifecycle::install(cx);
             cx.on_window_closed(|cx, id| {
                 window_frame::forget_title(id, cx);
                 if cx.windows().is_empty() {

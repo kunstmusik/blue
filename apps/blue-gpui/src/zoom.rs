@@ -107,6 +107,7 @@ fn change(cx: &mut App, next: impl FnOnce(Level) -> Level) {
     project_theme(cx);
 }
 
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 pub(crate) fn finish_writes(cx: &mut App) {
     drop(cx.global_mut::<Zoom>().preferences.take());
 }
@@ -121,9 +122,14 @@ pub(crate) fn install(cx: &mut App, saved: Option<(Preferences, Level)>) {
     project_theme(cx);
     cx.observe_global::<Theme>(theme_changed).detach();
     cx.on_app_quit(|cx| {
-        // Drain the FIFO before GPUI tears down the process.
-        finish_writes(cx);
-        async {}
+        // Close admission now. Wait only inside GPUI's bounded quit future.
+        let worker = cx
+            .global_mut::<Zoom>()
+            .preferences
+            .take()
+            .and_then(Preferences::close);
+        cx.background_executor()
+            .spawn(async move { preferences::join(worker) })
     })
     .detach();
 

@@ -20,6 +20,10 @@ Source baseline `7ccd58da3` (through Phase 113). This review covers Blue-owned R
 
 Windows release requires authenticated engine control and a protected event channel for both Rust and Electron. The [CURVE implementation](../host-execution/evidence.md#authenticated-engine-sockets) passed loopback checks on macOS. Verify both clients on Windows with a CURVE-capable libzmq 4.3.5 DLL for GPUI. Qualify Windows loopback TCP against the [engine protocol](../../../native/blue-engine/README.md), including stop, replay, meters, controls, device loss and audible note release. The older Score-only test profile in [CsoundEngine](../../../native/blue-engine/src/engine/CsoundEngine.cpp) defaults on for Apple Silicon macOS. Other targets require `BLUE_RUNTIME_SCORE_TEST_PROFILE=1` for that profile. Its null audio, sample rate, block size and channel checks still apply. Desktop shared playback has separate admission rules.
 
+### Desktop startup and termination
+
+[Desktop startup](../../../apps/blue-gpui/src/main.rs) checks Linux GPUI's selected compositor before installing preferences or listeners. An invisible headless desktop is rejected. Package probes and command-line compilation bypass this check. [Signal handling](../../../apps/blue-gpui/src/lifecycle/signals.rs) covers macOS and Linux SIGINT and SIGTERM. Windows uses native GPUI shutdown. Verify no-display failure, X11 and Wayland startup, native termination during render and Windows session end separately from simulated tests.
+
 ### Distribution and automated verification
 
 - [Native test installers](../../../apps/blue-gpui/packaging/README.md) cover Apple silicon, Windows x64 and Linux x64. Distinguish build and extraction checks from installation, real audio, display, signing and release acceptance.

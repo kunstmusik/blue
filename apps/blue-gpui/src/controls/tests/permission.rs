@@ -501,6 +501,37 @@ fn silence_a_leaving_client_and_an_ended_run_or_project_refuse(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn lifecycle_shutdown_revokes_captured_flags_and_drains_pending_calls(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, SINE);
+    f.allow(Permission::Render);
+    let _prompt = f.stop();
+    f.prompted();
+    let _queued = f.title("Must not apply");
+    f.held(2);
+    let before = f.summary()["title"].clone();
+    f.view.cx.update(|cx| {
+        let flags = [Permission::Playback, Permission::Edit, Permission::Render]
+            .map(|permission| crate::controls::permission::revoked(permission, cx));
+        assert!(
+            flags
+                .iter()
+                .all(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+        );
+        crate::controls::shutdown(cx).detach();
+        assert!(
+            flags
+                .iter()
+                .all(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        );
+        assert_eq!(allowed(cx), [false; 3]);
+        assert_eq!(cx.global::<Services>().permissions.held(), 0);
+    });
+    f.view.run_until_parked();
+    assert!(!f.open());
+    assert_eq!(f.summary()["title"], before);
+}
+
+#[gpui::test]
 fn waiting_calls_share_one_prompt_and_allow_once_covers_one(cx: &mut TestAppContext) {
     let mut f = fixture(cx, SINE);
     let first = f.stop();
