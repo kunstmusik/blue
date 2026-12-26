@@ -183,16 +183,28 @@ fn command(key: &Keystroke, cell: Cell, pitch_entry: bool) -> Option<Command> {
         }),
         ("enter", false) if cell.column.is_some() => Some(Command::Edit),
         ("escape", false) => Some(Command::Escape),
-        ("?" | "/", true) | ("?", false) => Some(Command::Help),
-        ("space", false) if cell.column.is_none() => Some(Command::Tie),
+        // Electron also handles Shift + "/" at the window boundary.
+        // Some platforms fold Shift into the character. Never infer it from "/".
+        _ if matches!(
+            (key.key_char.as_deref(), mods.shift),
+            (Some("?"), _) | (Some("/"), true)
+        ) =>
+        {
+            Some(Command::Help)
+        }
+        ("space", _) if cell.column.is_none() => Some(Command::Tie),
         ("delete", false) => Some(Command::Delete),
         _ if pitch_entry => {
+            // GPUI's binding key can be an ASCII fallback on another layout.
+            // Only the typed character identifies a note. Do not manufacture
+            // one when a dead key or composition produced no text.
+            let character = key.key_char.as_deref()?;
             let semitone = [
                 "z", "s", "x", "d", "c", "v", "g", "b", "h", "n", "j", "m", "q", "2", "w", "3",
                 "e", "r", "5", "t", "6", "y", "7", "u", "i", "9", "o", "0", "p",
             ]
             .iter()
-            .position(|&mapped| mapped.eq_ignore_ascii_case(name))?;
+            .position(|&mapped| mapped.eq_ignore_ascii_case(character))?;
             Some(Command::Note(semitone as i32))
         }
         _ => None,
@@ -376,6 +388,9 @@ impl SoundObjectEditor {
         }
         if matches!(action, Command::Note(_) | Command::Delete)
             && let Some(next) = cell.vertical(grid, 1)
+            // The final row is often an OFF. As in Electron, require explicit
+            // navigation so a repeating note or Delete cannot overwrite it.
+            && next.step + 1 < track.notes.len()
         {
             self.tracker_select(next, scope, window, cx);
         }
@@ -856,6 +871,263 @@ mod tests {
             command(&Keystroke::parse("alt-z").unwrap(), cell, true),
             None
         );
+    }
+
+    #[test]
+    fn tracker_keyboard_routes_printable_characters_separately_from_named_keys() {
+        use super::Command::*;
+        let pitch = Cell {
+            column: Some(0),
+            ..Default::default()
+        };
+        let typed = |binding: &'static str, character: Option<&str>| {
+            let mut key = Keystroke::parse(binding).unwrap();
+            key.key_char = character.map(str::to_owned);
+            command(&key, pitch, true)
+        };
+        assert_eq!(typed("y", Some("y")), Some(Note(21)));
+        assert_eq!(typed("z", Some("z")), Some(Note(0)));
+        assert_eq!(typed("z", Some("y")), Some(Note(21)));
+        assert_eq!(typed("shift-y", Some("Z")), Some(Note(0)));
+        assert_eq!(typed("shift-2", Some("\"")), None);
+        assert_eq!(typed("shift-7", Some("/")), Some(Help));
+        assert_eq!(typed("/", Some("/")), None);
+        assert_eq!(typed("shift-ß", Some("?")), Some(Help));
+        assert_eq!(typed("z", None), None);
+        assert_eq!(typed("z", Some("ж")), None);
+        assert_eq!(typed("ctrl-alt-z", Some("z")), None);
+        assert_eq!(typed("ctrl-shift-up", None), Some(Octave(1)));
+        assert_eq!(typed("ctrl-shift-down", None), Some(Octave(-1)));
+        assert_eq!(typed("ctrl-shift-space", None), Some(Off));
+        assert_eq!(typed("ctrl-space", None), Some(ClearOrDuplicate));
+        assert_eq!(typed("shift-space", Some(" ")), None);
+        for key in ["space", "shift-space"] {
+            assert_eq!(
+                command(&Keystroke::parse(key).unwrap(), Cell::default(), false),
+                Some(Tie)
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn tracker_keyboard_layout_and_repeat_follow_the_focused_frame(cx: &mut TestAppContext) {
+        use crate::{project::ProjectEditor, test_support, workbench::Playback};
+        use gpui::{EntityInputHandler as _, Focusable as _, KeyDownEvent};
+
+        let (head, _) = test_support::TARGETS.split_once("<score>").unwrap();
+        let rows = r#"<trackerNote><field val=""/><field val=""/></trackerNote>"#.repeat(4);
+        let xml = format!(
+            r#"{head}<score><soundObject type="PolyObject"><soundLayer name="Keys">
+              <soundObject type="TrackerObject"><stepsPerBeat>2</stepsPerBeat>
+                <trackList><steps>4</steps><track><name>Voices</name>
+                  <columns><column><name>pitch</name><type>1</type><outputFrequency>true</outputFrequency>
+                    <scale><baseFrequency>220</baseFrequency><ratios><ratio>1</ratio><ratio>1.5</ratio></ratios></scale>
+                  </column><column><name>gain</name><type>4</type><rangeMax>1</rangeMax></column></columns>
+                  <trackerNotes>{rows}</trackerNotes>
+                </track></trackList>
+              </soundObject></soundLayer></soundObject></score></blueData>"#
+        );
+        let (dir, shell, mut main) = test_support::open_score(cx, &xml, true);
+        let click = |view: &mut VisualTestContext, id: &'static str| {
+            let bounds = view
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            view.simulate_click(bounds.center(), Modifiers::default());
+            view.run_until_parked();
+        };
+        main.update(|window, _| window.activate_window());
+        click(&mut main, "timeline-block-0-0-0");
+        let (project, editor, panel) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            let Playback::Project(project) = &shell.playback else {
+                panic!("project")
+            };
+            let panel = shell.score_panel().unwrap();
+            (project.clone(), panel.sound_object.clone(), panel.id)
+        });
+        main.update(|window, cx| {
+            shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
+        });
+        main.run_until_parked();
+        let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+        let mut view = VisualTestContext::from_window(host, cx);
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        click(&mut view, "tracker-keyboard-notes");
+        click(&mut view, "tracker-cell-0-0-0");
+        let send = |view: &mut VisualTestContext, key: &str, character: &str, held| {
+            view.simulate_event(KeyDownEvent {
+                keystroke: Keystroke {
+                    key: key.into(),
+                    key_char: Some(character.into()),
+                    ..Default::default()
+                },
+                is_held: held,
+                prefer_character_input: false,
+            });
+            view.run_until_parked();
+        };
+        let content = |cx: &App| {
+            project
+                .read(cx)
+                .inspected_sound_object()
+                .unwrap()
+                .content
+                .clone()
+        };
+        let pitches = |cx: &App| {
+            let SoundObjectContent::TrackerObject { grid } = content(cx) else {
+                panic!("Tracker")
+            };
+            grid.tracks[0]
+                .notes
+                .iter()
+                .map(|row| row.cells[0].clone())
+                .collect::<Vec<_>>()
+        };
+        let step = |cx: &App| {
+            editor
+                .read(cx)
+                .sequencer
+                .as_ref()
+                .unwrap()
+                .tracker_keyboard
+                .as_ref()
+                .unwrap()
+                .cursor
+                .step
+        };
+        send(&mut main, "y", "z", false);
+        assert_eq!(cx.read(pitches), ["", "", "", ""]);
+        send(&mut view, "z", "y", false);
+        assert_eq!(cx.read(step), 1);
+        send(&mut view, "z", "y", true);
+        assert_eq!(cx.read(step), 2);
+        assert_eq!(cx.read(pitches), ["18.1", "18.1", "", ""]);
+        // Note entry stops on the penultimate step even with a blank final row.
+        send(&mut view, "y", "z", false);
+        assert_eq!(cx.read(step), 2);
+        view.simulate_keystrokes("down");
+        view.run_until_parked();
+        assert_eq!(cx.read(step), 3);
+        send(&mut view, "z", "y", false);
+        assert_eq!(cx.read(step), 3);
+        assert_eq!(cx.read(pitches), ["18.1", "18.1", "8.0", "18.1"]);
+        let entered = cx.read(content);
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(step), 3);
+        assert_eq!(cx.read(pitches), ["18.1", "18.1", "8.0", ""]);
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(content), entered);
+        assert_eq!(cx.read(step), 3);
+        view.dispatch_action(crate::SaveProject);
+        view.run_until_parked();
+        let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+        let document = reopened.history().unwrap().document();
+        let key = document.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        assert_eq!(document.sound_object_content(&key).unwrap(), entered);
+
+        click(&mut view, "tracker-cell-0-1-1");
+        let input = cx.read(|cx| {
+            editor
+                .read(cx)
+                .sequencer
+                .as_ref()
+                .unwrap()
+                .fields
+                .iter()
+                .find(|field| matches!(field.key, super::Field::Cell { .. }))
+                .unwrap()
+                .input
+                .clone()
+        });
+        view.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "試", None, window, cx);
+            });
+            assert!(input.read(cx).is_composing());
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+        view.simulate_keystrokes("ctrl-shift-up");
+        view.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| editor
+                .read(cx)
+                .sequencer
+                .as_ref()
+                .unwrap()
+                .tracker_keyboard
+                .as_ref()
+                .unwrap()
+                .octave),
+            0
+        );
+        assert_eq!(cx.read(content), entered);
+
+        // Cursor and keyboard mode are view state, not part of the saved notes.
+        let (shell, mut fresh) = test_support::open(cx, crate::Input::from(reopened));
+        fresh.update(|window, _| window.activate_window());
+        fresh.run_until_parked();
+        click(&mut fresh, "timeline-block-0-0-0");
+        let editor = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
+        let step = |cx: &App| {
+            editor
+                .read(cx)
+                .sequencer
+                .as_ref()
+                .unwrap()
+                .tracker_keyboard
+                .as_ref()
+                .unwrap()
+                .cursor
+                .step
+        };
+        assert_eq!(cx.read(step), 0);
+        click(&mut fresh, "tracker-keyboard-notes");
+        click(&mut fresh, "tracker-cell-0-0-0");
+        fresh.update(|window, cx| {
+            let state = editor.read(cx).sequencer.as_ref().unwrap();
+            assert!(
+                state
+                    .tracker_keyboard
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            );
+            assert_eq!(state.binding.content, entered);
+        });
+        fresh.simulate_keystrokes("delete");
+        fresh.run_until_parked();
+        assert_eq!(cx.read(step), 1);
+        click(&mut fresh, "tracker-cell-0-3-0");
+        fresh.simulate_keystrokes("ctrl-shift-space up");
+        fresh.run_until_parked();
+        assert_eq!(cx.read(step), 2);
+        let last_off = |cx: &App| {
+            let state = editor.read(cx).sequencer.as_ref().unwrap();
+            let SoundObjectContent::TrackerObject { grid } = &state.binding.content else {
+                panic!("Tracker")
+            };
+            grid.tracks[0].notes[3].off
+        };
+        assert!(cx.read(last_off));
+        send(&mut fresh, "z", "y", false);
+        send(&mut fresh, "z", "y", true);
+        assert_eq!(cx.read(step), 2);
+        assert!(cx.read(last_off));
+        fresh.simulate_keystrokes("delete delete");
+        fresh.run_until_parked();
+        assert_eq!(cx.read(step), 2);
+        assert!(cx.read(last_off));
+        fresh.simulate_keystrokes("down z");
+        fresh.run_until_parked();
+        assert_eq!(cx.read(step), 3);
+        assert!(!cx.read(last_off));
     }
 
     #[gpui::test]
