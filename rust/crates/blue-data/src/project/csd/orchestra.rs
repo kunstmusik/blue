@@ -1,6 +1,8 @@
 //! Ordered assignments and render-local temporary instruments.
 mod always;
 mod automation;
+#[cfg(test)]
+mod java_automation;
 mod processing;
 mod routing;
 use super::{CompileError, MeterBindingMap};

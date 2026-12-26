@@ -33,6 +33,7 @@ const exportInputs = [
   'THIRD_PARTY_NOTICES.md',
   'apps/blue-gpui/',
   'examples/',
+  'fixtures/java-blue-automation-parity/v1/',
   'native/blue-engine/LICENSE.txt',
   'native/blue-engine/tests/fixtures/shared-playback-wire.tsv',
   'native/blue-engine/THIRD_PARTY_NOTICES.md',

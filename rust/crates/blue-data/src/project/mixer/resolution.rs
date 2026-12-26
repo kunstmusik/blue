@@ -22,6 +22,11 @@ impl Default for Resolution {
 }
 
 impl Resolution {
+    #[cfg(test)]
+    pub(in crate::project) fn decimal_parts(&self) -> (i128, i32) {
+        (self.units, self.scale)
+    }
+
     pub fn unit() -> Self {
         Self {
             text: "1".into(),
@@ -138,7 +143,8 @@ impl Resolution {
         };
         Some(Self {
             text: canonical,
-            value,
+            // BigDecimal retains zero's scale but has no negative zero.
+            value: if units == 0 { 0.0 } else { value },
             units,
             scale,
         })

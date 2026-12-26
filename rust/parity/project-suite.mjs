@@ -56,6 +56,7 @@ import {
 } from './clips.mjs';
 import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
+import { javaAutomationCases } from './java-automation.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
 import { trackInstrumentCases } from './track-instruments.mjs';
 import { mixerCases, mixerReference, verifyMixer } from './mixer52.mjs';
@@ -1157,7 +1158,14 @@ for (const [category, suites] of Object.entries({
     lineCases,
     machineCases,
   ],
-  orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases, trackInstrumentCases],
+  orchestra: [
+    orchestraCases,
+    javaAutomationCases,
+    arrangementCases,
+    widgetCases,
+    mixerCases,
+    trackInstrumentCases,
+  ],
   playback: [
     playbackCases,
     blueLiveCases,
