@@ -508,6 +508,14 @@ impl ProjectEditor {
         &self.session.selected
     }
 
+    pub(crate) fn multi_selection_with_clips(&self) -> bool {
+        self.score_selection().len() > 1
+            && self
+                .score_selection()
+                .iter()
+                .any(|id| id.starts_with("clip:"))
+    }
+
     pub(crate) fn mixer_clipboard(&self) -> Option<&MixerClipboard> {
         self.mixer_clipboard.as_ref()
     }
@@ -885,7 +893,7 @@ impl ProjectEditor {
                     self.restore_score_selection(outcome.previous_editor, window, cx)
                 }
                 Some(ChangeKind::Selection(_)) if !shared => {
-                    self.restore_score_selection(outcome.previous_editor, window, cx)
+                    self.restore_edited_selection(outcome.previous_editor, window, cx)
                 }
                 Some(ChangeKind::Placement)
                     if self

@@ -2034,3 +2034,34 @@ Workspace tests, portable verification, lint, OpenSpec and whitespace
 checks cover this batch. Original work in the existing GPL scope, no new
 dependencies, Node services or distribution changes. Physical trackpads,
 detached native menus and Windows/Linux presentation remain unverified.
+
+## Phase 200 Select objects by row or beat
+
+Compared Electron at 19808f0b5 with GPUI on macOS in the dark theme,
+1200×768 at 100% and 900×650 at 120%, scale 2. Used a disposable
+score-layer-context project with an empty nested PolyObject and the
+mixer-track-audio-interleaved Track rows. Dismissed the missing media
+prompt. Both menus put Select Layer, Select All Before and Select All
+After in order after creation commands, including Add AudioClip on
+Tracks. GPUI uses Body text, a separator, compact menus and separate
+group banners, and leaves out unavailable import commands. Compared the
+light outline on the interleaved Track selection at both sizes, including
+partially visible rows. The offscreen macOS window reports inactive.
+The menu captures used the normal guard. For the selected-state captures
+only, a disposable build simulated activation. The headless suite uses the
+production guard, keyboard dispatch and actual selection code. Physical
+input, native detached focus and Windows/Linux visuals remain unverified.
+
+Inclusive ends and starts use the unsnapped menu beat. Tests cover crossing
+and zero-length entries, unresolved bounds, tied Track slots, offscreen
+rows, nested navigation, stale scrolling, dismissal, valid independent
+draft settlement and rejection. Selection leaves XML, revision, header
+selection, MIDI target, clipboard generation, idle player and a populated
+redo branch alone. Multi-selection containing clips blocks unsupported
+group edits and audition. Review found and tests now guard a pending clip
+audition, editor reveal on clip redo and surviving targets after removal.
+The independent recheck found no further significant issues.
+
+The macOS desktop checks passed 1,866 tests with 110 ignored, both Clippy
+passes and build. Original GPL work. No dependency, helper, packaging or
+wire changes.

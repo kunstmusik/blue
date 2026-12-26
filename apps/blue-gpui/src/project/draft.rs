@@ -530,9 +530,13 @@ impl ProjectEditor {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
             Target::Object(key) => self.inspected_object() == Some(key),
-            Target::TrackClip(id) => self.selected_track_clip() == Some(id.as_str()),
+            Target::TrackClip(id) => {
+                self.session.selected.is_empty() && self.selected_track_clip() == Some(id.as_str())
+            }
             Target::Scores(ids) => ids.first().is_none_or(|id| {
-                if id.starts_with("placement:") {
+                if id.starts_with("clip:") {
+                    self.selected_track_clip() == Some(id.as_str())
+                } else if id.starts_with("placement:") {
                     self.inspected_object()
                         .is_some_and(|key| key.to_opaque_id() == *id)
                 } else {
@@ -568,8 +572,13 @@ impl ProjectEditor {
     }
 
     fn score_selection_target_exists(&self, id: &str) -> bool {
-        self.history()
-            .is_some_and(|h| h.document().score_selection_placement_key(id).is_some())
+        self.history().is_some_and(|h| {
+            if id.starts_with("clip:") {
+                h.document().audio_clip_path(id).is_some()
+            } else {
+                h.document().score_selection_placement_key(id).is_some()
+            }
+        })
     }
 
     fn selection(&self, target: Target, cx: &App) -> Selection {
@@ -631,7 +640,7 @@ impl ProjectEditor {
             cx.notify();
             return;
         }
-        if !matches!(target, Target::Instrument(_)) {
+        if !matches!(target, Target::Instrument(_) | Target::Scores(_)) {
             self.track_clip = None;
         }
         if let Target::Object(key) = target {
@@ -660,6 +669,7 @@ impl ProjectEditor {
             // A marquee and Shift-click leave keyboard focus on the score.
             // Clearing selection alone must never replace an unsaved buffer.
             let switch = !self.matches_target(target);
+            self.track_clip = ids.first().filter(|id| id.starts_with("clip:")).cloned();
             if ids.first().is_none_or(|id| !id.starts_with("placement:")) {
                 self.inspection = None;
             }
@@ -751,23 +761,43 @@ impl ProjectEditor {
             .detach();
     }
 
+    pub(super) fn restore_edited_selection(
+        &mut self,
+        previous_editor: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A single clip added or restored by history reveals its editor.
+        // Selection from the canvas keeps keyboard focus on the canvas.
+        if let [target] = self.session.selected.as_slice()
+            && target.starts_with("clip:")
+        {
+            let target = Target::TrackClip(target.clone());
+            self.session.selected.clear();
+            self.reset_draft(window, cx);
+            cx.emit(self.selection(target, cx));
+        } else {
+            self.restore_score_selection(previous_editor, window, cx);
+        }
+    }
+
     pub(super) fn restore_score_selection(
         &mut self,
         previous_editor: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Rebind the lower editor as well as the restored clip handles.
-        if let Some(target) = self
+        // A Track clip can lead a mixed selection. Rebinding its inspector
+        // must not replace the remaining targets with a single-clip click.
+        self.track_clip = self
             .session
             .selected
             .first()
             .filter(|id| id.starts_with("clip:"))
-            .cloned()
-        {
-            self.session.selected.clear();
+            .cloned();
+        if self.track_clip.is_some() {
+            self.inspection = None;
             self.reset_draft(window, cx);
-            cx.emit(self.selection(Target::TrackClip(target), cx));
             return;
         }
         // Non-text placements have their own inspector and no GenericScore
@@ -836,15 +866,25 @@ impl ProjectEditor {
             | StructureChange::LayersRestored
             | StructureChange::LayerRemoved { .. } => {
                 // Removing a parent also detaches all selected descendants.
-                let removed_selection = self.inspection.is_none()
-                    && self
-                        .selected_score()
-                        .is_some_and(|id| !self.score_selection_target_exists(id));
+                let primary = self.session.selected.first().cloned();
                 let mut selected = std::mem::take(&mut self.session.selected);
                 selected.retain(|id| self.score_selection_target_exists(id));
                 self.session.selected = selected;
+                if primary.as_ref() != self.session.selected.first()
+                    && !self.session.selected.is_empty()
+                {
+                    self.restore_score_selection(None, window, cx);
+                    return;
+                }
+                let lost_score = self.session.selected.is_empty()
+                    && self.track_clip.is_none()
+                    && self.inspection.is_none()
+                    && self.selected_score().is_some_and(|id| {
+                        primary.as_deref().is_none_or(|first| first == id)
+                            && !self.score_selection_target_exists(id)
+                    });
                 self.reset_draft(window, cx);
-                if removed_selection && let Some(selected) = self.selected_score() {
+                if lost_score && let Some(selected) = self.selected_score() {
                     self.session.selected = vec![selected.to_owned()];
                 }
             }

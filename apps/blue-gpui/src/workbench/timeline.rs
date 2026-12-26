@@ -1324,7 +1324,9 @@ impl Timeline {
                         clip,
                         clip_time,
                         preview.map_or(&clip.media, |(_, media)| media),
-                        self.multi.selected(&id) || copy_focused,
+                        self.multi.selected(&id)
+                            || copy_focused
+                            || (self.placement_mode() && paint.highlighted.contains(id.as_str())),
                         cx,
                     ));
                 if let Some(scope) = &scope {

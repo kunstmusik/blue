@@ -943,6 +943,14 @@ including their children, do not support placement edits.
 
 ### Arrange several phrases
 
+Right-click blank space on a Sound layer or Track. **Select Layer** selects
+that row’s objects and clips. **Select All Before** includes items ending
+at or before the clicked beat. **Select All After** includes items starting
+at or after it. Both search the current Score view, including offscreen
+rows, and ignore snapping. Pattern cells and nested contents stay separate.
+A selection that includes several items and an audio clip cannot be moved,
+copied or auditioned as a group.
+
 Shift-click GenericScores to add or remove them. Drag a rectangle from
 empty score space to select phrases. Hold Shift to extend the selection.
 Click an empty area to clear it. Drag a selected phrase to move the group

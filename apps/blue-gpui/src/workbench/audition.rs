@@ -67,11 +67,13 @@ impl Audition {
 }
 
 fn targets_for(project: &crate::project::ProjectEditor) -> Vec<String> {
-    if let Some(id) = project.selected_track_clip() {
-        return vec![id.to_owned()];
-    }
+    // A pending clip audition must lose authority even if the same clip
+    // stays first when a range replaces the single selection.
     if project.score_selection().len() > 1 {
         return project.score_selection().to_vec();
+    }
+    if let Some(id) = project.selected_track_clip() {
+        return vec![id.to_owned()];
     }
     match project.inspected_object() {
         Some(key) => vec![key.to_opaque_id()],
@@ -127,6 +129,7 @@ impl Workbench {
         };
         let editor = editor.read(cx);
         self.offline.is_none()
+            && !editor.multi_selection_with_clips()
             && (editor.inspected_object().is_some()
                 || editor
                     .selected_track_clip_document()
@@ -140,7 +143,7 @@ impl Workbench {
                                     )
                             })
                     })
-                || !editor.score_selection().is_empty())
+                || (editor.selected_track_clip().is_none() && !editor.score_selection().is_empty()))
             && editor.transport().is_some()
     }
 
@@ -602,5 +605,52 @@ impl Workbench {
         if let Err(error) = outcome {
             super::files::alert(&error, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::project::Target;
+    use gpui_kit::{self as gpui, TestAppContext};
+
+    #[gpui::test]
+    fn pending_clip_request_expires_when_range_keeps_the_same_first_clip(cx: &mut TestAppContext) {
+        let xml = include_str!("../../../../rust/fixtures/mixer-track-audio-interleaved.blue");
+        let (_dir, shell, mut view) = crate::test_support::open_score(cx, xml, true);
+        view.update(|window, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                unreachable!()
+            };
+            let project = project.clone();
+            let clips = &project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .keyed_score_timeline()[0]
+                .layers[0]
+                .clips;
+            let ids = clips
+                .iter()
+                .map(|c| c.key.to_opaque_id())
+                .collect::<Vec<_>>();
+            project.update(cx, |p, cx| {
+                p.accept_selection(&Target::TrackClip(ids[0].clone()), window, cx)
+            });
+            let request = Audition {
+                scope: project.read(cx).playback_scope().unwrap(),
+                epoch: project.read(cx).editor_revision(),
+                targets: targets_for(project.read(cx)),
+                preview: None,
+                requires_clean_drafts: false,
+                project: project.clone(),
+            };
+            assert!(shell.update(cx, |s, cx| request.wanted(s, window, cx)));
+            project.update(cx, |p, cx| {
+                p.accept_selection(&Target::Scores(ids), window, cx)
+            });
+            assert!(!shell.update(cx, |s, cx| request.wanted(s, window, cx)));
+        });
     }
 }

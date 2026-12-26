@@ -2,6 +2,7 @@
 //! Only its current choice can publish; navigation and competing presses
 //! revoke it. GPUI Kit owns the popup, dismissal, and focus restoration.
 mod headers;
+mod select;
 mod transforms;
 
 use super::*;
@@ -61,6 +62,7 @@ enum Choices {
         Vec<(&'static str, StructureEdit)>,
         Vec<(&'static str, ScoreClipboardRequest)>,
         Option<(String, f64)>,
+        select::BlankSelection,
     ),
     Object {
         targets: Vec<String>,
@@ -780,10 +782,17 @@ impl Timeline {
                                 },
                             ),
                         ]);
-                        Choices::Create(options, requests, track.then(|| (layer.clone(), start)))
+                        Choices::Create(
+                            options,
+                            requests,
+                            track.then(|| (layer.clone(), start)),
+                            select::BlankSelection::capture(s, layer.clone(), raw, window, cx),
+                        )
                     }
                     StructureMenu::TrackClip { target } => {
-                        if !s.root_track_item(target) {
+                        if !s.root_track_item(target)
+                            || (scope.selection.len() > 1 && scope.selection.contains(target))
+                        {
                             return;
                         }
                         Choices::TrackClip {
@@ -808,7 +817,8 @@ impl Timeline {
                         let transforms = eligible
                             .then(|| s.selection_transforms(&targets, poly_layer.clone(), cx))
                             .flatten();
-                        let copyable = transforms.is_some() || s.root_track_item(target);
+                        let copyable = transforms.is_some()
+                            || (targets.len() == 1 && s.root_track_item(target));
                         let removable = if targets.len() == 1 {
                             *removable
                         } else {
@@ -976,7 +986,7 @@ impl Timeline {
                     );
                     menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &[target]))
                 }
-                Choices::Create(options, paste, audio_target) => {
+                Choices::Create(options, paste, audio_target, selection) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
                         let timeline = timeline.clone();
                         let scope = menu_scope.clone();
@@ -1003,6 +1013,8 @@ impl Timeline {
                         ),
                         None => menu,
                     };
+                    let menu =
+                        selection.items(menu, timeline.clone(), menu_scope.clone(), generation);
                     if paste.is_empty() {
                         menu
                     } else {

@@ -315,6 +315,11 @@ impl Timeline {
             return None;
         }
         let project = self.project.read(cx);
+        if project.multi_selection_with_clips()
+            && project.score_selection().contains(&gesture.target)
+        {
+            return None;
+        }
         let clock = project.transport()?;
         let axis = gesture.space.axis;
         let delta = self.pointer_beat(axis, pointer.x, window)

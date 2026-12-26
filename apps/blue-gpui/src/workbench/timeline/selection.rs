@@ -184,6 +184,7 @@ impl Timeline {
                                 l.objects
                                     .iter()
                                     .any(|object| object_selection_target(object) == *id)
+                                    || l.clips.iter().any(|clip| clip.key.to_opaque_id() == *id)
                             })
                     })
             });
@@ -429,7 +430,9 @@ impl Timeline {
 
     pub(super) fn is_track_copy_target(&self, target: &str, cx: &App) -> bool {
         if target.starts_with("clip:") && self.audio_gesture.is_none() {
-            return self.project.read(cx).selected_track_clip() == Some(target);
+            let project = self.project.read(cx);
+            return project.score_selection().len() <= 1
+                && project.selected_track_clip() == Some(target);
         }
         self.track_copy_target
             .as_ref()
@@ -511,7 +514,9 @@ impl Timeline {
             cx.stop_propagation();
             let selected = self.visible_selection(cx);
             // A partly hidden selection must not silently edit only the visible rows.
-            if selected.len() == self.project.read(cx).score_selection().len() {
+            if selected.len() == self.project.read(cx).score_selection().len()
+                && !self.project.read(cx).multi_selection_with_clips()
+            {
                 self.clipboard_command(request, selected, cx);
             }
         }

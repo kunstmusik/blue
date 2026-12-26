@@ -115,7 +115,10 @@ impl PlacementGesture {
         else {
             return Some(Preview::Marquee(spanning(self.origin, corrected)));
         };
-        if !editable {
+        if !editable
+            || (self.selection.contains(&hit.target)
+                && self.selection.iter().any(|id| id.starts_with("clip:")))
+        {
             return None;
         }
         if matches!(handle, Handle::Body) && hit.layer.is_some() {

@@ -704,9 +704,13 @@ fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut T
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(cx.read(clips).len(), 1);
+    view.update(|window, cx| shell.update(cx, |shell, cx| shell.show_output(window, cx)));
+    view.run_until_parked();
+    assert!(!cx.read(|cx| shell.read(cx).score_panel_visible(cx)));
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     assert_eq!(cx.read(clips), created);
+    assert!(cx.read(|cx| shell.read(cx).score_panel_visible(cx)));
     assert!(cx.read(|cx| timeline.read(cx).is_track_copy_target(&target, cx)));
     view.dispatch_action(crate::ShowProjectProperties);
     view.run_until_parked();
