@@ -1190,15 +1190,17 @@ impl Workbench {
                 return;
             }
         }
-        if matches!(selection.target, Target::Score(_) | Target::TrackClip(_))
-            && let Some(panels) = &self.project_panels
+        if matches!(
+            selection.target,
+            Target::Score(_) | Target::PatternSource(..) | Target::TrackClip(_)
+        ) && let Some(panels) = &self.project_panels
             && let Some(editor) = &panels.score_editor
         {
             self.show_panel(editor.id, window, cx);
         }
         let focused = self.detached_draft_editors(cx);
         let focus_target = match selection.target {
-            Target::Score(_) => PanelKey::ScoreEditor,
+            Target::Score(_) | Target::PatternSource(..) => PanelKey::ScoreEditor,
             Target::Instrument(_) => PanelKey::Orchestra,
             Target::Scores(_) | Target::Object(_) | Target::TrackClip(_) => PanelKey::Score,
         };

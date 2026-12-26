@@ -1,4 +1,4 @@
-//! The bottom editor for direct PatternObject placements.
+//! The bottom editor for placed and embedded PatternObjects.
 //! Project history owns the data. The view holds row selection, text drafts and a paint preview.
 mod dimensions;
 mod grid;
@@ -46,7 +46,8 @@ pub(crate) struct PatternEditor {
 
 pub(super) struct PatternGridRequest {
     pub(super) window: AnyWindowHandle,
-    pub(super) patch: PatternGridPatch,
+    pub(super) binding: Rc<PatternBinding>,
+    pub(super) edit: PatternGridEdit,
 }
 
 impl EventEmitter<super::score_preview::Request> for PatternEditor {}
@@ -76,7 +77,7 @@ impl Paint {
 }
 
 fn same_target(a: &PatternBinding, b: &PatternBinding) -> bool {
-    a.document == b.document && a.grid.id == b.grid.id
+    a.document == b.document && a.source_row == b.source_row && a.grid.id == b.grid.id
 }
 
 fn same_binding(a: &PatternBinding, b: &PatternBinding) -> bool {
@@ -139,9 +140,10 @@ impl PatternEditor {
         let editable = next.is_some() && project.can_set_range(cx);
         let previous = self.binding.as_deref();
         let next_ref = next.as_deref();
-        let changed = match (previous, next_ref) {
+        // Returning to the same source can replace its binding without an edit.
+        let changed = match (&self.binding, &next) {
             (None, None) => false,
-            (Some(a), Some(b)) => !same_binding(a, b),
+            (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
             _ => true,
         };
         if !changed && self.editable == editable {
@@ -217,6 +219,19 @@ impl PatternEditor {
     pub(in crate::workbench) fn reset_splits(&mut self, cx: &mut Context<Self>) {
         self.splits.reset();
         cx.notify();
+    }
+
+    pub(super) fn grid_request_patch(
+        &self,
+        request: &PatternGridRequest,
+        cx: &App,
+    ) -> Option<PatternGridPatch> {
+        let binding = self.binding.as_ref()?;
+        let current = self.project.read(cx).inspected_pattern()?;
+        (self.host == request.window
+            && Rc::ptr_eq(binding, &request.binding)
+            && Rc::ptr_eq(binding, &current))
+        .then(|| binding.patch(request.edit.clone()))
     }
 
     fn valid_binding(&self, binding: &PatternBinding, cx: &App) -> bool {
@@ -358,10 +373,11 @@ impl PatternEditor {
         paint.visit(event.position);
         cx.emit(PatternGridRequest {
             window: window.window_handle(),
-            patch: paint.binding.patch(PatternGridEdit::SetSteps {
+            binding: paint.binding,
+            edit: PatternGridEdit::SetSteps {
                 cells: paint.cells.into_iter().collect(),
                 enabled: paint.enabled,
-            }),
+            },
         });
     }
 
@@ -571,10 +587,11 @@ impl PatternEditor {
                                         if s.valid_binding(&target, cx) {
                                             cx.emit(PatternGridRequest {
                                                 window: window.window_handle(),
-                                                patch: target.patch(PatternGridEdit::SetRowMute {
+                                                binding: target.clone(),
+                                                edit: PatternGridEdit::SetRowMute {
                                                     row,
                                                     muted: !muted,
-                                                }),
+                                                },
                                             });
                                         }
                                     })),

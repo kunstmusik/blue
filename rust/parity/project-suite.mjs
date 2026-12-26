@@ -326,8 +326,11 @@ export function projectSuite(matches, prefixes = new Map()) {
         edit: {},
         prefix: prefixes.get(name) ?? randomUUID(),
         patternGridSteps: options.patternGridSteps,
+        patternSourceRow: options.patternSourceRow,
       });
-      expected.push(patternGridReference(name, xml, options.patternGridSteps));
+      expected.push(
+        patternGridReference(name, xml, options.patternGridSteps, options.patternSourceRow),
+      );
     } else if (options?.pianoRollSteps) {
       cases.push({
         name,

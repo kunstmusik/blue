@@ -307,6 +307,10 @@ impl PatternEditor {
             )
             .child(
                 score_preview::button("pattern-score-test", &target, revision)
+                    .when(binding.source_row.is_some(), |b| {
+                        b.disabled(true)
+                            .tooltip("Test requires a placed PatternObject")
+                    })
                     .ml_auto()
                     .on_click(cx.listener(move |_, _, window, cx| {
                         score_preview::Request::emit(

@@ -1,4 +1,5 @@
 mod rows;
+mod sources;
 mod text;
 use super::*;
 use gpui::MouseButton::Left;

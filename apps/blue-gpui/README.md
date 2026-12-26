@@ -948,7 +948,11 @@ paint or erase a range on the starting row. Escape cancels the preview.
 Release to record one undoable edit. Right-click the spacer under the
 group and choose **Set Step Length…** to change the number of beats per
 cell. Existing cells keep their indices. Changes sound on the next Play.
-Use the row header to edit a supported source separately from its triggers.
+Use **Edit Sound Object** or **Properties** on a row header to open its
+source. For a PatternObject, edit the inner grid, rows and scores there.
+All triggers on this row use that grid. Changing it leaves the outer
+triggers in place. Use project playback to hear the result. Standalone
+Test is unavailable for an embedded grid.
 
 Right-click a cell for **Cut**, **Copy**, **Paste**, **Delete** and
 **Properties**. Properties opens the row source, even on an empty cell.

@@ -737,3 +737,213 @@ fn adding_first_row_obeys_placement_xml_depth() {
     let saved = allowed.project().unwrap().checked_save_xml().unwrap();
     assert_eq!(xml(&load(&saved)), saved);
 }
+
+fn row_sources() -> ProjectDocument {
+    let row = r#"<patternLayer name="Same"><soundObject type="blue.soundObject.PatternObject">
+        <name>Pulse</name><subjectiveDuration>4</subjectiveDuration>
+        <patterns><pattern><patternScore>i1 0 0.1 880 0.2</patternScore>
+        <values>1000000000000000</values></pattern></patterns>
+        </soundObject><patternData>101</patternData></patternLayer>"#;
+    load(&NESTED.replace(
+        "\n  </score>",
+        &format!(
+            r#"<patternsLayerGroup>
+        <patternBeatsLength>4</patternBeatsLength><patternLayers>{row}{row}
+        <patternLayer><soundObject type="blue.soundObject.GenericScore"/></patternLayer>
+        </patternLayers></patternsLayerGroup></score>"#
+        ),
+    ))
+}
+
+#[test]
+fn inner_grid_edits_preserve_equal_name_siblings_outer_triggers_and_history() {
+    let mut doc = row_sources();
+    let timeline = doc.keyed_score_timeline();
+    let rows = &timeline[1].layers;
+    let row = rows[1].key.to_opaque_id();
+    let source = rows[1].objects[0].key.to_opaque_id();
+    let grid = |doc: &ProjectDocument| doc.pattern_source_grid(&row, &source).unwrap();
+    let patch = |doc: &ProjectDocument, edit| {
+        ProjectOperation::PatternSourceGrid(doc.pattern_source_grid_patch(
+            row.clone(),
+            source.clone(),
+            edit,
+        ))
+    };
+    assert!(doc.pattern_grid_targets().is_empty());
+    assert_eq!(
+        doc.pattern_grid(&source).unwrap_err(),
+        EditError::UnsupportedPatternGridTarget
+    );
+    let before = (xml(&doc), csd(&doc), doc.history_state());
+    let edit = doc
+        .submit(patch(&doc, steps(&[(0, 1)], true)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(grid(&doc).rows[0].steps, "1100000000000000");
+    assert_eq!(
+        doc.pattern_source_grid(
+            &rows[0].key.to_opaque_id(),
+            &rows[0].objects[0].key.to_opaque_id()
+        )
+        .unwrap()
+        .rows[0]
+            .steps,
+        "1000000000000000"
+    );
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    let after = (xml(&doc), csd(&doc), doc.history_state());
+    assert_eq!(
+        after
+            .0
+            .replacen("<values>1100000000000000", "<values>1000000000000000", 1),
+        before.0
+    );
+    for profile in &after.1 {
+        let times: Vec<_> = profile
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let ("i1", start, "0.1", "880") = (
+                    fields.next()?,
+                    fields.next()?,
+                    fields.next()?,
+                    fields.next()?,
+                ) else {
+                    return None;
+                };
+                Some(start)
+            })
+            .collect();
+        assert_eq!(times, ["0.0", "8.0", "0.0", "0.25", "8.0", "8.25"]);
+    }
+    let redo = doc.replay(&edit.inverse).unwrap();
+    assert_eq!((xml(&doc), csd(&doc), doc.history_state()), before);
+    let revision = doc.revision();
+    assert!(
+        doc.submit(patch(&doc, steps(&[(0, 1)], false)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        doc.submit(patch(&doc, steps(&[(0, 1), (0, 16)], true)))
+            .unwrap_err(),
+        EditError::PatternGridStep
+    );
+    assert_eq!(doc.revision(), revision);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!((xml(&doc), csd(&doc), doc.history_state()), after);
+    let text = doc
+        .submit(patch(
+            &doc,
+            PatternGridEdit::SetRowScore {
+                row: 0,
+                score: "i1 0 0.1 990 0.2".into(),
+            },
+        ))
+        .unwrap()
+        .unwrap();
+    let reopened = load(&xml(&doc));
+    assert_eq!(csd(&doc), csd(&reopened));
+    assert_ne!(csd(&doc), after.1);
+    doc.replay(&text.inverse).unwrap();
+    assert_eq!(xml(&doc), after.0);
+    let added = doc
+        .submit(patch(&doc, PatternGridEdit::AddRow {}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        added.kind,
+        ChangeKind::PatternRows {
+            target: source.clone(),
+            change: PatternRowChange::Inserted { row: 1 }
+        }
+    );
+    doc.replay(&added.inverse).unwrap();
+    assert_eq!(xml(&doc), after.0);
+}
+
+#[test]
+fn source_grid_requires_current_direct_row_and_source_pair() {
+    use blue_data::project::{PatternSourceGridPatch, StructureEdit};
+    let mut doc = row_sources();
+    let timeline = doc.keyed_score_timeline();
+    let rows = &timeline[1].layers;
+    let row = rows[0].key.to_opaque_id();
+    let source = rows[0].objects[0].key.to_opaque_id();
+    let patch = |doc: &ProjectDocument, owner: &str, id: &str| {
+        doc.pattern_source_grid_patch(owner.into(), id.into(), PatternGridEdit::AddRow {})
+    };
+    let stale = patch(&doc, &row, &source);
+    let value = serde_json::to_value(&stale).unwrap();
+    assert_eq!(
+        serde_json::from_value::<PatternSourceGridPatch>(value.clone()).unwrap(),
+        stale
+    );
+    for op in [
+        json!({"type":"restore"}),
+        json!(["addRow"]),
+        json!({"type":"addRow","extra":true}),
+    ] {
+        let mut rejected = value.clone();
+        rejected["op"] = op;
+        assert!(serde_json::from_value::<PatternSourceGridPatch>(rejected).is_err());
+    }
+    let before = (doc.revision(), xml(&doc));
+    for (owner, id, expected) in [
+        (
+            rows[1].key.to_opaque_id(),
+            source.clone(),
+            EditError::UnsupportedPatternGridTarget,
+        ),
+        (
+            rows[2].key.to_opaque_id(),
+            rows[2].objects[0].key.to_opaque_id(),
+            EditError::UnsupportedPatternGridTarget,
+        ),
+        (
+            timeline[0].layers[0].key.to_opaque_id(),
+            timeline[0].layers[0].objects[0].key.to_opaque_id(),
+            EditError::UnsupportedPatternGridTarget,
+        ),
+        (
+            source.clone(),
+            row.clone(),
+            EditError::InvalidPatternGridTarget,
+        ),
+    ] {
+        assert_eq!(doc.pattern_source_grid(&owner, &id).unwrap_err(), expected);
+        assert_eq!(
+            doc.submit(ProjectOperation::PatternSourceGrid(patch(
+                &doc, &owner, &id
+            )))
+            .unwrap_err(),
+            expected
+        );
+    }
+    assert_eq!((doc.revision(), xml(&doc)), before);
+    let removed = doc
+        .submit(ProjectOperation::Structure(doc.structure_patch(
+            StructureEdit::RemoveLayers {
+                layers: vec![row.clone()],
+                remove_empty_groups: false,
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        doc.submit(ProjectOperation::PatternSourceGrid(stale))
+            .unwrap_err(),
+        EditError::StaleRevision
+    );
+    assert_eq!(
+        doc.submit(ProjectOperation::PatternSourceGrid(patch(
+            &doc, &row, &source
+        )))
+        .unwrap_err(),
+        EditError::MissingPatternGridTarget
+    );
+    doc.replay(&removed.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    assert_eq!(doc.pattern_source_grid(&row, &source).unwrap().id, source);
+}

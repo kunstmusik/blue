@@ -343,6 +343,36 @@ impl ProjectDocument {
         Ok((key, path))
     }
 
+    /// A Pattern row owns exactly one direct source. Nested objects inside
+    /// that source and ordinary layer placements cannot use this address.
+    pub(super) fn pattern_source_path(
+        &self,
+        row: &str,
+        target: &str,
+    ) -> Result<Vec<usize>, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let resolve = |value: &str, prefix: &str, kind| {
+            let key = value
+                .strip_prefix(prefix)
+                .and_then(|id| target_key(&self.document, id))
+                .ok_or(EditError::InvalidPatternGridTarget)?;
+            self.identities
+                .score_path(key, kind)
+                .ok_or(EditError::MissingPatternGridTarget)
+        };
+        let owner = resolve(row, "layer:", Kind::Layer)?;
+        let path = resolve(target, "placement:", Kind::Placement)?;
+        if path.split_last() != Some((&0, owner.as_slice()))
+            || !matches!(
+                project.score.node(&owner),
+                Some(ScoreNode(ScoreNodeKind::Pattern(_)))
+            )
+        {
+            return Err(EditError::UnsupportedPatternGridTarget);
+        }
+        Ok(path)
+    }
+
     /// Resolve a placed editor target outside pattern source groups. Each
     /// editor retains its own diagnostic for the three rejection cases.
     pub(super) fn placed_object_path(

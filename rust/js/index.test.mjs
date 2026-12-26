@@ -670,6 +670,69 @@ test(
 );
 
 test(
+  'PatternObject sources require the owning row through reorder, deletion and reload',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
+    const source =
+      '<patternLayer name="Same"><soundObject type="blue.soundObject.PatternObject">' +
+      '<name>Pulse</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>' +
+      '<beats>1</beats><subDivisions>2</subDivisions><patterns><pattern>' +
+      '<patternName>Beat</patternName><patternScore>i1 0 .25 550 0.2</patternScore>' +
+      '<values>10</values></pattern></patterns></soundObject><patternData>101</patternData></patternLayer>';
+    const group =
+      '<patternsLayerGroup><patternLayers>' +
+      source.repeat(2) +
+      '</patternLayers></patternsLayerGroup>';
+    assert.ok(doc.load(xml.replace('  </score>', group + '  </score>'), 'source.blue', 'first').ok);
+    const rows = () => doc.keyedScoreTimeline()[1].layers;
+    const [neighbor, sourceRow] = rows();
+    const row = sourceRow.key;
+    const target = sourceRow.objects[0].key;
+    const patch = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+    const op = { type: 'setSteps', cells: [{ row: 0, step: 1 }], enabled: true };
+    const change = () => ({ ...patch(op), row, target });
+    const stale = change();
+    assert.equal(doc.applyStructure(patch({ type: 'moveLayer', layer: row, index: 0 })), true);
+    assert.deepEqual(rows(), [sourceRow, neighbor]);
+    assert.throws(() => doc.applyPatternSourceGrid(stale), /stale/i);
+    const initial = doc.patternSourceGrid(row, target);
+    initial.rows[0].steps = '00';
+    assert.equal(doc.patternSourceGrid(row, target).rows[0].steps, '10');
+    const pending = doc.compile();
+    assert.equal(doc.applyPatternSourceGrid(change()), true);
+    await assert.rejects(pending, aborted);
+    const current = doc.compile();
+    assert.equal(doc.applyPatternSourceGrid(change()), false);
+    assert.throws(() => doc.applyPatternSourceGrid({ ...change(), row: neighbor.key }));
+    await current;
+    assert.equal(doc.patternSourceGrid(row, target).rows[0].steps, '11');
+    assert.equal(doc.patternSourceGrid(neighbor.key, neighbor.objects[0].key).rows[0].steps, '10');
+    const saved = doc.saveXml();
+    const delayed = change();
+    assert.equal(doc.applyStructure(patch({ type: 'removeLayer', layer: row })), true);
+    assert.throws(() => doc.applyPatternSourceGrid(delayed), /stale/i);
+    assert.throws(() => doc.applyPatternSourceGrid(change()));
+    assert.deepEqual(rows(), [neighbor]);
+    assert.ok(doc.load(saved, 'saved.blue', 'second').ok);
+    assert.throws(() => doc.patternSourceGrid(row, target));
+    const [reopened] = rows();
+    assert.equal(doc.patternSourceGrid(reopened.key, reopened.objects[0].key).rows[0].steps, '11');
+  },
+);
+
+test(
   'PatternObject grid edits detach snapshots and cancel compilation only after a change',
   {
     skip:

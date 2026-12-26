@@ -32,6 +32,8 @@ import {
   type MixerSendMoveChoice,
   type OpcodeDefinition,
   type OpcodeTransferBindings,
+  type PatternGridPatch,
+  type PatternSourceGridPatch,
   type PianoFieldDefinition,
   type PianoFieldValue,
   type PianoNoteDetails,
@@ -1432,6 +1434,36 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error Equals retains a complete numeric token as text
         op: { type: 'replace', processors: [{ kind: 'equals', field: 4, value: 2 }] },
       });
+    }
+    for (const { kind, layers } of project.keyedScoreTimeline()) {
+      if (kind !== 'patterns') continue;
+      for (const {
+        key: row,
+        objects: [source],
+      } of layers) {
+        if (source?.kind !== 'blue.soundObject.PatternObject') continue;
+        const target = source.key;
+        const { document, revision } = project.patch(null, {});
+        const { beats } = project.patternSourceGrid(row, target);
+        const op = { type: 'setBeats', beats } as const;
+        const sourcePatch: PatternSourceGridPatch = { document, revision, row, target, op };
+        project.applyPatternSourceGrid(sourcePatch);
+        // @ts-expect-error Embedded sources cannot be addressed as placements
+        project.applyPatternGrid(sourcePatch);
+        // @ts-expect-error A placed helper must not erase the source address
+        const misplaced: PatternGridPatch = sourcePatch;
+        void misplaced;
+        // @ts-expect-error A placed-only address cannot authorize a row-source edit
+        project.applyPatternSourceGrid({ document, revision, target, op });
+        project.applyPatternSourceGrid({
+          document,
+          revision,
+          row,
+          target,
+          // @ts-expect-error Replay operations are private
+          op: { type: 'restore' },
+        });
+      }
     }
     for (const { id } of project.patternGridTargets()) {
       const { document, revision } = project.patch(null, {});

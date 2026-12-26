@@ -307,9 +307,9 @@ impl Workbench {
                 project.selected_score() == Some(request.target.as_str())
             }
             EditorKind::Generic => false,
-            EditorKind::Pattern => project
-                .inspected_pattern()
-                .is_some_and(|binding| binding.grid.id == request.target),
+            EditorKind::Pattern => project.inspected_pattern().is_some_and(|binding| {
+                binding.source_row.is_none() && binding.grid.id == request.target
+            }),
             EditorKind::PianoRoll => project
                 .inspected_piano_roll()
                 .is_some_and(|binding| binding.roll.id == request.target),

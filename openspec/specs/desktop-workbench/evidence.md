@@ -2125,3 +2125,26 @@ a fixture only.
 The macOS desktop suite passed 1,886 tests with 110 ignored, both Clippy
 passes and build. Original GPL work with unchanged runtime, Node helper,
 dependencies and packaging.
+
+## Phase 202a Pattern row sources
+
+On macOS compared running Electron and isolated GPUI captures in dark
+1200×768 at 100% and 900×650 at 120%, 2× display. Both Pulse headers
+opened the expected editor. Edit Sound Object on the second showed
+Signal 2 at step five and Properties on the first showed Signal 1 at step
+one, with 4 beats and 4 subdivisions. Compared menu order, gates, labels
+and grid alignment. GPUI keeps a group header, shows the row score lower
+in the constrained scrollable pane and disables Test because an embedded
+grid has no independent audition target. The offscreen capture simulated
+activation for menu commands. No physical input or audible claim.
+
+The 26 Pattern grid checks included moving one of two same-name rows,
+painting, undo and redo, saving row text and reopening with both outer
+triggers and eight matching generated notes. Covered switch cancellation,
+deletion and restoration, stale grid requests after switching back and
+repeated cell Properties followed by Delete. Review tied grid requests
+to the originating editor binding and cleared the outer keyboard target
+on reveal. The desktop suite passed 1,889 tests with 110 ignored, both
+Clippy checks and build. Reran the late-request case with an extra reply
+during deletion. See [source editing](../project-editing/evidence.md#phase-202a-pattern-row-sources)
+for wire checks. No added dependencies, Node service or packaging changes.

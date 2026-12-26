@@ -8,7 +8,7 @@ import { referenceRequire } from './reference-build.mjs';
 const { Pattern, PatternObject, readProjectXml } = referenceRequire('index.js');
 const fixture = '../../examples/soundObjects/patternObject.blue';
 
-export function patternGridCases({ add }) {
+export function patternGridCases({ add, canonical }) {
   const xml = readFileSync(new URL(fixture, import.meta.url), 'utf8');
   // The original fixture has been reviewed for portable score generation.
   assert.equal(
@@ -18,6 +18,35 @@ export function patternGridCases({ add }) {
   );
   const cell = { row: 0, step: 1 };
   const paint = { type: 'setSteps', cells: [cell, { row: 0, step: 4 }, cell], enabled: true };
+  const source = (pitch, triggers) =>
+    '<patternLayer name="Pulse"><soundObject type="blue.soundObject.PatternObject">' +
+    '<name>Source</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>' +
+    '<beats>4</beats><subDivisions>4</subDivisions><patterns><pattern>' +
+    '<patternName>Hit</patternName><patternScore>i1 0 .25 ' +
+    pitch +
+    ' 0.2</patternScore>' +
+    '<values>1000000000000000</values></pattern></patterns></soundObject>' +
+    '<patternData>' +
+    triggers +
+    '</patternData></patternLayer>';
+  const group =
+    '<patternsLayerGroup name="Parts"><patternBeatsLength>4</patternBeatsLength>' +
+    '<patternLayers>' +
+    source(330, '1') +
+    source(440, '0101') +
+    '<patternLayer name="Other"><soundObject type="blue.soundObject.GenericScore">' +
+    '<score>i1 0 .25 220 0.2</score></soundObject><patternData>0</patternData></patternLayer>' +
+    '</patternLayers></patternsLayerGroup>';
+  add('PatternObject direct row source', canonical.replace('  </score>', group + '  </score>'), {
+    patternSourceRow: 1,
+    patternGridSteps: [
+      { op: { ...paint, cells: [cell, { row: 1, step: 0 }] }, invalid: 'row' },
+      { op: paint, changes: 'csd' },
+      { op: paint },
+      { op: { type: 'setRowName', row: 0, name: 'Accent & echo' }, changes: 'xml' },
+      { op: { type: 'setRowScore', row: 0, score: 'i1 0 .25 550 0.2' }, changes: 'csd' },
+    ],
+  });
   add('placed PatternObject grid edits', xml, {
     patternGridSteps: [
       { op: { ...paint, cells: [] } },
@@ -80,7 +109,12 @@ export function patternGridCases({ add }) {
   });
 }
 
-function pattern(project) {
+function pattern(project, sourceRow) {
+  if (sourceRow !== undefined) {
+    const source = project.getScore()[1][sourceRow].getSoundObject();
+    assert.ok(source instanceof PatternObject);
+    return source;
+  }
   const objects = [];
   for (const group of project.getScore()) {
     for (const layer of group) {
@@ -96,12 +130,12 @@ function pattern(project) {
   return objects[0];
 }
 
-export function patternGridReference(name, xml, edits) {
+export function patternGridReference(name, xml, edits, sourceRow) {
   const report = readProjectXml(xml, { kind: 'project', label: name });
   assert.ok(report.ok, JSON.stringify(report.diagnostics));
   const project = report.value;
   function capture(current) {
-    const object = pattern(current);
+    const object = pattern(current, sourceRow);
     const rows = Array.from({ length: object.size() }, (_, index) => {
       const { patternName, patternScore, muted, solo, values } = object.getPattern(index);
       return {
@@ -121,7 +155,7 @@ export function patternGridReference(name, xml, edits) {
 
   const before = capture(project);
   assert.equal(before.grid.rows[0].steps[1], '0');
-  const object = pattern(project);
+  const object = pattern(project, sourceRow);
   let previous = before;
   const steps = edits.map(({ op, invalid, changes }) => {
     if (!invalid) {
@@ -167,7 +201,13 @@ export function patternGridReference(name, xml, edits) {
     assert.equal(xmlChanged, changes === 'xml' || changes === 'csd');
     for (const profile of ['toCSD', 'toDiskCSD']) {
       assert.equal(snapshot.csd[profile] !== previous.csd[profile], changes === 'csd');
-      if (op.type === 'setRowScore' && changes === 'csd') {
+      if (sourceRow !== undefined && op.type === 'setRowScore') {
+        const events = Array.from(
+          snapshot.csd[profile].matchAll(/^i1\t([^\t]+)\t[^\t]+\t550\t/gm),
+          (m) => Number(m[1]),
+        );
+        assert.deepEqual(events, [4, 4.25, 5, 12, 12.25, 13]);
+      } else if (op.type === 'setRowScore' && changes === 'csd') {
         assert.match(previous.csd[profile], /^i1\t29\.0\t0\.25\t90$/m);
         assert.doesNotMatch(previous.csd[profile], /^i2\t29\.125\t0\.125\t73$/m);
         assert.match(snapshot.csd[profile], /^i1\t29\.0\t0\.25\t91$/m);

@@ -622,6 +622,21 @@ impl Project {
         Ok(serde_json::to_string(&self.0.pattern_grid(target)?)?)
     }
 
+    /// Inspect the direct PatternObject source of this Pattern row.
+    #[wasm_bindgen(js_name=patternSourceGrid)]
+    pub fn pattern_source_grid(&self, row: &str, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self.0.pattern_source_grid(row, target)?,
+        )?)
+    }
+
+    #[wasm_bindgen(js_name=applyPatternSourceGrid)]
+    pub fn apply_pattern_source_grid(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::PatternSourceGrid(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// List placed PatternObjects in timeline order.
     #[wasm_bindgen(js_name=patternGridTargets)]
     pub fn pattern_grid_targets(&self) -> Result<String, JsError> {

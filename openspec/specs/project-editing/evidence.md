@@ -768,3 +768,20 @@ comparisons per target. All 77 distinct originals across 134 paths opened
 and reopened. Coverage includes strict fields, rejected final updates,
 oversize indices, duplicate targets, no-op redo preservation, generated
 timing and restoration. See [desktop gesture and session coverage](../desktop-workbench/evidence.md#phase-201a-pattern-layer-group-painting).
+
+## Phase 202a Pattern row sources
+
+Pattern source operations check the direct row and source together.
+The placed grid API still rejects embedded targets. The native tests
+exercise same-name siblings, trigger preservation through replay, wrong
+row, kind and revision, XML and generated notes. The live TypeScript
+comparison includes inner steps and row text. Independent review added
+negative type checks in both directions, including assignment through a
+placed helper. Strict consumer type checks passed again after tightening
+the two patch types.
+
+On macOS, pnpm rust:verify passed native Rust, Node and Chromium WASM
+with 752 XML and 520 CSD cases each, 270 standalone resources and 38
+host CSD comparisons each. All 77 unique originals across 134 paths
+loaded before and after canonical reload. Generated notes do not prove
+audible playback. Original code in the existing license scopes.

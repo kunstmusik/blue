@@ -113,7 +113,7 @@ pub use score::object_properties::{
 };
 pub use score::pattern_grid::{
     PatternCell, PatternGridEdit, PatternGridPatch, PatternGridProjection, PatternGridTarget,
-    PatternRowChange, PatternRowProjection,
+    PatternRowChange, PatternRowProjection, PatternSourceGridPatch,
 };
 pub use score::patterns::{MAX_PATTERN_CELL_INDEX, MAX_PATTERN_CELL_WRITES, PatternCellUpdate};
 pub use score::piano::{

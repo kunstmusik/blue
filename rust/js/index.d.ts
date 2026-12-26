@@ -90,6 +90,8 @@ export interface ProjectBindings {
     applyAudioRepair(input: string): boolean;
     applyAudioClip(input: string): boolean;
     patternGrid(target: string): string;
+    patternSourceGrid(row: string, target: string): string;
+    applyPatternSourceGrid(patch: string): boolean;
     patternGridTargets(): string;
     applyPatternGrid(input: string): boolean;
     pianoRoll(target: string): string;
@@ -1496,11 +1498,20 @@ export type PatternGridEdit =
   | { type: 'setBeats'; beats: number }
   | { type: 'setSubdivisions'; subdivisions: number };
 
-export interface PatternGridPatch {
+interface GridPatchBase {
   document: string;
   revision: number;
   target: string;
   op: PatternGridEdit;
+}
+
+export interface PatternGridPatch extends GridPatchBase {
+  row?: never;
+}
+
+/** The row key and direct source key come from the same keyed Pattern layer. */
+export interface PatternSourceGridPatch extends GridPatchBase {
+  row: string;
 }
 
 export interface PianoRollTarget {
@@ -2190,6 +2201,8 @@ export class BlueProject {
   applyAudioRepair(patch: AudioRepairPatch): boolean;
   applyAudioClip(patch: AudioClipPatch): boolean;
   patternGrid(target: string): PatternGridProjection;
+  patternSourceGrid(row: string, target: string): PatternGridProjection;
+  applyPatternSourceGrid(patch: PatternSourceGridPatch): boolean;
   patternGridTargets(): PatternGridTarget[];
   applyPatternGrid(patch: PatternGridPatch): boolean;
   pianoRoll(target: string): PianoRollProjection;

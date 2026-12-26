@@ -1,4 +1,4 @@
-//! Grid views and reversible row and step edits for placed PatternObjects.
+//! Grid views and reversible row and step edits for placed and Pattern row source PatternObjects.
 use super::{
     Content,
     generators::{PatternGrid, Row},
@@ -18,7 +18,7 @@ pub struct PatternGridTarget {
     pub name: String,
 }
 
-/// Detached PatternObject data. The opaque ID addresses the placement.
+/// Detached PatternObject data. The opaque ID identifies the object.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PatternGridProjection {
     pub id: String,
@@ -125,6 +125,23 @@ named_patch! { PatternGridPatch {
     op: PatternGridEdit,
 } }
 
+/// Both identities are required even when two rows have identical names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PatternSourceGridPatch {
+    pub document: String,
+    pub revision: u32,
+    pub row: String,
+    pub target: String,
+    pub op: PatternGridEdit,
+}
+
+named_patch! { PatternSourceGridPatch {
+    row: String,
+    target: String,
+    #[serde(deserialize_with = "named")]
+    op: PatternGridEdit,
+} }
+
 /// A committed row-list change in the direction that was just applied.
 /// Indices before and after the change let editors follow the selected row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,11 +187,41 @@ impl ProjectDocument {
     }
 
     pub fn pattern_grid(&self, target: &str) -> Result<PatternGridProjection, EditError> {
-        let path = self.pattern_grid_path(target)?;
+        self.grid_projection(target, &self.pattern_grid_path(target)?)
+    }
+
+    pub fn pattern_source_grid_patch(
+        &self,
+        row: String,
+        target: String,
+        op: PatternGridEdit,
+    ) -> PatternSourceGridPatch {
+        PatternSourceGridPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            row,
+            target,
+            op,
+        }
+    }
+
+    pub fn pattern_source_grid(
+        &self,
+        row: &str,
+        target: &str,
+    ) -> Result<PatternGridProjection, EditError> {
+        self.grid_projection(target, &self.pattern_source_path(row, target)?)
+    }
+
+    fn grid_projection(
+        &self,
+        target: &str,
+        path: &[usize],
+    ) -> Result<PatternGridProjection, EditError> {
         let project = self.current.as_ref().ok_or(EditError::NoProject)?;
         let object = project
             .score
-            .placed_object(&path)
+            .placed_object(path)
             .ok_or(EditError::MissingPatternGridTarget)?;
         let Content::Pattern(grid) = &object.content else {
             return Err(EditError::UnsupportedPatternGridTarget);
@@ -217,14 +264,21 @@ impl ProjectDocument {
 
     pub(in crate::project) fn swap_pattern_grid(
         &mut self,
+        source_row: Option<&str>,
         target: &str,
         action: &mut PatternGridAction,
     ) -> Result<Option<ChangeKind>, EditError> {
         use PatternGridEdit as Edit;
 
-        let path = self.pattern_grid_path(target)?;
+        let path = match source_row {
+            Some(row) => self.pattern_source_path(row, target)?,
+            None => self.pattern_grid_path(target)?,
+        };
         let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
-        let can_add = !matches!(&action.0, Action::Edit(Edit::AddRow {}))
+        // Direct Pattern sources have a fixed shallow XML depth. Only
+        // placed objects may be nested under arbitrarily many PolyObjects.
+        let can_add = source_row.is_some()
+            || !matches!(&action.0, Action::Edit(Edit::AddRow {}))
             || path
                 .split_last()
                 .is_some_and(|(_, parent)| score.accepts_phrase_depth(parent, 3));

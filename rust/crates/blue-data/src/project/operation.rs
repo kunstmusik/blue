@@ -144,6 +144,7 @@ pub enum ProjectOperation {
     NoteProcessors(super::NoteProcessorPatch),
     SoundObject(super::SoundObjectPatch),
     PatternGrid(PatternGridPatch),
+    PatternSourceGrid(super::PatternSourceGridPatch),
     PianoRoll(PianoRollPatch),
 }
 
@@ -284,6 +285,7 @@ enum UndoOperation {
         action: SoundObjectAction,
     },
     PatternGrid {
+        source_row: Option<String>,
         target: String,
         action: PatternGridAction,
     },
@@ -449,6 +451,16 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::PatternGrid {
+                    source_row: None,
+                    target: patch.target,
+                    action: patch.op.into(),
+                },
+            ),
+            Self::PatternSourceGrid(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::PatternGrid {
+                    source_row: Some(patch.row),
                     target: patch.target,
                     action: patch.op.into(),
                 },
@@ -597,9 +609,11 @@ impl ProjectDocument {
             UndoOperation::SoundObject { target, action } => {
                 self.swap_sound_object(target, action)?
             }
-            UndoOperation::PatternGrid { target, action } => {
-                self.swap_pattern_grid(target, action)?
-            }
+            UndoOperation::PatternGrid {
+                source_row,
+                target,
+                action,
+            } => self.swap_pattern_grid(source_row.as_deref(), target, action)?,
             UndoOperation::PianoRoll { target, action } => self.swap_piano_roll(target, action)?,
         };
         let Some(kind) = kind else {

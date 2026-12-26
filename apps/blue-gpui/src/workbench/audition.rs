@@ -129,6 +129,7 @@ impl Workbench {
         };
         let editor = editor.read(cx);
         self.offline.is_none()
+            && editor.inspected_source_row().is_none()
             && !editor.multi_selection_with_clips()
             && (editor.inspected_object().is_some()
                 || editor

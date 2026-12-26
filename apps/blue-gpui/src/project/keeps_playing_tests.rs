@@ -47,9 +47,10 @@ fn family(operation: &ProjectOperation) -> usize {
         Op::SoundObject(_) => 26,
         Op::PatternGrid(_) => 27,
         Op::PianoRoll(_) => 28,
+        Op::PatternSourceGrid(_) => 29,
     }
 }
-const FAMILIES: usize = 29;
+const FAMILIES: usize = 30;
 
 // Lookups by name, since identities are new on every load.
 
@@ -215,6 +216,18 @@ fn project(directory: &std::path::Path, mixer_enabled: bool, routed: bool) -> Pa
     let base = directory.join("base.blue");
     // The route owner needs panning off; freezing needs a plain root group.
     let fixture = BASE
+        .replace(
+            "</score>",
+            r#"<patternsLayerGroup name="Pulse"><patternBeatsLength>4</patternBeatsLength>
+          <patternLayers><patternLayer name="Row">
+            <soundObject type="blue.soundObject.PatternObject"><name>Embedded</name>
+              <subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+              <beats>4</beats><subDivisions>4</subDivisions><patterns><pattern>
+                <patternName>One</patternName><patternScore>i1 0 .25 330 .1</patternScore>
+                <values>1000000000000000</values></pattern></patterns>
+            </soundObject><patternData>1</patternData>
+          </patternLayer></patternLayers></patternsLayerGroup></score>"#,
+        )
         .replace("panningEnabled=\"true\"", "panningEnabled=\"false\"")
         .replace(
             "<name>Score</name><timeBehavior>2",
@@ -649,6 +662,19 @@ fn rows() -> Vec<(&'static str, bool, bool, Make)> {
             let edit = SoundObjectEdit::SetContent { content };
             let target = object(d, "external");
             ProjectOperation::SoundObject(d.sound_object_patch(target, edit))
+        }),
+        ("embedded pattern steps", waits, |d| {
+            let rows = group(d, "patterns");
+            let row = &rows.layers[0];
+            let edit = PatternGridEdit::SetSteps {
+                cells: vec![PatternCell { row: 0, step: 1 }],
+                enabled: true,
+            };
+            ProjectOperation::PatternSourceGrid(d.pattern_source_grid_patch(
+                row.key.to_opaque_id(),
+                row.objects[0].key.to_opaque_id(),
+                edit,
+            ))
         }),
         ("pattern steps", waits, |d| {
             let edit = PatternGridEdit::SetSteps {

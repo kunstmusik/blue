@@ -349,16 +349,16 @@ impl ScorePanel {
             &pattern,
             id,
             cx,
-            |this, _, request: &PatternGridRequest, window, cx| {
+            |this, view, request: &PatternGridRequest, window, cx| {
                 if request.window == window.window_handle()
                     && this.score_panel_in(window, cx)
-                    && this.pattern_current(&request.patch, cx)
+                    && this
+                        .score_panel()
+                        .is_some_and(|p| p.pattern == *view && !p.score_test.visible())
+                    && let Some(patch) = view.read(cx).grid_request_patch(request, cx)
+                    && let Some(op) = this.pattern_operation(patch, cx)
                 {
-                    this.project_command(
-                        ProjectOperation::PatternGrid(request.patch.clone()).into(),
-                        window,
-                        cx,
-                    );
+                    this.project_command(op.into(), window, cx);
                 }
             },
         ));
@@ -376,13 +376,9 @@ impl ScorePanel {
                     // Accept only the editor's fresh, revalidated placement.
                     if let Some(patch) =
                         view.update(cx, |v, cx| v.accept_text_request(request, window, cx))
-                        && this.pattern_current(&patch, cx)
+                        && let Some(op) = this.pattern_operation(patch, cx)
                     {
-                        this.project_command(
-                            ProjectOperation::PatternGrid(patch).into(),
-                            window,
-                            cx,
-                        );
+                        this.project_command(op.into(), window, cx);
                     }
                 }
             },
@@ -472,7 +468,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 15] {
+    ) -> [Subscription; 16] {
         [
             Self::subscribe_main(
                 cx,
@@ -514,6 +510,24 @@ impl Workbench {
                     {
                         project.update(cx, |p, cx| {
                             p.request_switch(Target::TrackClip(event.0.clone()), window, cx)
+                        });
+                    }
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, event: &timeline::InspectPatternSource, window, cx| {
+                    if Self::owns_window(window, cx)
+                        && let Playback::Project(project) = &this.playback
+                    {
+                        project.update(cx, |p, cx| {
+                            p.request_switch(
+                                Target::PatternSource(event.0.clone(), event.1.clone()),
+                                window,
+                                cx,
+                            )
                         });
                     }
                 },
@@ -787,12 +801,29 @@ impl Workbench {
         }
     }
 
-    fn pattern_current(&self, patch: &PatternGridPatch, cx: &App) -> bool {
+    // Grid gestures carry the original document, revision and unique source
+    // key. Resolve the enclosing row only against that exact binding.
+    fn pattern_operation(&self, patch: PatternGridPatch, cx: &App) -> Option<ProjectOperation> {
         let Playback::Project(project) = &self.playback else {
-            return false;
+            return None;
         };
         let editor = project.read(cx);
-        editor.can_set_range(cx) && editor.inspected_pattern().is_some_and(|b| b.matches(patch))
+        let binding = editor.inspected_pattern()?;
+        if !editor.can_set_range(cx) || !binding.matches(&patch) {
+            return None;
+        }
+        Some(match &binding.source_row {
+            Some(row) => {
+                ProjectOperation::PatternSourceGrid(blue_data::project::PatternSourceGridPatch {
+                    document: patch.document,
+                    revision: patch.revision,
+                    row: row.clone(),
+                    target: patch.target,
+                    op: patch.op,
+                })
+            }
+            None => ProjectOperation::PatternGrid(patch),
+        })
     }
 
     pub(super) fn settle_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -817,15 +848,13 @@ impl Workbench {
                 return false;
             }
         };
-        if let Some(patch) = patch
-            && (!self.pattern_current(&patch, cx)
-                || !self.run_project_command(
-                    ProjectOperation::PatternGrid(patch).into(),
-                    window,
-                    cx,
-                ))
-        {
-            return false;
+        if let Some(patch) = patch {
+            let Some(op) = self.pattern_operation(patch, cx) else {
+                return false;
+            };
+            if !self.run_project_command(op.into(), window, cx) {
+                return false;
+            }
         }
         if let Some(panel) = self.score_panel() {
             self.in_panel_window(panel.id, window, cx, |window, cx| {

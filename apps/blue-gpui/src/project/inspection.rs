@@ -27,6 +27,7 @@ pub(crate) struct PatternBinding {
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) grid: PatternGridProjection,
+    pub(crate) source_row: Option<String>,
     /// Positional transition into this revision only. Repeated names and
     /// duplicate contents cannot tell us which row moved.
     pub(crate) rows_changed: Option<PatternRowChange>,
@@ -113,6 +114,44 @@ impl MachineBinding {
 }
 
 impl ProjectEditor {
+    pub(crate) fn inspected_source_row(&self) -> Option<&str> {
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::Pattern(binding) => binding.source_row.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn inspect_pattern(
+        &self,
+        key: &PlacementKey,
+        row: Option<&str>,
+        change: Option<&ChangeKind>,
+    ) -> Option<Inspection> {
+        let doc = self.history()?.document();
+        let id = key.to_opaque_id();
+        let grid = match row {
+            Some(row) => doc.pattern_source_grid(row, &id),
+            None => doc.pattern_grid(&id),
+        }
+        .ok()?;
+        let rows_changed = match change {
+            Some(ChangeKind::PatternRows { target, change }) if target == &id => {
+                Some(change.clone())
+            }
+            _ => None,
+        };
+        Some(Inspection {
+            key: key.clone(),
+            editor: ObjectEditor::Pattern(Rc::new(PatternBinding {
+                document: self.draft.as_ref()?.base.document.clone(),
+                revision: doc.revision(),
+                grid,
+                source_row: row.map(str::to_owned),
+                rows_changed,
+            })),
+        })
+    }
+
     pub(super) fn inspect(
         &self,
         key: &PlacementKey,
@@ -155,20 +194,7 @@ impl ProjectEditor {
                 roll: doc.piano_roll(&id).ok()?,
                 keys: doc.piano_note_keys(&id).ok()?,
             })),
-            ObjectPropertiesKind::PatternObject => {
-                let base = &self.draft.as_ref()?.base;
-                ObjectEditor::Pattern(Rc::new(PatternBinding {
-                    document: base.document.clone(),
-                    revision: doc.revision(),
-                    grid: doc.pattern_grid(&id).ok()?,
-                    rows_changed: match change {
-                        Some(ChangeKind::PatternRows { target, change }) if target == &id => {
-                            Some(change.clone())
-                        }
-                        _ => None,
-                    },
-                }))
-            }
+            ObjectPropertiesKind::PatternObject => return self.inspect_pattern(key, None, change),
         };
         Some(Inspection {
             key: key.clone(),
@@ -191,7 +217,10 @@ impl ProjectEditor {
                     )
                 ))
         {
-            self.inspection = self.inspect(&inspection.key, change);
+            self.inspection = match self.inspected_source_row() {
+                Some(row) => self.inspect_pattern(&inspection.key, Some(row), change),
+                None => self.inspect(&inspection.key, change),
+            };
         }
     }
 

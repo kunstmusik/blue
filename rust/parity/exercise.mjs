@@ -527,22 +527,65 @@ function exerciseLayers(handle, edits, reload) {
   return { before, steps, reopened: capture() };
 }
 
-function exercisePatternGrid(handle, edits) {
+function exercisePatternGrid(handle, edits, sourceRow) {
   const save = () => handle.saveXml();
   const { document } = JSON.parse(handle.patch(undefined, '{}'));
-  const targets = () => JSON.parse(handle.patternGridTargets());
-  const [{ id: target, name }, ...others] = targets();
-  if (name !== 'Pattern C' || others.length || !target)
-    throw new Error('Unexpected PatternObject targets');
-  if (JSON.parse(handle.scoreObjectProperties(target)).kind !== 'patternObject')
-    throw new Error('Missing common properties for PatternObject');
-  const apply = (patch) => handle.applyPatternGrid(JSON.stringify(patch));
-  const capture = (id) => {
-    const { id: reported, ...grid } = JSON.parse(handle.patternGrid(id));
-    if (reported !== id) throw new Error('PatternObject snapshot changed identity');
+  const source = sourceRow !== undefined;
+  const rows = () => JSON.parse(handle.keyedScoreTimeline())[1].layers;
+  function address() {
+    const targets = JSON.parse(handle.patternGridTargets());
+    if (source) {
+      if (targets.length) throw new Error('Pattern sources appeared as placements');
+      const row = rows()[sourceRow];
+      return { row: row.key, target: row.objects[0].key };
+    }
+    const [{ id: target, name }, ...others] = targets;
+    if (name !== 'Pattern C' || others.length || !target)
+      throw new Error('Unexpected PatternObject targets');
+    if (JSON.parse(handle.scoreObjectProperties(target)).kind !== 'patternObject')
+      throw new Error('Missing common properties for PatternObject');
+    return { target };
+  }
+  const initial = address();
+  const apply = (patch) =>
+    source
+      ? handle.applyPatternSourceGrid(JSON.stringify(patch))
+      : handle.applyPatternGrid(JSON.stringify(patch));
+  const read = ({ row, target }) =>
+    source ? handle.patternSourceGrid(row, target) : handle.patternGrid(target);
+  const capture = (address) => {
+    const { id, ...grid } = JSON.parse(read(address));
+    if (id !== address.target) throw new Error('PatternObject snapshot changed identity');
     return { grid, xml: save(), csd: compilePair(handle, save) };
   };
-  const before = capture(target);
+  const before = capture(initial);
+  if (source) {
+    const revision = handle.revision();
+    const { row, target } = initial;
+    const op = { type: 'setRowName', row: 0, name: 'Rejected' };
+    const patch = { document, revision, row, target, op };
+    const [sibling, , generic] = rows();
+    const wrongKind = { row: generic.key, target: generic.objects[0].key };
+    expectError(() => read(wrongKind));
+    expectError(() => handle.patternGrid(target));
+    expectError(() => handle.scoreObjectProperties(target));
+    expectError(() => handle.patternSourceGrid(sibling.key, target));
+    expectError(() => handle.applyPatternGrid(JSON.stringify({ document, revision, target, op })));
+    for (const invalid of [
+      [document, revision, row, target, op],
+      { document, revision, target, op },
+      { ...patch, ...wrongKind },
+      { ...patch, row: sibling.key },
+      { ...patch, target: sibling.objects[0].key },
+      { ...patch, extra: true },
+      { ...patch, op: ['setRowName', 0, 'Rejected'] },
+      { ...patch, op: { ...op, extra: true } },
+      { ...patch, op: { type: 'restore' } },
+    ])
+      expectError(() => apply(invalid));
+    if (handle.revision() !== revision || save() !== before.xml)
+      throw new Error('Rejected Pattern source edit changed the project');
+  }
   const rejectionMessages = {
     dimension: 'Pattern grid dimension must be between 1 and 64',
     row: 'Pattern row index outside the authored list',
@@ -552,7 +595,7 @@ function exercisePatternGrid(handle, edits) {
   let lastPatch;
   const steps = edits.map(({ op, invalid }) => {
     const revision = handle.revision();
-    const patch = { document, revision, target, op };
+    const patch = { document, revision, ...initial, op };
     let changed = false;
     if (invalid) {
       const error = expectError(() => apply(patch));
@@ -564,24 +607,25 @@ function exercisePatternGrid(handle, edits) {
       const stale = expectError(() => apply(patch));
       if (!/stale/i.test(stale.message)) throw stale;
     }
-    const next = targets();
-    if (next.length !== 1 || next[0].id !== target || next[0].name !== name)
+    const next = address();
+    if (next.target !== initial.target || next.row !== initial.row)
       throw new Error('PatternObject targets changed after editing the grid');
     if (handle.revision() !== revision + Number(changed))
       throw new Error('Wrong pattern grid revision');
     lastPatch = patch;
-    return { changed, ...capture(target) };
+    return { changed, ...capture(initial) };
   });
 
   const xml = save();
   const report = JSON.parse(handle.loadXml(xml, 'saved.blue', 'reload'));
   if (!report.ok || save() !== xml) throw new Error('PatternObject canonical reload failed');
-  const [{ id: reopenedId }] = targets();
-  if (reopenedId === target) throw new Error('PatternObject ID survived document replacement');
-  expectError(() => handle.patternGrid(target));
+  const reopened = address();
+  if (reopened.target === initial.target)
+    throw new Error('PatternObject ID survived document replacement');
+  expectError(() => read(initial));
   const foreign = expectError(() => apply(lastPatch));
   if (!/wrong document/i.test(foreign.message)) throw foreign;
-  return { before, steps, reopened: capture(reopenedId), diagnostics: report.diagnostics };
+  return { before, steps, reopened: capture(reopened), diagnostics: report.diagnostics };
 }
 
 function exercisePianoRoll(handle, edits) {
@@ -1863,6 +1907,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         selectionCase,
         objectPropertySteps,
         patternGridSteps,
+        patternSourceRow,
         pianoRollSteps,
         arrangementSteps,
         projectCode,
@@ -1932,7 +1977,10 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (authoringSteps)
           return { report, authoring: exerciseAuthoring(handle, authoringSteps, name) };
         if (patternGridSteps)
-          return { report, patternGrid: exercisePatternGrid(handle, patternGridSteps) };
+          return {
+            report,
+            patternGrid: exercisePatternGrid(handle, patternGridSteps, patternSourceRow),
+          };
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };

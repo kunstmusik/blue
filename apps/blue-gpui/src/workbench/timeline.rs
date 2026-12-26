@@ -291,6 +291,8 @@ impl Axis {
 pub(super) struct PickScore(pub String);
 impl EventEmitter<PickScore> for Timeline {}
 pub(super) struct InspectObject(pub PlacementKey);
+pub(super) struct InspectPatternSource(pub String, pub PlacementKey);
+impl EventEmitter<InspectPatternSource> for Timeline {}
 pub(super) struct InspectTrackClip(pub String);
 impl EventEmitter<InspectTrackClip> for Timeline {}
 impl EventEmitter<InspectObject> for Timeline {}

@@ -765,6 +765,16 @@ export class BlueProject {
     return JSON.parse(this.#current().patternGrid(target));
   }
 
+  patternSourceGrid(row, target) {
+    return JSON.parse(this.#current().patternSourceGrid(row, target));
+  }
+
+  applyPatternSourceGrid(patch) {
+    const changed = this.#current().applyPatternSourceGrid(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   patternGridTargets() {
     return JSON.parse(this.#current().patternGridTargets());
   }

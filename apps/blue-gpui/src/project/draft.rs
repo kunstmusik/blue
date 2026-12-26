@@ -40,6 +40,7 @@ pub(crate) enum Target {
     Score(String),
     Scores(Vec<String>),
     Object(blue_data::project::PlacementKey),
+    PatternSource(String, blue_data::project::PlacementKey),
     TrackClip(String),
     Instrument(String),
 }
@@ -529,7 +530,13 @@ impl ProjectEditor {
     fn matches_target(&self, target: &Target) -> bool {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
-            Target::Object(key) => self.inspected_object() == Some(key),
+            Target::Object(key) => {
+                self.inspected_object() == Some(key) && self.inspected_source_row().is_none()
+            }
+            Target::PatternSource(row, key) => {
+                self.inspected_object() == Some(key)
+                    && self.inspected_source_row() == Some(row.as_str())
+            }
             Target::TrackClip(id) => {
                 self.session.selected.is_empty() && self.selected_track_clip() == Some(id.as_str())
             }
@@ -559,6 +566,11 @@ impl ProjectEditor {
                 Target::Object(key) => self
                     .history()
                     .is_some_and(|h| h.document().object_properties(&key.to_opaque_id()).is_ok()),
+                Target::PatternSource(row, key) => self.history().is_some_and(|h| {
+                    h.document()
+                        .pattern_source_grid(row, &key.to_opaque_id())
+                        .is_ok()
+                }),
                 Target::Scores(ids) => {
                     let mut seen = std::collections::HashSet::new();
                     ids.iter()
@@ -642,6 +654,22 @@ impl ProjectEditor {
         }
         if !matches!(target, Target::Instrument(_) | Target::Scores(_)) {
             self.track_clip = None;
+        }
+        if let Target::PatternSource(row, key) = target {
+            if self.matches_target(target) {
+                return;
+            }
+            let Some(inspection) = self.inspect_pattern(key, Some(row), None) else {
+                return;
+            };
+            if self.pending(cx) {
+                self.reset_draft(window, cx);
+            }
+            self.session.selected.clear();
+            self.inspection = Some(inspection);
+            self.revision += 1;
+            cx.notify();
+            return;
         }
         if let Target::Object(key) = target {
             // Revealing a covered editor for the same object preserves its

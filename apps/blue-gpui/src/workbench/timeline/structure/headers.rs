@@ -193,6 +193,7 @@ impl Menu {
     }
 
     fn source_item(&self, layer: &TimelineLayer, label: &'static str) -> PopupMenuItem {
+        let row = layer.key.to_opaque_id();
         let source = layer
             .objects
             .first()
@@ -208,6 +209,12 @@ impl Menu {
                 if let Some((key, target, kind)) = &source {
                     if let Some(target) = target {
                         cx.emit(PickScore(target.clone()));
+                    } else if kind.ends_with("PatternObject") {
+                        // A reveal of the same source can leave focus on the
+                        // outer lane. Delete must no longer target its trigger.
+                        s.cells.forget_target();
+                        cx.notify();
+                        cx.emit(InspectPatternSource(row.clone(), key.clone()));
                     } else if kind.ends_with("PolyObject") {
                         cx.emit(Navigate::Enter(key.clone()));
                     } else {
