@@ -121,8 +121,16 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     symlink(&original, &alias).unwrap();
     let mut sources = BTreeMap::new();
     let mut budget = Budget::default();
+    let search = crate::media::Search::new(&crate::Options {
+        audio_root: Some(root.clone()),
+        ..Default::default()
+    })
+    .unwrap();
     for name in [SOURCE, CSD] {
-        observe_source(root, name.into(), &mut sources, &mut budget, &mut || Ok(())).unwrap();
+        observe_source(&search, name.into(), &mut sources, &mut budget, &mut || {
+            Ok(())
+        })
+        .unwrap();
     }
     let first = sources.get(&original).unwrap().recording.clone();
     assert_eq!(first.bytes, initial);
@@ -133,7 +141,7 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     assert!(matches!(
         verify_preparation(
             Err::<(), _>(unsupported()),
-            Some(root),
+            Some(&search),
             &sources,
             &mut || Ok(())
         ),
@@ -149,9 +157,12 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
         message: "test fallback".into(),
     });
     assert!(matches!(
-        verify_preparation(Err::<(), _>(ineligible), Some(root), &sources, &mut || Ok(
-            ()
-        )),
+        verify_preparation(
+            Err::<(), _>(ineligible),
+            Some(&search),
+            &sources,
+            &mut || Ok(())
+        ),
         Err(TrackMediaPreparationError::Media(
             EngineError::InvalidInput(_)
         ))
@@ -161,7 +172,7 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     fs::rename(&replacement, &original).unwrap();
     // Even a successful render must not publish derivatives after replacement.
     assert!(matches!(
-        verify_preparation(Ok(()), Some(root), &sources, &mut || Ok(())),
+        verify_preparation(Ok(()), Some(&search), &sources, &mut || Ok(())),
         Err(TrackMediaPreparationError::Media(
             EngineError::InvalidInput(_)
         ))
@@ -169,7 +180,7 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     assert!(matches!(
         verify_preparation(
             Err::<(), _>(unsupported()),
-            Some(root),
+            Some(&search),
             &sources,
             &mut || Ok(())
         ),
@@ -241,6 +252,7 @@ fn two_readers() -> (
     let source = Source {
         identity: super::super::open_source(
             &std::env::current_exe().unwrap().canonicalize().unwrap(),
+            &mut || Ok(()),
         )
         .unwrap()
         .1,

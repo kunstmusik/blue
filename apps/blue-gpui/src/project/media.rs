@@ -18,6 +18,7 @@ pub(super) struct MediaLayout {
     pending: Option<Arc<AtomicBool>>,
     channels: HashMap<String, u32>,
     paths: Vec<String>,
+    media_folder: String,
     mono: HashSet<String>,
     revision: u64,
     wave_request: Option<Arc<AtomicBool>>,
@@ -111,8 +112,25 @@ impl ProjectEditor {
         cx.notify();
     }
 
-    pub(crate) fn audio_revocation(&self) -> Arc<AtomicBool> {
-        self.session.audio_revoked.clone()
+    /// Media probes share only the audio grant, never script permissions.
+    pub(crate) fn audio_probe_options(&self) -> Option<blue_host::Options> {
+        Some(
+            blue_host::Options {
+                audio_root: Some(self.session.audio_root.clone()?),
+                audio_revoked: self.session.audio_revoked.clone(),
+                project_dir: self.session.directory().map(Path::to_owned),
+                ..Default::default()
+            }
+            .with_project_media(self.session.document()?),
+        )
+    }
+
+    /// Save As retires this token even when the directory stays the same.
+    pub(crate) fn audio_grant(&self) -> Option<&Arc<AtomicBool>> {
+        self.session
+            .audio_root
+            .as_ref()
+            .map(|_| &self.session.audio_revoked)
     }
 
     pub(crate) fn track_audio_root(&self) -> Option<&Path> {
@@ -150,7 +168,7 @@ impl ProjectEditor {
         let Some((window, owner)) = self.media.owner else {
             return;
         };
-        let Some(root) = self.session.audio_root.clone() else {
+        let Some(mut options) = self.audio_probe_options() else {
             return;
         };
         if !self.media.paths.iter().any(|source| source == path) {
@@ -163,12 +181,8 @@ impl ProjectEditor {
             token: token.clone(),
             preview: None,
         });
-        let options = blue_host::Options {
-            audio_root: Some(root),
-            cancelled: token.clone(),
-            timeout: std::time::Duration::from_secs(2),
-            ..Default::default()
-        };
+        options.cancelled = token.clone();
+        options.timeout = std::time::Duration::from_secs(2);
         let worker = cx.background_executor().spawn(async move {
             waveform_result(blue_host::read_track_waveform_detail(&path, &options))
         });
@@ -214,7 +228,7 @@ impl ProjectEditor {
         let Some((window, owner)) = self.media.owner else {
             return;
         };
-        let Some(root) = self.session.audio_root.clone() else {
+        let Some(mut options) = self.audio_probe_options() else {
             self.media.waveforms.clear();
             return;
         };
@@ -235,12 +249,8 @@ impl ProjectEditor {
 
         let token = Arc::new(AtomicBool::new(false));
         self.media.wave_request = Some(token.clone());
-        let options = blue_host::Options {
-            audio_root: Some(root),
-            cancelled: token.clone(),
-            timeout: std::time::Duration::from_secs(2),
-            ..Default::default()
-        };
+        options.cancelled = token.clone();
+        options.timeout = std::time::Duration::from_secs(2);
         let worker = cx.background_executor().spawn(async move {
             let mut waveforms = Vec::new();
             for path in paths {
@@ -351,7 +361,15 @@ impl ProjectEditor {
         // Re-evaluate enabled effects against the current graph immediately.
         // Do not reopen every WAV for an ordinary fader step.
         let paths = doc.track_audio_paths();
-        let inputs_changed = paths != self.media.paths;
+        let folder_changed = !paths.is_empty()
+            && self
+                .project_properties()
+                .is_some_and(|p| p.media_folder != self.media.media_folder);
+        if folder_changed {
+            self.media.waveforms.clear();
+            self.media.detail = None;
+        }
+        let inputs_changed = folder_changed || paths != self.media.paths;
         if inputs_changed {
             self.media.channels.clear();
         }
@@ -380,7 +398,7 @@ impl ProjectEditor {
         let Some((window, owner)) = self.media.owner else {
             return;
         };
-        let Some(root) = self.session.audio_root.clone() else {
+        let Some(mut options) = self.audio_probe_options() else {
             return;
         };
         let Some(doc) = self.session.document() else {
@@ -388,16 +406,13 @@ impl ProjectEditor {
         };
         self.media.cancel();
         self.media.paths = doc.track_audio_paths();
+        self.media.media_folder.clone_from(&options.media_folder);
         if self.media.paths.is_empty() {
             return;
         }
         let paths = self.media.paths.clone();
         let token = self.media.begin();
-        let options = blue_host::Options {
-            audio_root: Some(root),
-            cancelled: token.clone(),
-            ..Default::default()
-        };
+        options.cancelled = token.clone();
         let worker = cx
             .background_executor()
             .spawn(async move { blue_host::observe_audio(&paths, &options) });

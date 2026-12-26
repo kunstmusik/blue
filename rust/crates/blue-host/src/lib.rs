@@ -41,8 +41,8 @@ pub use java::{
 pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascript_score_object};
 pub use media::{
     AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedClipMedia, PreparedTrackMedia,
-    TrackAudioFile, TrackMediaPreparationError, observe_audio, prepare_audio_preview,
-    prepare_launcher, prepare_track_media, prepare_track_media_for_plan,
+    TrackAudioFile, TrackMediaPreparationError, inspect_project_audio, observe_audio,
+    prepare_audio_preview, prepare_launcher, prepare_track_media, prepare_track_media_for_plan,
     prepare_track_media_with_engine, prepare_track_media_with_runtime, read_track_waveform,
     read_track_waveform_detail, select_track_audio, select_track_audio_open,
     unresolved_audio_paths,
@@ -116,7 +116,11 @@ pub struct Options {
     /// `None` or `Some(Duration::ZERO)` uses the 30-second default.
     pub external_timeout: Option<Duration>,
     pub project_dir: Option<PathBuf>,
+    /// Absolute grants must already be canonical when captured. Do not
+    /// follow a replacement link by recanonicalizing them on each use.
     pub audio_root: Option<PathBuf>,
+    /// Search hint for standalone audio probes. Compilers read the committed document.
+    pub media_folder: String,
     /// Shared by all snapshots of one folder grant, independent of run cancellation.
     pub audio_revoked: Arc<AtomicBool>,
     pub timeout: Duration,
@@ -132,6 +136,7 @@ impl Default for Options {
             external_timeout: None,
             project_dir: None,
             audio_root: None,
+            media_folder: String::new(),
             audio_revoked: Arc::default(),
             timeout: MAX_TIME,
             cancelled: Arc::default(),
@@ -140,6 +145,16 @@ impl Default for Options {
 }
 
 impl Options {
+    pub fn with_project_media(mut self, doc: &ProjectDocument) -> Self {
+        if self.audio_root.is_some() {
+            self.media_folder = doc
+                .project_properties()
+                .map(|p| p.media_folder)
+                .unwrap_or_default();
+        }
+        self
+    }
+
     fn check(&self) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) {
             Err("Compilation cancelled".into())
@@ -157,7 +172,7 @@ pub fn compile(doc: &ProjectDocument, disk: bool, options: &Options) -> Result<S
     options.check()?;
     // A one-shot caller (including the CLI) may supply a relative directory.
     let mut bound = options.clone();
-    if let Some(root) = &options.audio_root {
+    if let Some(root) = options.audio_root.as_ref().filter(|p| p.is_relative()) {
         bound.audio_root = Some(root.canonicalize().map_err(|e| e.to_string())?);
     }
     compile_observed(doc, disk, &bound).0
@@ -214,6 +229,7 @@ pub fn prepare_clips(
     metering: bool,
     options: &Options,
 ) -> Result<(PreparedClipScore, EnginePlan), String> {
+    let options = &options.clone().with_project_media(doc);
     let mut media = media::Media::inspect(Vec::new(), options);
     generate(doc, options, &mut media, |java, _, callback| {
         doc.prepare_clips(
@@ -245,6 +261,7 @@ fn compile_with_media<T>(
     } else {
         Vec::new()
     };
+    let options = &options.clone().with_project_media(doc);
     let mut media = media::Media::inspect(paths, options);
     let result = generate(doc, options, &mut media, compile);
     let validated = media.validate(options);
@@ -296,21 +313,13 @@ fn generate<T>(
     result.map_err(|e| e.to_string())
 }
 
-fn resolve_audio_path(root: &Path, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    // The grant is already canonical. Re-resolving it here could grant a
-    // different directory after a move followed by a symlink replacement.
-    let file = root.join(path).canonicalize()?;
-    if !root.is_dir() || !file.starts_with(root) || !file.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Expected a file inside the audio root",
-        ));
-    }
-    Ok(file)
+fn resolve(search: &media::Search, path: &str, options: &Options) -> io::Result<HostReply> {
+    let file = search.resolve(Path::new(path))?;
+    options.check().map_err(io::Error::other)?;
+    audio_reply(file)
 }
 
-fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
-    let file = resolve_audio_path(root, path)?;
+fn audio_reply(file: PathBuf) -> io::Result<HostReply> {
     let mut reader = File::open(&file)?;
     let len = reader.metadata()?.len();
     let (channels, sample_rate, frames) = wav(&mut reader, len)?;
@@ -654,8 +663,12 @@ mod tests {
         bytes.extend_from_slice(b"\x04\0\x10\0data\x04\0\0\0\0\0\0\0");
         let path = root.join("test.wav");
         fs::write(&path, &bytes).unwrap();
+        let options = Options {
+            audio_root: Some(root.clone()),
+            ..Options::default()
+        };
         assert!(matches!(
-            resolve(&root, "test.wav").unwrap(),
+            resolve(&media::Search::new(&options).unwrap(), "test.wav", &options).unwrap(),
             HostReply::Audio {
                 channels: 2,
                 sample_rate: 44100,
@@ -668,10 +681,6 @@ mod tests {
             "<soundFileName>test.wav</soundFileName>",
         ));
         assert!(compile(&doc, false, &Options::default()).is_err());
-        let options = Options {
-            audio_root: Some(root.clone()),
-            ..Options::default()
-        };
         assert!(compile(&doc, false, &options).unwrap().contains("test.wav"));
         let track = load(&SINE.replace(
             "  </score>",
@@ -720,14 +729,20 @@ mod tests {
         assert!(channels.is_empty());
         let inner = root.join("inner");
         fs::create_dir(&inner).unwrap();
-        assert_eq!(
-            resolve(&inner, "../test.wav").unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
         let restricted = Options {
             audio_root: Some(inner),
             ..Options::default()
         };
+        assert_eq!(
+            resolve(
+                &media::Search::new(&restricted).unwrap(),
+                "../test.wav",
+                &restricted
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::PermissionDenied
+        );
         assert!(observe_audio(&["../test.wav".to_owned()], &restricted).is_empty());
         let outside = load(
             &SINE

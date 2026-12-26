@@ -21,7 +21,13 @@ use gpui_kit::{
     },
     *,
 };
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Clone)]
 pub(super) struct Scope {
@@ -228,6 +234,7 @@ pub(crate) struct SoundObjectEditor {
     notice: Option<String>,
     audio: Option<(String, blue_host::TrackAudioFile)>,
     audio_error: Option<String>,
+    audio_grant: Option<Arc<AtomicBool>>,
     probe: Option<Task<()>>,
     _escape: Subscription,
     _project_events: Subscription,
@@ -366,6 +373,7 @@ impl SoundObjectEditor {
             notice: None,
             audio: None,
             audio_error: None,
+            audio_grant: None,
             probe: None,
             _escape: escape,
             _project_events: project_events,
@@ -429,11 +437,27 @@ impl SoundObjectEditor {
     pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let next = project.inspected_sound_object();
+        let grant_changed = match (self.audio_grant.as_ref(), project.audio_grant()) {
+            (Some(before), Some(now)) => !Arc::ptr_eq(before, now),
+            (None, None) => false,
+            _ => true,
+        };
         let editable = project.can_set_range(cx);
         if self
             .score_test
             .cancel_object_unless(|scope| scope.current(self, window, cx))
         {
+            cx.notify();
+        }
+        // A grant change need not replace the object binding. Clear stale
+        // metadata even when an in-progress text draft prevents rebinding.
+        if grant_changed
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|d| matches!(&d.binding.content, SoundObjectContent::AudioFile { .. }))
+        {
+            self.observe_audio(cx);
             cx.notify();
         }
         let editable_changed = std::mem::replace(&mut self.project_editable, editable) != editable;
@@ -683,6 +707,7 @@ impl SoundObjectEditor {
     // on selection and undo, with the same authorization boundary as playback.
     fn observe_audio(&mut self, cx: &mut Context<Self>) {
         self.probe = None;
+        self.audio_grant = self.project.read(cx).audio_grant().cloned();
         self.audio = None;
         self.audio_error = None;
         let Some(draft) = &self.draft else { return };
@@ -693,32 +718,20 @@ impl SoundObjectEditor {
         if !self.visible || file_path.is_empty() {
             return;
         }
-        let Some(root) = self
-            .project
-            .read(cx)
-            .track_audio_root()
-            .map(std::path::PathBuf::from)
-        else {
+        let Some(options) = self.project.read(cx).audio_probe_options() else {
             self.audio_error = Some("Audio folder access is required to inspect this file.".into());
             return;
         };
-        let path = root.join(file_path);
-        let grant = root.clone();
-        let task = cx.background_executor().spawn(async move {
-            blue_host::select_track_audio(
-                &path,
-                None,
-                &blue_host::Options {
-                    audio_root: Some(grant),
-                    ..Default::default()
-                },
-            )
-        });
+        let path = file_path.clone();
+        let revoked = options.audio_revoked.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { blue_host::inspect_project_audio(&path, &options) });
         self.probe = Some(cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
                 if !view.visible
-                    || view.project.read(cx).track_audio_root() != Some(root.as_path())
+                    || !view.current_audio_grant(&revoked, cx)
                     || !view
                         .draft
                         .as_ref()
@@ -740,6 +753,15 @@ impl SoundObjectEditor {
                 cx.notify();
             });
         }));
+    }
+
+    fn current_audio_grant(&self, token: &Arc<AtomicBool>, cx: &App) -> bool {
+        !token.load(Ordering::Acquire)
+            && self
+                .project
+                .read(cx)
+                .audio_grant()
+                .is_some_and(|grant| Arc::ptr_eq(grant, token))
     }
 
     pub(super) fn poly_scope(&self, window: &Window, cx: &App) -> Option<PolyScope> {
@@ -916,5 +938,63 @@ impl SoundObjectEditor {
     pub(super) fn report(&mut self, message: String, cx: &mut Context<Self>) {
         self.notice = Some(message);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use crate::{Input, SaveAsProject, project::ProjectEditor, test_support};
+    use gpui_kit::{self as gpui, Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn audio_file_metadata_follows_grant_and_save_as_without_reselection(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("original.blue");
+        let xml = test_support::SINE
+            .replace("GenericScore", "AudioFile")
+            .replace(
+                "<score>i1 0 2 440 0.2</score>",
+                "<soundFileName>sample.wav</soundFileName>",
+            );
+        std::fs::write(&file, xml).unwrap();
+        test_support::write_track_wave(&root.join("sample.wav"), 100, 200);
+        test_support::init(cx);
+        let (shell, mut view) =
+            test_support::open(cx, Input::from(ProjectEditor::open(file, true)));
+        if view.has_pending_prompt() {
+            view.simulate_prompt_answer("Cancel");
+            view.run_until_parked();
+        }
+        let editor = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
+        let project = cx.read(|cx| editor.read(cx).project.clone());
+        let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
+        view.simulate_click(block.center(), Modifiers::none());
+        view.run_until_parked();
+        let status = |cx: &gpui::App| {
+            let editor = editor.read(cx);
+            (editor.audio.is_some(), editor.audio_error.is_some())
+        };
+        assert_eq!(cx.read(status), (false, true));
+        let grant = |view: &mut gpui::VisualTestContext| {
+            view.update(|_, cx| {
+                project.update(cx, |project, cx| {
+                    project.grant_audio_folder(root.clone(), cx)
+                })
+            });
+            view.run_until_parked();
+        };
+        grant(&mut view);
+        assert_eq!(cx.read(status), (true, false));
+        let first = cx.read(|cx| editor.read(cx).audio_grant.clone().unwrap());
+        view.dispatch_action(SaveAsProject);
+        view.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(root.join("copy.blue")));
+        view.run_until_parked();
+        assert_eq!(cx.read(status), (false, true));
+        grant(&mut view);
+        assert_eq!(cx.read(status), (true, false));
+        // A delayed result for the identical folder must fail after regrant.
+        assert!(!cx.read(|cx| editor.read(cx).current_audio_grant(&first, cx)));
     }
 }

@@ -119,7 +119,7 @@ fn check(doc: &ProjectDocument, edited: bool) {
 
 fn profiles(doc: &ProjectDocument, root: &Path) -> [String; 2] {
     let host = blue_host::Options {
-        audio_root: Some(root.to_owned()),
+        audio_root: Some(root.canonicalize().unwrap()),
         ..Default::default()
     };
     [false, true].map(|disk| blue_host::compile(doc, disk, &host).unwrap())

@@ -1,10 +1,12 @@
 //! Track previews inspect authorized WAV headers. Missing files mean an
 //! unknown layout until an actual playback request requires the asset.
-use super::{HostReply, Options, resolve, resolve_audio_path};
+use super::{HostReply, Options, resolve};
 use std::collections::HashMap;
 
 mod prepared;
 mod preview;
+mod search;
+pub(crate) use search::Search;
 mod waveform;
 pub use prepared::{
     PreparedClipMedia, PreparedTrackMedia, TrackMediaPreparationError, prepare_launcher,
@@ -13,15 +15,15 @@ pub use prepared::{
 };
 pub use preview::{AUDIO_PREVIEW_WAV, AudioPreview, prepare_audio_preview};
 pub use waveform::{
-    AudioWaveform, TrackAudioFile, read_track_waveform, read_track_waveform_detail,
-    select_track_audio, select_track_audio_open,
+    AudioWaveform, TrackAudioFile, inspect_project_audio, read_track_waveform,
+    read_track_waveform_detail, select_track_audio, select_track_audio_open,
 };
 
 /// No runtime or project code runs here. Pass the canonical directory
 /// selected on launch, including for subsequent probes.
 pub fn observe_audio(paths: &[String], options: &Options) -> HashMap<String, u32> {
     let mut channels = HashMap::new();
-    let Some(root) = options.audio_root.as_deref() else {
+    let Some(search) = Search::new(options) else {
         return channels;
     };
     for path in paths {
@@ -30,7 +32,7 @@ pub fn observe_audio(paths: &[String], options: &Options) -> HashMap<String, u32
         }
         if let Ok(HostReply::Audio {
             channels: count, ..
-        }) = resolve(root, path)
+        }) = resolve(&search, path, options)
         {
             channels.insert(path.clone(), count);
         }
@@ -49,17 +51,13 @@ fn unresolved_with(
     options: &Options,
     readable: impl Fn(&std::path::Path) -> std::io::Result<()>,
 ) -> Result<Vec<String>, String> {
-    let root = options
-        .audio_root
-        .as_deref()
-        .filter(|root| root.is_absolute())
-        .ok_or("Audio access disabled")?;
+    let search = Search::new(options).ok_or("Audio access disabled")?;
     let mut unresolved = Vec::new();
     for path in paths {
         options.check()?;
         // Metadata access alone does not mean that playback can open the
         // file. Probe only an authorized regular file, without decoding it.
-        let file = resolve_audio_path(root, path);
+        let file = search.resolve(path.as_ref());
         options.check()?;
         if file.and_then(|file| readable(&file)).is_err() {
             unresolved.push(path.clone());
@@ -83,11 +81,8 @@ impl Media {
     // On-load code can create or replace a WAV. A preliminary layout seed
     // cannot supply a playback path or override a fresh reader observation.
     pub fn audio(&mut self, path: &str, options: &Options) -> Result<HostReply, String> {
-        let root = options
-            .audio_root
-            .as_deref()
-            .ok_or("Audio access disabled")?;
-        let reply = resolve(root, path).map_err(|error| error.to_string());
+        let search = Search::new(options).ok_or("Audio access disabled")?;
+        let reply = resolve(&search, path, options).map_err(|error| error.to_string());
         if self.channels.contains_key(path) || self.paths.iter().any(|p| p == path) {
             if let Ok(HostReply::Audio { channels, .. }) = &reply {
                 self.channels.insert(path.into(), *channels);
@@ -112,7 +107,32 @@ impl Media {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io, path::Path, sync::atomic::Ordering};
+    use std::{
+        fs,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    use std::{io, path::Path};
+
+    pub(super) struct Directory(pub(super) std::path::PathBuf);
+
+    impl Directory {
+        pub(super) fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "blue-waveform-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn discovery_checks_read_access_only_inside_the_grant_and_stops_on_revocation() {

@@ -1476,6 +1476,13 @@ and temporary files, you can decline and keep editing. Try again later with
 there. Relinking is undoable. The chosen folder grants no script access.
 Save As and Revert end access granted in the picker.
 
+Blue looks for a relative recording beside the project, then in the chosen
+audio folder. For a bare filename it also checks the project media directory
+(default `media`) and the directory named by `SFDIR`, in that order.
+Every file must still be inside the authorized folder. An absolute path
+or local `file:` URI names one file directly. Moving the project or setting
+an environment variable grants no additional access.
+
 You can also supply a folder at launch.
 
 ```sh

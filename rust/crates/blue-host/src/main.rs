@@ -25,7 +25,11 @@ fn run() -> Result<(), String> {
                 jar = Some(PathBuf::from(args.next().ok_or(USAGE)?))
             }
             Some("--audio-root") if options.audio_root.is_none() => {
-                options.audio_root = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+                options.audio_root = Some(
+                    PathBuf::from(args.next().ok_or(USAGE)?)
+                        .canonicalize()
+                        .map_err(|e| e.to_string())?,
+                )
             }
             Some("--help") => {
                 println!(
@@ -39,6 +43,13 @@ fn run() -> Result<(), String> {
         }
     }
     let path = file.ok_or(USAGE)?;
+    if options.audio_root.is_some() {
+        options.project_dir = path
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .parent()
+            .map(PathBuf::from);
+    }
     if let Some(jar) = jar {
         let project = std::path::absolute(&path).map_err(|e| e.to_string())?;
         options.java = Some(JavaConfig::new(jar, project.parent().ok_or(USAGE)?));

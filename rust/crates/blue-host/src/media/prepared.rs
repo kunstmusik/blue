@@ -5,7 +5,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-use crate::{Options, engine::EngineError, resolve_audio_path, wav};
+use super::Search;
+use crate::{Options, engine::EngineError, wav};
 use blue_data::project::{
     CompileError, HostReply, HostRequest, PreparedTrackEvent, PreparedTrackScore,
     PreparedTrackStretch, ProjectDocument,
@@ -81,7 +82,7 @@ impl PreparedTrackMedia {
             check()
         };
         verify()?;
-        verify_sources(&self.media.root, &self.media.sources, &mut verify)
+        verify_sources(&self.media.search, &self.media.sources, &mut verify)
     }
 }
 
@@ -96,18 +97,18 @@ fn check_grant(revoked: &AtomicBool) -> Result<(), EngineError> {
 
 struct Media {
     revoked: Arc<AtomicBool>,
-    root: PathBuf,
+    search: Search,
     sources: BTreeMap<PathBuf, Source>,
     recordings: BTreeMap<u64, Arc<Recording>>,
 }
 
 fn verify_sources(
-    root: &Path,
+    search: &Search,
     sources: &BTreeMap<PathBuf, Source>,
     check: &mut impl FnMut() -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     for (path, source) in sources {
-        source.verify(root, path, check)?;
+        source.verify(search, path, check)?;
     }
     check()
 }
@@ -203,9 +204,12 @@ fn prepare(
     plan: Option<&blue_data::project::EnginePlan>,
     metering: bool,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    capture(options, executable, plan, |host| {
-        document.prepare_track_score_with(host, metering)
-    })
+    capture(
+        &options.clone().with_project_media(document),
+        executable,
+        plan,
+        |host| document.prepare_track_score_with(host, metering),
+    )
 }
 
 /// Only a grant-bound, captured recording can enter the audio launcher.
@@ -233,11 +237,16 @@ pub fn prepare_launcher(
             .map(|(score, plan)| (score, plan, None));
     }
     let mut launcher = None;
-    let recording = capture(options, None, None, |host| {
-        let (score, track) = document.prepare_audio_bin(metering, host)?;
-        launcher = Some(score);
-        Ok(track)
-    })
+    let recording = capture(
+        &options.clone().with_project_media(document),
+        None,
+        None,
+        |host| {
+            let (score, track) = document.prepare_audio_bin(metering, host)?;
+            launcher = Some(score);
+            Ok(track)
+        },
+    )
     .map_err(|e| e.to_string())?;
     let launcher = launcher.ok_or("Missing captured audio bin.")?;
     let plan = document
@@ -273,28 +282,28 @@ fn capture(
         check(&options.cancelled, deadline, "prepare Track recording")
     };
     check().map_err(MediaError)?;
-    let root = options
-        .audio_root
-        .as_deref()
-        .filter(|path| path.is_absolute());
+    let search = Search::new(options);
+    let search = search.as_ref();
     let mut sources = BTreeMap::new();
     let mut budget = Budget::default();
     let mut failure = None;
     let score = compile(&mut |request| {
         let result = match request {
-            HostRequest::Audio { path } => root
+            HostRequest::Audio { path } => search
                 .ok_or_else(|| {
                     EngineError::InvalidInput("Authorize the Track audio folder first".into())
                 })
-                .and_then(|root| {
-                    let result = observe_source(root, path.clone(), &mut sources, &mut budget, &mut check);
+                .and_then(|search| {
+                    let result = observe_source(search, path.clone(), &mut sources, &mut budget, &mut check);
                     if let Some(plan) = plan {
                         let observation;
                         let reply = match &result {
                             Ok(reply) => reply,
                             Err(EngineError::UnsupportedCapability(_)) => {
                                 // A quota can reject a file before capture.
-                                observation = crate::resolve(root, &path).map_err(media_read)?;
+                                let file = search.resolve(Path::new(&path)).map_err(media_read)?;
+                                check()?;
+                                observation = crate::audio_reply(file).map_err(media_read)?;
                                 &observation
                             }
                             Err(_) => return result,
@@ -323,15 +332,15 @@ fn capture(
                 .map_err(MediaError)
         }),
     };
-    let (score, recordings) = verify_preparation(result, root, &sources, &mut check)?;
-    let root = root.ok_or(MediaError(EngineError::Protocol(
+    let (score, recordings) = verify_preparation(result, search, &sources, &mut check)?;
+    let search = search.ok_or(MediaError(EngineError::Protocol(
         "unverified Track audio folder",
     )))?;
     Ok(PreparedTrackMedia {
         score,
         media: Arc::new(Media {
             revoked: options.audio_revoked.clone(),
-            root: root.to_owned(),
+            search: search.to_owned(),
             sources,
             recordings,
         }),
@@ -340,7 +349,7 @@ fn capture(
 
 fn verify_preparation<T>(
     result: Result<T, TrackMediaPreparationError>,
-    root: Option<&Path>,
+    search: Option<&Search>,
     sources: &BTreeMap<PathBuf, Source>,
     check: &mut impl FnMut() -> Result<(), EngineError>,
 ) -> Result<T, TrackMediaPreparationError> {
@@ -352,8 +361,8 @@ fn verify_preparation<T>(
         // An ineligible or unsupported candidate may reopen the originals
         // on ordinary playback. A changed capture must reach the caller as
         // a failure even if preparation stopped before all sources resolved.
-        if let Some(root) = root {
-            verify_sources(root, sources, check).map_err(Media)?;
+        if let Some(search) = search {
+            verify_sources(search, sources, check).map_err(Media)?;
         } else {
             check().map_err(Media)?;
         }
@@ -423,14 +432,15 @@ fn derived_wave_bytes(stretch: &PreparedTrackStretch) -> Result<u64, EngineError
 }
 
 fn observe_source(
-    root: &Path,
+    search: &Search,
     authored: String,
     sources: &mut BTreeMap<PathBuf, Source>,
     budget: &mut Budget,
     check: &mut impl FnMut() -> Result<(), EngineError>,
 ) -> Result<HostReply, EngineError> {
     check()?;
-    let path = resolve_audio_path(root, &authored)
+    let path = search
+        .resolve(Path::new(&authored))
         .map_err(|error| EngineError::Io("Locate Track recording", error))?;
     use std::collections::btree_map::Entry;
     let source = match sources.entry(path) {
@@ -457,7 +467,7 @@ fn capture_source(
     let text = path
         .to_str()
         .ok_or_else(|| EngineError::InvalidInput("Non-Unicode Track recording path".into()))?;
-    let (mut file, before) = open_source(path)?;
+    let (mut file, before) = open_source(path, check)?;
     budget.retain(before.metadata.len())?;
     let mut bytes = vec![0; before.metadata.len() as usize];
     for chunk in bytes.chunks_mut(CHUNK_BYTES) {
@@ -483,12 +493,12 @@ fn capture_source(
 impl Source {
     fn verify(
         &self,
-        root: &Path,
+        search: &Search,
         path: &Path,
         check: &mut impl FnMut() -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
-        self.verify_paths(root, path, check)?;
-        let (mut file, before) = open_source(path)?;
+        self.verify_paths(search, path, check)?;
+        let (mut file, before) = open_source(path, check)?;
         if !self.identity.matches(&before)
             || before.metadata.len() != self.recording.bytes.len() as u64
         {
@@ -505,18 +515,19 @@ impl Source {
         }
         ensure_eof(&mut file)?;
         verify_open_source(path, &before, &file)?;
-        self.verify_paths(root, path, check)
+        self.verify_paths(search, path, check)
     }
 
     fn verify_paths(
         &self,
-        root: &Path,
+        search: &Search,
         path: &Path,
         check: &mut impl FnMut() -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
         for authored in &self.authored {
             check()?;
-            let resolved = resolve_audio_path(root, authored)
+            let resolved = search
+                .resolve(Path::new(authored))
                 .map_err(|error| EngineError::Io("Recheck Track recording", error))?;
             if resolved != path {
                 return Err(changed());
@@ -563,10 +574,14 @@ impl SourceIdentity {
     }
 }
 
-fn open_source(path: &Path) -> Result<(File, SourceIdentity), EngineError> {
+fn open_source(
+    path: &Path,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<(File, SourceIdentity), EngineError> {
     if !fs::symlink_metadata(path).map_err(media_read)?.is_file() {
         return Err(changed());
     }
+    check()?;
     let file = File::open(path).map_err(media_read)?;
     let identity = SourceIdentity::read(path, &file)?;
     verify_open_source(path, &identity, &file)?;

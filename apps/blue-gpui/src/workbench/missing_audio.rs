@@ -23,10 +23,7 @@ use gpui_kit::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 
 mod folder;
@@ -46,15 +43,13 @@ struct Scope {
     document: String,
     revision: u32,
     prompt_epoch: Option<u64>,
-    audio_revoked: Arc<AtomicBool>,
-    audio_root: PathBuf,
+    audio: blue_host::Options,
     project_file: PathBuf,
-    cancelled: Arc<AtomicBool>,
 }
 
 impl Scope {
     fn current(&self, window: &Window, cx: &App) -> bool {
-        if self.cancelled.load(Ordering::Acquire)
+        if self.audio.cancelled.load(Ordering::Acquire)
             || window.has_active_prompt()
             || self.window != window.window_handle()
             || window_content_id(window, cx) != Some(self.root)
@@ -74,12 +69,12 @@ impl Scope {
         let shell = shell.read(cx);
         let editor = self.editor.read(cx);
         matches!(&shell.playback, Playback::Project(current) if *current == self.editor)
-            && !self.audio_revoked.load(Ordering::Acquire)
+            && !self.audio.audio_revoked.load(Ordering::Acquire)
             && editor.prompt_epoch() == self.prompt_epoch
             && !editor.prompt_active()
             && !editor.script_prompt_open()
             && editor.path() == Some(self.project_file.as_path())
-            && editor.track_audio_root() == Some(self.audio_root.as_path())
+            && editor.track_audio_root() == self.audio.audio_root.as_deref()
             && editor.transport().is_some_and(|transport| {
                 transport.patch.document == self.document
                     && transport.patch.revision == self.revision
@@ -87,12 +82,7 @@ impl Scope {
     }
 
     fn options(&self) -> blue_host::Options {
-        blue_host::Options {
-            audio_root: Some(self.audio_root.clone()),
-            audio_revoked: self.audio_revoked.clone(),
-            cancelled: self.cancelled.clone(),
-            ..Default::default()
-        }
+        self.audio.clone()
     }
 
     fn inspect(&self, path: &Path) -> Result<(blue_host::TrackAudioFile, FileVersion), String> {
@@ -125,7 +115,7 @@ struct Repair {
 
 impl Drop for Repair {
     fn drop(&mut self) {
-        self.scope.cancelled.store(true, Ordering::Release);
+        self.scope.audio.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -139,7 +129,7 @@ impl Workbench {
             return None;
         };
         let project = editor.read(cx);
-        let (Some(project_file), Some(audio_root)) = (project.path(), project.track_audio_root())
+        let (Some(project_file), Some(audio)) = (project.path(), project.audio_probe_options())
         else {
             return None;
         };
@@ -158,11 +148,9 @@ impl Workbench {
             root,
             document: transport.patch.document.clone(),
             revision: transport.patch.revision,
-            audio_root: audio_root.to_owned(),
-            audio_revoked: project.audio_revocation(),
+            audio,
             prompt_epoch: project.prompt_epoch(),
             project_file: project_file.to_owned(),
-            cancelled: Arc::default(),
         };
         Some((scope, paths))
     }
@@ -174,7 +162,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let token = scope.cancelled.clone();
+        let token = scope.audio.cancelled.clone();
         let rows = paths
             .into_iter()
             .map(|original| Row {
@@ -185,7 +173,7 @@ impl Workbench {
         let dialog = cx.new(|cx| Repair {
             _observe: cx.observe(&scope.editor, |repair: &mut Repair, _, cx| {
                 if !repair.scope.project_current(cx) {
-                    repair.scope.cancelled.store(true, Ordering::Release);
+                    repair.scope.audio.cancelled.store(true, Ordering::Release);
                     cx.notify();
                 }
             }),
@@ -271,7 +259,7 @@ impl Workbench {
             }
             return;
         }
-        let token = scope.cancelled.clone();
+        let token = scope.audio.cancelled.clone();
         self.missing_audio_discovery = Some(token.clone());
         let options = scope.options();
         let scan = cx
@@ -493,7 +481,7 @@ impl Repair {
     }
 
     fn close(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.scope.cancelled.store(true, Ordering::Release);
+        self.scope.audio.cancelled.store(true, Ordering::Release);
         if let Some(id) = self.dialog.take() {
             let window = window.window_handle();
             cx.defer(move |cx| {

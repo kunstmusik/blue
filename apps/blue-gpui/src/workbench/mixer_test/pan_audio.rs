@@ -95,7 +95,7 @@ fn expect<const N: usize>(frames: &[[i16; N]], start_ms: usize, expected: [f64; 
 fn offline_linked_tracks_have_one_pan_stage_and_follow_gates() {
     let dir = media_study();
     let options = blue_host::Options {
-        audio_root: Some(dir.path().to_owned()),
+        audio_root: Some(dir.path().canonicalize().unwrap()),
         ..Default::default()
     };
     let mut h = load(TRACKS);

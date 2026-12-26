@@ -673,3 +673,83 @@ fn manual_check_without_references_reports_no_unresolved_files(cx: &mut TestAppC
     );
     assert!(!cx.did_prompt_for_paths());
 }
+
+#[gpui::test]
+fn media_folder_change_invalidates_waveform_and_replays_without_relink(cx: &mut TestAppContext) {
+    use crate::project::WaveformPreview;
+    use blue_data::project::ProjectPropertiesEdit;
+
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("custom");
+    fs::create_dir(&folder).unwrap();
+    test_support::write_track_wave(&folder.join("source.wav"), 100, 200);
+    let file = dir.path().join("study.blue");
+    fs::write(
+        &file,
+        TRACK_MEDIA.replace(
+            "<projectProperties>",
+            "<projectProperties><mediaFolder>custom</mediaFolder>",
+        ),
+    )
+    .unwrap();
+    let project = ProjectEditor::with_runtime(
+        file.clone(),
+        true,
+        None,
+        Some(dir.path().canonicalize().unwrap()),
+    );
+    let (shell, mut view) = test_support::open(cx, crate::Input::from(project));
+    let editor = cx.read(|cx| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        editor.clone()
+    });
+    let ready = |cx: &gpui::App| {
+        matches!(
+            editor.read(cx).waveform("source.wav"),
+            Some(WaveformPreview::Ready(_))
+        )
+    };
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    assert!(cx.read(ready));
+    view.update(|window, cx| {
+        editor.update(cx, |project, cx| {
+            let patch = project
+                .history()
+                .unwrap()
+                .document()
+                .project_properties_patch(ProjectPropertiesEdit {
+                    media_folder: Some("other".into()),
+                    ..Default::default()
+                });
+            assert!(project.command(
+                Command::from(ProjectOperation::ProjectProperties(patch)),
+                |_| {},
+                window,
+                cx,
+            ));
+        })
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| matches!(
+        editor.read(cx).waveform("source.wav"),
+        Some(WaveformPreview::Missing)
+    )));
+    view.dispatch_action(UndoProject);
+    view.run_until_parked();
+    assert!(cx.read(ready));
+    cx.read(|cx| {
+        assert_eq!(paths(editor.read(cx)), ["source.wav"]);
+        assert!(!editor.read(cx).history().unwrap().dirty());
+    });
+    view.dispatch_action(RedoProject);
+    view.run_until_parked();
+    assert!(!cx.read(ready));
+    view.dispatch_action(SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(file, true);
+    assert_eq!(paths(&reopened), ["source.wav"]);
+    assert_eq!(reopened.project_properties().unwrap().media_folder, "other");
+}

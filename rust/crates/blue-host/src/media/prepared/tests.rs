@@ -62,7 +62,7 @@ fn captured_bin_rejects_replacement_even_with_matching_bytes_and_times() {
             .recording
     };
     let original = capture();
-    let (file, before) = open_source(&path).unwrap();
+    let (file, before) = open_source(&path, &mut || Ok(())).unwrap();
     let metadata = file.metadata().unwrap();
     fs::write(&replacement, &bytes).unwrap();
     let times = fs::FileTimes::new().set_modified(metadata.modified().unwrap());
@@ -93,4 +93,50 @@ fn captured_bin_rejects_replacement_even_with_matching_bytes_and_times() {
     capture().verify_sources(|| Ok(())).unwrap();
     drop((file, before, original));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn source_capture_and_reverification_check_cancellation_before_open() {
+    let dir = crate::media::tests::Directory::new();
+    let file = dir.0.join("take.wav");
+    fs::write(&file, crate::audio_bin::stereo_take()).unwrap();
+    let options = Options {
+        audio_root: Some(dir.0.clone()),
+        ..Default::default()
+    };
+    let search = Search::new(&options).unwrap();
+    let mut sources = BTreeMap::new();
+    let mut budget = Budget::default();
+    let mut calls = 0;
+    let mut cancel_after_lookup = || {
+        calls += 1;
+        if calls == 2 {
+            Err(EngineError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    assert!(matches!(
+        observe_source(
+            &search,
+            "take.wav".into(),
+            &mut sources,
+            &mut budget,
+            &mut cancel_after_lookup
+        ),
+        Err(EngineError::Cancelled)
+    ));
+    assert_eq!(budget.retained, 0);
+    observe_source(
+        &search,
+        "take.wav".into(),
+        &mut sources,
+        &mut budget,
+        &mut || Ok(()),
+    )
+    .unwrap();
+    assert!(matches!(
+        verify_sources(&search, &sources, &mut || Err(EngineError::Cancelled)),
+        Err(EngineError::Cancelled)
+    ));
 }

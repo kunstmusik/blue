@@ -1,5 +1,5 @@
 //! Bounded, read-only inspection for Track media selection and visual previews.
-use crate::{Options, WavHeader, resolve_audio_path, wav_header};
+use crate::{Options, WavHeader, wav_header};
 use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
@@ -54,12 +54,10 @@ impl AudioWaveform {
 
 fn open_audio(path: impl AsRef<Path>, options: &Options) -> io::Result<(PathBuf, File, WavHeader)> {
     options.check().map_err(io::Error::other)?;
-    let root = options
-        .audio_root
-        .as_deref()
-        .filter(|root| root.is_absolute())
+    let search = super::Search::new(options)
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "Audio access disabled"))?;
-    let path = resolve_audio_path(root, path)?;
+    let path = search.resolve(path.as_ref())?;
+    options.check().map_err(io::Error::other)?;
     let mut file = File::open(&path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -70,6 +68,12 @@ fn open_audio(path: impl AsRef<Path>, options: &Options) -> io::Result<(PathBuf,
     }
     let header = wav_header(&mut file, metadata.len())?;
     Ok((path, file, header))
+}
+
+/// Probe an authored AudioFile reference without making it a picker path.
+pub fn inspect_project_audio(reference: &str, options: &Options) -> io::Result<TrackAudioFile> {
+    let (path, _, header) = open_audio(reference, options)?;
+    track_audio_file(&path, &header, options)
 }
 
 pub fn select_track_audio(
@@ -94,12 +98,6 @@ pub fn select_track_audio_open(
         ));
     }
     let (path, file, header) = open_audio(path, options)?;
-    if !matches!(header.channels, 1 | 2) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Choose a mono or stereo WAV.",
-        ));
-    }
     let project_dir = project_file.and_then(Path::parent).and_then(|dir| {
         let dir = if dir.as_os_str().is_empty() {
             Path::new(".")
@@ -110,22 +108,42 @@ pub fn select_track_audio_open(
     });
     let reference = match (options.audio_root.as_deref(), project_dir.as_deref()) {
         (Some(root), Some(directory)) if root == directory => {
-            path.strip_prefix(root).unwrap_or(&path)
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if super::Search::new(options)
+                .and_then(|search| search.resolve(relative).ok())
+                .as_ref()
+                == Some(&path)
+            {
+                relative
+            } else {
+                &path
+            }
         }
         _ => &path,
     };
+    Ok((track_audio_file(reference, &header, options)?, file))
+}
+
+fn track_audio_file(
+    reference: &Path,
+    header: &WavHeader,
+    options: &Options,
+) -> io::Result<TrackAudioFile> {
+    if !matches!(header.channels, 1 | 2) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Choose a mono or stereo WAV.",
+        ));
+    }
     let reference = reference
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid audio reference."))?;
     options.check().map_err(io::Error::other)?;
-    Ok((
-        TrackAudioFile {
-            path: authored_audio_path(reference),
-            channels: header.channels,
-            duration_seconds: duration(&header),
-        },
-        file,
-    ))
+    Ok(TrackAudioFile {
+        path: authored_audio_path(reference),
+        channels: header.channels,
+        duration_seconds: duration(header),
+    })
 }
 
 #[cfg(windows)]
@@ -252,32 +270,9 @@ fn sample(bytes: &[u8], format: u32) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::Directory;
     use super::*;
-    use std::{
-        fs,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
-    struct Directory(PathBuf);
-
-    impl Directory {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "blue-waveform-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&root).unwrap();
-            Self(root.canonicalize().unwrap())
-        }
-    }
-
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use std::{fs, sync::atomic::Ordering};
 
     fn stereo_wav() -> Vec<u8> {
         let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
