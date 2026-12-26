@@ -1,0 +1,14 @@
+## Implementation
+
+Use the controlled 211b composition and a larger deterministic variant under the 215a protocol. Record results in openspec/specs/rust-development/evidence.md.
+
+- [ ] 1.1 Separate command to compilation, first verified non-silent sample, Stop to retirement and replay onset. Compare repeated runs and retained processes against 214b. Verify physical output only with authorized hardware.
+- [ ] 1.2 Measure rendered audio seconds per elapsed second and cancel to cleanup at matched progress. Verify PCM and recovery independently. Publish raw samples, missing stages and errors alongside successful distributions. No timing gates in ordinary CI.
+- [ ] 1.3 Predeclare the onset detector and clock. Use a known non-silent first frame or account for authored silence independently. Keep the exact exchanged composition and separately hashed constant-tempo control distinct. Report paced realtime, accelerated null and offline runs separately.
+
+## Delivery
+
+- [ ] 2.1 Checks — Run `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.
+- [ ] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
+- [ ] 2.3 Review — Obtain independent adversarial review of failures, scope, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
+- [ ] 2.4 Evidence — Update `openspec/specs/rust-development/evidence.md`, electron-parity.md and the roadmap with results and limits. Run `pnpm spec:ready measure-desktop-audio-lifecycle` before archive.

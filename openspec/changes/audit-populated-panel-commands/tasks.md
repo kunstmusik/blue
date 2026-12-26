@@ -1,0 +1,16 @@
+## Implementation
+
+Join packages/blue-app/src/shared/workbench-menu.ts to the GPUI workbench registry and extend openspec/specs/desktop-workbench/visual-audit.md.
+
+- [ ] 1.1 Record the running Electron baseline for populated panel commands in design.md before implementation.
+- [ ] 1.2 For all 26 IDs capture Window menu order, enabled state, accelerators or absence, populated content and constrained overflow. Compare reveal from closed and hidden states.
+- [ ] 1.3 Exercise shortcut routing from text and canvas, Tab traversal, accessible name, role, focus and disabled state. Separate native menu, accessibility inspection and keyboard evidence from simulated actions. Record per-panel follow-ups.
+- [ ] 1.4 Set BLUE_VERIFY_USER_DATA_PATH and BLUE_LIBRARY_LEGACY to separate fresh temporary directories. Use synthetic accounts and no production services.
+
+## Delivery
+
+- [ ] 2.1 Checks — Run `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.
+- [ ] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
+- [ ] 2.3 Review — Obtain independent adversarial review of failures, scope, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
+- [ ] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md`, electron-parity.md and the roadmap with results and limits. Run `pnpm spec:ready audit-populated-panel-commands` before archive.
+- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots at both sizes and record differences and unavailable states.

@@ -1,0 +1,14 @@
+## Implementation
+
+Extend the measurement protocol alongside rust/model-measure.mjs in openspec/specs/rust-development/evidence.md with a separate opt-in desktop procedure.
+
+- [ ] 1.1 Predeclare warmups, repetitions and cold versus warm conditions. Measure launch to interactive, project open to populated Score and save. Record memory baseline, peak and retained after close.
+- [ ] 1.2 Measure dense timeline pan, selection and drag, Piano Roll note editing and nested BSB interaction to presented frame. Compare fixed edit, undo and redo sequences with retained history memory. Validate resulting project state outside timing.
+- [ ] 1.3 Retain raw samples, distributions, failures and measurement limits. Keep deterministic workload checks in ordinary tests and all timing opt-in. Revisit sharing only if measured retention warrants it.
+
+## Delivery
+
+- [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.
+- [ ] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
+- [ ] 2.3 Review — Obtain independent adversarial review of failures, scope, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
+- [ ] 2.4 Evidence — Update `openspec/specs/rust-development/evidence.md`, electron-parity.md and the roadmap with results and limits. Run `pnpm spec:ready measure-desktop-composition-workloads` before archive.

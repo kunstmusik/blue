@@ -400,18 +400,24 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 #### Composition compatibility
 
-- **210. Project inventory.** Refresh the 77-original, 134-path XML and generation checks. Keep host-free digests stable. Record each remaining host blocker, unrun case and next authorized check. Never execute bundled scripts through an inventory scan.
-- **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate.
+- **210. Project inventory.** Refresh the 77-original, 134-path XML and generation checks. Keep host-free digests stable. Record each remaining host blocker, unrun case and next authorized check. Never execute bundled scripts through an inventory scan. See [210 Digest-matched project evidence](changes/refresh-bundled-project-evidence/proposal.md).
+- **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate. See [211a Two-way authored composition exchange](changes/exchange-authored-composition/proposal.md), [211b Exchanged composition audio](changes/compare-exchanged-composition-audio/proposal.md).
 
 #### Desktop polish
 
-- **212. Focus and commands.** Compare populated menus, keyboard routing, native prompts, accessibility and dock/float restoration across the 26 panels. Carry forward the zoomed and constrained visual audit.
-- **213. Score and application zoom.** Compare [Electron wheel handling](../packages/blue-app/src/renderer/components/workbench/panels/score/useScoreWheelZoom.ts) with GPUI on real devices. Separate Ctrl/pinch from layer height modifiers and preserve the pointer beat and follow state. Electron writes `zoomIterations`. Resolve transient versus persisted Score magnification explicitly before changing saved data. If persisted, require typed history, undo and cross-app reopen. Keep the physical app zoom checks separate.
+- **212. Focus and commands.** Compare populated menus, keyboard routing, native prompts, accessibility and dock/float restoration across the 26 panels. Carry forward the zoomed and constrained visual audit. See [212a Populated panel commands](changes/audit-populated-panel-commands/proposal.md), [212b Floating command ownership](changes/verify-floating-command-ownership/proposal.md).
+- **213. Score and application zoom.** Compare [Electron wheel handling](../packages/blue-app/src/renderer/components/workbench/panels/score/useScoreWheelZoom.ts) with GPUI on real devices. Separate Ctrl/pinch from layer height modifiers and preserve the pointer beat and follow state. Electron writes `zoomIterations`. Resolve transient versus persisted Score magnification explicitly before changing saved data. If persisted, require typed history, undo and cross-app reopen. Keep the physical app zoom checks separate. See [213 Score gesture routing and persistence decision](changes/qualify-score-wheel-gestures/proposal.md).
 
 #### Reliability and performance
 
-- **214. Recovery and retirement.** Exercise competing saves, draft recovery, multi-window shutdown, repeated player and worker retirement, blocked helpers and stale callbacks. Count retained resources deterministically.
-- **215. Large-project performance.** Extend Phase 179 with matched opt-in desktop startup, memory, dense timeline and editor interaction, history growth, compile-to-audio, stop/replay and render cancellation measurements. Reassess migration readiness against documented workflow and platform gaps. Release selection remains a separate decision.
+- **214. Recovery and retirement.** Exercise competing saves, draft recovery, multi-window shutdown, repeated player and worker retirement, blocked helpers and stale callbacks. Count retained resources deterministically. See [214a Competing saves and draft recovery](changes/exercise-competing-save-recovery/proposal.md), [214b Player and worker retirement counts](changes/count-retired-playback-and-workers/proposal.md).
+- **215. Large-project performance.** Extend Phase 179 with matched opt-in desktop startup, memory, dense timeline and editor interaction, history growth, compile-to-audio, stop/replay and render cancellation measurements. Reassess migration readiness against documented workflow and platform gaps. Release selection remains a separate decision. See [215a Matched desktop composition measurements](changes/measure-desktop-composition-workloads/proposal.md), [215b Desktop audio lifecycle measurements](changes/measure-desktop-audio-lifecycle/proposal.md), [215c Migration evidence reconciliation](changes/reassess-desktop-migration-gates/proposal.md).
+
+#### Audits after the planned phases
+
+- **216. OpenSpec audit.** Verify current requirements, active versus archived work, duplicate or obsolete changes, delivery records, inventory links, evidence quality and named verification gaps. Preserve unresolved hardware checks and the record of unrun scenarios.
+- **217. Rust engineering audit.** Review organization, ownership and boundaries, simple design, duplicated behavior, history and cancellation, error recovery and test strength. Rank concrete risks with source references, tests and bounded remedies. Avoid refactoring solely because a file is large.
+- **218. Rust cutover plan.** Identify default build, install, update, packaging and release entry points. Inventory dependencies on Electron, TypeScript, fixtures, database migrations, toolchains and notices. Rehearse compatibility and rollback in isolation. Propose a staged switch to Rust and criteria for archiving Electron while preserving the reference. Keep release defaults, tags and archival unchanged pending a separate decision.
 
 ### Parallel platform work
 
