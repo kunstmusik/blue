@@ -129,17 +129,7 @@ pub fn select_track_audio_open(
 }
 
 #[cfg(windows)]
-fn authored_audio_path(reference: &str) -> String {
-    // Canonical native paths have a verbatim prefix. Author conventional
-    // drive and UNC text so Electron and Blue's Csound path handling agree.
-    if let Some(unc) = reference.strip_prefix(r"\\?\UNC\") {
-        return format!("//{}", unc.replace('\\', "/"));
-    }
-    reference
-        .strip_prefix(r"\\?\")
-        .unwrap_or(reference)
-        .replace('\\', "/")
-}
+use crate::paths::windows_audio_reference as authored_audio_path;
 
 #[cfg(not(windows))]
 fn authored_audio_path(reference: &str) -> String {

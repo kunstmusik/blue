@@ -63,56 +63,8 @@ pub fn clear_engine_profiles(command: &mut std::process::Command) {
     }
 }
 
-/// Strip Windows extended-length verbatim prefixes (`\\?\C:\...` and
-/// `\\?\UNC\server\share\...`) while leaving other paths untouched.
-#[cfg(any(windows, test))]
-pub(super) fn strip_windows_verbatim_prefix(text: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return std::borrow::Cow::Owned(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            return std::borrow::Cow::Borrowed(rest);
-        }
-    }
-    std::borrow::Cow::Borrowed(text)
-}
-
 #[cfg(windows)]
-pub(super) fn normalize_windows_path(path: &std::path::Path) -> PathBuf {
-    path.to_str()
-        .map(|text| PathBuf::from(strip_windows_verbatim_prefix(text).into_owned()))
-        .unwrap_or_else(|| path.to_path_buf())
-}
-
-#[test]
-fn strips_windows_verbatim_prefixes_only() {
-    assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\C:\Temp\blue-123"),
-        r"C:\Temp\blue-123"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\c:/Temp/blue-123"),
-        r"c:/Temp/blue-123"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\UNC\srv\share\blue-123"),
-        r"\\srv\share\blue-123"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\Volume{abc}\foo"),
-        r"\\?\Volume{abc}\foo"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix("/var/folders/tmp/blue-123"),
-        "/var/folders/tmp/blue-123"
-    );
-}
+use crate::conventional_path as normalize_windows_path;
 
 #[test]
 fn inherited_capture_and_profiling_are_not_launch_options() {

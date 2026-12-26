@@ -4,6 +4,7 @@
 //! or mentions `rfd`. In `#[cfg(test)]`, requests delegate to GPUI's simulated
 //! prompts and are recorded for descriptor assertions.
 
+use blue_host::conventional_path;
 use gpui_kit::{App, Global, Task, Window};
 use std::{
     collections::HashMap,
@@ -606,34 +607,12 @@ fn record_last_folder(category: Category, kind: Kind, selected: &[PathBuf], cx: 
 
 // ── Starting folder normalization ─────────────────────────────────────────────
 
-/// Strip Windows extended-length verbatim prefixes (`\\?\C:\...` and
-/// `\\?\UNC\server\share\...`) because `rfd` ignores verbatim paths on Windows.
-pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
-    let Some(text) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    path.to_path_buf()
-}
-
 fn clean_existing_dir(path: &Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty() || !path.is_dir() {
         return None;
     }
     let canonical = std::fs::canonicalize(path).ok()?;
-    Some(strip_windows_verbatim_prefix(&canonical))
+    Some(conventional_path(&canonical))
 }
 
 fn starting_dir_from_path(path: &Path) -> Option<PathBuf> {
@@ -1153,37 +1132,13 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn strip_windows_verbatim_prefix_handles_drive_and_unc_and_passthrough() {
-        assert_eq!(
-            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\me\music")),
-            PathBuf::from(r"C:\Users\me\music")
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(Path::new(r"\\?\c:/Users/me")),
-            PathBuf::from(r"c:/Users/me")
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\dir")),
-            PathBuf::from(r"\\server\share\dir")
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(Path::new("/Users/me/music")),
-            PathBuf::from("/Users/me/music")
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(Path::new(r"\\?\Volume{abc}\foo")),
-            PathBuf::from(r"\\?\Volume{abc}\foo")
-        );
-    }
-
-    #[test]
     fn starting_folder_resolution_canonicalizes_and_omits_missing() {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
         let file = nested.join("piece.blue");
         std::fs::write(&file, "").unwrap();
-        let canonical_nested = std::fs::canonicalize(&nested).unwrap();
+        let canonical_nested = conventional_path(&std::fs::canonicalize(&nested).unwrap());
         let missing = dir.path().join("does-not-exist");
 
         assert_eq!(
@@ -1219,8 +1174,8 @@ mod tests {
         std::fs::create_dir(&project).unwrap();
         let last = dir.path().join("last");
         std::fs::create_dir(&last).unwrap();
-        let canonical_project = std::fs::canonicalize(&project).unwrap();
-        let canonical_last = std::fs::canonicalize(&last).unwrap();
+        let canonical_project = conventional_path(&std::fs::canonicalize(&project).unwrap());
+        let canonical_last = conventional_path(&std::fs::canonicalize(&last).unwrap());
 
         // Priority: explicit > last_used > project_folder > None
         assert_eq!(
@@ -1817,7 +1772,7 @@ fn prod_after_tests() {
         std::fs::create_dir(&scale_dir).unwrap();
         let audio_file = audio_dir.join("tone.wav");
         std::fs::write(&audio_file, "").unwrap();
-        let canonical_audio = std::fs::canonicalize(&audio_dir).unwrap();
+        let canonical_audio = conventional_path(&std::fs::canonicalize(&audio_dir).unwrap());
 
         cx.update(|cx| {
             record_last_folder(Category::Audio, Kind::OpenFile, &[audio_file], cx);
@@ -1837,7 +1792,7 @@ fn prod_after_tests() {
         std::fs::create_dir(&folder).unwrap();
         let chosen = folder.join("study.blue");
         std::fs::write(&chosen, "").unwrap();
-        let canonical = std::fs::canonicalize(&folder).unwrap();
+        let canonical = conventional_path(&std::fs::canonicalize(&folder).unwrap());
 
         let (_, cx) = cx.add_window_view(|_, _| gpui_kit::Empty);
         let open_result = Rc::new(RefCell::new(None));

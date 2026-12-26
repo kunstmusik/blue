@@ -21,6 +21,7 @@ pub mod midi;
 pub mod midi_import;
 #[cfg(feature = "local-control")]
 pub mod osc;
+mod paths;
 pub mod soundfont;
 use blue_data::project::{
     ClipHost, CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest,
@@ -42,6 +43,7 @@ pub use media::{
     prepare_track_media_with_runtime, read_track_waveform, read_track_waveform_detail,
     select_track_audio, select_track_audio_open, unresolved_audio_paths,
 };
+pub use paths::conventional_path;
 use std::{
     collections::{HashMap, hash_map::RandomState},
     fs::File,

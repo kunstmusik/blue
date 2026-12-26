@@ -2,31 +2,10 @@
 use super::command::OpenCommand;
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     thread,
 };
-
-/// Published Windows paths are canonical and carry a verbatim prefix that many
-/// programs reject.
-#[cfg(windows)]
-fn conventional(path: &Path) -> PathBuf {
-    path.to_str()
-        .map_or_else(|| path.to_owned(), |text| strip_verbatim(text).into())
-}
-
-#[cfg(not(windows))]
-fn conventional(path: &Path) -> PathBuf {
-    path.to_owned()
-}
-
-#[cfg(any(windows, test))]
-fn strip_verbatim(path: &str) -> String {
-    match path.strip_prefix(r"\\?\UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
-    }
-}
 
 /// The returned worker yields a message if the program ends unsuccessfully.
 /// Dropping the handle leaves the program running and still reaps it.
@@ -37,7 +16,7 @@ pub(crate) fn launch(
     let name = format!("Render and Open command \"{}\"", command.program);
     let spawn = || -> io::Result<_> {
         let mut child = Command::new(&command.program)
-            .args(command.arguments(&conventional(outfile)))
+            .args(command.arguments(&blue_host::conventional_path(outfile)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -57,17 +36,6 @@ pub(crate) fn launch(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn verbatim_windows_paths_become_conventional() {
-        for (path, expected) in [
-            (r"\\?\C:\My Audio\a.wav", r"C:\My Audio\a.wav"),
-            (r"\\?\UNC\server\share\a.wav", r"\\server\share\a.wav"),
-            (r"D:\a.wav", r"D:\a.wav"),
-        ] {
-            assert_eq!(strip_verbatim(path), expected);
-        }
-    }
 
     #[test]
     fn open_command_passes_one_path_argument_and_reports_failures() {
