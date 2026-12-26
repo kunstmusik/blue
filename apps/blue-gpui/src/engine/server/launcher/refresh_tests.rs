@@ -705,7 +705,7 @@ fn uncommitted_or_over_limit_batches_never_advance_known_state_or_drop_edits() {
 
     // Once the engine actually commits batch2, record_applied advances both
     // fingerprints so a subsequent no-op refresh skips both clips.
-    channel.record_applied(&batch2.batch);
+    assert!(channel.record_applied(&batch2.batch));
     channel.enqueue(&doc);
     let deadline = Instant::now() + Duration::from_secs(5);
     let batch3 = loop {
@@ -755,26 +755,31 @@ fn undo_prepared_during_publish_rechecks_the_acknowledged_graph() {
     prepare_next(&channel);
     let edit = channel.take_prepared().unwrap();
     let plan = graph.plan_batch(&edit.batch, &state);
-    doc.replay(&change.inverse).unwrap();
-    channel.enqueue(&doc);
-    prepare_next(&channel);
-    assert!(
-        channel
-            .prepared
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .batch
-            .unchanged_clip_ids
-            .contains("one1")
-    );
+    let sent = channel
+        .try_publish(&edit, || {
+            doc.replay(&change.inverse).unwrap();
+            channel.enqueue(&doc);
+            prepare_next(&channel);
+            assert!(
+                channel
+                    .prepared
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .batch
+                    .unchanged_clip_ids
+                    .contains("one1")
+            );
+            Ok(1)
+        })
+        .unwrap();
+    assert!(matches!(sent, Publication::Applied));
     graph.commit(
         plan.candidate.unwrap(),
         plan.refusals,
         edit.document_revision,
     );
-    channel.record_applied(&edit.batch);
     assert!(channel.take_prepared().is_none());
     assert!(graph.settled_revision() < channel.requested());
     prepare_next(&channel);
@@ -945,4 +950,159 @@ fn scoped_stop_uses_published_targets_and_preserves_unrelated_launch_order() {
     assert!(matches!(next(&handle.latest), Dispatch::Deferred));
     assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == ids[2]));
     assert_eq!(reports.front().unwrap().result.request, ids[1]);
+}
+
+fn poison<T>(slot: &Mutex<T>) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = slot.lock().unwrap();
+        panic!("injected refresh fault");
+    }));
+    assert!(result.is_err() && slot.is_poisoned());
+}
+
+fn fresh_channel(doc: &ProjectDocument) -> Arc<ClipRefreshChannel> {
+    let (score, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+    let channel = ClipRefreshChannel::new(Arc::default());
+    channel.install_base(Arc::new(ClipGraphBase::from_prepared(&score).unwrap()));
+    channel
+}
+
+#[test]
+fn failed_wait_retires_refresh_without_recovering_the_queued_document() {
+    let channel = ClipRefreshChannel::new(Arc::default());
+    let worker = channel.clone();
+    let (send, ready) = std::sync::mpsc::channel();
+    let waiting = thread::spawn(move || {
+        let mut guard = worker.waiting.lock().unwrap();
+        send.send(()).unwrap();
+        loop {
+            let Some(next) = worker.acquire(worker.wake.wait(guard)) else {
+                break;
+            };
+            guard = next;
+        }
+    });
+    ready.recv().unwrap();
+    poison(&channel.waiting);
+    channel.wake.notify_all();
+    waiting.join().unwrap();
+    assert!(channel.failed.load(Ordering::Acquire));
+    assert!(!channel.cancelled.load(Ordering::Acquire));
+    channel.cancel();
+    assert_eq!(channel.check(), Err(REFRESH_FAILED));
+}
+
+#[test]
+fn worker_unwind_outside_locks_blocks_a_prepared_batch_and_pending_retry() {
+    let mut doc = doc_with_clips(sample_xml());
+    let channel = fresh_channel(&doc);
+    edit_one_shot(&mut doc);
+    channel.enqueue(&doc);
+    prepare_next(&channel);
+    let retry = channel.take_prepared().unwrap();
+    channel.enqueue(&doc);
+    prepare_next(&channel);
+    channel.enqueue(&doc);
+    let worker = channel.clone();
+    let thread = thread::spawn(move || {
+        worker.run(|_, _, _| panic!("injected preparation failure"));
+    });
+    assert!(thread.join().is_err());
+    assert!(!channel.waiting.is_poisoned() && !channel.prepared.is_poisoned());
+    assert_eq!(channel.check(), Err(REFRESH_FAILED));
+    assert!(!channel.current(retry.document_revision));
+    assert!(channel.take_prepared().is_none());
+    assert!(!channel.record_applied(&retry.batch));
+    channel.enqueue(&doc);
+    assert!(!channel.has_waiting());
+}
+
+#[test]
+fn failed_ack_bookkeeping_fences_undo_until_a_fresh_play() {
+    let mut doc = doc_with_clips(sample_xml());
+    let channel = fresh_channel(&doc);
+    let change = edit_one_shot(&mut doc);
+    channel.enqueue(&doc);
+    prepare_next(&channel);
+    let sent = channel.take_prepared().unwrap();
+    assert!(channel.current(sent.document_revision));
+    let result = channel.try_publish(&sent, || {
+        doc.replay(&change.inverse).unwrap();
+        channel.enqueue(&doc);
+        assert!(!channel.current(sent.document_revision));
+        prepare_next(&channel);
+        poison(&channel.known_state);
+        Ok(1)
+    });
+    assert!(matches!(result, Err(REFRESH_FAILED)));
+    assert!(channel.take_prepared().is_none());
+    assert!(!channel.has_base());
+    assert!(channel.check().is_err());
+    let next = fresh_channel(&doc);
+    channel.cancel();
+    edit_one_shot(&mut doc);
+    next.enqueue(&doc);
+    prepare_next(&next);
+    let fresh = next.take_prepared().unwrap();
+    assert!(next.current(fresh.document_revision));
+    assert!(next.record_applied(&fresh.batch));
+    next.cancel();
+    assert!(next.check().is_ok());
+    assert!(!next.current(fresh.document_revision));
+    assert!(!next.record_applied(&fresh.batch));
+}
+
+#[test]
+fn poisoned_prepared_slot_wakes_engine_and_can_never_publish() {
+    let mut doc = doc_with_clips(sample_xml());
+    let channel = fresh_channel(&doc);
+    edit_one_shot(&mut doc);
+    channel.enqueue(&doc);
+    let (base, document) = channel.take_next_job().unwrap();
+    let prepared = channel.prepare(&base, document).unwrap();
+    poison(&channel.prepared);
+    let (send, woken) = std::sync::mpsc::channel();
+    let engine = thread::spawn(move || {
+        thread::park();
+        let _ = send.send(());
+    });
+    channel.set_engine_thread(engine.thread().clone());
+    channel.publish_prepared(prepared);
+    // A deadlock bound only. No elapsed-time assertion.
+    let result = woken.recv_timeout(Duration::from_secs(5));
+    engine.thread().unpark();
+    engine.join().unwrap();
+    result.unwrap();
+    assert!(channel.failed.load(Ordering::Acquire));
+    assert!(channel.take_prepared().is_none());
+    assert!(channel.check().is_err());
+}
+
+#[test]
+fn a_fenced_batch_is_not_retried_after_a_new_edit_or_stop() {
+    use blue_host::engine::DeliveryError;
+    let mut doc = doc_with_clips(sample_xml());
+    let channel = fresh_channel(&doc);
+    let change = edit_one_shot(&mut doc);
+    channel.enqueue(&doc);
+    prepare_next(&channel);
+    let first = channel.take_prepared().unwrap();
+    let outcome = channel.try_publish(&first, || Err(DeliveryError::Fenced));
+    assert!(matches!(
+        outcome,
+        Ok(Publication::Rejected(DeliveryError::Fenced))
+    ));
+    doc.replay(&change.inverse).unwrap();
+    channel.enqueue(&doc);
+    assert!(matches!(
+        channel.try_publish(&first, || panic!("stale retry")),
+        Ok(Publication::Superseded)
+    ));
+    prepare_next(&channel);
+    let latest = channel.take_prepared().unwrap();
+    channel.cancel();
+    assert!(matches!(
+        channel.try_publish(&latest, || panic!("retry after Stop")),
+        Ok(Publication::Superseded)
+    ));
 }

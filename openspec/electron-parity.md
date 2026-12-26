@@ -50,6 +50,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Control lifecycle](specs/desktop-workbench/evidence.md#phase-214c-control-lifecycle) covers revocation during render and Score fallback, stale replies and uncertain delivery.
 
+[Clip refresh failure checks](specs/desktop-workbench/evidence.md#phase-214d-clip-refresh-retirement) cover worker faults, stale edits, Undo and independent restart.
+
 ## Window panels
 
 The [Electron Window registry](../packages/blue-app/src/shared/workbench-menu.ts) and [panel dispatcher](../packages/blue-app/src/renderer/components/workbench/WorkbenchPanelContent.tsx) define these 26 entries. Compare [GPUI panel identities](../apps/blue-gpui/src/workbench/registry.rs), [panel construction](../apps/blue-gpui/src/workbench.rs) and the [shortcut plan](roadmap.md#workbench-windows-before-orchestra). Seven identifiers matched at the historical baseline. Phase 104 matched 17 of 26 Electron IDs. Phase 122 matched 20 of 26. Phase 123 matched 23 of 26. Phase 125 registers all 26 IDs. The JavaScript console is diagnostic only. Each workflow needs separate evidence. [Phase 121.5](specs/desktop-workbench/evidence.md#phase-1215-workspace-cleanup) retired Project details and Syntax. GPUI keeps Generated CSD for project inspection and Source for standalone files. A matching title or related tab alone leaves the workflow unverified.

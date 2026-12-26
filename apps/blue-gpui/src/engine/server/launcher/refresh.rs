@@ -21,7 +21,7 @@ use blue_host::engine::{ClipLimits, ClipSessionState, ClipSource};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
@@ -43,6 +43,12 @@ impl ClipGraphBase {
     }
 }
 
+pub(super) enum Publication {
+    Superseded,
+    Applied,
+    Rejected(blue_host::engine::DeliveryError),
+}
+
 pub(super) struct ClipRefreshPrepared {
     baseline: Arc<KnownClipState>,
     document: Box<ProjectDocument>,
@@ -55,96 +61,143 @@ type KnownClipState = (BTreeMap<String, u64>, BTreeMap<String, BTreeSet<u32>>);
 
 pub(super) struct ClipRefreshChannel {
     cancelled: Arc<AtomicBool>,
-    base: Mutex<Option<Arc<ClipGraphBase>>>,
-    /// Last verified per-clip fingerprints and used targets (kept on the
-    /// background prep worker so unedited scripted/random clips stay skipped).
+    // Independent from Stop: the launcher must surface this failure rather
+    // than classify it as a normal end or retry on an ordinary Score pass.
+    failed: AtomicBool,
+    base: OnceLock<Arc<ClipGraphBase>>,
     known_state: Mutex<Option<Arc<KnownClipState>>>,
     requested: AtomicU32,
     cancelled_start: AtomicU64,
-    /// At most one waiting project snapshot (coalesced on rapid edits).
     waiting: Mutex<Option<Box<ProjectDocument>>>,
-    /// At most one waiting prepared batch (coalesced if the engine is busy).
     prepared: Mutex<Option<ClipRefreshPrepared>>,
-    engine_thread: Mutex<Option<thread::Thread>>,
+    engine_thread: OnceLock<thread::Thread>,
     wake: Condvar,
 }
+
+const REFRESH_FAILED: &str = "Clip refresh failed. Stop and start playback again.";
 
 impl ClipRefreshChannel {
     pub(super) fn new(cancelled: Arc<AtomicBool>) -> Arc<Self> {
         Arc::new(Self {
             cancelled,
-            base: Mutex::new(None),
+            failed: AtomicBool::new(false),
+            base: OnceLock::new(),
             known_state: Mutex::new(None),
             requested: AtomicU32::new(0),
             cancelled_start: AtomicU64::new(0),
             waiting: Mutex::new(None),
             prepared: Mutex::new(None),
-            engine_thread: Mutex::new(None),
+            engine_thread: OnceLock::new(),
             wake: Condvar::new(),
         })
     }
 
+    fn wake_engine(&self) {
+        if let Some(engine) = self.engine_thread.get() {
+            engine.unpark();
+        }
+    }
+
+    // Called outside every channel lock. Synchronize with the worker's
+    // predicate check even on poison, without accessing a poisoned payload.
+    fn fail(&self) {
+        if !self.failed.swap(true, Ordering::AcqRel) {
+            drop(self.waiting.lock());
+            self.wake.notify_all();
+            self.wake_engine();
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), &'static str> {
+        if self.waiting.is_poisoned()
+            || self.prepared.is_poisoned()
+            || self.known_state.is_poisoned()
+        {
+            self.fail();
+        }
+        if self.failed.load(Ordering::Acquire) {
+            Err(REFRESH_FAILED)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn retired(&self) -> bool {
+        self.failed.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(super) fn current(&self, revision: u32) -> bool {
+        self.check().is_ok() && !self.retired() && self.requested() == revision
+    }
+
+    fn acquire<'a, T>(&self, result: LockResult<MutexGuard<'a, T>>) -> Option<MutexGuard<'a, T>> {
+        match result {
+            Ok(guard) => Some(guard),
+            Err(poison) => {
+                drop(poison);
+                self.fail();
+                None
+            }
+        }
+    }
+
     pub(super) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.prepared.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(mut waiting) = self.acquire(self.waiting.lock()) {
+            *waiting = None;
+        }
         self.wake.notify_all();
+        self.wake_engine();
+        if let Some(mut prepared) = self.acquire(self.prepared.lock()) {
+            *prepared = None;
+        }
     }
 
     pub(super) fn install_base(&self, base: Arc<ClipGraphBase>) {
-        if self.cancelled.load(Ordering::Acquire) {
-            return;
-        }
         let known = (
             base.compiled.clip_fingerprints.clone(),
             base.compiled.clip_used_targets.clone(),
         );
-        *self
-            .known_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(known));
-        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = Some(base);
-        self.wake.notify_all();
+        let Some(mut slot) = self.acquire(self.known_state.lock()) else {
+            return;
+        };
+        if self.retired() {
+            return;
+        }
+        *slot = Some(Arc::new(known));
+        if self.base.set(base).is_err() {
+            drop(slot);
+            self.fail();
+        }
     }
 
     pub(super) fn has_base(&self) -> bool {
-        !self.cancelled.load(Ordering::Acquire)
-            && self
-                .base
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some()
+        self.check().is_ok() && !self.retired() && self.base.get().is_some()
     }
 
     pub(super) fn set_engine_thread(&self, thread: thread::Thread) {
-        *self
-            .engine_thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(thread);
+        if self.engine_thread.set(thread).is_err() {
+            self.fail();
+        }
     }
 
-    /// Store `document` as the single waiting snapshot (overwriting any older
-    /// snapshot that has not started preparing yet). Never blocks on prep.
+    /// Only this session's document may enter the coalesced slot.
     pub(super) fn enqueue(&self, document: &ProjectDocument) {
-        if self.cancelled.load(Ordering::Acquire) {
-            return;
+        if self.has_base()
+            && self
+                .base
+                .get()
+                .is_some_and(|base| base.compiled.document == document.document_id())
+        {
+            self.schedule(Box::new(document.clone()));
         }
-        let doc_match = self
-            .base
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|base| base.compiled.document == document.document_id());
-        if !doc_match {
-            return;
-        }
-        self.schedule(Box::new(document.clone()));
     }
 
     fn schedule(&self, document: Box<ProjectDocument>) {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        // A stale batch may race with a newer edit already taken by the worker.
-        if self.cancelled.load(Ordering::Acquire) || self.requested() > document.revision() {
+        let Some(mut waiting) = self.acquire(self.waiting.lock()) else {
+            return;
+        };
+        if self.retired() || self.requested() > document.revision() {
             return;
         }
         self.requested.store(document.revision(), Ordering::Release);
@@ -161,22 +214,13 @@ impl ClipRefreshChannel {
     }
 
     pub(super) fn take_prepared(&self) -> Option<ClipRefreshPrepared> {
-        if self.cancelled.load(Ordering::Acquire) {
-            *self.prepared.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let item = self.acquire(self.prepared.lock())?.take()?;
+        if !self.current(item.document_revision) {
             return None;
         }
-        let item = self
-            .prepared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
-        // Only the engine thread updates the baseline, so a validated batch
-        // stays valid through fenced retries. An undo prepared during a publish
-        // may have skipped the very clip that publish just replaced.
+        // Undo prepared during publish must use the acknowledged graph.
         let current = self
-            .known_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .acquire(self.known_state.lock())?
             .as_ref()
             .is_some_and(|known| Arc::ptr_eq(known, &item.baseline));
         if !current {
@@ -186,21 +230,42 @@ impl ClipRefreshChannel {
         Some(item)
     }
 
-    /// Record committed clip fingerprints on the engine thread *after* Blue
-    /// Engine accepts a revision (or after an empty/no-op batch with no
-    /// refusals). Refused, rejected, and over-limit clips are omitted from
-    /// `batch.fingerprints` so subsequent edits never skip them or falsely
-    /// clear their notices.
-    pub(super) fn record_applied(&self, batch: &ClipUpdateBatch) {
-        if self.cancelled.load(Ordering::Acquire) {
-            return;
+    /// Recheck at the submission boundary. Acknowledgements always advance
+    /// the baseline, including when Undo arrived during the call.
+    pub(super) fn try_publish(
+        &self,
+        prepared: &ClipRefreshPrepared,
+        publish: impl FnOnce() -> Result<u64, blue_host::engine::DeliveryError>,
+    ) -> Result<Publication, &'static str> {
+        if !self.current(prepared.document_revision) {
+            self.check()?;
+            return Ok(Publication::Superseded);
         }
-        let mut slot = self
-            .known_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let result = publish();
+        if result.is_ok() && !self.record_applied(&prepared.batch) {
+            self.check()?;
+            return Ok(Publication::Superseded);
+        }
+        self.check()?;
+        Ok(match result {
+            Ok(_) => Publication::Applied,
+            Err(reason) => Publication::Rejected(reason),
+        })
+    }
+
+    /// After acknowledgement even an older revision must update the baseline
+    /// for Undo. Failure to record it retires this pass before local commit.
+    pub(super) fn record_applied(&self, batch: &ClipUpdateBatch) -> bool {
+        if self.check().is_err() || self.retired() {
+            return false;
+        }
+        let Some(mut slot) = self.acquire(self.known_state.lock()) else {
+            return false;
+        };
         let Some(known) = slot.as_mut() else {
-            return;
+            drop(slot);
+            self.fail();
+            return false;
         };
         let (known_fp, known_targets) = Arc::make_mut(known);
         known_fp.retain(|id, _| batch.present_clip_ids.contains(id));
@@ -211,38 +276,26 @@ impl ClipRefreshChannel {
         for (id, targets) in &batch.used_targets {
             known_targets.insert(id.clone(), targets.clone());
         }
+        drop(slot);
+        self.check().is_ok() && !self.retired()
     }
 
     #[cfg(test)]
     pub(super) fn has_waiting(&self) -> bool {
-        self.waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        self.acquire(self.waiting.lock())
+            .is_some_and(|w| w.is_some())
     }
 
     fn take_next_job(&self) -> Option<(Arc<ClipGraphBase>, Box<ProjectDocument>)> {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = self.acquire(self.waiting.lock())?;
         loop {
-            if self.cancelled.load(Ordering::Acquire) {
-                *waiting = None;
+            if self.retired() {
                 return None;
             }
-            if waiting.is_some() {
-                let base = self
-                    .base
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                if let Some(base) = base {
-                    let doc = waiting.take()?;
-                    return Some((base, doc));
-                }
+            if let Some(doc) = waiting.take() {
+                return Some((self.base.get()?.clone(), doc));
             }
-            waiting = self
-                .wake
-                .wait(waiting)
-                .unwrap_or_else(PoisonError::into_inner);
+            waiting = self.acquire(self.wake.wait(waiting))?;
         }
     }
 
@@ -251,11 +304,7 @@ impl ClipRefreshChannel {
         base: &ClipGraphBase,
         document: Box<ProjectDocument>,
     ) -> Option<ClipRefreshPrepared> {
-        let baseline = self
-            .known_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
+        let baseline = self.acquire(self.known_state.lock())?.clone()?;
         let result = document.prepare_clip_updates_incremental(
             &base.compiled,
             None,
@@ -276,17 +325,43 @@ impl ClipRefreshChannel {
     }
 
     fn publish_prepared(&self, item: ClipRefreshPrepared) {
-        if self.cancelled.load(Ordering::Acquire) {
+        let Some(mut prepared) = self.acquire(self.prepared.lock()) else {
+            return;
+        };
+        if self.retired() || item.document_revision != self.requested() {
             return;
         }
-        *self.prepared.lock().unwrap_or_else(PoisonError::into_inner) = Some(item);
-        if let Some(thread) = self
-            .engine_thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            thread.unpark();
+        *prepared = Some(item);
+        drop(prepared);
+        self.wake_engine();
+    }
+
+    fn run(
+        &self,
+        prepare: impl Fn(&Self, &ClipGraphBase, Box<ProjectDocument>) -> Option<ClipRefreshPrepared>,
+    ) {
+        // Dropped after unwinding out of prepare or a lock-owning method.
+        // Even a clean unexpected exit must not leave the engine waiting.
+        struct OnExit<'a>(&'a ClipRefreshChannel);
+        impl Drop for OnExit<'_> {
+            fn drop(&mut self) {
+                if thread::panicking() || !self.0.retired() {
+                    self.0.fail();
+                }
+            }
+        }
+        let _exit = OnExit(self);
+        while let Some((base, document)) = self.take_next_job() {
+            if document.document_id() != base.compiled.document {
+                return;
+            }
+            if !self.current(document.revision()) {
+                continue;
+            }
+            let Some(item) = prepare(self, &base, document) else {
+                return;
+            };
+            self.publish_prepared(item);
         }
     }
 }
@@ -301,19 +376,17 @@ impl ClipRefresher {
         let worker_channel = channel.clone();
         thread::Builder::new()
             .name("blue-clip-refresh".into())
-            .spawn(move || {
-                while let Some((base, document)) = worker_channel.take_next_job() {
-                    if worker_channel.cancelled.load(Ordering::Acquire)
-                        || document.document_id() != base.compiled.document
-                    {
-                        break;
-                    }
-                    if let Some(item) = worker_channel.prepare(&base, document) {
-                        worker_channel.publish_prepared(item);
-                    }
-                }
-            })?;
+            .spawn(move || worker_channel.run(ClipRefreshChannel::prepare))?;
         Ok(Self { channel })
+    }
+
+    pub(super) fn check(&self) -> Result<(), &'static str> {
+        self.channel.check()
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail(&self) {
+        self.channel.fail();
     }
 
     pub(super) fn has_base(&self) -> bool {

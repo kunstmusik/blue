@@ -297,6 +297,10 @@ impl From<&str> for LauncherError {
 }
 
 impl Handle {
+    fn check_refresh(&self) -> Result<(), &'static str> {
+        self.refresher.as_ref().map_or(Ok(()), ClipRefresher::check)
+    }
+
     fn take_fallback(&mut self) -> Option<(u64, crate::engine::Gate)> {
         // Session capabilities may arrive one poll before the job's receipt.
         // Neither another request's refusal nor an empty result list suffices.
@@ -304,7 +308,7 @@ impl Handle {
         if self.latest.run != play.run || self.latest.score_refused.is_none() {
             return None;
         }
-        if self.published.is_poisoned() {
+        if self.published.is_poisoned() || self.check_refresh().is_err() {
             play.recall.recall();
             self.for_play = None;
             return None;
@@ -336,6 +340,7 @@ impl Handle {
         document: &ProjectDocument,
         command: LauncherCommand,
     ) -> Result<u64, String> {
+        self.check_refresh()?;
         if self.latest.ordinary {
             return Err("Score is using ordinary playback in this run.".into());
         }
@@ -615,6 +620,7 @@ impl Player {
         }
         let run = self.server.as_ref().ok_or(AUDITION_BUSY)?;
         let launcher = run.launcher.as_ref().ok_or(AUDITION_BUSY)?;
+        launcher.check_refresh()?;
         let token = Arc::new(AtomicBool::new(false));
         let (reply, response) = sync_channel(1);
         launcher
@@ -911,6 +917,7 @@ impl Player {
                 command,
                 observed_run: 0,
             };
+            handle.check_refresh()?;
             (handle.requests.try_send(job))
                 .map_err(|_| "The Clip performance could not be restarted.")?;
             handle.transport_request = Some(request);
@@ -1563,9 +1570,11 @@ impl Startup {
                 &published,
                 &token,
                 &self.log,
-                Some(refresh_channel),
+                Some(refresh_channel.clone()),
             )
         })();
+        // A refresh failure is never a capability refusal or normal Stop.
+        refresh_channel.check()?;
         match (attempt, self.ordinary) {
             (Ok(()), _) => Ok(()),
             (Err(_), _) if token.load(Ordering::Acquire) => Ok(()),
@@ -1593,6 +1602,7 @@ impl Startup {
                 compiling.store(false, Ordering::Release);
                 let mut reports = VecDeque::new();
                 while !token.load(Ordering::Acquire) {
+                    refresh_channel.check()?;
                     match pending.try_recv() {
                         Ok(job) => refuse_job(&published, &mut reports, job, &reason)
                             .map_err(LauncherError::message)?,
@@ -1982,6 +1992,9 @@ fn perform(
     let mut launches = VecDeque::new();
     let mut pending_refresh: Option<refresh::ClipRefreshPrepared> = None;
     while !cancelled.load(Ordering::Acquire) {
+        if let Some(channel) = &refresh_channel {
+            channel.check()?;
+        }
         let mut state = match session.clips_state() {
             Ok(state) => state,
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
@@ -2009,10 +2022,13 @@ fn perform(
                 confirmation = None;
             }
         }
-        if let Some(channel) = &refresh_channel
-            && let Some(fresh) = channel.take_prepared()
-        {
-            pending_refresh = Some(fresh);
+        if let Some(channel) = &refresh_channel {
+            pending_refresh = channel.take_prepared().or_else(|| {
+                pending_refresh
+                    .take()
+                    .filter(|item| channel.current(item.document_revision))
+            });
+            channel.check()?;
         }
         // Defer publishing while any control command is still unconsumed in
         // the engine queue so we never race against a pending launch or stop.
@@ -2020,7 +2036,9 @@ fn perform(
             && !state.audition_active
             && !state.commands_in_flight
             && let Some(graph) = &mut graph_state
+            && let Some(channel) = &refresh_channel
             && let Some(prepared) = pending_refresh.take()
+            && channel.current(prepared.document_revision)
         {
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
@@ -2030,27 +2048,32 @@ fn perform(
             } else {
                 let plan = graph.plan_batch(&prepared.batch, &state);
                 if let Some(candidate) = plan.candidate {
-                    match session.publish_clips_revision(candidate.score.clone(), None) {
-                        Ok(_) => {
+                    let score = candidate.score.clone();
+                    // Planning can overlap a new edit. Never retry a fenced
+                    // revision after it has been superseded.
+                    match channel
+                        .try_publish(&prepared, || session.publish_clips_revision(score, None))?
+                    {
+                        refresh::Publication::Superseded => {}
+                        refresh::Publication::Applied => {
                             status.bindings = graph
                                 .commit(candidate, plan.refusals, prepared.document_revision)
                                 .into();
-                            if let Some(channel) = &refresh_channel {
-                                channel.record_applied(&prepared.batch);
-                            }
                         }
-                        Err(DeliveryError::Fenced) => {
-                            // A control command entered the engine queue between
-                            // observation and send: retry on the next tick.
+                        refresh::Publication::Rejected(DeliveryError::Fenced) => {
                             pending_refresh = Some(prepared);
                         }
-                        Err(DeliveryError::Unresolved(_)) if cancelled.load(Ordering::Acquire) => {
+                        refresh::Publication::Rejected(DeliveryError::Unresolved(_))
+                            if cancelled.load(Ordering::Acquire) =>
+                        {
                             return Ok(());
                         }
-                        Err(DeliveryError::Unresolved(error)) => {
+                        refresh::Publication::Rejected(DeliveryError::Unresolved(error)) => {
                             return Err(format!("{error} Start playback again.").into());
                         }
-                        Err(error) => {
+                        refresh::Publication::Rejected(_)
+                            if !channel.current(prepared.document_revision) => {}
+                        refresh::Publication::Rejected(error) => {
                             graph.set_refusals(plan.refusals, prepared.document_revision);
                             graph.record_publish_failure(
                                 error.to_string(),
@@ -2059,8 +2082,15 @@ fn perform(
                             );
                         }
                     }
-                } else {
+                } else if channel.current(prepared.document_revision) {
                     let no_refusals = plan.refusals.is_empty();
+                    if no_refusals
+                        && plan.over_limit.is_none()
+                        && !channel.record_applied(&prepared.batch)
+                    {
+                        channel.check()?;
+                        return Ok(());
+                    }
                     graph.set_refusals(plan.refusals, prepared.document_revision);
                     if let Some(message) = plan.over_limit {
                         graph.record_publish_failure(
@@ -2068,8 +2098,6 @@ fn perform(
                             prepared.batch,
                             prepared.document_revision,
                         );
-                    } else if no_refusals && let Some(channel) = &refresh_channel {
-                        channel.record_applied(&prepared.batch);
                     }
                 }
             }
@@ -2094,6 +2122,12 @@ fn perform(
         status.audition_active = state.audition_active;
         status.results = reports.iter().map(|entry| entry.result.clone()).collect();
         status.state = Some(Arc::new(state));
+        if let Some(channel) = &refresh_channel {
+            channel.check()?;
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         *published.lock().map_err(|_| "Clip observation failed")? = status.clone();
         if confirmation.is_some() {
             thread::park_timeout(Duration::from_millis(16));
@@ -2105,6 +2139,9 @@ fn perform(
                 .map_err(|error| LauncherError::Failed(error.to_string()));
         }
 
+        if let Some(channel) = &refresh_channel {
+            channel.check()?;
+        }
         match next_command(
             pending,
             &mut launches,
@@ -2113,6 +2150,9 @@ fn perform(
             &status,
         )? {
             Dispatch::Ready(job) => {
+                if let Some(channel) = &refresh_channel {
+                    channel.check()?;
+                }
                 if let LauncherCommand::YieldAudition { token, reply } = &job.command {
                     if !token.load(Ordering::Acquire)
                         && status.audition_fence() == Some((run, job.observed_run))
@@ -2232,6 +2272,9 @@ fn perform(
             Dispatch::Deferred => continue,
             Dispatch::Disconnected => break,
         }
+    }
+    if let Some(channel) = &refresh_channel {
+        channel.check()?;
     }
     // Session drop joins and reaps the performer before releasing generation.
     Ok(())
@@ -2741,6 +2784,27 @@ mod tests {
             recall,
         });
         (handle, jobs.try_recv().unwrap())
+    }
+
+    #[test]
+    fn a_failed_refresh_disallows_cached_refusal_and_new_commands() {
+        let recall = Recall::new(Arc::new(|| true));
+        let (mut handle, job) = pending_play(recall.clone());
+        let channel = ClipRefreshChannel::new(Arc::default());
+        handle.refresher = Some(ClipRefresher::spawn(channel).unwrap());
+        refuse_score(&handle.published, "no events").unwrap();
+        refuse_job(&handle.published, &mut VecDeque::new(), job, "no events").unwrap();
+        handle.refresh();
+        assert!(handle.check_refresh().is_ok());
+        handle.refresher.as_ref().unwrap().fail();
+        assert!(handle.take_fallback().is_none());
+        assert!(recall.recall());
+        assert!(
+            handle
+                .queue(&document(), LauncherCommand::PlayScore)
+                .unwrap_err()
+                .contains("Clip refresh failed")
+        );
     }
 
     #[test]
