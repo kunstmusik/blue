@@ -215,11 +215,7 @@ test('MCP tools and resources match Electron', { timeout: 600_000 }, async (t) =
     },
     // Native hosts that these tools never call.
     ssr: {
-      external: [
-        '@blue/score-host',
-        '@blue/java-runtime',
-        '@blue/engine-native',
-      ],
+      external: ['@blue/score-host', '@blue/java-runtime', '@blue/engine-native'],
     },
   });
   const folder = mkdtempSync(join(tmpdir(), 'blue-mcp-parity-'));
@@ -465,13 +461,9 @@ test('MCP tools and resources match Electron', { timeout: 600_000 }, async (t) =
       project.getScore()[0][0].push(script);
       const scripted = await open('scripted', project);
       for (const answer of [scripted.reference, scripted.server.send]) {
-        const tool = await answer(
-          request('tools/call', { name: 'generate_csd', arguments: {} }),
-        );
+        const tool = await answer(request('tools/call', { name: 'generate_csd', arguments: {} }));
         assert.equal(tool.result.structuredContent.code, 'EXECUTION_REQUIRED');
-        const resource = await answer(
-          request('resources/read', { uri: 'blue://project/csd' }),
-        );
+        const resource = await answer(request('resources/read', { uri: 'blue://project/csd' }));
         assert.equal(resource.error.code, -32602);
         assert.equal(resource.error.data.code, 'EXECUTION_REQUIRED');
       }

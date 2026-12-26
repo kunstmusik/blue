@@ -222,7 +222,6 @@ Also added `Request::SharedTransactionStage` (`0x65`), `SharedTransactionDecide`
 
 Verified by 94 non-ignored `blue-host` unit tests, 2/2 scripted ZeroMQ peer tests (`BLUE_ZMQ_LIBRARY=/opt/homebrew/opt/zeromq/lib/libzmq.5.dylib node rust/toolchain.mjs portable test -p blue-host --lib --offline pause_audition -- --ignored --test-threads=1`), `portable fmt --all -- --check`, `portable clippy --workspace --all-targets --offline -- -D warnings`, and `pnpm rust:verify` (92 `blue-data` unit tests, 97/97 Node WASM tests, 38 host CSD comparisons across Native Rust, Node WASM, and Chromium WASM). Live Blue Engine C++ execution of `runtime-score-shared-audition-v1` and ordinary `Scheduled`/`TrackMedia` pause/resume remains an opt-in desktop check.
 
-
 ## Mixer routing control and shared meter frames
 
 `expand-live-mixer-orchestra-and-meters` added the advisory `engine.meters` subscription in [meters.rs](../../../rust/crates/blue-host/src/engine/unix/meters.rs). A frame is accepted only with an advancing nonzero sequence, the layout's output count, exact length and every layout key once; route meters are skipped, and any defect retires readings and marks the next observation unavailable without ending playback. The subscriber accepts up to the 2,129,928-byte frame ceiling and grows its buffer after a truncated frame, retiring that frame. Stop, Park, Stop All, completion and session end retire readings. The pending window keeps the interval peak.

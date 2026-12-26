@@ -20,10 +20,10 @@ Machine value edits use the delivery of other controls: whole committed state co
 
 Edits of one Machine are classified as arrangement-instrument edits are:
 
-| Edit | While playing |
-| --- | --- |
-| Knob, preset recall, curve points, shape, resolution, enablement | Heard |
-| Edit Mode, Edit Code lock, comment, stored presets | Saved, no notice |
+| Edit                                                                          | While playing                                |
+| ----------------------------------------------------------------------------- | -------------------------------------------- |
+| Knob, preset recall, curve points, shape, resolution, enablement              | Heard                                        |
+| Edit Mode, Edit Code lock, comment, stored presets                            | Saved, no notice                             |
 | Instrument, score and global code, UDOs, widget layout, output mode, language | Saved, heard on the next Play, with a notice |
 
 A loop repeats the code its pass was compiled with. Values without a channel keep the same notice and the next Play: Score text of a Score or Both Machine, text and file fields, drawn lines, and Machines that were left out of the pass.

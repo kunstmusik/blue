@@ -472,8 +472,7 @@ function editLines(instr, { widget, edit }) {
   else if (edit.type === 'move') lines.splice(edit.to, 0, ...lines.splice(edit.index, 1));
   else if (edit.type === 'setName') line.varName = edit.name;
   else if (edit.type === 'setRange') Object.assign(line, { min: edit.minimum, max: edit.maximum });
-  else if (edit.type === 'setColor')
-    line.color = '#' + (edit.color >>> 0).toString(16).slice(2);
+  else if (edit.type === 'setColor') line.color = '#' + (edit.color >>> 0).toString(16).slice(2);
   else {
     line.endPointsLinked = edit.linked;
     if (edit.linked) line.points.at(-1).y = line.points[0].y;

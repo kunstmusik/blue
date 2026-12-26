@@ -13,9 +13,11 @@ Recent projects are currently shown only on the Welcome screen and cannot be cle
 ## Capabilities
 
 ### New Capabilities
+
 - None.
 
 ### Modified Capabilities
+
 - `desktop-workbench`: Adds requirements for the live `File → Recent Projects` submenu (including `Clear Recent` and concurrent-window sync) and automatic missing-audio asset discovery on project open.
 
 ## Impact

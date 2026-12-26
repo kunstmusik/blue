@@ -14,9 +14,11 @@ Ordinary RuntimeScore playback (Stock, Scheduled, and TrackMedia) currently offe
 ## Capabilities
 
 ### New Capabilities
+
 - None.
 
 ### Modified Capabilities
+
 - `host-execution`: Adds ordinary RuntimeScore pause/resume (`Scheduled` and `TrackMedia`), `runtime-score-shared-audition-v1` capability reporting, and shared audition transaction execution on `clips::Session`.
 - `desktop-workbench`: Adds ordinary RuntimeScore pause/resume controls in the workbench transport and zero-teardown shared in-engine ScoreObject audition with automatic fallback to separate rendering.
 

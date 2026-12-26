@@ -410,6 +410,7 @@ Implemented Milestone A of decoupling GPUI from `packages/blue-app` (`native-uni
 Switched `apps/blue-gpui/src/workbench/libraries/worker.rs` and `apps/blue-gpui/src/workbench/libraries/exchange/host.rs` `Source::User` paths to `Client::open_native` and `Client::recover_native` without `Runtime::discover()` or Node.js, and removed both sites from `reviewedSites` in `scripts/check-desktop-dependencies.mjs`. Added `unicode-normalization@0.1.24` (MIT/Apache-2.0) and `tinyvec@1.13.3` (Zlib/Apache-2.0/MIT) to `rust/licenses/{portable,gpui}.json` and `rust/licenses/unified-library.txt` (staged by `apps/blue-gpui/notices.sh`).
 
 Verification:
+
 - `node rust/toolchain.mjs portable fmt --check` and `portable clippy -p blue-host --all-targets --features unified-library -- -D warnings`: passed.
 - `node rust/toolchain.mjs portable test -p blue-host --features unified-library --test libraries --offline`: 19 passed, 0 failed, 4 ignored (all 5 new non-ignored native unit/integration tests passed).
 - Cross-app SQLite interop (`native_and_electron_helper_interoperate_on_shared_sqlite_profile --ignored` with built `blue-libraries.cjs`): 1 passed, 0 failed (0.48s), verifying exact `Snapshot`, `Node`, `ItemPayload`, hashes, and raw XML across Electron → native Rust → Electron for both supported and unsupported legacy items.
@@ -431,6 +432,7 @@ Added `ureq = { version = "=3.5.0", default-features = false, features = ["rustl
 Updated `rust/licenses/{portable,gpui}.json`, generated `rust/licenses/blue-share.txt` from exact cached license files (`ureq`, `ureq-proto`, `utf8-zero`, `base64`, `percent-encoding`, `rustls`, `ring`, `rustls-webpki`, `rustls-pki-types`, `webpki-roots`, `untrusted`, `zeroize`), and staged it in `apps/blue-gpui/notices.sh`. Tightened `scripts/check-desktop-dependencies.mjs` and its tests to enforce zero desktop Node helper exceptions and assert `rust/libraries/` and `apps/blue-gpui/library-bundle.sh` remain absent.
 
 Verification:
+
 - `node rust/toolchain.mjs portable test -p blue-host --lib --features unified-library --offline`: 92 passed, 0 failed, 17 ignored.
 - `pnpm rust:libraries:test`: 9/9 passed (0.22s) — Unified Library CRUD/migration/import/export/recovery plus full Blue Share loopback HTTP round-trip, cookie isolation, redirect refusal, category cycles, `TERMS_NOT_ACCEPTED`, `410`, `401`, and reconciliation fencing.
 - `portable fmt --all --check`, `portable clippy --workspace --all-targets --features blue-host/code-repository,blue-host/local-control,blue-host/unified-library -- -D warnings`, `portable check -p blue-host --lib --no-default-features --locked`: passed.

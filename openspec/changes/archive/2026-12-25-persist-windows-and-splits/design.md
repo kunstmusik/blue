@@ -44,18 +44,18 @@ Promote `apps/blue-gpui/src/workbench/frames/bounds.rs` helpers (`Geometry`, `re
 
 All 10 Electron `SplitId`s map to interactive dividers with consistent defaults and constraints:
 
-| SplitId | Orientation / Breakpoint | Controlled Pane | Divider | Default (logical px) | Min First / Min Second | Parity Additions |
-| --- | --- | --- | --- | --- | --- | --- |
-| `score.main` | Horizontal | First (layer headers) | 6 px | 206 (`206 + 6 = 212`) | 80 / 200 | Move persistence source to `window-layout.json` with one-time `score_header_width` fallback |
-| `orchestra.outer` | H / V (< 420 px) | First (arrangement) | 12 px | H: 300, V: 145 | Existing limits preserved | Persist H and V independently |
-| `udo.workspace.outer` | Vertical | First (UDO table) | 12 px | 200 | 120 (single) / 156 (multi) / 192 def | Persist height |
-| `bsb.interface.properties` | Horizontal | Second (properties sheet) | 12 px | 250 | 200 canvas / 180 sheet | Persist width; add focus + keyboard (`left`/`right`/`shift`/`home`/`end`); keep double-click reset (commits default) |
-| `piano-roll.field-editor` | Vertical | Second (field lane) | 12 px | 40 | min grid / 40 lane | Persist height; add `Role::Splitter`, `aria_label`, `aria_value`, focus + keyboard (`up`/`down`/`shift`/`home`/`end`) |
-| `soundfont-viewer.tables` | H / V (≥ 640 px) | First (instruments) | 6 px | 200 | 140 / 140 | Replace ephemeral `ResizablePanelGroup` with controlled splitter; persist H and V independently; add keyboard + `Role::Splitter` |
-| `pattern-object.layers` | Vertical | First (grid area) | 6–12 px | 200 | 60 / 50 | Add interactive splitter + persistence (`PatternObjectEditor.tsx:371`) |
-| `pattern-object.score` | Horizontal | First (row labels) | 6–12 px | 200 | 80 / 100 | Add interactive splitter + persistence (`PatternObjectEditor.tsx:383`) |
-| `line-object.lines` | Horizontal | First (lines table) | 6–12 px | 200 | 220 / 200 | Add interactive splitter + persistence (`LineObjectEditor.tsx:99`) |
-| `zak-line-object.lines` | Horizontal | First (zak table) | 6–12 px | 200 | 240 / 200 | Add interactive splitter + persistence (`ZakLineObjectEditor.tsx:114`) |
+| SplitId                    | Orientation / Breakpoint | Controlled Pane           | Divider | Default (logical px)  | Min First / Min Second               | Parity Additions                                                                                                                 |
+| -------------------------- | ------------------------ | ------------------------- | ------- | --------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `score.main`               | Horizontal               | First (layer headers)     | 6 px    | 206 (`206 + 6 = 212`) | 80 / 200                             | Move persistence source to `window-layout.json` with one-time `score_header_width` fallback                                      |
+| `orchestra.outer`          | H / V (< 420 px)         | First (arrangement)       | 12 px   | H: 300, V: 145        | Existing limits preserved            | Persist H and V independently                                                                                                    |
+| `udo.workspace.outer`      | Vertical                 | First (UDO table)         | 12 px   | 200                   | 120 (single) / 156 (multi) / 192 def | Persist height                                                                                                                   |
+| `bsb.interface.properties` | Horizontal               | Second (properties sheet) | 12 px   | 250                   | 200 canvas / 180 sheet               | Persist width; add focus + keyboard (`left`/`right`/`shift`/`home`/`end`); keep double-click reset (commits default)             |
+| `piano-roll.field-editor`  | Vertical                 | Second (field lane)       | 12 px   | 40                    | min grid / 40 lane                   | Persist height; add `Role::Splitter`, `aria_label`, `aria_value`, focus + keyboard (`up`/`down`/`shift`/`home`/`end`)            |
+| `soundfont-viewer.tables`  | H / V (≥ 640 px)         | First (instruments)       | 6 px    | 200                   | 140 / 140                            | Replace ephemeral `ResizablePanelGroup` with controlled splitter; persist H and V independently; add keyboard + `Role::Splitter` |
+| `pattern-object.layers`    | Vertical                 | First (grid area)         | 6–12 px | 200                   | 60 / 50                              | Add interactive splitter + persistence (`PatternObjectEditor.tsx:371`)                                                           |
+| `pattern-object.score`     | Horizontal               | First (row labels)        | 6–12 px | 200                   | 80 / 100                             | Add interactive splitter + persistence (`PatternObjectEditor.tsx:383`)                                                           |
+| `line-object.lines`        | Horizontal               | First (lines table)       | 6–12 px | 200                   | 220 / 200                            | Add interactive splitter + persistence (`LineObjectEditor.tsx:99`)                                                               |
+| `zak-line-object.lines`    | Horizontal               | First (zak table)         | 6–12 px | 200                   | 240 / 200                            | Add interactive splitter + persistence (`ZakLineObjectEditor.tsx:114`)                                                           |
 
 Gesture, lifecycle, and ownership invariants (per `docs/modularization.md`):
 

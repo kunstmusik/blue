@@ -9,7 +9,14 @@ publish.workspace = true
 default = ["javascript"]
 javascript = ["dep:rquickjs"]
 code-repository = ["dep:roxmltree", "dep:rusqlite", "dep:sha2"]
-unified-library = ["dep:getrandom", "dep:roxmltree", "dep:rusqlite", "dep:sha2", "dep:unicode-normalization", "dep:ureq"]
+unified-library = [
+  "dep:getrandom",
+  "dep:roxmltree",
+  "dep:rusqlite",
+  "dep:sha2",
+  "dep:unicode-normalization",
+  "dep:ureq",
+]
 local-control = ["dep:getrandom", "dep:httparse", "dep:subtle"]
 physical-midi = ["dep:midir", "dep:coremidi", "dep:core-foundation"]
 
