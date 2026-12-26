@@ -69,6 +69,10 @@ fn open(
 #[gpui::test]
 fn keyboard_first(cx: &mut TestAppContext) {
     let (host, zoom, view) = open(cx, 480.);
+    // Exercise the in-window menu even on desktops with a native menu.
+    view.simulate_resize(size(px(480.), px(420.)));
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds("blue-file").unwrap().size.height, px(40.));
     // The trigger inherits workbench actions, but not the editor's own actions.
     view.update(|window, cx| window.focus_next(cx));
     view.run_until_parked();

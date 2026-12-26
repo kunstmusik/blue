@@ -672,7 +672,10 @@ fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut T
         project.read(cx).waveform("source.wav"),
         Some(WaveformPreview::Missing)
     )));
-    click(&mut view, "timeline-clip-0-0-0");
+    // A missing source opens a modal on load. A click where the clip is
+    // drawn can hit the dialog or its backdrop depending on menu height.
+    click(&mut view, "missing-audio-close");
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
     let from = view.debug_bounds("timeline-clip-0-0-0").unwrap().center();
     test_support::write_track_wave(&audio, 3000, -2000);
     right_click(&mut view, from + point(px(200.), px(0.)));

@@ -359,6 +359,17 @@ fn transport_matches_electron_geometry_and_reflows(cx: &mut TestAppContext) {
             }
         }
     }
+
+    // At 300% a 1800 × 1350 desktop with an in-window menu leaves
+    // 600 × 418 design points. Exercise the tight third row on every host.
+    let menu_height = crate::menus::ROW_REM * crate::style::BASE_REM;
+    view.simulate_resize(size(px(600.), px(418. + menu_height)));
+    view.run_until_parked();
+    let bar = view.debug_bounds("blue-toolbar").unwrap();
+    let play = view.debug_bounds("blue-play").unwrap();
+    let off = view.debug_bounds("blue-notes-off").unwrap();
+    assert!(bar.size.height * 3. <= px(418.));
+    assert!(play.bottom() < off.top() && off.bottom() <= bar.bottom());
 }
 
 #[test]

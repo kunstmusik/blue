@@ -704,7 +704,9 @@ fn picking_the_same_score_reveals_a_caret_resized_while_unfocused(cx: &mut TestA
     view.run_until_parked();
     click(&mut view, "project-properties-title");
     view.update(|window, cx| assert!(!editor.focus_handle(cx).is_focused(window)));
-    view.simulate_resize(size(px(780.), px(880.)));
+    // Keep the same Score viewport at 200% where the menu is inside the window.
+    let menu_height = crate::menus::ROW_REM * crate::style::BASE_REM * 2.;
+    view.simulate_resize(size(px(780.), px(880. + menu_height)));
     for _ in 0..10 {
         view.dispatch_action(crate::zoom::ZoomIn);
     }

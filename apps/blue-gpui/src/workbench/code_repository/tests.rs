@@ -701,12 +701,20 @@ fn an_opcode_row_inserts_its_form_and_open_manual_shows_the_page(cx: &mut TestAp
         );
     }
 
-    // Building the native menu from them succeeds. The test window shows nothing.
+    // The Linux fallback popup takes focus even in a headless window.
+    // Dismiss it before dispatching the next action to the editor.
+    use gpui::Focusable;
     view.update(|_, cx| input.update(cx, |input, cx| input.set_readonly(false, cx)));
     let point = view.update(|_, cx| input.read(cx).range_to_bounds(&(0..1)).unwrap().center());
     view.simulate_mouse_down(point, gpui::MouseButton::Right, Modifiers::default());
     view.simulate_mouse_up(point, gpui::MouseButton::Right, Modifiers::default());
     view.run_until_parked();
+
+    if !view.update(|window, cx| input.focus_handle(cx).is_focused(window)) {
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+    }
+    view.update(|window, cx| assert!(input.focus_handle(cx).is_focused(window)));
 
     // Open Manual works where insertion does not, in a read-only editor.
     let before = value(&mut view, &input);

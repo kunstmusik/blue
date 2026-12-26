@@ -233,6 +233,20 @@ pub(crate) const ROW_REM: f32 = if cfg!(target_os = "macos") {
     MENU_HEIGHT
 };
 
+// Keep the Body label and its full hit area. Trim the menu's vertical
+// padding to Kit's extra-small button height in short windows.
+fn button_height_rem(height: Pixels, rem: Pixels) -> f32 {
+    if height / rem < crate::style::rem_value(240.) {
+        crate::style::rem_value(20.)
+    } else {
+        MENU_HEIGHT
+    }
+}
+
+pub(crate) fn row_rem(height: Pixels, rem: Pixels) -> f32 {
+    ROW_REM.min(button_height_rem(height, rem))
+}
+
 pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> Div {
     // The popover builds while GPUI is rebuilding the dispatch tree. Capture
     // enabled commands on the last complete frame, before focus moves.
@@ -257,7 +271,9 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         });
     };
     let click = capture.clone();
-    let compact = crate::window_frame::content_size(window).width / window.rem_size() < 38.;
+    let viewport = crate::window_frame::content_size(window);
+    let compact = viewport.width / window.rem_size() < 38.;
+    let height = rems(button_height_rem(viewport.height, window.rem_size()));
     let mut row = div()
         .capture_any_mouse_down(move |_, window, cx| click(window, cx))
         // Enter and Space are consumed by the popover before raw key handlers.
@@ -265,7 +281,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         .flex()
         .flex_none()
         .items_center()
-        .h(rems(MENU_HEIGHT))
+        .h(height)
         .bg(rgb(palette::SURFACE));
     for (index, id, title) in [
         (1, "blue-file", "File"),
@@ -282,6 +298,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         let button = Button::new(id)
             .ghost()
             .compact()
+            .h(height)
             .blue_label(title)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                 let (target, actions, can_open_recent) = commands.read(cx).clone();

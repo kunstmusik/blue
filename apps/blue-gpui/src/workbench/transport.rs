@@ -42,7 +42,7 @@ impl Layout {
         Self {
             width,
             height_available: f32::from(size.height) / scale
-                - crate::style::BASE_REM * crate::menus::ROW_REM,
+                - crate::style::BASE_REM * crate::menus::row_rem(size.height, rem),
         }
     }
 
@@ -66,17 +66,30 @@ impl Layout {
         if self.width < 186. { 3. } else { 12. }
     }
     fn spacing(self) -> f32 {
-        if self.short() { 2. } else { GAP }
+        // With a third row, trim padding before the toolbar takes more
+        // than a third of the available height. Keep All Notes Off visible.
+        if self.values_only() {
+            1.
+        } else if self.short()
+            || (self.live_row() && self.height_with_gap(GAP) * 3. > self.height_available)
+        {
+            2.
+        } else {
+            GAP
+        }
     }
-    fn height(self) -> f32 {
-        let mut height = 1. + 2. * self.spacing() + self.card_height();
+    fn height_with_gap(self, gap: f32) -> f32 {
+        let mut height = 1. + 2. * gap + self.card_height();
         if !self.single_row() {
-            height += self.spacing() + BUTTON;
+            height += gap + BUTTON;
         }
         if self.live_row() {
-            height += GAP + 25.;
+            height += gap + 25.;
         }
         height
+    }
+    fn height(self) -> f32 {
+        self.height_with_gap(self.spacing())
     }
     pub(super) fn height_rem(self) -> f32 {
         crate::style::rem_value(self.height())

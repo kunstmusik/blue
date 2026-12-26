@@ -21,7 +21,8 @@ pub(super) fn dock_height_and_rail_size(
     viewport: Size<Pixels>,
     rem: Pixels,
 ) -> (Pixels, Size<Pixels>) {
-    let top = transport::Layout::for_viewport(viewport, rem).height_rem() + crate::menus::ROW_REM;
+    let top = transport::Layout::for_viewport(viewport, rem).height_rem()
+        + crate::menus::row_rem(viewport.height, rem);
     let height = (viewport.height - rem * top).max(px(0.));
     let rail = size(
         unit(SIDE).to_pixels(rem).min(viewport.width * 0.18),

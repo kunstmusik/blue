@@ -133,8 +133,9 @@ impl Render for Source {
         let (status, color) = self.status();
         let theme = cx.theme();
         // On the shortest windows prefer a source line over secondary metadata.
-        let show_status = crate::window_frame::content_size(window).height / window.rem_size()
-            >= crate::menus::ROW_REM + crate::style::rem_value(174.);
+        let height = crate::window_frame::content_size(window).height;
+        let show_status = height / window.rem_size()
+            >= crate::menus::row_rem(height, window.rem_size()) + crate::style::rem_value(174.);
         div()
             .flex()
             .flex_col()
