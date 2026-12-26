@@ -426,7 +426,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((track, _)) = self.track_editor_in(handle) else {
+        let Some((track, view)) = self.track_editor_in(handle) else {
             return;
         };
         let Playback::Project(project) = &self.playback else {
@@ -442,34 +442,51 @@ impl Workbench {
             return;
         };
         let main = self.main_window;
-        let owner = cx.weak_entity();
-        _ = handle.update(cx, |_, win, cx| {
-            let answer = win.prompt(
+        let source = view.entity_id();
+        let Ok(answer) = handle.update(cx, |_, win, cx| {
+            win.prompt(
                 PromptLevel::Warning,
                 "Close with pending instrument edits?",
                 Some(PENDING_CLOSE),
                 &["Cancel", "Apply", "Discard"],
                 cx,
-            );
-            win.spawn(cx, async move |cx| {
-                let answer = answer.await;
-                cx.update(|_, cx| {
-                    let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
-                    frames::with_main(&owner, main, cx, |this, window, cx| {
-                        let apply = matches!(answer, Ok(1));
-                        if !current || !matches!(answer, Ok(1 | 2)) {
-                            return;
-                        }
-                        if apply && !this.apply_project_command(Command::Apply, window, cx) {
-                            return;
-                        }
-                        this.close_track_editor(&track, cx);
-                        this.update_edited(window, cx);
-                    });
-                })
+            )
+        }) else {
+            project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+            return;
+        };
+        // The project owns the prompt even if its native window disappears.
+        // Release it on every reply, then check the original frame and editor.
+        cx.spawn(async move |owner, cx| {
+            let answer = answer.await;
+            cx.update(|cx| {
+                if !project.update(cx, |p, cx| p.finish_prompt(snapshot, cx))
+                    || !matches!(answer, Ok(1 | 2))
+                {
+                    return;
+                }
+                frames::with_main(&owner, main, cx, |this, window, cx| {
+                    if !matches!(&this.playback, Playback::Project(active) if active == &project)
+                        || this
+                            .track_instrument_view(&track)
+                            .is_none_or(|view| view.entity_id() != source)
+                        || !handle
+                            .update(cx, |_, win, cx| this.owns_track_instrument(&track, win, cx))
+                            .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    if matches!(answer, Ok(1))
+                        && !this.apply_project_command(Command::Apply, window, cx)
+                    {
+                        return;
+                    }
+                    this.close_track_editor(&track, cx);
+                    this.update_edited(window, cx);
+                });
             })
-            .detach();
-        });
+        })
+        .detach();
     }
 
     /// Close editors whose Track or instrument is gone, and rebuild one whose

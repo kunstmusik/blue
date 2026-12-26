@@ -2195,3 +2195,33 @@ draft settled. Confirmed the latter with a Mixer field and a Shift press,
 then read the current draft owners during that event. The macOS desktop
 suite passed 1,897 tests with 110 ignored, both Clippy passes and build.
 Original edits, no changes to licensing, Node use or dependencies.
+
+## Phase 202d Detached Track replacement
+
+Compared two Same Tracks with Twin BlueX7 voices in running Electron and
+GPUI on macOS, dark 1200×768 / 100% and 900×650 / 120%, 2× display.
+Used Electron’s document bridge and GPUI’s typed layer command to replace
+the first instrument with a copy of the second. Operators showed level 71
+before and 37 after. Electron closed the frame and required reopening.
+GPUI intentionally keeps the original editor and rebinds it. The isolated
+GPUI capture set the child bounds and clicked the Operators tab. Rust
+retains a single action row and stacks controls sooner in the narrow
+window. Electron wraps the toolbar and shows more fields above the fold.
+The pending text question is specific to GPUI and was tested through
+controlled replies, without a matching Electron dialog.
+
+A forced frame removal followed by reopening and answering Apply
+reproduced a stuck project prompt. The workbench now receives the answer
+even if the original frame is gone, releases its matching prompt and
+checks the project, frame and editor before acting. Covered close Cancel,
+Apply and Discard alongside another draft, including the original buffer
+immediately after Cancel. Delayed SysEx choices after replacement and undo
+or reopening preserved text focus, XML and history. A current import
+changed one voice, undid and redid, then reopened with the same XML and
+generated CSD. The modal race tests inject history below normal UI routing.
+
+The focused Track run passed 22 with one ignored. Desktop verification
+passed 1,900 tests with 110 ignored, both Clippy checks and build. No
+claims about physical dialogs, live replacement or audio. Independent
+review covered cancellation and owner replacement. Existing dependencies,
+licenses, Node use and distribution are unchanged.

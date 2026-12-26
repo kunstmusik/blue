@@ -25,7 +25,7 @@ fn study(cx: &mut TestAppContext) -> (Study, VisualTestContext) {
     let end = SINE.rfind("</score>").unwrap() + "</score>".len();
     let xml = format!(
         r#"{}<score><trackLayerGroup uniqueId="tracks"><tracks>
-            <track name="One" uniqueId="one"></track><track name="Two" uniqueId="two"></track>
+            <track name="Same" uniqueId="one"></track><track name="Same" uniqueId="two"></track>
             </tracks></trackLayerGroup></score>{}"#,
         &SINE[..start],
         &SINE[end..]
@@ -96,9 +96,13 @@ fn double_click(view: &mut VisualTestContext) {
 }
 
 fn layer(study: &Study, view: &mut VisualTestContext, edit: LayerEdit) {
+    edit_layer(study, view, &study.track, edit);
+}
+
+fn edit_layer(study: &Study, view: &mut VisualTestContext, target: &str, edit: LayerEdit) {
     view.update(|window, cx| {
         let document = study.project.read(cx).document().unwrap();
-        let patch = document.layer_patch(study.track.clone(), edit);
+        let patch = document.layer_patch(target.to_owned(), edit);
         study.shell.update(cx, |shell, cx| {
             shell.project_command(ProjectOperation::Layer(patch).into(), window, cx)
         });
@@ -279,6 +283,23 @@ fn text_applies_to_the_track_as_one_step_and_survives_reopening(cx: &mut TestApp
 fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
     let (study, mut view) = study(cx);
     create(&study, &mut view, TrackInstrumentKind::Generic);
+    let other = sibling(&study, &mut view, TrackInstrumentKind::Generic);
+    view.update(|window, cx| {
+        study.shell.update(cx, |shell, cx| {
+            shell.open_track_instrument(&other, window, cx)
+        });
+    });
+    view.run_until_parked();
+    let handle = cx.read(|cx| {
+        study
+            .shell
+            .read(cx)
+            .track_instrument_handle(&other)
+            .unwrap()
+    });
+    let mut second = VisualTestContext::from_window(handle, cx);
+    second.run_until_parked();
+    type_body(&mut second, "outs 1, 1");
     let created = xml(&study, cx);
     let before = windows(cx);
     for (answer, applied) in [("Cancel", false), ("Discard", false), ("Apply", true)] {
@@ -304,9 +325,27 @@ fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
         );
         assert_eq!(xml(&study, cx) != created, applied, "{answer}");
         cx.read(|cx| {
-            assert_eq!(study.project.read(cx).pending(cx), answer == "Cancel");
+            let project = study.project.read(cx);
+            assert_eq!(project.pending(cx), !applied);
+            assert_eq!(
+                project.track_instrument_pending(&study.track, cx),
+                answer == "Cancel"
+            );
+            if answer == "Cancel" {
+                let first = project
+                    .editor_of(&study.track, InstrumentTab::Body)
+                    .unwrap();
+                assert_eq!(first.read(cx).text().to_string(), "outs 0, 0");
+            }
+            assert_eq!(project.track_instrument_pending(&other, cx), !applied);
+            let second = project.editor_of(&other, InstrumentTab::Body).unwrap();
+            assert_eq!(second.read(cx).text().to_string(), "outs 1, 1");
         });
     }
+    let applied = xml(&study, cx);
+    assert!(applied.contains("outs 0, 0") && applied.contains("outs 1, 1"));
+    undo(&mut view);
+    assert_eq!(xml(&study, cx), created);
 }
 
 #[gpui::test]
@@ -496,11 +535,7 @@ fn a_dx7_voice_imports_into_a_track_instrument(cx: &mut TestAppContext) {
         })
     };
     let before = voice(cx);
-    let mut dump = vec![0; 163];
-    dump[..6].copy_from_slice(&[240, 67, 0, 0, 1, 0]);
-    dump[162] = 247;
-    let path = study._dir.path().join("voice.syx");
-    std::fs::write(&path, dump).unwrap();
+    let path = voice_file(&study);
     click(&mut child, "blue-x7-import");
     // The detached frame goes away while its file prompt is outstanding.
     view.update(|_, cx| {
@@ -510,19 +545,25 @@ fn a_dx7_voice_imports_into_a_track_instrument(cx: &mut TestAppContext) {
     });
     view.run_until_parked();
     assert!(editor(&study, cx).is_none());
-    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
-    view.run_until_parked();
-    assert!(!cx.read(|cx| study.project.read(cx).prompt_active()));
+    let mut child = open(&study, &mut view);
+    stale_choice(&study, &mut child, &path);
     assert_eq!(voice(cx), before);
 
-    let mut child = open(&study, &mut view);
-    assert!(child.debug_bounds("confirm-sysex").is_none());
     click(&mut child, "blue-x7-import");
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     child.run_until_parked();
     click(&mut child, "confirm-sysex");
     view.run_until_parked();
     assert_ne!(voice(cx), before);
+}
+
+fn voice_file(study: &Study) -> std::path::PathBuf {
+    let mut dump = vec![0; 163];
+    dump[..6].copy_from_slice(&[240, 67, 0, 0, 1, 0]);
+    dump[162] = 247;
+    let path = study._dir.path().join("voice.syx");
+    std::fs::write(&path, dump).unwrap();
+    path
 }
 
 #[gpui::test]
@@ -718,4 +759,195 @@ fn a_new_builder_opens_in_edit_mode_and_a_loaded_one_does_not(cx: &mut TestAppCo
     assert!(instrument(&study, &view).is_some());
     let child = open(&study, &mut view);
     assert!(!designing(&study, &child));
+}
+
+fn sibling(study: &Study, view: &mut VisualTestContext, instrument: TrackInstrumentKind) -> String {
+    let id = view.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .document()
+            .unwrap()
+            .score_layer_targets()[1]
+            .id
+            .clone()
+    });
+    edit_layer(study, view, &id, LayerEdit::NewInstrument { instrument });
+    id
+}
+
+// Force the history transition below the modal command routing. A normal
+// menu command cannot race a picker, but an already accepted reply can.
+fn during_prompt(study: &Study, view: &mut VisualTestContext, cmd: crate::project::Command<'_>) {
+    view.update(|window, cx| {
+        assert!(study.project.read(cx).prompt_active());
+        study.shell.update(cx, |shell, cx| {
+            assert!(shell.run_project_command(cmd, window, cx));
+        });
+    });
+    view.run_until_parked();
+}
+
+fn stale_choice(study: &Study, child: &mut VisualTestContext, path: &std::path::Path) {
+    let position = |child: &VisualTestContext| {
+        child.read(|cx| study.project.read(cx).history().unwrap().position())
+    };
+    let before = position(child);
+    click(child, "blue-x7-comment");
+    let focus = child.update(|window, cx| window.focused(cx).expect("comment focused"));
+    child.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+    child.run_until_parked();
+    child.update(|window, cx| {
+        assert!(focus.is_focused(window));
+        assert!(!study.project.read(cx).prompt_active());
+    });
+    assert!(child.debug_bounds("confirm-sysex").is_none());
+    assert!(position(child) == before);
+}
+
+#[gpui::test]
+fn sysex_choice_cannot_cross_same_name_replacement_and_undo(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    use blue_data::project::{ArrangementEdit, BlueX7Edit};
+    const KEY: &str = "operator.1.outputLevel";
+    let (study, mut view) = study(cx);
+    create(&study, &mut view, TrackInstrumentKind::BlueX7);
+    let other = sibling(&study, &mut view, TrackInstrumentKind::BlueX7);
+    for (target, value) in [(&study.track, 71), (&other, 37)] {
+        view.update(|window, cx| {
+            let doc = study.project.read(cx).document().unwrap();
+            let patch = doc.arrangement_patch(ArrangementEdit::BlueX7 {
+                target: target.clone(),
+                edit: BlueX7Edit::SetControl {
+                    key: KEY.into(),
+                    value,
+                },
+            });
+            study.shell.update(cx, |shell, cx| {
+                shell.project_command(ProjectOperation::Arrangement(patch).into(), window, cx);
+            });
+        });
+    }
+    view.run_until_parked();
+    let levels = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let doc = study.project.read(cx).document().unwrap();
+            [&study.track, &other].map(|track| {
+                doc.blue_x7(track)
+                    .unwrap()
+                    .controls
+                    .into_iter()
+                    .find(|c| c.key == KEY)
+                    .unwrap()
+                    .value
+            })
+        })
+    };
+    assert_eq!(levels(cx), [71, 37]);
+    let mut child = open(&study, &mut view);
+    let original = xml(&study, cx);
+    let voice = cx.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .track_instrument_copy(&other, cx)
+            .unwrap()
+    });
+    layer(&study, &mut view, LayerEdit::SetInstrument { xml: voice });
+    assert_eq!(levels(cx), [37, 37]);
+    let replaced = xml(&study, cx);
+    undo(&mut view);
+    assert_eq!(xml(&study, cx), original);
+    let path = voice_file(&study);
+    click(&mut child, "blue-x7-import");
+    during_prompt(&study, &mut view, Command::Redo);
+    assert_eq!(xml(&study, cx), replaced);
+    during_prompt(&study, &mut view, Command::Undo);
+    stale_choice(&study, &mut child, &path);
+    assert_eq!(xml(&study, cx), original);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(xml(&study, cx), replaced);
+    let csd = |cx: &TestAppContext| {
+        cx.read(|cx| study.project.read(cx).document().unwrap().to_csd().unwrap())
+    };
+    let previous = csd(cx);
+    click(&mut child, "blue-x7-import");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    child.run_until_parked();
+    click(&mut child, "confirm-sysex");
+    assert_eq!(levels(cx), [0, 37]);
+    let imported = xml(&study, cx);
+    let generated = csd(cx);
+    assert!(
+        generated != previous,
+        "the imported voice changes generated CSD"
+    );
+    undo(&mut view);
+    assert_eq!(xml(&study, cx), replaced);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(xml(&study, cx), imported);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = cx.read(|cx| study.project.read(cx).path().unwrap().to_owned());
+    let reopened = ProjectEditor::open(saved, true);
+    let doc = reopened.document().unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), imported);
+    assert!(doc.to_csd().unwrap() == generated);
+}
+
+#[gpui::test]
+fn obsolete_close_cannot_discard_a_restored_track_draft(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    let (study, mut view) = study(cx);
+    create(&study, &mut view, TrackInstrumentKind::Generic);
+    create(&study, &mut view, TrackInstrumentKind::Generic);
+    undo(&mut view);
+    let mut child = draft_body(&study, &mut view);
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    during_prompt(&study, &mut view, Command::Discard);
+    during_prompt(&study, &mut view, Command::Redo);
+    during_prompt(&study, &mut view, Command::Undo);
+    type_body(&mut child, "outs 0, 0");
+    let before = xml(&study, cx);
+    child.simulate_prompt_answer("Discard");
+    child.run_until_parked();
+    assert!(editor(&study, cx).is_some());
+    assert_eq!(xml(&study, cx), before);
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
+    cx.read(|cx| {
+        let project = study.project.read(cx);
+        assert!(!project.prompt_active());
+        assert!(project.history().unwrap().redo_label().is_some());
+    });
+}
+
+#[gpui::test]
+fn an_old_close_reply_releases_the_prompt_without_closing_the_reopened_editor(
+    cx: &mut TestAppContext,
+) {
+    let (study, mut view) = study(cx);
+    create(&study, &mut view, TrackInstrumentKind::Generic);
+    let saved = xml(&study, cx);
+    let mut child = draft_body(&study, &mut view);
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    // Simulate loss of the frame while the native answer is outstanding.
+    view.update(|_, cx| {
+        study
+            .shell
+            .update(cx, |shell, cx| shell.close_track_editor(&study.track, cx));
+    });
+    view.run_until_parked();
+    let mut reopened = open(&study, &mut view);
+    type_body(&mut reopened, "outs 1, 1");
+    cx.simulate_prompt_answer("Apply");
+    reopened.run_until_parked();
+    assert!(!cx.read(|cx| study.project.read(cx).prompt_active()));
+    assert!(editor(&study, cx).is_some());
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 1, 1");
+    assert_eq!(xml(&study, cx), saved);
 }

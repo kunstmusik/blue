@@ -859,6 +859,11 @@ another name extends the selection and directs future notes there.
 Mute, Solo, automation, resizing and keyboard layer navigation leave
 the MIDI target alone. A held note releases on its original instrument.
 
+Double-click the instrument button to edit the Track in a separate window.
+Replacing the instrument updates that window. When closing with pending text,
+**Cancel** keeps editing, **Discard** drops this Track’s draft, and **Apply**
+commits all pending project text, including edits in other panels.
+
 ### Use Scratch Pad and Undo History
 
 Open **Window → Properties → Scratch Pad** with F5 for multiline project notes.
