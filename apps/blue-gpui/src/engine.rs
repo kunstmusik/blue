@@ -52,7 +52,7 @@ pub(crate) fn executable() -> io::Result<PathBuf> {
 fn bundled_executable() -> io::Result<PathBuf> {
     let name = format!("blue-engine{}", env::consts::EXE_SUFFIX);
     let sibling = env::current_exe()?.with_file_name(&name);
-    if sibling.is_file() {
+    if sibling.is_file() || !cfg!(debug_assertions) {
         return Ok(sibling);
     }
     let os = match env::consts::OS {

@@ -19,6 +19,8 @@ const electronSource = /@blue\/[\w-]+|packages[/\\]+blue-[\w-]+/;
 // Desktop production code has zero Node.js helper exceptions. Only the
 // checked-in developer/build wrapper scripts remain listed below.
 const reviewedSites = {
+  // Only the standalone Maven output is staged, with no Electron or JS service.
+  [app + '/packaging/stage.sh']: ['java=packages/blue-java/target/distribution'],
   // Debug discovery of the standalone Java distribution, never a JS input.
   [app + '/src/script_permission/helper.rs']: [
     '.join("../../packages/blue-java/target/distribution/blue-java.jar"),',
@@ -133,9 +135,25 @@ export function checkDesktopDependencies(base = root) {
   return problems;
 }
 
+// Quarto's offline reader runs in the user's web browser. No helpers or
+// arbitrary scripts are allowed alongside these fixed manual assets.
+const manualScripts = new Set([
+  'bootstrap/bootstrap.min.js',
+  'clipboard/clipboard.min.js',
+  'quarto-html/anchor.min.js',
+  'quarto-html/popper.min.js',
+  'quarto-html/quarto.js',
+  'quarto-html/scrollable-regions/scrollable-regions.js',
+  'quarto-html/tabsets/tabsets.js',
+  'quarto-html/tippy.umd.min.js',
+  'quarto-nav/headroom.min.js',
+  'quarto-nav/quarto-nav.js',
+]);
 export function checkBundleContents(contents) {
   const problems = [];
   for (const [path, entry] of entries(contents, '')) {
+    const asset = /^(?:Resources\/)?manual\/site_libs\/(.+)$/.exec(path);
+    if (asset && entry.isFile() && manualScripts.has(asset[1])) continue;
     if (artifact.test(entry.name) || nodeArtifact.test(entry.name))
       problems.push(path + ': unexpected packaged JavaScript or Node artifact');
   }

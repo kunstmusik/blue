@@ -6,18 +6,9 @@
  * in this repository satisfy the release-workflow contract:
  *
  *   - .github/actions/setup-blue-build/action.yml exists and uses composite.
- *   - .github/workflows/pr.yml:
- *       * runs on pull requests to develop and main.
- *       * matrix covers macos-arm64, windows-x64, linux-x64.
- *       * workflow-level `permissions.contents: read` only.
- *       * uploads versioned native packages only after success and diagnostics
- *         with `if: always()`.
- *       * never references the protected `release` Environment.
- *       * never references signing secrets.
- *   - .github/workflows/develop.yml:
- *       * runs on pushes to develop.
- *       * uploads versioned native package artifacts without creating a
- *         GitHub Release.
+ *   - pr.yml and develop.yml call the read-only desktop workflows.
+ *   - desktop-packages.yml builds the native GPUI matrix and uploads each
+ *     installer only after successful package verification.
  *   - .github/workflows/release.yml:
  *       * triggered by release tags.
  *       * publishes unsigned native packages with exact versioned names.
@@ -32,7 +23,7 @@
  *
  * The validator is YAML-structural only. It removes full-line YAML comments
  * before checking required substrings/anchors so disabled matrix entries cannot
- * satisfy coverage checks. It deliberately remains dependency-free.
+ * satisfy coverage checks.
  *
  * Usage: node scripts/validate-release-workflows.mjs
  */
@@ -40,6 +31,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { parse } from 'yaml';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
@@ -48,6 +41,7 @@ const repoRoot = resolve(__dirname, '..');
 
 /** @type {Finding[]} */
 const findings = [];
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 /**
  * @param {string} relPath
@@ -150,243 +144,263 @@ requireSubstring(
   'setup-blue-build must install from the lockfile',
 );
 
-// === pr.yml ===
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'permissions:\n  contents: read',
-  'PR_PERMS',
-  'pr.yml must declare workflow-level contents: read only',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'pull_request:',
-  'PR_TRIGGER',
-  'pr.yml must trigger on pull requests',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'BLUE_RELEASE_CHANNEL: development',
-  'PR_METADATA_CHANNEL',
-  'pr.yml must build development-channel metadata',
-);
-forbidRegex(
-  '.github/workflows/pr.yml',
-  /^\s*push:/m,
-  'PR_NO_PUSH',
-  'pr.yml must not trigger on push (use develop.yml or release.yml for branch pushes)',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'target-id: macos-arm64',
-  'PR_MACOS_ARM64',
-  'pr.yml must cover macos-arm64',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'target-id: windows-x64',
-  'PR_WINDOWS_X64',
-  'pr.yml must cover windows-x64',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'target-id: linux-x64',
-  'PR_LINUX_X64',
-  'pr.yml must cover linux-x64',
-);
-forbidRegex(
-  '.github/workflows/pr.yml',
-  /package:macos-x64/,
-  'PR_NO_MACOS_X64',
-  'pr.yml must keep intentionally unsupported macos-x64 packaging out of the active matrix',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'if: always()',
-  'PR_ALWAYS_UPLOAD',
-  'pr.yml must retain diagnostic artifacts with if: always()',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  "if: runner.os == 'Linux'\n        shell: bash\n        run: xvfb-run --auto-servernum pnpm --filter @blue/app verify:packaged-app -- --no-playwright",
-  'PR_LINUX_SMOKE_DISPLAY',
-  'pr.yml must provide a virtual display for the Linux packaged-project smoke',
-);
-forbidRegex(
-  '.github/workflows/pr.yml',
-  /- name:\s*Upload (?:macOS installer|Windows installer|Linux AppImage|Linux Debian package)\s+if:\s*always\(\)/,
-  'PR_PACKAGES_ONLY_AFTER_SUCCESS',
-  'pr.yml must not retain distribution packages after a failed verification step',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'path: packages/blue-app/release/artifacts/blue-macos-arm64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.dmg\n          archive: false',
-  'PR_MACOS_ARTIFACT',
-  'pr.yml must directly upload the versioned macOS DMG',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'path: packages/blue-app/release/artifacts/blue-windows-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.exe\n          archive: false',
-  'PR_WINDOWS_ARTIFACT',
-  'pr.yml must directly upload the versioned Windows installer',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.AppImage\n          archive: false',
-  'PR_LINUX_APPIMAGE_ARTIFACT',
-  'pr.yml must directly upload the versioned Linux AppImage',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.deb\n          archive: false',
-  'PR_LINUX_DEB_ARTIFACT',
-  'pr.yml must directly upload the versioned Linux Debian package',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'uses: actions/upload-artifact@v7',
-  'PR_DIRECT_UPLOAD_VERSION',
-  'pr.yml must use upload-artifact v7 direct-file support',
-);
-requireSubstring(
-  '.github/workflows/pr.yml',
-  'name: blue-${{ matrix.target-id }}-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}-diagnostics.zip',
-  'PR_DIAGNOSTICS_NAME',
-  'pr.yml diagnostic artifact names must follow the blue target prefix and end in .zip',
-);
-forbidRegex(
-  '.github/workflows/pr.yml',
-  /\benvironment:\s*release\b/,
-  'PR_NO_RELEASE_ENV',
-  'pr.yml must not reference the protected release Environment',
-);
-forbidRegex(
-  '.github/workflows/pr.yml',
-  /\b(CSC_LINK|APPLE_ID|AZURE_CLIENT_ID)\b/,
-  'PR_NO_SIGNING_SECRETS',
-  'pr.yml must not reference macOS or Windows signing secrets',
-);
-forbidRegex(
-  '.github/workflows/pr.yml',
-  /pull_request_target/,
-  'PR_NO_PULL_REQUEST_TARGET',
-  'pr.yml must not use pull_request_target (security contract)',
-);
+// Both branch entry points delegate to the same read-only reusable workflows.
+// Parse these as YAML so a commented step, another job or a second upload's
+// settings cannot accidentally satisfy a missing requirement.
+const branches = ['develop', 'main', 'codex/rust-gpui'];
+const triggers = {
+  pr: { pull_request: { branches } },
+  develop: { push: { branches }, workflow_dispatch: null },
+  'desktop-checks': { workflow_call: null },
+  'desktop-packages': { workflow_call: null },
+};
 
-// === develop.yml ===
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'permissions:\n  contents: read',
-  'DEVELOP_PERMS',
-  'develop.yml must declare workflow-level contents: read only',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'branches: [develop]',
-  'DEVELOP_TRIGGER',
-  'develop.yml must trigger on push to develop',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'BLUE_RELEASE_CHANNEL: development',
-  'DEVELOP_METADATA_CHANNEL',
-  'develop.yml must build development-channel metadata',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'target-id: macos-arm64',
-  'DEVELOP_MACOS_ARM64',
-  'develop.yml must cover macos-arm64',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'target-id: windows-x64',
-  'DEVELOP_WINDOWS_X64',
-  'develop.yml must cover windows-x64',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'target-id: linux-x64',
-  'DEVELOP_LINUX_X64',
-  'develop.yml must cover linux-x64',
-);
-forbidRegex(
-  '.github/workflows/develop.yml',
-  /package:macos-x64/,
-  'DEVELOP_NO_MACOS_X64',
-  'develop.yml must keep intentionally unsupported macos-x64 packaging out of the active matrix',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'if: always()',
-  'DEVELOP_ALWAYS_UPLOAD',
-  'develop.yml must retain diagnostic artifacts with if: always()',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  "if: runner.os == 'Linux'\n        shell: bash\n        run: xvfb-run --auto-servernum pnpm --filter @blue/app verify:packaged-app -- --no-playwright",
-  'DEVELOP_LINUX_SMOKE_DISPLAY',
-  'develop.yml must provide a virtual display for the Linux packaged-project smoke',
-);
-forbidRegex(
-  '.github/workflows/develop.yml',
-  /- name:\s*Upload (?:macOS installer|Windows installer|Linux AppImage|Linux Debian package)\s+if:\s*always\(\)/,
-  'DEVELOP_PACKAGES_ONLY_AFTER_SUCCESS',
-  'develop.yml must not retain distribution packages after a failed verification step',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'path: packages/blue-app/release/artifacts/blue-macos-arm64-${{ steps.meta.outputs.app-version }}-${{ steps.meta.outputs.short-sha }}.dmg\n          archive: false',
-  'DEVELOP_MACOS_ARTIFACT',
-  'develop.yml must directly upload the versioned macOS DMG',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'path: packages/blue-app/release/artifacts/blue-windows-x64-${{ steps.meta.outputs.app-version }}-${{ steps.meta.outputs.short-sha }}.exe\n          archive: false',
-  'DEVELOP_WINDOWS_ARTIFACT',
-  'develop.yml must directly upload the versioned Windows installer',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.meta.outputs.app-version }}-${{ steps.meta.outputs.short-sha }}.AppImage\n          archive: false',
-  'DEVELOP_LINUX_APPIMAGE_ARTIFACT',
-  'develop.yml must directly upload the versioned Linux AppImage',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.meta.outputs.app-version }}-${{ steps.meta.outputs.short-sha }}.deb\n          archive: false',
-  'DEVELOP_LINUX_DEB_ARTIFACT',
-  'develop.yml must directly upload the versioned Linux Debian package',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'uses: actions/upload-artifact@v7',
-  'DEVELOP_DIRECT_UPLOAD_VERSION',
-  'develop.yml must use upload-artifact v7 direct-file support',
-);
-requireSubstring(
-  '.github/workflows/develop.yml',
-  'name: blue-${{ matrix.target-id }}-${{ steps.meta.outputs.app-version }}-${{ steps.meta.outputs.short-sha }}-diagnostics.zip',
-  'DEVELOP_DIAGNOSTICS_NAME',
-  'develop.yml diagnostic artifact names must follow the blue target prefix and end in .zip',
-);
-forbidRegex(
-  '.github/workflows/develop.yml',
-  /\benvironment:\s*release\b/,
-  'DEVELOP_NO_RELEASE_ENV',
-  'develop.yml must not reference the protected release Environment',
-);
-forbidRegex(
-  '.github/workflows/develop.yml',
-  /\b(CSC_LINK|APPLE_ID|AZURE_CLIENT_ID)\b/,
-  'DEVELOP_NO_SIGNING_SECRETS',
-  'develop.yml must not reference macOS or Windows signing secrets',
-);
-forbidRegex(
-  '.github/workflows/develop.yml',
-  /softprops\/action-gh-release|gh release create|prerelease:/,
-  'DEVELOP_NO_PUBLICATION',
-  'develop.yml must not publish GitHub Releases or prereleases',
-);
+const linux = "runner.os == 'Linux'";
+const windows = "runner.os == 'Windows'";
+
+function required(item, condition) {
+  return item != null && item.if === condition && !item['continue-on-error'];
+}
+
+function commandIndex(steps, pattern, condition) {
+  return steps.findIndex((step) => required(step, condition) && pattern.test(step.run ?? ''));
+}
+
+export function checkDesktopWorkflow(name, workflow) {
+  const file = '.github/workflows/' + name + '.yml';
+  const checks = [];
+  function check(code, ok, message) {
+    checks.push({ file, code, ok: Boolean(ok), message });
+  }
+
+  const jobs = Object.values(workflow.jobs ?? {});
+  const readOnly = { contents: 'read' };
+  check(
+    'DESKTOP_TRIGGER',
+    isDeepStrictEqual(workflow.on, triggers[name]),
+    'Use the designated branch or reusable workflow triggers',
+  );
+  check(
+    'DESKTOP_PERMISSIONS',
+    isDeepStrictEqual(workflow.permissions, readOnly) &&
+      jobs.every((job) => !job.permissions || isDeepStrictEqual(job.permissions, readOnly)),
+    'Only read-only contents permissions are allowed',
+  );
+  check(
+    'DESKTOP_NO_RELEASE',
+    jobs.every((job) => !job.environment && !job.secrets) &&
+      !/secrets(?:\.|\[)|CSC_LINK|APPLE_ID|AZURE_CLIENT_ID|azure\/login|softprops\/action-gh-release|gh release |prerelease"?:|@blue\/app package:|verify:packaged-app/i.test(
+        JSON.stringify(workflow),
+      ),
+    'Keep signing credentials, protected environments and Electron publishing out of test builds',
+  );
+
+  if (name === 'pr' || name === 'develop') {
+    for (const lane of ['desktop-checks', 'desktop-packages']) {
+      check(
+        'DESKTOP_CALL',
+        jobs.some((job) => job.uses === './.github/workflows/' + lane + '.yml' && job.if == null),
+        'Call ' + lane + ' for each run',
+      );
+    }
+  } else if (name === 'desktop-checks') {
+    function requireChecks(id, platforms, commands, jobCondition) {
+      const job = workflow.jobs?.[id];
+      const matrix = job?.strategy?.matrix;
+      const coverage =
+        platforms.length === 1
+          ? job?.['runs-on']?.startsWith(platforms[0] + '-')
+          : job?.['runs-on'] === '${{ matrix.os }}' &&
+            !matrix?.exclude &&
+            platforms.every((platform) => matrix?.os?.some((os) => os.startsWith(platform + '-')));
+      check(
+        'DESKTOP_CHECKS',
+        required(job, jobCondition) && coverage,
+        'Run ' + id + ' on ' + platforms.join(', '),
+      );
+      for (const [pattern, condition] of commands) {
+        check(
+          'DESKTOP_CHECKS',
+          commandIndex(job?.steps ?? [], pattern, condition) >= 0,
+          'Keep the required ' + id + ' command ' + pattern,
+        );
+      }
+    }
+
+    requireChecks(
+      'parity',
+      ['ubuntu'],
+      [
+        [/^node scripts\/validate-release-workflows\.mjs$/m],
+        [/^node --test scripts\/validate-release-workflows\.test\.mjs$/m],
+        [/^pnpm spec:check$/m],
+        [/^pnpm test:governance$/m],
+        [/^node scripts\/check-electron-parity\.mjs$/m],
+        [/^pnpm rust:licenses portable$/m],
+        [/^pnpm rust:verify$/m],
+        [/^pnpm rust:libraries:test$/m],
+      ],
+    );
+    requireChecks(
+      'reference',
+      ['ubuntu', 'windows', 'macos'],
+      [
+        [/^ +node packages\/blue-app\/scripts\/verify-clips-transfers\.mjs$/m],
+        [/^ +xvfb-run .* node packages\/blue-app\/scripts\/verify-clips-transfers\.mjs$/m],
+        [/^pnpm verify:native-workspace$/m],
+        [/^pnpm --filter @blue\/engine-native verify$/m],
+        [/^pnpm test$/m],
+        [/^pnpm lint$/m],
+      ],
+      "github.ref == 'refs/heads/develop' || github.base_ref == 'develop' || github.base_ref == 'main'",
+    );
+    requireChecks(
+      'physical-midi',
+      ['ubuntu', 'windows', 'macos'],
+      [
+        [/^cargo check --locked -p blue-host --lib --no-default-features$/m],
+        [
+          /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::$/m,
+        ],
+        [
+          /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: /m,
+          windows,
+        ],
+      ],
+    );
+    requireChecks(
+      'gpui',
+      ['macos'],
+      [
+        [/^node \.\.\/\.\.\/scripts\/check-desktop-dependencies\.mjs$/m],
+        [/^node --test \.\.\/\.\.\/scripts\/check-desktop-dependencies\.test\.mjs$/m],
+        [/^node \.\.\/\.\.\/scripts\/rust-licenses\.mjs gpui$/m],
+        [
+          /^node \.\.\/\.\.\/rust\/toolchain\.mjs gpui test --locked --features physical-midi,gpui-kit\/test-support -- workbench::midi::$/m,
+        ],
+        [/^node \.\.\/\.\.\/rust\/dev\.mjs ui-verify$/m],
+      ],
+    );
+    requireChecks(
+      'gpui-cross-platform',
+      ['ubuntu', 'windows'],
+      [
+        [/^cargo build --locked --bin Blue$/m],
+        [/^cargo clippy --locked --all-targets -- -D warnings$/m, linux],
+        [/^cargo clippy --locked --all-targets --features zoom-probe -- -D warnings$/m, linux],
+        [/^cargo test --locked --bin Blue$/m, linux],
+        [
+          /^cargo test --locked --bin Blue --features gpui-kit\/test-support -- --exact \\$/m,
+          windows,
+        ],
+      ],
+    );
+  } else {
+    const targets = {
+      'macos-arm64': ['dmg'],
+      'windows-x64': ['exe'],
+      'linux-x64': ['AppImage', 'deb'],
+    };
+    const runners = { 'macos-arm64': 'macos-', 'linux-x64': 'ubuntu-', 'windows-x64': 'windows-' };
+    const matrix = jobs.find((job) => job.strategy?.matrix?.include);
+    const rows = matrix?.strategy.matrix.include ?? [];
+    check(
+      'DESKTOP_MATRIX',
+      !matrix?.['continue-on-error'] &&
+        matrix?.if == null &&
+        matrix?.['runs-on'] === '${{ matrix.runs-on }}' &&
+        rows.every((row) => row['runs-on']?.startsWith(runners[row['target-id']])) &&
+        isDeepStrictEqual(rows.map((row) => row['target-id']).sort(), Object.keys(targets).sort()),
+      'Build the three native tester targets once each',
+    );
+    const steps = matrix?.steps ?? [];
+    const setup = steps.findIndex(
+      (step) =>
+        step.if == null &&
+        !step['continue-on-error'] &&
+        step.uses === './.github/actions/setup-blue-build' &&
+        String(step.with?.['require-runtime-score-host']) === 'true',
+    );
+    const java = commandIndex(steps, /^mvn -q -f packages\/blue-java\/pom\.xml clean verify$/m);
+    const manual = commandIndex(steps, /^quarto render docs\/manual --to html$/m);
+    const appImage = commandIndex(
+      steps,
+      /^bash apps\/blue-gpui\/packaging\/appimage-tools\.sh$/m,
+      linux,
+    );
+    const engineBuild = commandIndex(steps, /^pnpm --filter @blue\/engine-native build$/m);
+    const engine = commandIndex(steps, /^pnpm --filter @blue\/engine-native verify$/m);
+    const build = commandIndex(
+      steps,
+      /^node rust\/toolchain\.mjs gpui build --locked --release --bin Blue$/m,
+    );
+    const zmq = commandIndex(steps, /^bash apps\/blue-gpui\/packaging\/zmq\.sh /m);
+    const stage = commandIndex(steps, /^bash apps\/blue-gpui\/packaging\/stage\.sh /m);
+    const verify = commandIndex(steps, /^bash apps\/blue-gpui\/packaging\/installers\.sh /m);
+    const identity = steps.find(
+      (step) => step.env?.PR_NUMBER === '${{ github.event.pull_request.number }}',
+    );
+    check(
+      'DESKTOP_VERSION',
+      identity &&
+        identity.if == null &&
+        !identity['continue-on-error'] &&
+        identity.run?.includes('apps/blue-gpui/Cargo.toml') &&
+        identity.run.includes('git rev-parse --short') &&
+        identity.run.includes('suffix="pr$PR_NUMBER-$suffix"') &&
+        steps[verify]?.run?.includes('"$BLUE_VERSION" "$BLUE_SUFFIX"'),
+      'Include the GPUI version and short revision and any PR number in tester filenames',
+    );
+    check(
+      'DESKTOP_BUILD',
+      setup >= 0 &&
+        engineBuild <= engine &&
+        appImage > setup &&
+        appImage < verify &&
+        [build, engineBuild, engine, zmq, java, manual].every(
+          (index) => index > setup && index < stage,
+        ) &&
+        verify > stage,
+      'Build GPUI, verify the engine, stage the release payload and verify installers before upload',
+    );
+    const uploads = jobs
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    check(
+      'DESKTOP_UPLOAD_COUNT',
+      uploads.length === 4,
+      'Only the four verified installers may be uploaded',
+    );
+    for (const [target, extensions] of Object.entries(targets)) {
+      for (const extension of extensions) {
+        const path = 'dist/testers/blue-' + target + '-*.' + extension;
+        check(
+          'DESKTOP_ARTIFACT',
+          uploads.some(
+            (step) =>
+              steps.indexOf(step) > verify &&
+              step.uses === 'actions/upload-artifact@v7' &&
+              step.if === "matrix.target-id == '" + target + "'" &&
+              !step['continue-on-error'] &&
+              step.with?.path === path &&
+              step.with.archive === false &&
+              step.with.overwrite === true &&
+              step.with['if-no-files-found'] === 'error',
+          ),
+          'Directly upload ' + path + ' only after successful installer verification',
+        );
+      }
+    }
+  }
+  return checks;
+}
+
+if (isMain) {
+  for (const name of Object.keys(triggers)) {
+    const source = readRepoFile('.github/workflows/' + name + '.yml');
+    findings.push(...checkDesktopWorkflow(name, parse(source)));
+  }
+}
 
 // === release.yml ===
 requireSubstring(
@@ -609,15 +623,17 @@ requireSubstring(
 );
 
 // === print findings ===
-for (const finding of findings) {
-  const tag = finding.ok ? '[ok]' : '[FAIL]';
-  process.stderr.write(`${tag} ${finding.file} (${finding.code}): ${finding.message}\n`);
-}
+if (isMain) {
+  for (const finding of findings) {
+    const tag = finding.ok ? '[ok]' : '[FAIL]';
+    process.stderr.write(`${tag} ${finding.file} (${finding.code}): ${finding.message}\n`);
+  }
 
-const failed = findings.filter((f) => !f.ok);
-if (failed.length > 0) {
-  process.stderr.write(`\n${failed.length} release-workflow contract check(s) failed.\n`);
-  process.exit(1);
+  const failed = findings.filter((f) => !f.ok);
+  if (failed.length > 0) {
+    process.stderr.write(`\n${failed.length} release-workflow contract check(s) failed.\n`);
+    process.exit(1);
+  }
+  process.stderr.write(`\nAll ${findings.length} release-workflow contract checks passed.\n`);
+  process.exit(0);
 }
-process.stderr.write(`\nAll ${findings.length} release-workflow contract checks passed.\n`);
-process.exit(0);

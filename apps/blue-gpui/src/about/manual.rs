@@ -31,6 +31,9 @@ fn manual_index() -> Result<PathBuf, String> {
             resources.join("manual/index.html"),
             "Reinstall Blue with the manual included.",
         ),
+        None if !cfg!(debug_assertions) => {
+            return Err("Reinstall Blue with the manual included.".into());
+        }
         None => (
             source.join("index.html"),
             "Run quarto render docs/manual --to html from the Blue source checkout.",
@@ -41,6 +44,9 @@ fn manual_index() -> Result<PathBuf, String> {
 
 fn bundle_resources(exe: &Path) -> Option<PathBuf> {
     let bin = exe.parent()?;
+    if bin.join("manual/index.html").is_file() {
+        return Some(bin.to_path_buf());
+    }
     let contents = bin.parent()?;
     (bin.ends_with("MacOS")
         && contents.ends_with("Contents")
@@ -101,7 +107,12 @@ mod tests {
             bundle_resources(&root.join("Contents/MacOS/Blue")),
             Some(root.join("Contents/Resources")),
         );
-        assert!(bundle_resources(Path::new("target/debug/Blue")).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Blue.exe");
+        assert!(bundle_resources(&exe).is_none());
+        std::fs::create_dir(dir.path().join("manual")).unwrap();
+        std::fs::write(dir.path().join("manual/index.html"), "Blue").unwrap();
+        assert_eq!(bundle_resources(&exe).as_deref(), Some(dir.path()));
     }
 
     #[gpui::test]

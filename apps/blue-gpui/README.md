@@ -1451,10 +1451,7 @@ cargo test --locked offline_arrangement_plays_the_authored_instrument_after_reop
 ## Local macOS bundle
 
 From this directory, run `sh macos.sh` after building Blue Engine.
-A full install builds the library helper. A standalone export can instead set
-`BLUE_LIBRARY_BUNDLE` to the absolute path of a previously built
-`rust/target/libraries` directory containing the helper and its license tree.
-The bundle uses a separately installed Node runtime.
+The desktop uses native library storage. See [test installers](packaging/README.md) for GitHub builds and platform requirements.
 The script stages the engine beside the debug binary and inside
 `target/Blue.app`. The bundle uses [Blue’s local icon](assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
 

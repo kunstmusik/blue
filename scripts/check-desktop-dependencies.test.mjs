@@ -116,7 +116,18 @@ test('a build-only Node dependency fails even without a shipped script', (t) => 
   );
 });
 
-test('packaged app Contents must not contain any JavaScript or Node artifacts', (t) => {
+test('only the known Quarto assets can ship as manual scripts', (t) => {
+  const { root, write } = sourceFixture(t);
+  const contents = join(root, 'Contents');
+  write('Contents/Resources/manual/site_libs/bootstrap/bootstrap.min.js');
+  write('Contents/manual/site_libs/quarto-html/quarto.js');
+  assert.deepEqual(checkBundleContents(contents), []);
+  write('Contents/manual/site_libs/quarto-html/helper.js');
+  write('Contents/bootstrap/bootstrap.min.js');
+  assert.equal(checkBundleContents(contents).length, 2);
+});
+
+test('packaged app Contents rejects application JavaScript and Node artifacts', (t) => {
   const { root, write } = sourceFixture(t);
   const contents = join(root, 'Contents');
   write('Contents/MacOS/Blue');

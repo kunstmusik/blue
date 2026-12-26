@@ -14,7 +14,7 @@ pnpm exec playwright install chromium --only-shell
 pnpm rust:setup
 ```
 
-Run `pnpm rust:verify` after setup. It checks formatting, native and WASM Clippy, Rust tests, the reference cache, filters, both optimized JS targets, declarations, the example inventory and the opt-in hosts. The host tests need a C compiler for QuickJS. [CI](../.github/workflows/rust.yml) requires all three comparison targets. A focused check reports its selection and any extra fixtures needed for recovery or fresh IDs.
+Run `pnpm rust:verify` after setup. It checks formatting, native and WASM Clippy, Rust tests, the reference cache, filters, both optimized JS targets, declarations, the example inventory and the opt-in hosts. The host tests need a C compiler for QuickJS. [CI](../.github/workflows/desktop-checks.yml) requires all three comparison targets. A focused check reports its selection and any extra fixtures needed for recovery or fresh IDs.
 
 ### Development loop
 

@@ -1,0 +1,138 @@
+name: Blue test installers
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.target-id }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target-id: macos-arm64
+            runs-on: macos-15
+          - target-id: linux-x64
+            runs-on: ubuntu-22.04
+          - target-id: windows-x64
+            runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET_ID: ${{ matrix.target-id }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
+          build-workspace: 'false'
+          rebuild-native: 'false'
+          build-java-runtime: 'false'
+      - name: Set up native packaging tools
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev desktop-file-utils
+              ;;
+            Windows)
+              if ! command -v makensis; then
+                [[ -x '/c/Program Files (x86)/NSIS/makensis.exe' ]] || choco install nsis -y --no-progress
+                cygpath -w '/c/Program Files (x86)/NSIS' >> "$GITHUB_PATH"
+              fi
+              ;;
+            macOS) xcrun metal --version || xcodebuild -downloadComponent MetalToolchain ;;
+          esac
+          rustup toolchain install "$(node rust/toolchain.mjs gpui --version)" --profile minimal
+      - name: Cache release build dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            apps/blue-gpui/target/release/build/*
+            !apps/blue-gpui/target/release/build/blue-*
+          key: ${{ runner.os }}-${{ runner.arch }}-blue-test-release-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock') }}
+      - name: Identify the Rust version and test revision
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          version=$(awk -F '"' '/^version = / {print $2; exit}' apps/blue-gpui/Cargo.toml)
+          suffix=$(git rev-parse --short=12 HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then suffix="pr$PR_NUMBER-$suffix"; fi
+          echo "BLUE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "BLUE_SUFFIX=$suffix" >> "$GITHUB_ENV"
+      - name: Build and verify the native engine
+        run: |
+          pnpm --filter @blue/engine-native build
+          pnpm --filter @blue/engine-native verify
+      - name: Build the isolated client library
+        run: bash apps/blue-gpui/packaging/zmq.sh "$TARGET_ID"
+      - name: Build the standalone Java distribution and manual
+        run: |
+          mvn -q -f packages/blue-java/pom.xml clean verify
+          quarto render docs/manual --to html
+      - name: Build Blue
+        run: node rust/toolchain.mjs gpui build --locked --release --bin Blue
+      - name: Stage and verify native payload
+        run: |
+          mkdir -p dist/testers
+          bash apps/blue-gpui/packaging/stage.sh "$TARGET_ID" "$PWD/dist/payload" "$BLUE_VERSION"
+          bundle=dist/payload
+          if [[ "$RUNNER_OS" == macOS ]]; then bundle="$bundle/Blue.app/Contents"; fi
+          node scripts/check-desktop-dependencies.mjs --bundle-contents "$bundle"
+      - name: Prepare the verified Linux runtime
+        if: runner.os == 'Linux'
+        run: bash apps/blue-gpui/packaging/appimage-tools.sh
+      - name: Build and verify installers
+        env:
+          BLUE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash apps/blue-gpui/packaging/installers.sh "$TARGET_ID" "$PWD/dist/payload" "$PWD/dist/testers" "$BLUE_VERSION" "$BLUE_SUFFIX"
+      - name: Upload dmg
+        if: matrix.target-id == 'macos-arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/testers/blue-macos-arm64-*.dmg
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exe
+        if: matrix.target-id == 'windows-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/testers/blue-windows-x64-*.exe
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload deb
+        if: matrix.target-id == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/testers/blue-linux-x64-*.deb
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload AppImage
+        if: matrix.target-id == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/testers/blue-linux-x64-*.AppImage
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-compatibility:
+    needs: package
+    uses: ./.github/workflows/appimage-compat.yml

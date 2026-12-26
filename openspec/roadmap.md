@@ -313,7 +313,7 @@ The [Phase 165 bundled project audit](specs/rust-development/bundled-project-com
 
 At `b1224fa29`, the [inventory](electron-parity.md) had an unresolved dimension in all 69 workflow rows and all 50 matrix rows. All 50 UI/keys cells and the [cumulative scenario](electron-parity.md#cumulative-desktop-acceptance) were Partial. Counting only the two Open entries misses both incomplete implementations and gaps in verification.
 
-1. The existing governance suite tests the checker, and [Rust CI](../.github/workflows/rust.yml) checks dispositions and links in the committed inventory. Invalid records fail while documented gaps remain visible.
+1. The existing governance suite tests the checker, and [Rust CI](../.github/workflows/desktop-checks.yml) checks dispositions and links in the committed inventory. Invalid records fail while documented gaps remain visible.
 2. Use the [completion standard](#feature-completion-standard) when updating a cell. As demonstrations land, split mixed cases into scoped observations with evidence and name outstanding checks. Track release blockers, builds, simulated interactions, physical hardware, captured audio and listening checks separately.
 
 ### Provisional phases 166–180
@@ -363,11 +363,17 @@ Continue by workflow depth in this order. Use separate changes with concrete exa
 4. Desktop polish — keyboard, focus, menus, docking, layout and accessibility.
 5. Reliability and performance — recovery, session retirement and measured large-project responsiveness.
 
+### Delivered slices and validation
+
+[Desktop evidence](specs/desktop-workbench/evidence.md) records the Phase 181–186 design rules, typography, shared controls, layout, authored BSB checks and repeatable panel captures. Phases 187–191 covered BlueX7 bank navigation, Audio File Player controls, the tuning regression, Output and save recovery. These are individual checks within the five ongoing priorities above.
+
+Phases 192–193 address hosted desktop failures and [downloadable test installers](../apps/blue-gpui/packaging/README.md). Keep tagged release selection, signing and real-device qualification separate. Record actual runner results in [platforms](specs/rust-development/platforms.md).
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
 
-1. Check the [configured Linux and Windows jobs](../.github/workflows/rust.yml) early. Fix build failures and verify the selected tests actually run on each system.
+1. Check the [configured Linux and Windows jobs](../.github/workflows/desktop-checks.yml) early. Fix build failures and verify the selected tests actually run on each system.
 2. Prioritize Windows managed engine loopback TCP using the [engine references](#engine-references). Qualify startup, loss, stop/replay, child teardown, controls, meters and scheduling.
 3. Connect loss-aware Linux and Windows MIDI input in GPUI. Optional host discovery alone does not enable input. Check disconnect, rapid replug, held-note release and explicit reconnect. Compare the current macOS backend with `midir` on real hardware before retiring handwritten CoreMIDI.
 4. Qualify Linux and Windows packaging separately. Track libzmq qualification, Windows file identity, native BSB fonts and geometry, and window management independently.

@@ -251,6 +251,16 @@ fn find_windows_zmq_library(exe_dir: Option<&Path>, engine_dir: Option<&Path>) -
         .find(|path| path.is_file())
 }
 
+fn packaged_zmq(exe: &Path, os: &str) -> Option<PathBuf> {
+    let name = match os {
+        "macos" => "libzmq.5.dylib",
+        "linux" => "libzmq.so.5",
+        _ => return None,
+    };
+    let sibling = exe.with_file_name(name);
+    sibling.is_file().then_some(sibling)
+}
+
 fn library(engine: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("BLUE_ZMQ_LIBRARY") {
         let path = PathBuf::from(path);
@@ -267,6 +277,11 @@ fn library(engine: Option<&Path>) -> Result<PathBuf, String> {
             "Set BLUE_ZMQ_LIBRARY to the absolute path of libzmq 4.3.5 for project playback."
                 .into(),
         );
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(path) = packaged_zmq(&exe, env::consts::OS)
+    {
+        return Ok(path);
     }
     let paths: &[&str] = if cfg!(target_os = "macos") {
         &[
@@ -1559,6 +1574,19 @@ mod tests {
             Endpoint::open(&Runtime::default(), &Arc::default(), true).err(),
             Some(EngineError::UnsupportedPlatform.to_string())
         );
+    }
+
+    #[test]
+    fn packaged_libraries_use_the_executable_directory_and_target_soname() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Blue");
+        for (os, name) in [("macos", "libzmq.5.dylib"), ("linux", "libzmq.so.5")] {
+            let path = dir.path().join(name);
+            assert_eq!(super::packaged_zmq(&exe, os), None);
+            std::fs::write(&path, b"fixture").unwrap();
+            assert_eq!(super::packaged_zmq(&exe, os), Some(path));
+        }
+        assert_eq!(super::packaged_zmq(&exe, "other"), None);
     }
 
     #[test]
