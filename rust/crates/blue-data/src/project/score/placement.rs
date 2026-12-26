@@ -59,15 +59,8 @@ impl SoundObjectFields {
                 .transpose()?
                 .unwrap_or(name)
                 .to_owned(),
-            start: read_time_alias(node, context, "startTime", "startTimePosition", false, 0.0)?,
-            duration: read_time_alias(
-                node,
-                context,
-                "subjectiveDuration",
-                "subjectiveDurationTD",
-                true,
-                4.0,
-            )?,
+            start: read_time_alias(node, context, START_FIELDS, false, 0.0)?,
+            duration: read_time_alias(node, context, DURATION_FIELDS, true, 4.0)?,
             background_color: node
                 .one("backgroundColor")
                 .map(|field| field.integer(i64::from(i32::MIN), i64::from(u32::MAX)))
@@ -77,6 +70,77 @@ impl SoundObjectFields {
             repeat,
             chain: Chain::read(node)?,
         })
+    }
+
+    // Only PolyObject has these historical attributes. Compare before the
+    // Score root forces NONE, and compare authored units, not resolved beats.
+    pub(super) fn apply_poly_attributes(&mut self, node: &Element) -> Result<()> {
+        let check = |child: Option<&Element>, field: &str, equal: bool| {
+            if let Some(child) = child
+                && !equal
+            {
+                return Err(child.issue(
+                    "conflict",
+                    Some(field),
+                    None,
+                    "PolyObject attribute and child aliases disagree.",
+                    "Make both forms agree.",
+                ));
+            }
+            Ok(())
+        };
+        if let Some(name) = node.attr("name") {
+            check(node.one("name"), "name", self.name == name)?;
+            self.name = name.to_owned();
+        }
+        for (attribute, fields, target) in [
+            ("startTime", START_FIELDS, &mut self.start),
+            ("duration", DURATION_FIELDS, &mut self.duration),
+        ] {
+            if let Some(raw) = node.attr(attribute) {
+                let beats = node.attr_number(attribute)?;
+                if attribute == "duration" && beats < 0.0 {
+                    return Err(node.issue(
+                        "value",
+                        Some("@duration"),
+                        Some(raw),
+                        "The duration must be nonnegative.",
+                        "Supply a nonnegative duration.",
+                    ));
+                }
+                // A competing development-era coordinate is authored data too.
+                let child = fields.iter().find_map(|name| node.one(name));
+                check(child, attribute, target.authored == TimeValue::Beats(beats))?;
+                *target = Coordinate::beats(beats);
+            }
+        }
+        if let Some(raw) = node.attr("timeBehavior") {
+            let behavior = TimeBehavior::named(raw).ok_or_else(|| {
+                node.issue(
+                    "value",
+                    Some("@timeBehavior"),
+                    Some(raw),
+                    "Unsupported time behavior.",
+                    "Use a supported behavior.",
+                )
+            })?;
+            check(
+                node.one("timeBehavior"),
+                "timeBehavior",
+                self.behavior == behavior,
+            )?;
+            self.behavior = behavior;
+        }
+        if node.attr("backgroundColor").is_some() {
+            let color = node.attr_int("backgroundColor", i32::MIN.into(), i32::MAX.into())? as i32;
+            check(
+                node.one("backgroundColor"),
+                "backgroundColor",
+                self.background_color == color,
+            )?;
+            self.background_color = color;
+        }
+        Ok(())
     }
 
     pub(super) fn write(&self, writer: &mut Writer, has_behavior: bool) {
@@ -106,6 +170,16 @@ pub enum TimeBehavior {
 }
 
 impl TimeBehavior {
+    fn named(raw: &str) -> Option<Self> {
+        match raw {
+            "SCALE" => Some(Self::Scale),
+            "REPEAT_CLASSIC" => Some(Self::RepeatClassic),
+            "NONE" => Some(Self::None),
+            "REPEAT" => Some(Self::Repeat),
+            _ => None,
+        }
+    }
+
     fn read(node: &Element, default: Self) -> Result<Self> {
         // A frozen wrapper always has fixed timing, including when an older
         // writer explicitly supplied the NOT_SUPPORTED sentinel.
@@ -116,20 +190,20 @@ impl TimeBehavior {
                 Err(node.unsupported("the NOT_SUPPORTED time behavior"))
             }
         };
-        let behavior = match node.text()? {
-            "NOT_SUPPORTED" => return unsupported(),
-            "SCALE" => Self::Scale,
-            "REPEAT_CLASSIC" => Self::RepeatClassic,
-            "NONE" => Self::None,
-            "REPEAT" => Self::Repeat,
-            _ => match node.integer(-1, 3)? {
-                -1 => return unsupported(),
-                0 => Self::Scale,
-                1 => Self::RepeatClassic,
-                2 => Self::None,
-                3 => Self::Repeat,
-                _ => unreachable!(),
-            },
+        let raw = node.text()?;
+        if raw == "NOT_SUPPORTED" {
+            return unsupported();
+        }
+        if let Some(behavior) = Self::named(raw) {
+            return Ok(behavior);
+        }
+        let behavior = match node.integer(-1, 3)? {
+            -1 => return unsupported(),
+            0 => Self::Scale,
+            1 => Self::RepeatClassic,
+            2 => Self::None,
+            3 => Self::Repeat,
+            _ => unreachable!(),
         };
         Ok(behavior)
     }
@@ -179,16 +253,50 @@ impl Coordinate {
     }
 }
 
+pub(super) const START_FIELDS: &[&str] = &["startTime", "startTimePosition", "startTimeUnit"];
+pub(super) const DURATION_FIELDS: &[&str] = &[
+    "subjectiveDuration",
+    "subjectiveDurationTD",
+    "subjectiveDurationUnit",
+    "durationUnit",
+];
+
+// SL-H05 direct TimeUnit writers used position-like names for intervals too.
+// Normalize only the discriminator, preserving source paths and authored units.
+fn read_unit(field: &Element, duration: bool, context: &TimeContext) -> Result<Coordinate> {
+    let kind = field.attr("type").unwrap_or_default();
+    let canonical = match kind {
+        "BeatTime" => "BEATS",
+        "TimeValue" => "TIME",
+        "FrameValue" => "FRAME",
+        _ => {
+            return Err(field.issue(
+                "type",
+                Some("@type"),
+                Some(kind),
+                "Unsupported development-era TimeUnit representation.",
+                "Convert this time form in a compatible historical editor; no default value was substituted.",
+            ));
+        }
+    };
+    let mut unit = field.clone();
+    for (key, value) in &mut unit.attributes {
+        if key == "type" {
+            *value = canonical.into();
+        }
+    }
+    Coordinate::read(&unit, duration, context)
+}
+
 fn read_time_alias(
     node: &Element,
     context: &TimeContext,
-    current_name: &str,
-    alias_name: &str,
+    fields: &[&str],
     duration: bool,
     default: f64,
 ) -> Result<Coordinate> {
-    let current = node
-        .one(current_name)
+    let mut current = node
+        .one(fields[0])
         .map(|field| {
             if field.attr("type").is_some() {
                 Coordinate::read(field, duration, context)
@@ -207,8 +315,15 @@ fn read_time_alias(
             }
         })
         .transpose()?;
-    if let Some(alias) = node.one(alias_name) {
-        let legacy = Coordinate::read(alias, duration, context)?;
+    for name in &fields[1..] {
+        let Some(alias) = node.one(name) else {
+            continue;
+        };
+        let legacy = if name.ends_with("Unit") {
+            read_unit(alias, duration, context)?
+        } else {
+            Coordinate::read(alias, duration, context)?
+        };
         if current.is_some_and(|v| v.authored != legacy.authored) {
             return Err(alias.issue(
                 "conflict",
@@ -218,7 +333,7 @@ fn read_time_alias(
                 "Keep one canonical time representation or equal aliases.",
             ));
         }
-        return Ok(legacy);
+        current = Some(legacy);
     }
     Ok(current.unwrap_or(Coordinate::beats(default)))
 }

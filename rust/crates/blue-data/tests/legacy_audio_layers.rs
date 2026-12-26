@@ -171,3 +171,21 @@ fn migrated_track_instances_check_the_target_at_the_original_source() {
         );
     }
 }
+
+#[test]
+fn missing_track_targets_keep_nested_paths_through_frozen_and_poly_wrappers() {
+    let xml = r#"<blueData><score><audioLayerGroup><tracks><track>
+        <soundObject type="PolyObject">
+          <soundLayer><soundObject type="GenericScore"/></soundLayer>
+          <soundLayer><soundObject type="FrozenSoundObject">
+            <soundObject type="Instance"><soundObjectReference soundObjectLibraryID="missing"/></soundObject>
+          </soundObject></soundLayer>
+        </soundObject>
+    </track></tracks></audioLayerGroup></score></blueData>"#;
+    let report = ProjectDocument::default().load_xml(xml, "bad", "test");
+    assert!(!report.ok);
+    assert_eq!(
+        report.diagnostics.last().unwrap().issue.path,
+        "/blueData/score[1]/audioLayerGroup[1]/tracks[1]/track[1]/soundObject[1]/soundLayer[2]/soundObject[1]/soundObject[1]/soundObjectReference[1]/@soundObjectLibraryID"
+    );
+}

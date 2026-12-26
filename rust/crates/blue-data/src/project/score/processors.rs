@@ -60,7 +60,11 @@ impl Chain {
         let Some(chain) = node.one(PROCESSORS) else {
             return Ok(Self::default());
         };
-        chain.shape(&[], &["noteProcessor"], &["noteProcessor"])?;
+        Self::read_chain(chain, &[])
+    }
+
+    fn read_chain(chain: &Element, attributes: &[&str]) -> Result<Self> {
+        chain.shape(attributes, &["noteProcessor"], &["noteProcessor"])?;
         let mut processors = vec![];
         for p in &chain.children {
             let index = |name, min, default| {
@@ -69,14 +73,19 @@ impl Chain {
                     .transpose()
                     .map(|v| v.unwrap_or(default))
             };
-            let kind = p.require_attr("type")?;
+            let raw = p.attr("type").unwrap_or("");
+            let kind = raw.strip_prefix("blue.noteProcessor.").unwrap_or(raw);
             match kind {
-                "blue.noteProcessor.PythonProcessor" | "PythonProcessor" => {
+                "AddProcessor" | "MultiplyProcessor" => {
+                    processors.push(arithmetic(p, kind == "MultiplyProcessor")?);
+                    continue;
+                }
+                "PythonProcessor" => {
                     p.shape(&["type"], &["code"], &[])?;
                     processors.push(Processor::Python(p.string_or("code", "")?));
                     continue;
                 }
-                "blue.noteProcessor.SwitchProcessor" | "SwitchProcessor" => {
+                "SwitchProcessor" => {
                     p.shape(&["type"], &["pfield1", "pfield2"], &[])?;
                     processors.push(Processor::Switch(
                         index("pfield1", 1, 4)? as usize,
@@ -84,7 +93,7 @@ impl Chain {
                     ));
                     continue;
                 }
-                "blue.noteProcessor.TuningProcessor" | "TuningProcessor" => {
+                "TuningProcessor" => {
                     p.shape(&["type"], &["pfield", "scale", "baseFrequency"], &[])?;
                     processors.push(Processor::Tune(
                         index("pfield", 4, 4)? as usize,
@@ -92,17 +101,17 @@ impl Chain {
                     ));
                     continue;
                 }
-                "blue.noteProcessor.RetrogradeProcessor" => {
+                "RetrogradeProcessor" => {
                     p.shape(&["type"], &[], &[])?;
                     processors.push(Processor::Retrograde);
                     continue;
                 }
-                "blue.noteProcessor.RotateProcessor" => {
+                "RotateProcessor" => {
                     p.shape(&["type"], &["noteIndex"], &[])?;
                     processors.push(Processor::Rotate(index("noteIndex", i32::MIN.into(), 1)?));
                     continue;
                 }
-                "blue.noteProcessor.SubListProcessor" => {
+                "SubListProcessor" => {
                     p.shape(&["type"], &["start", "end"], &[])?;
                     processors.push(Processor::SubList(
                         index("start", 1, 1)? as usize,
@@ -110,7 +119,7 @@ impl Chain {
                     ));
                     continue;
                 }
-                "blue.noteProcessor.TimeWarpProcessor" | "TimeWarpProcessor" => {
+                "TimeWarpProcessor" => {
                     p.shape(&["type"], &["timeWarpString"], &[])?;
                     processors.push(Processor::TimeWarp(read_mapping(
                         p,
@@ -120,10 +129,7 @@ impl Chain {
                     )?));
                     continue;
                 }
-                "blue.noteProcessor.RandomAddProcessor"
-                | "RandomAddProcessor"
-                | "blue.noteProcessor.RandomMultiplyProcessor"
-                | "RandomMultiplyProcessor" => {
+                "RandomAddProcessor" | "RandomMultiplyProcessor" => {
                     p.shape(
                         &["type"],
                         &["pfield", "min", "max", "seedUsed", "seed"],
@@ -169,16 +175,13 @@ impl Chain {
                             max,
                             seed,
                             seed_used: p.bool_or("seedUsed", false)?,
-                            multiply: kind.ends_with("RandomMultiplyProcessor"),
+                            multiply: kind == "RandomMultiplyProcessor",
                         },
                     });
                     continue;
                 }
-                "blue.noteProcessor.LineAddProcessor"
-                | "LineAddProcessor"
-                | "blue.noteProcessor.LineMultiplyProcessor"
-                | "LineMultiplyProcessor" => {
-                    let multiply = kind.ends_with("LineMultiplyProcessor");
+                "LineAddProcessor" | "LineMultiplyProcessor" => {
+                    let multiply = kind == "LineMultiplyProcessor";
                     let (name, default) = line_field(multiply);
                     p.shape(&["type"], &["pfield", name], &[])?;
                     processors.push(Processor::Field {
@@ -192,37 +195,38 @@ impl Chain {
                 }
                 _ => {}
             }
+            // Validate members before interpreting any child as a value.
+            // Unknown processor names retain their own type diagnostic.
+            if matches!(
+                kind,
+                "PchAddProcessor"
+                    | "PchInversionProcessor"
+                    | "InversionProcessor"
+                    | "EqualsProcessor"
+            ) {
+                p.shape(&["type"], &["pfield", "value"], &[])?;
+            }
             let value = || p.one("value").map(Element::number).transpose();
-            let field = p
-                .one("pfield")
-                .map(|n| n.integer(1, i32::MAX.into()))
-                .transpose()?
-                .unwrap_or(4) as usize;
+
             let op = match kind {
-                "blue.noteProcessor.PchAddProcessor" => {
-                    Op::PitchAdd(index("value", i32::MIN.into(), 0)?)
-                }
-                "blue.noteProcessor.PchInversionProcessor" => {
-                    Op::PitchInvert(value()?.unwrap_or(8.))
-                }
-                "blue.noteProcessor.AddProcessor" => Op::Add(value()?.unwrap_or(0.)),
-                "blue.noteProcessor.MultiplyProcessor" => Op::Multiply(value()?.unwrap_or(1.)),
-                "blue.noteProcessor.InversionProcessor" => Op::Invert(value()?.unwrap_or(10.)),
-                "blue.noteProcessor.EqualsProcessor" => {
+                "PchAddProcessor" => Op::PitchAdd(index("value", i32::MIN.into(), 0)?),
+                "PchInversionProcessor" => Op::PitchInvert(value()?.unwrap_or(8.)),
+                "InversionProcessor" => Op::Invert(value()?.unwrap_or(10.)),
+                "EqualsProcessor" => {
                     value()?;
                     Op::Equals(p.string_or("value", "2.0")?)
                 }
                 _ => {
                     return Err(p.issue(
-                        "unsupported",
+                        "type",
                         Some("@type"),
-                        Some(kind),
-                        "Unsupported note processor.",
-                        "Keep the original project and open it in the full Blue editor.",
+                        Some(raw),
+                        "Unsupported note processor type.",
+                        "Use a registered processor type.",
                     ));
                 }
             };
-            p.shape(&["type"], &["pfield", "value"], &[])?;
+            let field = index("pfield", 1, 4)? as usize;
             processors.push(Processor::Field { field, op });
         }
         Ok(Self(processors))
@@ -353,18 +357,58 @@ impl Chain {
 
     pub fn read_map(node: Option<&Element>) -> Result<Vec<(String, Self)>> {
         let Some(node) = node else { return Ok(vec![]) };
-        node.shape(&[], &["npc"], &["npc"])?;
-        let mut entries = vec![];
+        let forms = &["npc", PROCESSORS];
+        node.shape(&[], forms, forms)?;
+        let mut entries: Vec<(String, Self)> = Vec::new();
+        let mut seen = std::collections::BTreeMap::<(&str, bool), usize>::new();
         for n in &node.children {
-            n.shape(&["name"], &[PROCESSORS], &[])?;
-            n.required(PROCESSORS)?;
-            let name = n.require_attr("name")?;
-            if name.trim().is_empty() || entries.iter().any(|(key, _)| key == name) {
-                return Err(n.unsupported("empty or duplicate preset name"));
+            let direct = n.name == PROCESSORS;
+            if !direct {
+                n.shape(&["name"], &[PROCESSORS], &[])?;
             }
-            entries.push((name.into(), Self::read(n)?));
+            let name = n.attr("name").unwrap_or("");
+            let chain = if direct { Some(n) } else { n.one(PROCESSORS) };
+            let Some(chain) = chain.filter(|_| {
+                !name
+                    .trim_matches(crate::project::format::is_ecmascript_whitespace)
+                    .is_empty()
+            }) else {
+                return Err(n.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Chain map requires a nonempty name and one chain.",
+                    "Correct the named chain entry.",
+                ));
+            };
+            let value = Self::read_chain(chain, if direct { &["name"] } else { &[] })?;
+            // One entry in each representation may denote the same preset.
+            // Compare canonical payloads only on collisions, preserving order.
+            let other = seen.get(&(name, !direct)).copied();
+            if seen.contains_key(&(name, direct))
+                || other.is_some_and(|i| entries[i].1.canonical_xml() != value.canonical_xml())
+            {
+                return Err(n.issue(
+                    "conflict",
+                    Some("@name"),
+                    Some(name),
+                    "Duplicate or conflicting named chain.",
+                    "Keep one unambiguous named chain.",
+                ));
+            }
+            let index = other.unwrap_or_else(|| {
+                entries.push((name.to_owned(), value));
+                entries.len() - 1
+            });
+            seen.insert((name, direct), index);
         }
         Ok(entries)
+    }
+
+    fn canonical_xml(&self) -> String {
+        let mut writer = Writer::default();
+        self.write(&mut writer);
+        writer.finish()
     }
 
     pub fn write_map(entries: &[(String, Self)], w: &mut Writer) {
@@ -381,6 +425,35 @@ impl Chain {
         }
         w.close(tag);
     }
+}
+
+// Only Add and Multiply have a historical one-based pFieldIndex alias.
+fn arithmetic(p: &Element, multiply: bool) -> Result<Processor> {
+    p.shape(&["type"], &["pfield", "pFieldIndex", "value"], &[])?;
+    let (mut canonical, mut alias, mut value) = (None, None, None);
+    for child in &p.children {
+        match child.name.as_str() {
+            "value" => value = Some(child.number()?),
+            "pfield" => canonical = Some(child.integer(1, i32::MAX.into())?),
+            _ => alias = Some(child.integer(1, i32::MAX.into())?),
+        }
+    }
+    if canonical.zip(alias).is_some_and(|(a, b)| a != b) {
+        return Err(p.issue(
+            "conflict",
+            None,
+            None,
+            "Conflicting pfield aliases.",
+            "Keep one consistent pfield.",
+        ));
+    }
+    let field = canonical.or(alias).unwrap_or(4) as usize;
+    let op = if multiply {
+        Op::Multiply(value.unwrap_or(1.))
+    } else {
+        Op::Add(value.unwrap_or(0.))
+    };
+    Ok(Processor::Field { field, op })
 }
 
 fn line_field(multiply: bool) -> (&'static str, &'static str) {

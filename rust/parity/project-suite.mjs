@@ -11,6 +11,9 @@ import { objectCases } from './objects7.mjs';
 import { widgetCases } from './widgets7.mjs';
 import { processorCases7 } from './processors7.mjs';
 import { panningCases } from './panning.mjs';
+import { processorAliasCases } from './processor-aliases.mjs';
+import { unitCases } from './unit.mjs';
+import { polyCases } from './poly.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
@@ -1090,6 +1093,9 @@ add('historical live object without ID', canonical.replace('<null/>', '<liveObje
 });
 historicalCases({ add, sparse });
 panningCases({ add, sparse, canonical });
+processorAliasCases({ add, canonical, replace });
+polyCases({ add, sparse, replace });
+unitCases({ add, sparse });
 family = 'score';
 const launcherStudy = readFileSync(
   new URL('../crates/blue-host/tests/fixtures/clips-launcher.blue', import.meta.url),

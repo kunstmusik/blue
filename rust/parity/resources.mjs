@@ -1,6 +1,8 @@
 import { bankResources, widgetResources } from './widgets7.mjs';
 import { jmaskResources } from './jmask.mjs';
 import { objectResources } from './objects7.mjs';
+import { unitResources } from './unit.mjs';
+import { polyResources } from './poly.mjs';
 import { historicalResources } from './historical.mjs';
 import { selectResources } from './selection.mjs';
 // Resource entry points accept one item at a time. Provenance never selects
@@ -112,6 +114,8 @@ const inputs = [
   ['preset', preset.replace('name="z"', 'name="a"'), true],
   ['preset', '<udo/>', true],
   ...historicalResources,
+  ...polyResources,
+  ...unitResources,
   ...objectResources,
   ...widgetResources,
   [

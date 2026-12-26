@@ -58,10 +58,6 @@ const DEFAULT_GENERIC_SCORE: &str = "i1 0 2 3 4 5";
 const PROCESSORS: &str = "noteProcessorChain";
 const BASIC_FIELDS: &[&str] = &[
     "name",
-    "startTime",
-    "startTimePosition",
-    "subjectiveDuration",
-    "subjectiveDurationTD",
     "backgroundColor",
     "timeBehavior",
     "repeatPoint",
@@ -440,8 +436,7 @@ impl Score {
                     let source = tracks
                         .next()
                         .ok_or_else(|| node.unsupported("missing Track object source"))?;
-                    let reference = source.one("soundObjectReference").unwrap_or(source);
-                    object.validate_refs(reference, &library, &index, &mut depth, 0, false)?;
+                    object.validate_refs(source, &library, &index, &mut depth, 0, false)?;
                     if object.electron_rejects_track_placement(&library, &index) {
                         warnings.push(source.issue(
                             "TRACK-ELECTRON-PLACEMENT", Some("@type"), source.attr("type"),
@@ -874,8 +869,21 @@ impl Object {
                 original: Some(original),
                 ..
             } => {
-                height +=
-                    original.validate_refs(node, library, ids, depth, level + 1, require_bound)?;
+                // A launcher failure describes the entire clip payload. A Score
+                // failure identifies the exact nested reference instead.
+                let source = if !require_bound && node.name == "soundObject" {
+                    node.one("soundObject").unwrap_or(node)
+                } else {
+                    node
+                };
+                height += original.validate_refs(
+                    source,
+                    library,
+                    ids,
+                    depth,
+                    level + 1,
+                    require_bound,
+                )?;
             }
             Content::Instance(id) if id == "null" => {
                 if require_bound {
@@ -890,7 +898,8 @@ impl Object {
             }
             Content::Instance(id) => {
                 let Some(&i) = ids.get(id.as_str()) else {
-                    return Err(node.issue(
+                    let reference = node.one("soundObjectReference").unwrap_or(node);
+                    return Err(reference.issue(
                         "reference",
                         Some("@soundObjectLibraryID"),
                         Some(id),
@@ -917,10 +926,13 @@ impl Object {
                 }
             }
             Content::Poly(p) => {
+                let mut children = node
+                    .many("soundLayer")
+                    .flat_map(|layer| layer.many("soundObject"));
                 for child in p.layers.iter().flat_map(|l| &l.objects) {
                     height = height.max(
                         1 + child.validate_refs(
-                            node,
+                            children.next().unwrap_or(node),
                             library,
                             ids,
                             depth,
@@ -1055,6 +1067,8 @@ impl Object {
             }
         };
         let mut fields = BASIC_FIELDS.to_vec();
+        fields.extend(placement::START_FIELDS);
+        fields.extend(placement::DURATION_FIELDS);
         if matches!(kind, "Comment" | "AudioFile") {
             fields.retain(|f| !matches!(*f, "timeBehavior" | "repeatPoint"));
         }
@@ -1064,7 +1078,14 @@ impl Object {
             attrs.push("objRefId");
         }
         if kind == "PolyObject" {
-            attrs.push("defaultHeightIndex");
+            attrs.extend([
+                "name",
+                "startTime",
+                "duration",
+                "timeBehavior",
+                "backgroundColor",
+                "defaultHeightIndex",
+            ]);
         }
         if matches!(kind, "JavaScriptObject" | "PythonObject" | "ClojureObject") {
             attrs.push("onLoadProcessable");
@@ -1094,6 +1115,7 @@ impl Object {
         )?;
         let content = match kind {
             "PolyObject" => {
+                basic.apply_poly_attributes(node)?;
                 if node.bool_or("isRoot", false)? || root {
                     basic.behavior = TimeBehavior::None;
                 }
