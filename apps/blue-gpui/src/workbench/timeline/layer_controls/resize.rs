@@ -158,6 +158,8 @@ impl Timeline {
         // Keep the clicked grip focused after release. Other handles retain their
         // own tab stops, so keyboard commands never inherit the pointer selection.
         let focus = cx.focus_handle().tab_stop(true);
+        // A resize owns a new gesture even if it ends with Escape and no wheel events.
+        self.wheel_zoom = px(0.);
         self.resize_focus = Some((scope.target.clone(), focus.clone()));
         window.focus(&focus, cx);
         self.layer_activity = Some(LayerActivity {

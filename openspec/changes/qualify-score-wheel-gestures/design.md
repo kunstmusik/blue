@@ -15,3 +15,7 @@ Pair identical ruler ticks, pointer position, layer boundaries and follow contro
 ## Constitution and license review
 
 Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance and existing notices under LICENSING.md. No new runtime, build or packaging dependencies, native integration, Node requirement, bundled assets or helper operations. Preserve Principle IV. Hosts own grants and execution, GPUI Project Play uses a committed snapshot and its private qualified server. Keep standalone execution separate.
+
+## Recorded reference
+
+Electron used targets.blue in a muted dark window at 1200 × 768 and 900 × 650. Before changing GPUI, the comparison captured the beat beneath the pointer and watched row height, Follow and the saved zoom value through a series of synthetic wheel events. See the [paired observations](../../specs/desktop-workbench/evidence.md#phase-213-simulated-macos-score-gestures).

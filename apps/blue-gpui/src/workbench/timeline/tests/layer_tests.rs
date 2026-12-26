@@ -584,3 +584,98 @@ fn height_drag_cannot_split_fixed_selection_in_automation_mode(cx: &mut TestAppC
     view.run_until_parked();
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
+
+fn precise_ctrl(view: &mut VisualTestContext, position: Point<Pixels>, dy: f32) {
+    view.simulate_event(gpui::ScrollEvent {
+        position,
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn precise_ctrl_zoom_reverses_anchors_and_keeps_the_saved_project(cx: &mut TestAppContext) {
+    let (dir, shell, project, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let snapshot = |cx: &App| {
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        history.document().project().unwrap().save_xml()
+    };
+    let xml = cx.read(snapshot);
+    let first = view.debug_bounds(FIRST).unwrap();
+    let position = first.center();
+    let player = cx.read(|cx| timeline.read(cx).player.clone());
+    view.update(|_, cx| {
+        let seconds = project.read(cx).transport().unwrap().seconds_at(1.);
+        player.update(cx, |p, cx| {
+            p.set_test_pass(seconds);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    let follows = |cx: &App| {
+        let timeline = timeline.read(cx);
+        timeline.follow_session.is_some() && timeline.follow_playhead
+    };
+    assert!(cx.read(follows));
+    // Each event stays below the non-Mac height shortcut. Check actual rendered
+    // spacing, then beat 1 at the pointer (the first phrase covers beats 0..2).
+    for (dy, step) in [
+        (20., 0),
+        (20., 0),
+        (20., 1),
+        (-40., 1),
+        (30., 1),
+        (29., 1),
+        (2., 2),
+        (-30., 2),
+        (-30., 1),
+    ] {
+        precise_ctrl(&mut view, position, dy);
+        let block = view.debug_bounds(FIRST).unwrap();
+        assert_eq!(cx.read(|cx| timeline.read(cx).zoom), step);
+        assert_eq!(block.size.width, first.size.width * f32::from(1u8 << step));
+        assert!((block.center().x - position.x).abs() <= px(1.));
+        assert!(cx.read(follows));
+        assert_eq!(cx.read(|cx| heights(&project, cx)), [22]);
+        assert_eq!(cx.read(zoom::percent), 100);
+    }
+    let after_zoom = cx.read(snapshot);
+    assert_eq!(after_zoom, xml);
+    let saved = dir.path().join("saved.blue");
+    std::fs::write(&saved, after_zoom).unwrap();
+    let (_shell, mut view2) =
+        crate::test_support::open(cx, crate::Input::from(ProjectEditor::open(saved, true)));
+    view2.run_until_parked();
+    assert_eq!(
+        view2.debug_bounds(FIRST).unwrap().size.width,
+        first.size.width
+    );
+}
+
+#[gpui::test]
+fn canceled_layer_resize_discards_partial_ctrl_zoom(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let position = view.debug_bounds(FIRST).unwrap().center();
+    precise_ctrl(&mut view, position, 40.);
+    assert_eq!(cx.read(|cx| timeline.read(cx).wheel_zoom), px(40.));
+    let end = begin_resize(&mut view, 24.);
+    assert_eq!(view.debug_bounds(ROW).unwrap().size.height, px(46.));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.simulate_mouse_up(end, Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(ROW).unwrap().size.height, px(22.));
+    precise_ctrl(&mut view, position, 20.);
+    assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 0);
+    precise_ctrl(&mut view, position, 40.);
+    assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 1);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}

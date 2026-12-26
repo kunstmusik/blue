@@ -42,6 +42,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Floating command ownership](specs/desktop-workbench/evidence.md#phase-212b-floating-command-ownership) covers picker replies after a child refresh, replacement or close. Native dialog focus remains unverified.
 
+[Score wheel and layer resize](specs/desktop-workbench/evidence.md#phase-213-simulated-macos-score-gestures) have simulated anchor and Follow checks. Physical device events and persisted Score zoom remain open.
+
 ## Window panels
 
 The [Electron Window registry](../packages/blue-app/src/shared/workbench-menu.ts) and [panel dispatcher](../packages/blue-app/src/renderer/components/workbench/WorkbenchPanelContent.tsx) define these 26 entries. Compare [GPUI panel identities](../apps/blue-gpui/src/workbench/registry.rs), [panel construction](../apps/blue-gpui/src/workbench.rs) and the [shortcut plan](roadmap.md#workbench-windows-before-orchestra). Seven identifiers matched at the historical baseline. Phase 104 matched 17 of 26 Electron IDs. Phase 122 matched 20 of 26. Phase 123 matched 23 of 26. Phase 125 registers all 26 IDs. The JavaScript console is diagnostic only. Each workflow needs separate evidence. [Phase 121.5](specs/desktop-workbench/evidence.md#phase-1215-workspace-cleanup) retired Project details and Syntax. GPUI keeps Generated CSD for project inspection and Source for standalone files. A matching title or related tab alone leaves the workflow unverified.

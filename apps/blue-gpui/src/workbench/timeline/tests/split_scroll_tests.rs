@@ -22,6 +22,11 @@ fn wheel_gestures_belong_to_the_same_command_over_rows_and_empty_space() {
     assert_eq!(score_wheel(&event, false), Zoom);
     event.delta = ScrollDelta::Pixels(point(px(0.), px(-50.)));
     assert_eq!(score_wheel(&event, false), Height);
+    for pixels in [-61., -60., -51., 50., 51., 60., 61.] {
+        event.delta = ScrollDelta::Pixels(point(px(0.), px(pixels)));
+        assert_eq!(score_wheel(&event, false), Height);
+        assert_eq!(score_wheel(&event, true), Zoom);
+    }
     event.modifiers.platform = true;
     assert_eq!(score_wheel(&event, true), Height);
     event.modifiers.shift = true;
@@ -465,4 +470,69 @@ fn ruler_drag_and_marker_navigation_suspend_follow_until_next_run(cx: &mut TestA
         assert_eq!(scroll.offset().x, after, "{action}");
         assert_eq!(cx.read(crate::settings::follow_preferences), saved);
     }
+}
+
+#[gpui::test]
+fn line_zoom_clamps_to_both_ends_without_enabling_follow(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen("<score>", "<renderEndTime>60</renderEndTime><score>", 1);
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let scroll = cx.read(|cx| timeline.read(cx).scroll.clone());
+    let position = scroll.bounds().center();
+    let anchor = position.x - scroll.bounds().left();
+    let beat = || (anchor - scroll.offset().x) / px(100.);
+    for right in [false, true] {
+        view.update(|_, cx| {
+            timeline.update(cx, |t, cx| {
+                t.follow_playhead = false;
+                cx.notify();
+            })
+        });
+        for dy in [1., -1.] {
+            if dy < 0. {
+                view.update(|_, cx| {
+                    timeline.update(cx, |_, cx| {
+                        scroll.set_offset(point(
+                            if right {
+                                -scroll.max_offset().x
+                            } else {
+                                px(0.)
+                            },
+                            px(0.),
+                        ));
+                        cx.notify();
+                    })
+                });
+                view.run_until_parked();
+            }
+            let before = beat() / if dy > 0. { 1. } else { 2. };
+            view.simulate_event(gpui::ScrollEvent {
+                position,
+                modifiers: Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                delta: ScrollDelta::Lines(point(0., dy)),
+                ..Default::default()
+            });
+            view.run_until_parked();
+            assert_eq!(cx.read(|cx| timeline.read(cx).zoom), u8::from(dy > 0.));
+            assert!(!cx.read(|cx| timeline.read(cx).follow_playhead));
+            if dy < 0. {
+                let limit = if right {
+                    -scroll.max_offset().x
+                } else {
+                    px(0.)
+                };
+                assert!((scroll.offset().x - limit).abs() <= px(1.));
+                if right {
+                    assert!(beat() < before);
+                } else {
+                    assert!(beat() > before);
+                }
+            }
+        }
+    }
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
