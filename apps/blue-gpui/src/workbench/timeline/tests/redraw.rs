@@ -28,6 +28,8 @@ fn check_work(
 #[gpui::test]
 fn timeline_redraw_baseline(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx, TARGETS);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let (timeline, player) = cx.read(|cx| {
         let shell = shell.read(cx);
         (shell.timeline.clone().unwrap(), shell.player.clone())

@@ -303,6 +303,8 @@ mod tests {
     #[gpui::test]
     fn zoomed_tab_menu_reveals_last_command_and_allows_escape(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        view.dispatch_action(crate::ShowScoreEditor);
+        view.run_until_parked();
         view.dispatch_action(crate::ShowOutput);
         view.update(|window, cx| {
             Theme::global_mut(cx).font_size = px(32.);

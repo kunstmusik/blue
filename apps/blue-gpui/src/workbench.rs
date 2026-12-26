@@ -1072,20 +1072,15 @@ impl Workbench {
             inspector.active = false;
             self.refresh_inspector(window, cx);
         }
-        // Offer the bottom slideout on mixer projects and on projects that
-        // collapse the bottom dock to the rail (no auto-selected GenericScore
-        // phrase), while avoiding an extra bottom rail under an auto-opened
-        // Score Object Editor at high zoom.
-        let no_phrase_rail = matches!(
+        // A draft's initial text target is not a request to open its editor.
+        let score_workspace = matches!(
             &self.playback,
-            Playback::Project(p)
-                if p.read(cx).history().is_some()
-                    && p.read(cx).selected_phrase().is_none()
+            Playback::Project(p) if p.read(cx).history().is_some()
         ) && self.score_panel().is_some();
         let offer_mixer = self
             .mixer
             .as_ref()
-            .is_some_and(|v| v.read(cx).enabled() || no_phrase_rail);
+            .is_some_and(|v| score_workspace || v.read(cx).enabled());
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             area.remove_dock(DockPlacement::Left, window, cx);
@@ -1121,7 +1116,9 @@ impl Workbench {
         if offer_mixer && let Some(pane) = self.pane_for(PanelKey::Mixer, cx) {
             self.minimize(pane.entity_id().into(), false, window, cx);
         }
-        self.default_rails(window, cx);
+        if score_workspace {
+            self.default_rails(window, cx);
+        }
         self.extents = Self::default_extents(&self.playback, cx);
         self.geometry = None;
         self.reflow(window, cx);

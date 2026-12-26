@@ -458,6 +458,8 @@ mod tests {
     fn rail_toggles_switches_and_pins_the_same_pane(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
         let output = minimize(&shell, &mut view, PanelKey::Output);
+        view.dispatch_action(crate::ShowScoreEditor);
+        view.run_until_parked();
         let editor = minimize(&shell, &mut view, PanelKey::ScoreEditor);
         click(&mut view, OUTPUT);
         assert_eq!(active(&shell, &mut view), Some(output));
@@ -566,6 +568,8 @@ mod tests {
         view.run_until_parked();
         let mixer = minimize(&shell, &mut view, PanelKey::Mixer);
         let output = minimize(&shell, &mut view, PanelKey::Output);
+        view.dispatch_action(crate::ShowScoreEditor);
+        view.run_until_parked();
         let editor = minimize(&shell, &mut view, PanelKey::ScoreEditor);
         let props = minimize(&shell, &mut view, PanelKey::Properties);
         assert_eq!(props, properties);

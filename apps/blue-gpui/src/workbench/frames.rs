@@ -1063,6 +1063,7 @@ mod tests {
     #[gpui::test]
     fn restored_frame_clamps_bounds_and_keeps_project_focus(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         let main = view.update(|window, _| {
             window.activate_window();
             window.window_handle()
@@ -1147,6 +1148,7 @@ mod tests {
     #[gpui::test]
     fn reset_cancels_a_pending_frame_before_it_detaches_its_source(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         let slot = view.update(|window, cx| {
             shell.update(cx, |this, cx| {
                 let slot = locate(this.area.read(cx), this.output).unwrap();
@@ -1172,6 +1174,7 @@ mod tests {
         use crate::workbench::registry::PanelKey;
 
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         view.dispatch_action(crate::ShowProperties);
         view.run_until_parked();
         let (editor, details, output) = view.update(|window, cx| {

@@ -845,8 +845,9 @@ fn bar(layout: Layout, controls: Div, cards: impl IntoElement, notes_off: Div, _
         .border_b_1()
         .border_color(rgb(palette::SURFACE_EDGE));
     if layout.single_row() {
-        // Equal tracks on both sides of the readouts, regardless of which
-        // engine capabilities are available in the left and right groups.
+        // Center on the window while both groups fit. Unlike Electron's
+        // PlaybackControls, Blue has no empty RuntimeScoreStatus slot.
+        // Keep the controls at natural width when longer timecodes need room.
         let side = || div().flex().flex_1().items_center();
         bar.child(side().child(controls))
             .child(cards)

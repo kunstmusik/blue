@@ -716,6 +716,8 @@ fn add_marker_uses_the_render_start_or_displayed_clock(cx: &mut TestAppContext) 
 fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppContext) {
     use gpui::component::dock::DockPlacement::{Bottom, Right};
     let (_dir, shell, project, mut view) = setup(cx);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let open = |place| cx.read(|cx| shell.read(cx).area.read(cx).is_dock_open(place));
     assert!(!open(Right));
     view.dispatch_action(crate::ShowProperties);
@@ -729,9 +731,8 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     assert!(view.debug_bounds("output-status").is_some());
     menu(&mut view, "View", "Toggle Bottom Dock");
     menu(&mut view, "Window", "Reset Windows");
-    assert!(!open(Right) && open(Bottom));
-    menu(&mut view, "View", "Toggle Bottom Dock");
-    assert!(!open(Bottom));
+    assert!(!open(Right) && !open(Bottom));
+    assert!(view.debug_bounds("blue-rail-Output").is_some());
     view.update(|_, cx| {
         shell.read(cx).player.clone().update(cx, |p, cx| {
             let token = p.prepare();
@@ -834,6 +835,36 @@ fn score_layout_and_transport_reflow_at_matched_viewports(cx: &mut TestAppContex
             .debug_bounds("timeline-tick-1")
             .unwrap_or_else(|| panic!("{ctx}: missing timeline-tick-1"));
 
+        let toolbar = view.debug_bounds("score-toolbar").unwrap();
+        let tempo = view.debug_bounds("timeline-tempo-row").unwrap();
+        assert!((toolbar.size.height - px(28. * scale)).abs() <= px(1.));
+        assert!((tempo.top() - toolbar.bottom()).abs() <= px(1.));
+        assert!((tempo.left() - primary.left()).abs() <= px(1.));
+        let mut edge = toolbar.left();
+        for id in [
+            "score-mode-score",
+            "score-mode-single-line",
+            "score-mode-multi-line",
+            "score-root-processors",
+            "timeline-out",
+            "timeline-in",
+            "timeline-snap-toggle",
+            "timeline-snap-menu",
+            "timeline-ruler-menu",
+        ] {
+            let control = view
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{ctx}: missing {id}"));
+            assert!(
+                control.left() >= edge
+                    && control.right() <= toolbar.right()
+                    && control.top() >= toolbar.top()
+                    && control.bottom() <= toolbar.bottom(),
+                "{ctx}: {id} {control:?} outside toolbar {toolbar:?} or overlapping previous action"
+            );
+            edge = control.right();
+        }
+
         let gap = layer.top() - primary.bottom();
         assert!(
             gap >= px(-1.) && gap <= px(2.),
@@ -902,6 +933,23 @@ fn score_layout_and_transport_reflow_at_matched_viewports(cx: &mut TestAppContex
                 "{ctx}: expected All Notes Off aligned with wrapped buttons (play={play:?}, notes_off={notes_off:?})"
             );
         }
+
+        // The ruler adds subdivision ticks as we zoom. Measure the same
+        // authored PianoRoll instead of assuming a fixed beat per tick.
+        let roll_width = |view: &mut VisualTestContext| {
+            view.debug_bounds("timeline-block-0-0-0")
+                .unwrap()
+                .size
+                .width
+        };
+        let before = roll_width(&mut view);
+        click(&mut view, "timeline-in");
+        assert!(
+            (roll_width(&mut view) - before * 2.).abs() <= px(2.),
+            "{ctx}"
+        );
+        click(&mut view, "timeline-out");
+        assert_eq!(roll_width(&mut view), before, "{ctx}");
     }
 }
 
@@ -1188,6 +1236,8 @@ fn score_defaults_docks_menu_and_shortcuts_phase_162(cx: &mut TestAppContext) {
 #[gpui::test]
 fn failed_background_playback_keeps_unapplied_score_text_visible(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     view.update(|window, cx| {
         let score = project.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |state, cx| state.set_value("i1 0 2 660", window, cx));

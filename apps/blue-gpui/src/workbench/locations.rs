@@ -154,6 +154,7 @@ mod tests {
     #[gpui::test]
     fn reopening_a_closed_tab_restores_its_index_in_a_zoomed_left_split(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         let (area, output, slot) = view.update(|window, cx| {
             let workbench = shell.read(cx);
             let area = workbench.area.clone();
@@ -254,6 +255,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         let (area, output, center) = view.update(|window, cx| {
             let shell = shell.read(cx);
             let area = shell.area.clone();

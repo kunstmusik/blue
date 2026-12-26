@@ -104,6 +104,8 @@ fn edit(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &'static 
 #[gpui::test]
 fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut TestAppContext) {
     let (dir, shell, p, mut view) = setup(cx, TARGETS);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let targets = cx.read(|cx| p.read(cx).history().unwrap().document().score_targets());
     let selected = |cx: &App| p.read(cx).selected_score().unwrap().to_string();
     let first = view

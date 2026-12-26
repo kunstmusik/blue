@@ -175,7 +175,7 @@ The desktop playbar SHALL follow Electron’s geometry, icons, typography, theme
 #### Scenario: Default project at standard width
 
 - **WHEN** a project opens at 1200 logical pixels wide at 100% zoom
-- **THEN** the two 192-pixel time cards have a 12-pixel gap centered on the window midpoint
+- **THEN** the 192-pixel Playhead and 256-pixel Selection cards have a 12-pixel gap and the pair is centered on the window midpoint
 - **AND** the playback buttons use the shared blue palette, a filled stop glyph, an F for Follow and the repeat icon for Loop
 - **AND** no project title, draft, history, save, panel or zoom command shifts the group
 
@@ -4189,3 +4189,22 @@ Blue SHALL give controls semantic color and type states, visible focus and acces
 
 - **WHEN** a dock popup exceeds the available height
 - **THEN** the user can scroll to further commands and navigate them by keyboard without changing project state
+
+### Requirement: Initial Score workspace and transport layout
+
+The workbench SHALL honor stored layouts and give the Score the available space on initial and reset project layouts, independently of automatic draft selection.
+
+#### Scenario: Open a score with an initial draft target
+
+- **WHEN** opening with default layout or resetting windows
+- **THEN** the bottom editor does not take space merely because an object is editable and minimized tools are reachable
+
+#### Scenario: Return to a saved layout
+
+- **WHEN** a user explicitly docked or revealed an editor
+- **THEN** the stored state takes precedence and the same project and drafts remain available
+
+#### Scenario: Constrained transport
+
+- **WHEN** the readouts and controls cannot fit on one row
+- **THEN** a wrapped layout preserves access, legibility and Score alignment

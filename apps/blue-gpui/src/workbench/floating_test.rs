@@ -39,6 +39,7 @@ fn detached(shell: &Entity<Workbench>, id: PanelId, cx: &TestAppContext) -> Visu
 #[gpui::test]
 fn group_returns_one_at_a_time_without_restarting_the_player(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    crate::test_support::open_editor_and_output(&mut main);
     let (editor, output, player) = cx.read(|cx| {
         (
             panel(&shell, PanelKey::ScoreEditor, cx),
@@ -86,6 +87,7 @@ fn dock_remaining_member_reveals_it_even_if_original_active_already_returned(
     cx: &mut TestAppContext,
 ) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    crate::test_support::open_editor_and_output(&mut main);
     let (editor, output) = cx.read(|cx| {
         (
             panel(&shell, PanelKey::ScoreEditor, cx),
@@ -105,6 +107,7 @@ fn dock_remaining_member_reveals_it_even_if_original_active_already_returned(
 fn minimized_and_floating_siblings_rejoin_the_same_right_split(cx: &mut TestAppContext) {
     use gpui::component::dock::DockPlacement;
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    crate::test_support::open_editor_and_output(&mut main);
     main.dispatch_action(crate::ShowProperties);
     main.run_until_parked();
     let [editor, output, properties] = cx.read(|cx| {
@@ -160,6 +163,8 @@ fn minimized_and_floating_siblings_rejoin_the_same_right_split(cx: &mut TestAppC
 #[gpui::test]
 fn detached_code_editor_routes_shortcuts_and_save_to_only_its_project(cx: &mut TestAppContext) {
     let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let (other, _other_view) = open(cx, Input::from(ProjectEditor::untitled()));
     let (id, project) = cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
@@ -225,6 +230,8 @@ fn child_close_reveals_the_same_draft_and_cancelled_parent_close_keeps_frames(
     cx: &mut TestAppContext,
 ) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
@@ -264,6 +271,8 @@ fn child_close_reveals_the_same_draft_and_cancelled_parent_close_keeps_frames(
 #[gpui::test]
 fn close_project_from_floating_code_keeps_other_project_and_honors_cancel(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let (other, _other_view) = open(cx, Input::from(ProjectEditor::untitled()));
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
     float(&shell, &mut main, id, false);
@@ -306,6 +315,8 @@ fn close_project_from_floating_code_keeps_other_project_and_honors_cancel(cx: &m
 fn detached_shortcuts_respect_the_owning_project_modal(cx: &mut TestAppContext) {
     use gpui_kit::component::WindowExt;
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
@@ -353,6 +364,8 @@ fn detached_shortcuts_respect_the_owning_project_modal(cx: &mut TestAppContext) 
 fn detached_modal_survives_parent_discard_reply_and_child_close(cx: &mut TestAppContext) {
     use gpui_kit::component::WindowExt;
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
@@ -401,6 +414,8 @@ fn render_stop_project_excludes_standalone_csd(cx: &mut TestAppContext) {
 #[gpui::test]
 fn queued_f9_from_floating_code_cannot_replace_a_new_transport(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
@@ -422,6 +437,8 @@ fn queued_f9_from_floating_code_cannot_replace_a_new_transport(cx: &mut TestAppC
 #[gpui::test]
 fn save_keeps_the_caret_in_the_replaced_floating_score_buffer(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
@@ -460,6 +477,8 @@ fn save_keeps_the_caret_in_the_replaced_floating_score_buffer(cx: &mut TestAppCo
 #[gpui::test]
 fn replacing_a_retained_shell_retires_only_its_children(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowOutput);
+    main.run_until_parked();
     let output = cx.read(|cx| shell.read(cx).output);
     float(&shell, &mut main, output, false);
     detached(&shell, output, cx);

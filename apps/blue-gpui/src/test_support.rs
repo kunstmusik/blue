@@ -102,6 +102,16 @@ pub(crate) fn open_score(
     (dir, shell, view)
 }
 
+/// Recreate the two-tab group for docking and group movement tests.
+pub(crate) fn open_editor_and_output(view: &mut VisualTestContext) {
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+}
+
 pub(crate) fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(&wav[8..12], b"WAVE");

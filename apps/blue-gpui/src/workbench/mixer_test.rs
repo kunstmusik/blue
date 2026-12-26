@@ -58,6 +58,9 @@ fn setup_with_xml_focus(
     VisualTestContext,
 ) {
     let (dir, shell, mut view) = open_score(cx, xml, true);
+    // Exercise Kit tab transitions with Output docked beside Mixer.
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
     assert!(view.debug_bounds("mixer-panel").is_none());

@@ -24,6 +24,8 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
 #[gpui::test]
 fn testing_pending_generic_score_leaves_history_and_player_alone(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let (project, run) = view.update(|_, cx| {
         let shell = shell.read(cx);
         let Playback::Project(project) = &shell.playback else {
@@ -86,6 +88,8 @@ fn testing_pending_generic_score_leaves_history_and_player_alone(cx: &mut TestAp
 #[gpui::test]
 fn delayed_preview_is_discarded_after_the_panel_is_hidden(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     view.update(|window, cx| {
         let request = {
             let Playback::Project(project) = &shell.read(cx).playback else {
@@ -103,6 +107,15 @@ fn delayed_preview_is_discarded_after_the_panel_is_hidden(cx: &mut TestAppContex
         };
         shell.update(cx, |shell, cx| {
             shell.test_score_object(&request, window, cx);
+            assert!(
+                shell
+                    .score_panel()
+                    .unwrap()
+                    .score_test
+                    .running
+                    .borrow()
+                    .is_some()
+            );
             shell.activate_panel(crate::workbench::PanelKey::Output, window, cx);
         });
     });
@@ -112,6 +125,8 @@ fn delayed_preview_is_discarded_after_the_panel_is_hidden(cx: &mut TestAppContex
 #[gpui::test]
 fn preview_opens_only_in_the_detached_editors_window(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     let panel = cx.read(|cx| shell.read(cx).score_panel().unwrap().id);
     main.update(|window, cx| {
         shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))

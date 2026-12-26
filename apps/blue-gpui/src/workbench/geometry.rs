@@ -63,7 +63,11 @@ impl Workbench {
             - rail_extent(DockPlacement::Left, rail.width)
             - rail_extent(DockPlacement::Right, rail.width))
         .max(px(0.));
-        let height = body_height - rail_extent(DockPlacement::Bottom, rail.height);
+        let bottom_rail = rail_extent(DockPlacement::Bottom, rail.height);
+        let height = body_height - bottom_rail;
+        // The rail shares the bottom tools' budget. Keep the center's first
+        // authored row reachable when zoomed, even with the editor open.
+        let center_share = (body_height * 0.5).min(height - PANEL_MIN_SIZE).max(px(0.));
 
         let forms = [PanelKey::Orchestra, PanelKey::ProjectProperties].map(|key| {
             self.pane_for(key, cx)
@@ -97,11 +101,12 @@ impl Workbench {
                     && locations::selected(area, id)
             });
             let score_editor_min = if browsing_form {
-                score_editor_min.min(height * 0.5)
+                score_editor_min.min(height - center_share)
             } else {
                 score_editor_min
             };
             let center_height = match self.playback {
+                Playback::Project(_) if browsing_form => center_share.min(px(100.) * scale),
                 Playback::Project(_) => reserve(height).min(height - score_editor_min),
                 _ => reserve(height).max((px(84.) * scale).min(height)),
             };
@@ -132,6 +137,11 @@ impl Workbench {
                 };
                 let size = match extent.resized_at {
                     Some(at) => extent.desired * (scale / at),
+                    None if extent.placement == DockPlacement::Bottom
+                        && score_editor_min > px(0.) =>
+                    {
+                        (extent.desired * scale).min(height - center_share)
+                    }
                     None => (extent.desired * scale).min(available * 0.5),
                 };
                 let size = if extent.placement == DockPlacement::Bottom {
@@ -161,7 +171,11 @@ impl Workbench {
                 let size = if placement == DockPlacement::Bottom {
                     if same_geometry
                         && extent.applied.is_some()
-                        && extent.resized_at.is_some()
+                        && extent.resized_at.is_some_and(|at| {
+                            // Returning from a form via a Kit tab must undo a
+                            // temporary clamp, but keep a user's smaller size.
+                            actual >= score_editor_min || actual == extent.desired * (scale / at)
+                        })
                         && (!browsing_form || actual <= height - center_height)
                     {
                         // Kit has already settled a splitter resize. Keep it

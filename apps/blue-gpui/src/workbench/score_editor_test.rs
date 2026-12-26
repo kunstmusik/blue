@@ -78,6 +78,7 @@ fn assert_editor(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: 
 #[gpui::test]
 fn timeline_picks_replace_output(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS, true);
+    crate::test_support::open_editor_and_output(&mut view);
     cx.read(|cx| {
         let bottom = &shell.read(cx).groups[2].1;
         assert_eq!(bottom[0].read(cx).title, "Score Object Editor");
@@ -107,6 +108,8 @@ fn timeline_picks_replace_output(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hidden_editor_waits_for_discard_before_switching(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let area = cx.read(|cx| shell.read(cx).area.clone());
     let score = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     view.update(|window, cx| {
@@ -138,6 +141,7 @@ fn hidden_editor_waits_for_discard_before_switching(cx: &mut TestAppContext) {
 #[gpui::test]
 fn timeline_pick_selects_moved_editor_without_opening_bottom(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS, true);
+    crate::test_support::open_editor_and_output(&mut view);
     view.update(|window, cx| {
         let shell = shell.read(cx);
         let panel = PanelId::from(shell.groups[2].1[0].entity_id());
@@ -546,6 +550,8 @@ fn assert_editor_text_is_uncommitted(
 #[gpui::test]
 fn score_columns_and_selection_survive_commit_save_and_layout_changes(cx: &mut TestAppContext) {
     let (dir, shell, p, mut view) = setup(cx, TARGETS, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let score = |cx: &gpui::App| p.read(cx).draft.as_ref().unwrap().score.clone();
     let original = cx.read(score);
     let line = format!("i1 0 2 330 0.2 ; {}\n; second line", "notes ".repeat(60));
@@ -568,6 +574,9 @@ fn score_columns_and_selection_survive_commit_save_and_layout_changes(cx: &mut T
     cx.read(verify);
     view.dispatch_action(crate::zoom::ZoomIn);
     view.update(|window, cx| shell.update(cx, |s, cx| s.layout(window, cx)));
+    view.run_until_parked();
+    assert!(view.debug_bounds("project-score").is_none());
+    view.dispatch_action(crate::ShowScoreEditor);
     view.run_until_parked();
     assert_eq!(cx.read(score), original);
     cx.read(verify);
@@ -612,6 +621,8 @@ fn identical_score_text_has_independent_editors(cx: &mut TestAppContext) {
 #[gpui::test]
 fn score_caret_stays_in_view_when_the_dock_is_constrained(cx: &mut TestAppContext) {
     let (_dir, _shell, p, mut view) = setup(cx, crate::test_support::UNTITLED, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let editor = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     let before = view.debug_bounds("project-score").unwrap();
     view.update(|window, cx| {
@@ -668,6 +679,8 @@ fn score_caret_stays_in_view_when_the_dock_is_constrained(cx: &mut TestAppContex
 #[gpui::test]
 fn picking_the_same_score_reveals_a_caret_resized_while_unfocused(cx: &mut TestAppContext) {
     let (_dir, _shell, p, mut view) = setup(cx, crate::test_support::UNTITLED, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let editor = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     let end = view.update(|window, cx| {
         editor.update(cx, |e, cx| {

@@ -158,6 +158,8 @@ fn release(view: &mut VisualTestContext, to: Point<Pixels>) {
 #[gpui::test]
 fn changing_only_the_dock_bounds_cancels_a_sheet_resize(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_score(cx, STUDY, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     view.simulate_resize(gpui::size(px(1400.), px(940.)));
     view.update(|window, _| window.activate_window());
     view.run_until_parked();

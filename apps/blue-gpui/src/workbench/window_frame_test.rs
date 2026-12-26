@@ -120,6 +120,8 @@ fn an_effect_window_is_resized_only_for_its_own_size_or_frame(cx: &mut TestAppCo
 }
 
 fn float(shell: &Entity<Workbench>, view: &mut VisualTestContext) -> AnyWindowHandle {
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     let id = view.update(|_, cx| {
         shell
             .read(cx)

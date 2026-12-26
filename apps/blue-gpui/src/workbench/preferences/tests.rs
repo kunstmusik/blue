@@ -34,6 +34,75 @@ fn change(
     view.run_until_parked();
 }
 
+fn assert_score_rails(shell: &Entity<Workbench>, cx: &App) {
+    let s = shell.read(cx);
+    assert!(!s.area.read(cx).has_dock(DockPlacement::Bottom));
+    let bottom = s
+        .rail_items(cx)
+        .into_iter()
+        .filter(|(_, edge, _)| *edge == DockPlacement::Bottom)
+        .map(|(panel, _, _)| panel)
+        .collect::<Vec<_>>();
+    assert_eq!(bottom, [id(shell, PanelKey::Mixer, cx), s.output]);
+}
+
+#[gpui::test]
+fn sine_editor_opens_on_request_survives_restore_and_resets_without_losing_the_draft(
+    cx: &mut TestAppContext,
+) {
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sine.blue");
+    std::fs::write(&path, test_support::SINE).unwrap();
+    let open = |cx: &mut TestAppContext| {
+        test_support::open(cx, Input::from(ProjectEditor::open(path.clone(), true)))
+    };
+    let (shell, mut main) = open(cx);
+    cx.read(|cx| assert_score_rails(&shell, cx));
+    assert!(main.debug_bounds("project-score").is_none());
+    let phrase = main.debug_bounds("timeline-block-0-0-0").unwrap();
+    main.simulate_click(phrase.center(), gpui::Modifiers::default());
+    main.run_until_parked();
+    assert!(main.debug_bounds("project-score").is_some());
+
+    let (restored, mut view) = open(cx);
+    assert!(view.debug_bounds("project-score").is_some());
+    let (project, score) = view.update(|w, cx| {
+        let s = restored.read(cx);
+        assert!(locations::selected(
+            s.area.read(cx),
+            id(&restored, PanelKey::ScoreEditor, cx)
+        ));
+        let Playback::Project(p) = &s.playback else {
+            unreachable!()
+        };
+        let p = p.clone();
+        let score = p.read(cx).draft.as_ref().unwrap().score.clone();
+        assert_eq!(score.read(cx).value().as_ref(), "i1 0 2 440 0.2");
+        score.update(cx, |e, cx| e.set_value("i1 0 2 660 0.2", w, cx));
+        (p, score)
+    });
+    view.run_until_parked();
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+    cx.read(|cx| assert_score_rails(&restored, cx));
+    assert!(view.debug_bounds("project-score").is_none());
+    view.simulate_keystrokes(PanelKey::ScoreEditor.shortcut().unwrap());
+    view.run_until_parked();
+    assert!(view.debug_bounds("project-score").is_some());
+    view.update(|w, cx| {
+        use gpui::Focusable;
+        let project = project.read(cx);
+        assert_eq!(project.draft.as_ref().unwrap().score, score);
+        assert_eq!(score.read(cx).value().as_ref(), "i1 0 2 660 0.2");
+        assert!(score.focus_handle(cx).is_focused(w));
+        assert!(project.pending(cx));
+        assert!(!project.history().unwrap().dirty());
+        assert!(project.history().unwrap().undo_label().is_none());
+    });
+}
+
 #[gpui::test]
 fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
     cx: &mut TestAppContext,
@@ -85,7 +154,7 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
         let layout = Layout::capture(s, cx).expect("complete layout");
         assert!(layout.prepare(s, cx).is_some(), "{layout:#?}");
         assert_eq!(layout.windows.len(), 2);
-        assert_eq!(layout.rails.len(), 1);
+        assert_eq!(layout.rails.len(), 2);
         storage::flush(cx);
         s.area.read(cx).dock_size(DockPlacement::Left)
     });
@@ -112,7 +181,13 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
         assert_eq!(cx.windows().len(), 3, "{text}");
         assert!(s.frames.host(new_score).is_some());
         assert!(s.frames.host(new_editor).is_some());
-        assert_eq!(s.rail_origins(cx)[0].0, new_properties);
+        assert_eq!(
+            s.rail_origins(cx)
+                .iter()
+                .map(|(panel, _)| *panel)
+                .collect::<Vec<_>>(),
+            vec![id(&next, PanelKey::Mixer, cx), new_properties]
+        );
         assert_eq!(locate_edge(s, new_output, cx), DockPlacement::Left);
         assert_eq!(s.area.read(cx).dock_size(DockPlacement::Left), left);
         let Playback::Project(p) = &s.playback else {
@@ -158,10 +233,7 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
     cx.read(|cx| {
         assert_eq!(cx.windows().len(), 2);
         assert!(!fresh.read(cx).area.read(cx).has_dock(DockPlacement::Left));
-        assert_eq!(
-            locate_edge(fresh.read(cx), fresh.read(cx).output, cx),
-            DockPlacement::Bottom
-        );
+        assert_score_rails(&fresh, cx);
     });
 }
 
@@ -277,6 +349,8 @@ fn passive_updates_from_a_second_project_cannot_reverse_an_explicit_reset(cx: &m
     test_support::init(cx);
     cx.update(|cx| storage::install(cx, None));
     let (first, mut main) = project(cx);
+    main.dispatch_action(crate::ShowOutput);
+    main.run_until_parked();
     let output = cx.read(|cx| first.read(cx).output);
     change(&first, &mut main, |s, w, cx| {
         s.move_panels(output, true, DockPlacement::Right, w, cx)
@@ -298,10 +372,7 @@ fn passive_updates_from_a_second_project_cannot_reverse_an_explicit_reset(cx: &m
     background.simulate_resize(gpui::size(gpui::px(720.), gpui::px(510.)));
     background.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(
-            locate_edge(second.read(cx), second.read(cx).output, cx),
-            DockPlacement::Bottom
-        );
+        assert_score_rails(&second, cx);
         assert_eq!(storage::load(cx, "project").unwrap(), reset);
     });
 }

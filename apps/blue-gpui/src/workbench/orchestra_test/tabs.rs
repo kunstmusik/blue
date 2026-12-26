@@ -376,6 +376,8 @@ fn revealing_orchestra_at_max_zoom_reprojects_a_manually_resized_bottom_dock(
 ) {
     use gpui::{px, size};
     let (_dir, shell, _project, mut view) = setup(cx);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     view.dispatch_action(crate::ShowScore);
     view.run_until_parked();
     view.update(|window, cx| {
@@ -398,6 +400,17 @@ fn revealing_orchestra_at_max_zoom_reprojects_a_manually_resized_bottom_dock(
     view.run_until_parked();
     let panel = view.debug_bounds("orchestra").unwrap();
     assert!(panel.size.height > px(60.), "{panel:?}");
+    // A direct Kit tab switch does not reset the Workbench geometry cache.
+    view.update(|window, cx| {
+        let s = shell.read(cx);
+        let score = s.pane_for(PanelKey::Score, cx).unwrap().entity_id().into();
+        s.area
+            .clone()
+            .update(cx, |area, cx| area.select_panel(score, window, cx));
+    });
+    view.run_until_parked();
+    let editor = view.debug_bounds("project-score").unwrap();
+    assert!(editor.size.height >= px(60.), "{editor:?}");
     view.dispatch_action(crate::zoom::ActualSize);
     view.simulate_resize(size(px(1300.), px(920.)));
     view.run_until_parked();

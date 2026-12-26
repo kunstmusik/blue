@@ -574,6 +574,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         view.dispatch_action(crate::ShowProperties);
         view.run_until_parked();
         let (area, editor, output, properties, properties_slot) = view.update(|window, cx| {
@@ -653,6 +654,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         let (editor, output) = view.update(|_, cx| {
             (
                 id(&shell, PanelKey::ScoreEditor, cx),
@@ -721,6 +723,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         let output = cx.read(|cx| id(&shell, PanelKey::Output, cx));
         move_panel(&shell, output, false, DockPlacement::Right, &mut view);
         view.dispatch_action(crate::ShowMidiInput);

@@ -1,7 +1,7 @@
 //! A minimized pane is detached from Kit, but still owned by this project.
 //! The rail keeps its return slot and can lend one live view to the overlay.
 use super::{
-    Pane, PaneActivity, Playback, Workbench,
+    Pane, PaneActivity, Workbench,
     locations::{self, Slot, locate},
     origin::Origin,
 };
@@ -169,30 +169,22 @@ impl Workbench {
     }
 
     pub(super) fn default_rails(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The editable Rust session auto-selects an existing GenericScore.
-        // With no text target, give the score room until an editor is requested.
-        if let Playback::Project(p) = &self.playback
-            && p.read(cx).history().is_some()
-            && p.read(cx).selected_phrase().is_none()
-            && self.score_panel().is_some()
-        {
-            self.minimize(self.output, false, window, cx);
-            // Kit draws a second tab strip even when collapsed. Keep the
-            // editor's remembered slot for reveal and layout persistence.
-            let editor = self
-                .pane_for(super::PanelKey::ScoreEditor, cx)
-                .map(|pane| PanelId::from(pane.entity_id()));
-            self.area.update(cx, |area, cx| {
-                if editor.is_some_and(|id| {
-                    area.layout(DockPlacement::Bottom)
-                        .is_some_and(|tree| tree.panels().eq([id]))
-                }) {
-                    area.remove_dock(DockPlacement::Bottom, window, cx);
-                } else if area.is_dock_open(DockPlacement::Bottom) {
-                    area.toggle_dock(DockPlacement::Bottom, window, cx);
-                }
-            });
-        }
+        self.minimize(self.output, false, window, cx);
+        // Kit draws a second tab strip even when collapsed. Keep the
+        // editor's remembered slot for reveal and layout persistence.
+        let editor = self
+            .pane_for(super::PanelKey::ScoreEditor, cx)
+            .map(|pane| PanelId::from(pane.entity_id()));
+        self.area.update(cx, |area, cx| {
+            if editor.is_some_and(|id| {
+                area.layout(DockPlacement::Bottom)
+                    .is_some_and(|tree| tree.panels().eq([id]))
+            }) {
+                area.remove_dock(DockPlacement::Bottom, window, cx);
+            } else if area.is_dock_open(DockPlacement::Bottom) {
+                area.toggle_dock(DockPlacement::Bottom, window, cx);
+            }
+        });
     }
 
     pub(super) fn clean_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,6 +424,7 @@ mod tests {
 
     fn check_split(cx: &mut TestAppContext, separately: bool) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
         view.dispatch_action(crate::ShowProperties);
         view.run_until_parked();
         let [editor, output, details] = cx.read(|cx| {
@@ -459,12 +452,21 @@ mod tests {
         view.run_until_parked();
         view.update(|window, cx| {
             shell.update(cx, |s, cx| {
-                assert_eq!(s.rail_items(cx).len(), 2);
+                assert_eq!(
+                    s.rail_items(cx)
+                        .iter()
+                        .filter(|(_, edge, _)| *edge == right)
+                        .count(),
+                    2
+                );
                 s.restore_edge(right, window, cx);
             })
         });
         view.run_until_parked();
         cx.read(|cx| {
+            let rails = shell.read(cx).rail_items(cx);
+            assert_eq!(rails.len(), 1);
+            assert_eq!((rails[0].1, rails[0].2), (DockPlacement::Bottom, "Mixer"));
             let area = shell.read(cx).area.read(cx);
             let slot = locate(area, editor).unwrap();
             assert_ne!(slot.node, locate(area, details).unwrap().node);
@@ -480,7 +482,6 @@ mod tests {
         let output = cx.read(|cx| shell.read(cx).output);
         view.update(|window, cx| {
             shell.update(cx, |s, cx| {
-                s.minimize(output, false, window, cx);
                 s.toggle_slideout(output, window, cx);
             })
         });

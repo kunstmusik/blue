@@ -1856,6 +1856,7 @@ impl Render for Timeline {
             .child(
                 div()
                     .id("score-toolbar")
+                    .debug_selector(|| "score-toolbar".into())
                     .overflow_x_scroll()
                     .flex()
                     .flex_none()
@@ -1882,13 +1883,24 @@ impl Render for Timeline {
                     // Only the breadcrumb may truncate. A narrow dock scrolls
                     // the complete toolbar so every mode remains reachable.
                     .child(self.mode_button_group(cx))
-                    .child(self.processor_breadcrumb(score_name, nested, editable, cx))
-                    .child(self.zoom_button(axis, false, cx))
-                    .child(div().blue_text(TextRole::Callout).child(format!(
-                        "{}×",
-                        (f64::from(1 << self.zoom).min(axis.max_zoom_factor) * 100.).round() / 100.
-                    )))
-                    .child(self.zoom_button(axis, true, cx))
+                    .child(
+                        self.processor_breadcrumb(score_name, nested, editable, cx)
+                            .pl(unit(4.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(unit(4.))
+                            .child(self.zoom_button(axis, false, cx))
+                            .child(div().blue_text(TextRole::Callout).child(format!(
+                                "{}×",
+                                (f64::from(1 << self.zoom).min(axis.max_zoom_factor) * 100.).round()
+                                    / 100.
+                            )))
+                            .child(self.zoom_button(axis, true, cx)),
+                    )
                     .children(marker_controls),
             )
             .when(empty, |el| {

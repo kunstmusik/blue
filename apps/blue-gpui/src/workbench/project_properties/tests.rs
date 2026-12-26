@@ -210,6 +210,8 @@ fn read_only_information_shows_the_saved_title_without_a_draft(cx: &mut TestAppC
 #[gpui::test]
 fn constrained_information_reveals_the_title_caret_after_reflow(cx: &mut TestAppContext) {
     let (_dir, _panel, project, mut window) = open(cx);
+    window.dispatch_action(crate::ShowScoreEditor);
+    window.run_until_parked();
     let title = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().title.clone());
     click(&mut window, "project-properties-title");
     window.update(|window, cx| {
