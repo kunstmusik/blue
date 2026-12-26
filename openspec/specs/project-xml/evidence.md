@@ -268,3 +268,27 @@ A synthetic project with layer ID `" t "` and a previously unmatched muted mixer
 Original code and synthetic probes in the existing GPL-3.0-or-later scope. No new dependencies, Node usage in the application, helper responsibilities, copied inputs or changes to notices and distribution. No project scripts or media were executed for #770.
 
 On Apple silicon, `pnpm rust:verify` passed with ten focused native Audio Layer tests, the separate historical cases, 903 project XML, 576 CSD, 453 resource and 417 playback and Blue Live comparisons per target. All 77 distinct project originals at 134 paths loaded and reopened. Generation without a host remains at 27 distinct projects. The [digest-pinned check](#phase-210g-combined-migrations) passed again on the unmodified #770 file and its canonical save. The 251 widgets, 110 authored parameters, 119 remaining points, one tempo event and all original AudioClip fields survived. Both [Java re-saves](#phase-210i-historical-track-automation) reopened across the three targets, and live TypeScript reloaded their Rust saves unchanged. The separate Electron rejection of #770 remains. Strict OpenSpec, inventory, lint and whitespace checks passed. The umbrella release gate remains open.
+
+## Java reader checks at e2825b562
+
+Follow-up to the [migration audit](migration-audit.md). On macOS, used the [headless setup](#phase-210i-historical-track-automation) with local blue-core 2.10.3 (SHA-256 `e999558a14cdd16f68710fbdc74517844ebd69d98de1a41f7fefa0d65570cb3f`). Compared Java source at 3ca3f405 separately. No fresh build of that revision, attached project execution, project host grants, CSD or audio. The synthetic data stayed local. No Java source, binaries or new dependencies distributed.
+
+### Nested envelope
+
+Reduce [the control study](../../../rust/fixtures/bsb-controls.blue) to its one assignment with the line object inside the Oscillator group. Omit Score, presets and parameters and replace instrumentText with `; synthetic loader fixture`. Supply root coordinates 0,0 and the signed color −9909338. The Java reader rejected missing coordinates and the hexadecimal spelling. Supply both name and varName as curve. With varName alone the Java writer instead produced name="null". Use explicit version 2 points (0,0), (0.75,1), (0.5,0), (1,0) at resolution 0.01. The adapted input SHA-256 was `1db3cd49be8e85da54b979541cc4f5cd4d8b8f1c1744ea76b3ffc308e138816f`.
+
+Save from Java, migrate that save with Rust and open and save the Rust result in Java. The input and all three saves retained the four ordered pairs, line name, color, resolution and nested object name. Native Rust, Node WASM and Chromium WASM agreed on output and each saved again byte-stably with a single BSB-LINE-ORDER warning. The live TypeScript loader rejected all four and their Rust saves at the nested line. The Java writer omitted widget uniqueId attributes and varName. Only the fields listed above were compared. This verifies an independent example of the ordering issue in #770. It does not show Java accepting the complete attachment or a Rust Track graph.
+
+### Mixed identities and processors
+
+Use 2.9.2 XML, fully qualified objects, explicit timeBehavior 2, start 0, duration 1, an empty arrangement and a soundObjectLibrary. Place GenericScore A with ID first, then anonymous B. Put an Instance inside the next library PolyObject with ID nested. Where specified insert anonymous D before the PolyObject or append C with explicit ID 0 after it. Check the referenced name in the Java save by following its freshly emitted ID. These extend the [source identity cases](../../../rust/parity/historical.mjs).
+
+| Source target | Java 2.10.3 | Live TypeScript load | Rust load            |
+| ------------- | ----------- | -------------------- | -------------------- |
+| first         | A           | accepted             | A                    |
+| 0             | B           | refused              | B                    |
+| 1             | refused     | accepted             | B                    |
+| 0, then C     | B           | accepted             | refused as ambiguous |
+| 1 with D      | D           | accepted             | refused as ambiguous |
+
+All four Java saves loaded in TypeScript and preserved the Java target in Rust. Adding an Equals p5 followed by SubList to A in the target 0 case preserved literal-a with start −3, and the text 2.00 with two spaces on either side with start −2147483648. Both used end 5. The original inputs hit the TypeScript ordinal refusal. Both Java saves opened there. For all 13 original and Java files the three Rust targets agreed on diagnostics and XML. Every accepted Rust result reloaded byte-stably. This checked storage only. Generation eligibility remains a separate test.
