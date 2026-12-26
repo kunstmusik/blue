@@ -3,6 +3,35 @@ import { Channel } from './channel';
 import { Element } from '../serialization/xml-reader';
 
 describe('Channel', () => {
+  it('retains historical metadata without applying it to gain or the transient volume', () => {
+    const ch = Channel.loadFromXML(
+      Element.parse('<channel><level>-6</level><legacyVolume>0.5</legacyVolume></channel>'),
+    );
+    expect(ch.getLevelParameter().getFixedValue()).toBe(-6);
+    expect(ch.getVolume()).toBe(1);
+    const copy = ch.deepCopy() as Channel;
+    copy.setLevel(-12);
+    copy.setVolume(0.25);
+    for (const channel of [ch, copy]) {
+      const xml = channel.saveAsXML();
+      expect(xml.getTextString('legacyVolume')).toBe('0.5');
+      expect(xml.getElement('volume')).toBeNull();
+      const loaded = Channel.loadFromXML(xml);
+      expect(loaded.getLevel()).toBe(channel === ch ? -6 : -12);
+      expect(loaded.saveAsXML().toXml()).toBe(xml.toXml());
+    }
+  });
+
+  it.each([
+    '<legacyVolume>0.5</legacyVolume>',
+    '<level>1</level><legacyVolume>1</legacyVolume>',
+    '<level>0</level><legacyVolume>1e999</legacyVolume>',
+    '<level>0</level><legacyVolume>0.5</legacyVolume><legacyVolume>2</legacyVolume>',
+    '<level>0</level><legacyVolume>0.5</legacyVolume><volume>2</volume>',
+  ])('refuses ambiguous or invalid channel metadata %s', (raw) => {
+    expect(() => Channel.loadFromXML(Element.parse('<channel>' + raw + '</channel>'))).toThrow();
+  });
+
   it('keeps a non-automated level parameter synchronized with the channel level', () => {
     const ch = new Channel();
     ch.setLevel(-18);

@@ -76,3 +76,10 @@ bsb-controls, scheduled-piano-roll and scheduled-track-excerpt studies
 under GPL-3.0-or-later. Its original Pattern, meter map and gain line
 exercise desktop exchange. The desktop test generates source.wav in a
 disposable project folder. The input contains no scripts.
+
+[mixer-volume-9a56ed36af.xml](mixer-volume-9a56ed36af.xml) is synthetic
+output of the Blue TypeScript Mixer writer at 9a56ed36af. It uses Channel
+1 at −6 dB with volume 0.5 and Master at 0 dB with volume 0.75. The
+two level IDs are source-1 and master. The input contains no scripts.
+The digest covers the writer’s XML string, including the final newline.
+It excludes the extra line break added by the console.

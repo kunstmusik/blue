@@ -1,0 +1,28 @@
+<mixer enabled="true">  <channelList list="channels">    <channel>      <name>1</name>
+      <outChannel>Master</outChannel>
+      <level>-6</level>
+      <volume>0.5</volume>
+      <pan>0.5</pan>
+      <muted>false</muted>
+      <solo>false</solo>
+      <effectsChain bin="pre"/>
+      <effectsChain bin="post"/>
+      <parameter uniqueId="source-1" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" automationEnabled="false" value="0.0">        <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+    </channel>
+  </channelList>
+  <channelList list="subChannels"/>
+  <channel>    <name>Master</name>
+    <outChannel>Master</outChannel>
+    <level>0</level>
+    <volume>0.75</volume>
+    <pan>0.5</pan>
+    <muted>false</muted>
+    <solo>false</solo>
+    <effectsChain bin="pre"/>
+    <effectsChain bin="post"/>
+    <parameter uniqueId="master" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" automationEnabled="false" value="0.0">      <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+    </parameter>
+  </channel>
+  <extraRenderTime>0</extraRenderTime>
+</mixer>

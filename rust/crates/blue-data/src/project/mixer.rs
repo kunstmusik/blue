@@ -50,6 +50,8 @@ pub(super) struct Channel {
     pub name: String,
     pub output: String,
     pub association: String,
+    // Pre-07d7439d1 metadata, separate from the dB fader and automation.
+    legacy_volume: Option<f64>,
     pub values: [f64; 5],
     pub ids: [String; 5],
     labels: [String; 5],
@@ -179,6 +181,7 @@ impl Default for Channel {
             name: MASTER.into(),
             output: MASTER.into(),
             association: String::new(),
+            legacy_volume: None,
             values: std::array::from_fn(|i| PARAMETERS[i].value),
             ids: Default::default(),
             labels: PARAMETERS.map(|p| p.label.to_owned()),
@@ -685,7 +688,7 @@ impl Mixer {
                         result.sources.push(read_channel(
                             item,
                             ChannelRole::GroupedTrack,
-                            false,
+                            mixer.attr("enabled").is_some(),
                             warnings,
                         )?);
                     }
@@ -809,6 +812,11 @@ impl Channel {
         w.leaf("outChannel", &self.output);
         for (parameter, value) in PARAMETERS.iter().zip(self.values) {
             w.leaf(parameter.field, double(value));
+            if parameter.field == "level"
+                && let Some(volume) = self.legacy_volume
+            {
+                w.leaf("legacyVolume", double(volume));
+            }
             if parameter.field == "pan" {
                 w.leaf("stereoPanMode", &self.mode);
             }
@@ -969,6 +977,63 @@ enum ChannelRole {
     Master,
 }
 
+fn read_legacy_volume(
+    channel: &Element,
+    role: ChannelRole,
+    historical_mixer: bool,
+    warnings: &mut Vec<Issue>,
+) -> Result<Option<f64>> {
+    let raw = channel.one("volume");
+    let retained = channel.one("legacyVolume");
+    if let (Some(volume), Some(_)) = (raw, retained) {
+        return Err(volume.issue(
+            "conflict",
+            None,
+            None,
+            "Channel has both volume and legacyVolume.",
+            "Keep one volume representation matching the mixer format.",
+        ));
+    }
+    let Some(volume) = raw.or(retained) else {
+        return Ok(None);
+    };
+    // The old writer had no grouped tracks. Only its enabled-attribute
+    // mixer wrote <volume>; modern saves use a dedicated metadata field.
+    if channel.one("level").is_none()
+        || raw.is_some() != historical_mixer
+        || (historical_mixer && role == ChannelRole::GroupedTrack)
+    {
+        return Err(volume.unsupported("historical channel volume"));
+    }
+    let text = volume.text()?;
+    let value = volume.parse_number(text, "#text")?;
+    if !historical_mixer {
+        if value == 1.0 {
+            return Err(volume.unsupported("redundant legacyVolume"));
+        }
+        return Ok(Some(value));
+    }
+    let (code, message, recovery) = if value == 1.0 {
+        (
+            "P-MIXER-UNITY",
+            "Loaded a historical unity volume alongside the channel level.",
+            "Saving keeps the dB level and omits the redundant unity multiplier.",
+        )
+    } else {
+        (
+            "P-MIXER-VOLUME",
+            "Loaded a historical channel volume separate from the dB level.",
+            "Saving preserves it as legacyVolume without changing gain or automation.",
+        )
+    };
+    warnings.push(
+        volume
+            .issue(code, None, Some(text), message, recovery)
+            .warning(),
+    );
+    Ok((value != 1.0).then_some(value))
+}
+
 fn read_channel(
     master: &Element,
     role: ChannelRole,
@@ -983,6 +1048,7 @@ fn read_channel(
             "association",
             "level",
             "volume",
+            "legacyVolume",
             "pan",
             "stereoPanMode",
             "panWidth",
@@ -996,25 +1062,10 @@ fn read_channel(
         ],
         &["effectsChain", "parameter", "send"],
     )?;
-    if let Some(volume) = master.one("volume") {
-        // The 9a56ed36af writer stored a separate unity scalar alongside
-        // the dB level. It is never a substitute for level or automation.
-        if !historical_mixer || master.one("level").is_none() || volume.text()? != "1" {
-            return Err(volume.unsupported("historical channel volume"));
-        }
-        warnings.push(
-            volume
-                .issue(
-                    "P-MIXER-UNITY",
-                    None,
-                    Some("1"),
-                    "Loaded a historical unity volume alongside the channel level.",
-                    "Saving keeps the dB level and omits the redundant unity multiplier.",
-                )
-                .warning(),
-        );
-    }
-    let mut channel = Channel::default();
+    let mut channel = Channel {
+        legacy_volume: read_legacy_volume(master, role, historical_mixer, warnings)?,
+        ..Channel::default()
+    };
     let name = master.required("name")?;
     channel.name = Channel::canonical_name(name.text()?).into();
     let valid_name = match role {

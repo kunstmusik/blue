@@ -454,7 +454,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 
 - **220. [Review triage](specs/rust-development/review-followups.md).** Map all 21 reported open findings to an existing check, policy decision or testable follow-up. Keep measurements tied to their original revision.
 - **221. [BSB exchange](specs/project-xml/evidence.md#phase-221-bsb-exchange).** Both readers preserve the #770 envelope and tiny positive fonts across saves. Older readers still need qualification. Before widening Electron disk instrument import, retain root Group metadata and child parameter bindings across UI snapshots.
-- **222. Mixer volume.** Recreate the historical TypeScript writer, preserve the independent channel scalar through XML and history and demonstrate unchanged gain.
+- **222. [Historical mixer volume](specs/project-xml/evidence.md#phase-222-historical-mixer-volume).** Retain the old scalar independent of dB and automation. Verify current XML interchange, fader edits, deletion, undo and both CSD profiles.
 - **223. Early automation.** Characterize the former precision modes. Migrate owner-bound controls only when their authored values and meaning can be established. Reject ambiguous inputs before replacement.
 - **224. Nested library XML.** Check the supported Java SoundObject folder aliases and strict root and leaf boundaries through import, current export, rollback and reimport.
 - **225. Migration limits.** Recheck reference identity and ambiguous aliases, historic timing sentinels and numeric boundaries. Record permitted conversions and the remaining incompatible cases separately from project generation or playback.

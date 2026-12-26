@@ -1379,3 +1379,116 @@ fn channel_labels_survive_level_edits_without_replacing_units_or_bindings() {
         assert_eq!(save(&doc), after);
     }
 }
+
+#[test]
+fn historical_volume_stays_with_its_channel_across_fader_and_structural_history() {
+    // Source and Master values from the 9a56ed36af writer, plus a Bus
+    // outside the pan range. Only the dB fader should change either CSD.
+    let control = STUDY.replacen("<level>0</level>", "<level>-6</level>", 1);
+    let old = control
+        .replace("<mixer>", r#"<mixer enabled="true">"#)
+        .replace("<enabled>true</enabled>", "")
+        .replace("<level>-6</level>", "<level>-6</level><volume>0.5</volume>")
+        .replacen("<level>0</level>", "<level>0</level><volume>2</volume>", 1)
+        .replace(
+            "<level>0</level><muted>",
+            "<level>0</level><volume>0.75</volume><muted>",
+        );
+    let mut doc = load(&old);
+    let profiles = |doc: &ProjectDocument| [doc.to_csd().unwrap(), doc.to_disk_csd().unwrap()];
+    let original = profiles(&load(&control));
+    assert_eq!(profiles(&doc), original);
+    let before = save(&doc);
+    assert!(!before.contains("<volume>"));
+    let assert_owners = |xml: &str, master: &str| {
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        let metadata = tree
+            .descendants()
+            .filter(|n| n.has_tag_name("legacyVolume"))
+            .map(|value| {
+                let channel = value.parent().unwrap();
+                let name = channel.children().find(|n| n.has_tag_name("name")).unwrap();
+                (name.text().unwrap(), value.text().unwrap())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(metadata, [("1", "0.5"), ("Bus", "2.0"), ("Master", master)]);
+    };
+    assert_owners(&before, "0.75");
+    let near_unity = save(&load(
+        &old.replace("<volume>0.75", "<volume>0.9999999999999999"),
+    ));
+    assert_owners(&save(&load(&near_unity)), "0.9999999999999999");
+    assert_eq!(save(&load(&before)), before);
+
+    let target = doc.mixer_snapshot().channels[0].id.clone();
+    let edit = submit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target,
+            level: -12.,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let after = save(&doc);
+    assert_owners(&after, "0.75");
+    let edited = profiles(&doc);
+    assert_ne!(edited[0], original[0]);
+    assert_ne!(edited[1], original[1]);
+    assert_eq!(
+        edited,
+        profiles(&load(
+            &control.replace("<level>-6</level>", "<level>-12</level>")
+        ))
+    );
+    let redo = doc.replay(&edit.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+    assert_eq!(save(&load(&after)), after);
+
+    let target = doc.mixer_snapshot().channels[1].id.clone();
+    let removed = submit(&mut doc, MixerEdit::RemoveSubchannel { target })
+        .unwrap()
+        .unwrap();
+    let remaining = save(&doc);
+    assert!(!remaining.contains("<legacyVolume>2.0</legacyVolume>"));
+    assert_eq!(remaining.matches("<legacyVolume>").count(), 2);
+    doc.replay(&removed.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}
+
+#[test]
+fn invalid_historical_volume_never_replaces_the_open_project() {
+    let mut doc = load(STUDY);
+    let saved = save(&doc);
+    let revision = doc.revision();
+    let id = doc.document_id().to_owned();
+    for (header, field, other) in [
+        (r#" enabled="true""#, "volume", "legacyVolume"),
+        ("", "legacyVolume", "volume"),
+    ] {
+        let scalar = format!("<{field}>0.5</{field}>");
+        for children in [
+            scalar.clone(),
+            format!("<level>0</level>{scalar}{scalar}"),
+            "<level>0</level><volume>0.5</volume><legacyVolume>0.5</legacyVolume>".into(),
+            format!("<level>0</level><{field}>NaN</{field}>"),
+            format!("<level>0</level><{field}>1e999</{field}>"),
+            format!("<level>0</level><{field}>0.5x</{field}>"),
+            format!("<level>0</level><{field} extra=\"1\">0.5</{field}>"),
+            format!("<level>0</level><{field}>0.5<extra/></{field}>"),
+            "<level>0</level><legacyVolume>1.0</legacyVolume>".into(),
+            format!("<level>0</level><{other}>0.5</{other}>"),
+        ] {
+            let xml = format!(
+                "<blueData><mixer{header}><channel><name>Master</name>{children}</channel></mixer></blueData>"
+            );
+            let report = doc.load_xml(&xml, "bad.blue", "bad");
+            assert!(!report.ok, "{xml}");
+            assert_eq!(doc.document_id(), id);
+            assert_eq!(doc.revision(), revision);
+            assert_eq!(save(&doc), saved);
+        }
+    }
+}

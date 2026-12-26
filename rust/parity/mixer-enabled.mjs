@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 // eb38945f1 and 9a56ed36af wrote an attribute. Current Electron rejects
@@ -29,6 +30,20 @@ export async function inspectMixerEnabled({ page, rust, readProjectXml, Project 
       'endPointsLinked="false"/>',
       'endPointsLinked="false"><linePoint x="0" y="-3"/><linePoint x="1" y="-6"/></line>',
     );
+  const fragment = readFileSync(
+    new URL('../fixtures/mixer-volume-9a56ed36af.xml', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    createHash('sha256').update(fragment).digest('hex'),
+    'e864f15009b29ecf95bca819e278fa553466917ffcc895cfaa8a45e274f2a45f',
+  );
+  const historical =
+    '<blueData><arrangement><instrumentAssignment arrangementId="1">' +
+    '<instrument type="blue.orchestra.GenericInstrument"><name>Source</name></instrument>' +
+    '</instrumentAssignment></arrangement>' +
+    fragment +
+    '</blueData>';
   const model = new Project();
   try {
     for (const value of ['true', 'false']) {
@@ -40,6 +55,9 @@ export async function inspectMixerEnabled({ page, rust, readProjectXml, Project 
         ),
         wrap(value, child(value)),
         wrap(value, automated),
+        wrap(value, automated.replace('<volume>1</volume>', '<volume>0.5</volume>')),
+        wrap(value, master.replace('<volume>1</volume>', '<volume>0.5</volume>')),
+        historical.replace('enabled="true"', 'enabled="' + value + '"'),
         tracks.replace('<mixer ', `<mixer enabled="${value}" `).replace(child('true'), ''),
       ];
       for (const source of cases) {
@@ -48,6 +66,8 @@ export async function inspectMixerEnabled({ page, rust, readProjectXml, Project 
           .replace(` enabled="${value}"`, '')
           .replace(child(value), '')
           .replace('<volume>1</volume>', '')
+          .replaceAll('<volume>', '<legacyVolume>')
+          .replaceAll('</volume>', '</legacyVolume>')
           .replace(/<mixer[^>]*>/, '$&' + child(value));
         const reference = readProjectXml(current);
         assert.ok(reference.ok, JSON.stringify(reference.diagnostics));
@@ -56,7 +76,7 @@ export async function inspectMixerEnabled({ page, rust, readProjectXml, Project 
         const canonical = model.saveXml();
         assert.match(canonical, new RegExp(`<mixer[^>]*>\\s*${child(value)}`));
         assert.doesNotMatch(canonical, /<mixer[^>]* enabled=/);
-        if (source.includes(automated)) {
+        if (source.includes('automationEnabled="true" value="-3.0"')) {
           assert.match(canonical, /<linePoint x="1.0" y="-6.0"/);
           assert.ok(canonical.includes('uniqueId="early-level"'));
         }
@@ -66,7 +86,21 @@ export async function inspectMixerEnabled({ page, rust, readProjectXml, Project 
         }
         const { report } = await rust(source, undefined, page, false, canonical);
         assert.ok(report.ok);
-        if (source.includes('early-level')) {
+        if (source.includes('<volume>0.5</volume>')) {
+          const volumes = report.diagnostics.filter((d) => d.code === 'P-MIXER-VOLUME');
+          const values = source.includes('source-1') ? ['0.5', '0.75'] : ['0.5'];
+          assert.deepEqual(volumes.map((d) => d.value).sort(), values);
+          assert.ok(
+            volumes.every((d) => d.severity === 'warning' && d.path.endsWith('/volume[1]')),
+          );
+          assert.deepEqual(
+            [...canonical.matchAll(/<legacyVolume>([^<]+)</g)].map((m) => m[1]),
+            values,
+          );
+          assert.doesNotMatch(canonical, /<volume>/);
+          const copy = readProjectXml(canonical).value.historyCopy();
+          assert.equal(copy.saveToString(), canonical);
+        } else if (source.includes('early-level')) {
           assert.ok(report.diagnostics.some((d) => d.code === 'P-MIXER-UNITY'));
           assert.ok(canonical.includes('uniqueId="early-level"'));
           assert.doesNotMatch(canonical, /<volume>/);
@@ -85,8 +119,8 @@ export async function inspectMixerEnabled({ page, rust, readProjectXml, Project 
     model.free();
   }
   const invalid = [
-    wrap('true', automated).replace('<volume>1</volume>', '<volume>0.5</volume>'),
-    early.replace('<volume>1</volume>', '<volume>0.5</volume>'),
+    early.replace('<volume>1</volume>', '<volume>0.5</volume><legacyVolume>2</legacyVolume>'),
+    early.replace('<volume>1</volume>', '<volume>NaN</volume>'),
     early.replace('<level>0</level>', ''),
     early.replace(' enabled="true"', ''),
     early.replace('<volume>1</volume>', '<volume>1</volume><volume>1</volume>'),
