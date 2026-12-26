@@ -118,6 +118,7 @@ pub(crate) mod palette {
     pub(crate) const AUDIO_HANDLE_EDGE: u32 = 0x000000;
     pub(crate) const POPOVER: u32 = 0x1e1e3a;
     pub(crate) const BUTTON: u32 = 0x172b49;
+    pub(crate) const HOVER: u32 = 0x1d2c45;
     pub(crate) const BUTTON_HOVER: u32 = 0x29466d;
     pub(crate) const BUTTON_ACTIVE: u32 = 0x345481;
     pub(crate) const FOCUS: u32 = 0x60a5fa;

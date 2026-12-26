@@ -52,6 +52,7 @@ impl Timeline {
                 .compact()
                 .rounded_none()
                 .h_full()
+                .tab_stop(editable)
                 .disabled(!editable)
         };
         let split = div()
@@ -63,28 +64,24 @@ impl Timeline {
             .border_color(border)
             .when(enabled, |el| el.bg(rgba(palette::SELECTION)))
             .child(
-                div()
-                    .debug_selector(|| "timeline-snap-toggle".into())
-                    .h_full()
-                    .child(
-                        button("timeline-snap-toggle")
-                            .toggled(enabled)
-                            .px(unit(6.))
-                            .child(
-                                label(format!("Snap: {}", snap_label(value).1)).text_color(color),
-                            )
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.commit_marker(
-                                    &toggle,
-                                    MarkerEdit::SetSnapEnabled { enabled: !enabled },
-                                    cx,
-                                );
-                            })),
-                    ),
+                div().h_full().child(
+                    button("timeline-snap-toggle")
+                        .debug_selector(|| "timeline-snap-toggle".into())
+                        .accessibility_label(format!("Snap: {}", snap_label(value).1))
+                        .toggled(enabled)
+                        .px(unit(6.))
+                        .child(label(format!("Snap: {}", snap_label(value).1)).text_color(color))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.commit_marker(
+                                &toggle,
+                                MarkerEdit::SetSnapEnabled { enabled: !enabled },
+                                cx,
+                            );
+                        })),
+                ),
             )
             .child(
                 div()
-                    .debug_selector(|| "timeline-snap-menu".into())
                     .flex()
                     .items_center()
                     .h_full()
@@ -92,6 +89,7 @@ impl Timeline {
                     .border_color(border)
                     .child(
                         button("timeline-snap-menu")
+                            .debug_selector(|| "timeline-snap-menu".into())
                             .min_w_0()
                             .w(unit(20.))
                             .accessibility_label("Configure snap value")
@@ -137,13 +135,16 @@ impl Timeline {
             .child(split)
             .child(
                 div()
-                    .debug_selector(|| "timeline-ruler-menu".into())
+                    .flex()
+                    .items_center()
                     .h(unit(22.))
                     .rounded(unit(4.))
                     .border_1()
                     .border_color(rgba(palette::DIVIDER))
                     .child(
                         button("timeline-ruler-menu")
+                            .debug_selector(|| "timeline-ruler-menu".into())
+                            .accessibility_label("Ruler")
                             .px(unit(8.))
                             .child(label("Ruler".to_string()).text_color(rgb(palette::FOREGROUND)))
                             .dropdown_menu_with_anchor(
@@ -313,3 +314,6 @@ fn timing_items(
     }
     menu
 }
+
+#[cfg(test)]
+mod toolbar_tests;

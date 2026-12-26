@@ -22,6 +22,65 @@ pub(crate) type Log = Arc<Mutex<LogTail>>;
 pub(crate) struct LogPosition {
     bytes: u64,
     notices: u64,
+    lines: u64,
+}
+
+impl LogPosition {
+    pub(crate) fn notice_changed(self, previous: Self) -> bool {
+        self.notices != previous.notices
+    }
+
+    pub(crate) fn appended_lines(self, previous: Self) -> u64 {
+        self.lines - previous.lines
+    }
+}
+
+impl super::Player {
+    pub(crate) fn has_output_notice(&self) -> bool {
+        self.messages.header != 0
+    }
+
+    /// Select All captures the notice and stream end at command time.
+    /// Intersect that snapshot with what is still visible. A repeated
+    /// notice or repeated lines must never select newly delivered text.
+    pub(crate) fn retained_output(
+        &self,
+        cleared: LogPosition,
+        selected: LogPosition,
+        displayed: &str,
+    ) -> Option<std::ops::Range<usize>> {
+        let log = &self.messages;
+        let current = log.position;
+        let header = if current.notices == cleared.notices {
+            0
+        } else {
+            log.header
+        };
+        let start = if current.notices == selected.notices {
+            0
+        } else {
+            header
+        };
+        let bytes = log.visible_bytes(cleared);
+        let appended = current
+            .bytes
+            .saturating_sub(selected.bytes)
+            .min(LOG_LIMIT as u64) as usize;
+        // Recompute the displayed prefix from its actual bytes. Clear or
+        // truncation can land inside a multi-byte character.
+        let retained = &bytes[..bytes.len().saturating_sub(appended)];
+        let prefix = String::from_utf8_lossy(retained);
+        // A split scalar may now be complete. Its temporary replacement
+        // glyph is gone, but all preceding text (including invalid bytes)
+        // still belongs to the selection.
+        let prefix = if displayed[header..].starts_with(prefix.as_ref()) {
+            prefix.as_ref()
+        } else {
+            prefix.strip_suffix(char::REPLACEMENT_CHARACTER)?
+        };
+        let end = header + prefix.len();
+        (start < end).then_some(start..end)
+    }
 }
 
 #[derive(Default)]
@@ -34,25 +93,29 @@ pub(super) struct PublishedLog {
 }
 
 impl PublishedLog {
-    pub(super) fn since(&self, cleared: LogPosition) -> SharedString {
-        if cleared == LogPosition::default() {
-            return self.text.clone();
-        }
+    fn visible_bytes(&self, cleared: LogPosition) -> &[u8] {
         let count = self
             .position
             .bytes
             .saturating_sub(cleared.bytes)
             .min(LOG_LIMIT as u64) as usize;
+        let bytes = self
+            .raw
+            .as_deref()
+            .unwrap_or(&self.text.as_bytes()[self.header..]);
+        &bytes[bytes.len().saturating_sub(count)..]
+    }
+
+    pub(super) fn since(&self, cleared: LogPosition) -> SharedString {
+        if cleared == LogPosition::default() {
+            return self.text.clone();
+        }
         let prefix = if self.position.notices == cleared.notices {
             ""
         } else {
             &self.text[..self.header]
         };
-        let bytes = self
-            .raw
-            .as_deref()
-            .unwrap_or(&self.text.as_bytes()[self.header..]);
-        let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(count)..]);
+        let tail = String::from_utf8_lossy(self.visible_bytes(cleared));
         format!("{prefix}{tail}").into()
     }
 }
@@ -135,6 +198,7 @@ pub(super) fn capture(mut pipe: impl Read, log: Log) {
         tail.bytes.drain(..discard);
         tail.bytes.extend(&block[..count]);
         tail.position.bytes += count as u64;
+        tail.position.lines += block[..count].iter().filter(|&&byte| byte == b'\n').count() as u64;
         tail.changed = true;
     }
 }
@@ -250,6 +314,14 @@ pub(super) fn meter_pipe() -> io::Result<(Stream, Stdio)> {
 pub(super) fn meter_pipe() -> io::Result<(io::PipeReader, Stdio)> {
     let (reader, writer) = io::pipe()?;
     Ok((reader, writer.into()))
+}
+
+#[cfg(test)]
+impl super::Player {
+    pub(crate) fn append_test_output(&mut self, bytes: &[u8]) {
+        capture(bytes, self.log.clone());
+        self.refresh_messages();
+    }
 }
 
 #[cfg(test)]

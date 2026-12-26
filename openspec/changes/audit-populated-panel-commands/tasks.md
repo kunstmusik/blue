@@ -7,6 +7,8 @@ Join packages/blue-app/src/shared/workbench-menu.ts to the GPUI workbench regist
 - [ ] 1.3 Exercise shortcut routing from text and canvas, Tab traversal, accessible name, role, focus and disabled state. Separate native menu, accessibility inspection and keyboard evidence from simulated actions. Record per-panel follow-ups.
 - [x] 1.4 Set BLUE_VERIFY_USER_DATA_PATH and BLUE_LIBRARY_LEGACY to separate fresh temporary directories. Use synthetic accounts and no production services.
 
+- [ ] 1.5 Check Score toolbar focus on a physical keyboard, activation, alignment and overflow at constrained zoom. Exercise a populated Output panel during sustained playback, including text selection, copying and log rollover. Keep simulated checks separate.
+
 ## Delivery
 
 - [x] 2.1 Checks — Run `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

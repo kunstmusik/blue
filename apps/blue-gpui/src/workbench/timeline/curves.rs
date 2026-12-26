@@ -610,6 +610,7 @@ impl Timeline {
     }
 
     pub(super) fn mode_button_group(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        use gpui_kit::base::A11yDisabledExt as _;
         div()
             .flex()
             .flex_none()
@@ -628,10 +629,22 @@ impl Timeline {
                     div()
                         .id(SharedString::from(format!("score-mode-{id}")))
                         .debug_selector(move || format!("score-mode-{id}"))
+                        .role(accesskit::Role::Button)
+                        .aria_label(caption)
+                        .aria_toggled(if selected {
+                            accesskit::Toggled::True
+                        } else {
+                            accesskit::Toggled::False
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .border(unit(2.))
+                        .border_color(transparent_black())
+                        .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
                         .flex()
                         .items_center()
                         .h(unit(19.))
-                        .px(unit(8.))
+                        .px(unit(6.))
                         .blue_text(TextRole::Callout)
                         .cursor_pointer()
                         .when(selected, |el| {
@@ -640,13 +653,26 @@ impl Timeline {
                                 .font_weight(FontWeight::MEDIUM)
                         })
                         .when(!selected, |el| {
-                            el.text_color(rgb(palette::MUTED))
-                                .hover(|style| style.text_color(rgb(palette::FOREGROUND)))
+                            el.text_color(rgb(palette::MUTED)).hover(|style| {
+                                style
+                                    .bg(rgb(palette::HOVER))
+                                    .text_color(rgb(palette::FOREGROUND))
+                            })
                         })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_score_mode(mode, window, cx)
-                        }))
+                        .on_click(cx.listener(
+                            move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                                let previous = this.curves.mode;
+                                this.set_score_mode(mode, window, cx);
+                                // A pointer switch returns shortcuts (including Paste) to
+                                // the Score. Keyboard traversal stays on the button.
+                                if previous != this.curves.mode && !event.is_keyboard() {
+                                    window.focus(&this.surface_focus(), cx);
+                                }
+                            },
+                        ))
                         .child(caption)
+                        // Register the same focus bounds as Kit's other toolbar controls.
+                        .a11y_disabled(false)
                 }),
             )
     }

@@ -309,6 +309,12 @@ with playback disabled. Source edits stay in memory. Blue prompts before discard
 **Output** shows engine diagnostics and reports Tree-sitter status for standalone files. Inspection pauses above
 128 KiB. Csound compilation can still fail after a clean parse.
 
+The log follows new messages when you are near the bottom. Scroll up to read earlier lines.
+With the log focused, use Cmd/Ctrl+A to select the current text, then Cmd/Ctrl+C to copy
+the retained selection. New messages stay outside that selection. Press Escape to release it
+and return to the bottom to resume following. **Copy All** includes newer messages.
+**Clear** (Cmd/Ctrl+L) clears the view. Old messages can expire as the log fills.
+
 ## Edit project UDOs
 
 In an editable project, choose **Window → Editors → UDOs**. Choose **Add**

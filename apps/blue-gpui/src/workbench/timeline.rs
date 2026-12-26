@@ -360,6 +360,7 @@ pub(super) struct Timeline {
     scroll: ScrollHandle,
     left_scroll: ScrollHandle,
     header_scroll: ScrollHandle,
+    toolbar_scroll: ScrollHandle,
     synced_scroll: Rc<std::cell::Cell<Point<Pixels>>>,
     playhead_clip: Rc<std::cell::Cell<Bounds<Pixels>>>,
     split: split::Split,
@@ -709,6 +710,7 @@ impl Timeline {
             scroll: ScrollHandle::new(),
             left_scroll: ScrollHandle::new(),
             header_scroll: ScrollHandle::new(),
+            toolbar_scroll: ScrollHandle::new(),
             synced_scroll: Rc::default(),
             playhead_clip: Rc::default(),
             split: split::Split::new(cx),
@@ -1973,6 +1975,15 @@ impl Render for Timeline {
                     .id("score-toolbar")
                     .debug_selector(|| "score-toolbar".into())
                     .overflow_x_scroll()
+                    .track_scroll(&self.toolbar_scroll)
+                    // Reveal tab stops without overlaying a scrollbar on the controls.
+                    .map(|toolbar| {
+                        gpui_kit::base::Scrollbar::bind_scroll_parent(
+                            toolbar,
+                            Rc::new(self.toolbar_scroll.clone()),
+                            gpui_kit::base::ScrollbarAxis::Horizontal,
+                        )
+                    })
                     .flex()
                     .flex_none()
                     .items_center()

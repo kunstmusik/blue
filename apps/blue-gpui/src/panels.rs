@@ -17,11 +17,23 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{component::ActiveTheme, *};
 use std::{cell::Cell, rc::Rc};
 
+#[cfg(test)]
+mod output_tests;
+
+enum OutputTarget {
+    Notice,
+    Bottom,
+}
+
 pub struct Output {
     pub(crate) focus: FocusHandle,
     published: (u64, LogPosition),
     cleared: (u64, LogPosition),
-    selected: bool,
+    selected: Option<(LogPosition, std::ops::Range<usize>)>,
+    scroll: ScrollHandle,
+    line_height: Pixels,
+    has_notice: bool,
+    target: Option<OutputTarget>,
     status: String,
     heading: SharedString,
     messages: SharedString,
@@ -49,9 +61,7 @@ impl Output {
                 this.status = status;
             }
             if changed {
-                this.published = published;
-                this.messages = player.output_since(this.cleared);
-                this.selected = false;
+                this.publish(player);
             }
             this.failed = failed;
             cx.notify();
@@ -60,7 +70,15 @@ impl Output {
             focus: cx.focus_handle(),
             published: player.read(cx).output_position(),
             cleared: Default::default(),
-            selected: false,
+            selected: None,
+            scroll: ScrollHandle::new(),
+            has_notice: player.read(cx).has_output_notice(),
+            target: if player.read(cx).has_output_notice() {
+                Some(OutputTarget::Notice)
+            } else {
+                (!player.read(cx).messages().is_empty()).then_some(OutputTarget::Bottom)
+            },
+            line_height: px(TextRole::Body.line_height()),
             heading: format!("blue-engine  /  {status}").into(),
             status,
             messages: player.read(cx).messages(),
@@ -72,7 +90,64 @@ impl Output {
         }
     }
 
+    fn publish(&mut self, player: &Player) {
+        let published = player.output_position();
+        let messages = player.output_since(self.cleared);
+        let offset = self.scroll.offset();
+        let replaced = self.published.0 != published.0;
+        self.has_notice = player.has_output_notice()
+            && (published.0 != self.cleared.0 || published.1.notice_changed(self.cleared.1));
+        // Electron OutputPanel pauses for selection and follows within 40
+        // logical pixels. GPUI applies the bottom request after layout.
+        let near_end = self.scroll.max_offset().y + offset.y
+            < self.line_height * (40. / TextRole::Body.line_height());
+        if replaced || self.messages.is_empty() || (near_end && self.selected.is_none()) {
+            self.target = Some(
+                if self.has_notice
+                    && (replaced
+                        || published.1.notice_changed(self.published.1)
+                        || matches!(self.target, Some(OutputTarget::Notice)))
+                {
+                    OutputTarget::Notice
+                } else {
+                    OutputTarget::Bottom
+                },
+            );
+        } else {
+            // Rows are unwrapped. A notice can change height independently
+            // of the bounded byte stream. Count even identical repeated lines.
+            let rows = |s: &str| s.bytes().filter(|&b| b == b'\n').count() as i64;
+            let lost = rows(&self.messages) + published.1.appended_lines(self.published.1) as i64
+                - rows(&messages);
+            if lost != 0 {
+                let y = (offset.y + self.line_height * lost as f32).min(px(0.));
+                self.scroll.set_offset(point(offset.x, y));
+            }
+        }
+        if replaced {
+            self.selected = None;
+            self.cleared = Default::default();
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        } else if let Some((selected, _)) = self.selected.take() {
+            self.selected = player
+                .retained_output(self.cleared.1, selected, &messages)
+                .map(|range| (selected, range));
+        }
+        self.published = published;
+        self.messages = messages;
+    }
+
     fn copy(&self, cx: &mut Context<Self>) {
+        if let Some((_, selected)) = &self.selected {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                self.messages[selected.clone()].to_owned(),
+            ));
+        } else {
+            self.copy_all(cx);
+        }
+    }
+
+    fn copy_all(&self, cx: &mut Context<Self>) {
         if !self.messages.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.messages.to_string()));
         }
@@ -81,15 +156,18 @@ impl Output {
     fn clear(&mut self, cx: &mut Context<Self>) {
         if !self.messages.is_empty() {
             self.cleared = self.published;
+            self.has_notice = false;
+            self.target = None;
             self.messages = SharedString::default();
-            self.selected = false;
+            self.selected = None;
+            self.scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         }
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        if !self.messages.is_empty() && !self.selected {
-            self.selected = true;
+        if !self.messages.is_empty() {
+            self.selected = Some((self.published.1, 0..self.messages.len()));
             cx.notify();
         }
     }
@@ -105,8 +183,8 @@ impl Output {
         match event.keystroke.key.as_str() {
             "a" if shortcut => self.select_all(cx),
             "c" if shortcut => self.copy(cx),
-            "escape" if self.selected && m == Modifiers::default() => {
-                self.selected = false;
+            "escape" if self.selected.is_some() && m == Modifiers::default() => {
+                self.selected = None;
                 cx.notify();
             }
             _ => return,
@@ -150,7 +228,20 @@ impl Output {
 }
 
 impl Render for Output {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.line_height =
+            window.pixel_snap(unit(TextRole::Body.line_height()).to_pixels(window.rem_size()));
+        // Resolve once per frame so an append and notice arriving together
+        // cannot leave competing scroll requests in GPUI.
+        match self.target.take() {
+            Some(OutputTarget::Notice) => self.scroll.scroll_to_top_of_item(
+                usize::from(self.syntax.is_some())
+                    + usize::from(!self.message.is_empty())
+                    + self.diagnostics.len(),
+            ),
+            Some(OutputTarget::Bottom) => self.scroll.scroll_to_bottom(),
+            None => {}
+        }
         let empty = self.messages.is_empty();
         let toolbar = div()
             .flex()
@@ -171,6 +262,21 @@ impl Render for Output {
                     })
                     .child(self.heading.clone()),
             )
+            .when(self.has_notice, |toolbar| {
+                toolbar.child(
+                    Button::new("output-notice")
+                        .debug_selector(|| "output-notice".into())
+                        .ghost()
+                        .xsmall()
+                        .blue_label_role("Notice", TextRole::Callout)
+                        .accessibility_label("Show latest engine notice")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.target = Some(OutputTarget::Notice);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 Button::new("output-copy")
                     .debug_selector(|| "output-copy".into())
@@ -181,7 +287,7 @@ impl Render for Output {
                     .disabled(empty)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
-                        this.copy(cx);
+                        this.copy_all(cx);
                     })),
             )
             .child(
@@ -201,14 +307,17 @@ impl Render for Output {
             .id("output-scroll")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .overflow_scroll()
+            .flex()
+            .flex_col()
+            .items_start()
             .font_family(cx.theme().mono_font_family.clone())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.focus.focus(window, cx);
-                    if this.selected {
-                        this.selected = false;
+                    if this.selected.take().is_some() {
                         cx.notify();
                     }
                 }),
@@ -216,6 +325,8 @@ impl Render for Output {
             .children(self.syntax.iter().map(|(label, color)| {
                 div()
                     .debug_selector(|| "syntax-status".into())
+                    .flex_none()
+                    .w_full()
                     .py_2()
                     .text_color(*color)
                     .child(label.clone())
@@ -224,6 +335,8 @@ impl Render for Output {
                 view.child(
                     div()
                         .debug_selector(|| "project-message".into())
+                        .flex_none()
+                        .w_full()
                         .py_2()
                         .text_color(rgb(palette::WARNING))
                         .child(self.message.clone()),
@@ -232,6 +345,8 @@ impl Render for Output {
             .children(self.diagnostics.iter().map(|message| {
                 div()
                     .debug_selector(|| "project-diagnostics".into())
+                    .flex_none()
+                    .w_full()
                     .pt_2()
                     .text_color(rgb(palette::WARNING))
                     .child(message.clone())
@@ -239,10 +354,22 @@ impl Render for Output {
             .child(
                 div()
                     .debug_selector(|| "output-messages".into())
+                    // Let ScrollHandle measure the full unwrapped line width.
+                    .flex_none()
                     .py_2()
                     .blue_text(TextRole::Body)
-                    .when(self.selected, |el| el.bg(rgba(palette::SELECTION)))
-                    .child(self.messages.clone()),
+                    .whitespace_nowrap()
+                    .child(StyledText::new(self.messages.clone()).with_highlights(
+                        self.selected.clone().map(|(_, range)| {
+                            (
+                                range,
+                                HighlightStyle {
+                                    background_color: Some(rgba(palette::SELECTION).into()),
+                                    ..Default::default()
+                                },
+                            )
+                        }),
+                    )),
             );
         div()
             .id("output-log")
