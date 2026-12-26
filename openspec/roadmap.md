@@ -461,6 +461,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **225b. [Explicit timing](specs/project-xml/evidence.md#phase-225b-explicit-timing).** Retain the unsupported timing sentinel and repeat point on Zak and embedded CSD objects. Normalize inert Comment and AudioFile markers.
 - **226. [Inactive Machine timing](specs/project-xml/evidence.md#phase-226-inactive-machine-timing).** Preserve Audio Machine and Sound timing across transfer and recurring Pattern rows. Restore the exact mode on undo after enabling Score or Both.
 - **227. [Named control lines](specs/project-xml/evidence.md#phase-227-named-control-lines).** Retain inactive timing on LineObject across copies, movement and multiple saves. Normalize empty line names before checking for duplicates on import. Follow up separately on direct Electron editor patches and addLine calls that can author conflicting names.
+- **228. [Migration verification](specs/project-xml/evidence.md#phase-228-corpus-process-checks).** Bound native XML test exchanges and verify large input, failed reads, replacement checks and repeated scans on two Node versions.
 
 ### Desktop follow-ups
 

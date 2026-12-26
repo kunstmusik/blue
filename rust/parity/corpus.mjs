@@ -1,6 +1,5 @@
 // Read-only XML inventory with optional host-free CSD and explicitly reviewed Java generation.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +16,7 @@ import { checkProjectVersions } from './project-versions.mjs';
 import { checkEarlyMixer } from './early-mixer.mjs';
 import { inspectMixerEnabled } from './mixer-enabled.mjs';
 import { visitExamples } from './examples.mjs';
+import { runCorpus } from './corpus-process.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
 import { checkManifest, makeManifest } from './generation-policy.mjs';
 import {
@@ -59,13 +59,7 @@ const native = join(
 );
 
 async function rust(input, reference, page, observeGeneration, expectedRustSave) {
-  const { report, saved } = JSON.parse(
-    execFileSync(native, [], {
-      input,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    }),
-  );
+  const { report, saved } = await runCorpus(native, [], input);
   if (page) {
     const result = await page.evaluate(async (xml) => {
       const wasm = await import('/blue_data_wasm.js');
@@ -265,7 +259,7 @@ async function inspectAudioLayers(page) {
         assert.equal(report.diagnostics.at(-1).path, path);
         invalid.push(xml);
       }
-      execFileSync(native, ['--replacements'], { input: JSON.stringify([initial, invalid]) });
+      await runCorpus(native, ['--replacements'], JSON.stringify([initial, invalid]));
       await assertAtomicMigration({ initial, invalid }, Project);
       if (page) await page.evaluate(assertAtomicMigration, { initial, invalid });
     }
@@ -355,7 +349,7 @@ async function inspectAudioLayers(page) {
     invalid.push(padded);
   }
   const cases = { initial, invalid };
-  execFileSync(native, ['--replacements'], { input: JSON.stringify([initial, invalid]) });
+  await runCorpus(native, ['--replacements'], JSON.stringify([initial, invalid]));
   await assertAtomicMigration(cases, Project);
   if (page) await page.evaluate(assertAtomicMigration, cases);
   console.log('Historical Audio Layer XML:', valid.length, 'accepted,', invalid.length, 'rejected');
@@ -492,9 +486,7 @@ async function inspectHistoricalReferences(page) {
     invalid.push(xml);
   }
   const cases = { initial: javaOnly, invalid };
-  execFileSync(native, ['--replacements'], {
-    input: JSON.stringify([cases.initial, cases.invalid]),
-  });
+  await runCorpus(native, ['--replacements'], JSON.stringify([cases.initial, cases.invalid]));
   await assertAtomicMigration(cases, Project);
   if (page) await page.evaluate(assertAtomicMigration, cases);
   console.log(
@@ -544,9 +536,7 @@ async function inventory(page) {
     checkEarlyMixer,
   ]) {
     const cases = await check({ page, inspect, rust, readProjectXml, Project });
-    execFileSync(native, ['--replacements'], {
-      input: JSON.stringify([cases.initial, cases.invalid]),
-    });
+    await runCorpus(native, ['--replacements'], JSON.stringify([cases.initial, cases.invalid]));
     await assertAtomicMigration(cases, Project);
     if (page) await page.evaluate(assertAtomicMigration, cases);
   }
