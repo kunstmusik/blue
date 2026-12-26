@@ -1,6 +1,7 @@
 //! Explicit project repair. A dialog owns its scope, pending work and
 //! replacements. The worker can observe authorized media but cannot edit.
 use super::{Playback, Workbench, files};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     audio_file_version::FileVersion,
@@ -595,7 +596,7 @@ impl Render for Repair {
                                     .outline()
                                     .debug_selector(move || format!("missing-audio-browse-{index}"))
                                     .with_size(Size::Small)
-                                    .label("Browse")
+                                    .blue_label("Browse")
                                     .disabled(self.busy || !current)
                                     .on_click(cx.listener(move |repair, _, w, cx| {
                                         repair.browse(index, w, cx)
@@ -606,7 +607,7 @@ impl Render for Repair {
                                     Button::new(("missing-audio-clear", index))
                                         .outline()
                                         .with_size(Size::Small)
-                                        .label("Clear")
+                                        .blue_label("Clear")
                                         .disabled(self.busy || !current)
                                         .on_click(cx.listener(move |repair, _, _, cx| {
                                             repair.rows[index].choice = None;
@@ -677,7 +678,7 @@ impl Render for Repair {
                         Button::new("missing-audio-close")
                             .outline()
                             .debug_selector(|| "missing-audio-close".into())
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(
                                 cx.listener(|repair, _, window, cx| repair.close(window, cx)),
                             ),
@@ -692,7 +693,7 @@ impl Render for Repair {
                             )
                             .bg(rgb(palette::PRIMARY))
                             .debug_selector(|| "missing-audio-apply".into())
-                            .label("OK")
+                            .blue_label("OK")
                             .disabled(self.busy || !current)
                             .on_click(
                                 cx.listener(|repair, _, window, cx| repair.apply(window, cx)),

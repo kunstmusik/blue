@@ -70,14 +70,14 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
             key,
         } = handle;
         let focus = focus.clone();
-        // The grip and focus outline stay one device-independent pixel thick at all zoom levels.
+        // The grip stays a hairline. The focus outline scales inside the hit area.
         let grip = div()
             .debug_selector(move || format!("{id}-grip"))
             .rounded_full()
             .bg(if dragging {
                 rgb(palette::PRIMARY)
             } else {
-                rgb(palette::SURFACE_EDGE).opacity(0.8)
+                rgb(palette::MUTED)
             })
             .group_hover(id, |style| style.bg(rgb(palette::PRIMARY)))
             .when_else(
@@ -106,7 +106,7 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
                         .hover(|style| style.bg(rgb(palette::DIALOG_DIVIDER)))
                 },
             )
-            .focus_visible(|style| style.border_1().border_color(rgb(palette::PRIMARY)))
+            .focus_visible(|style| style.border(unit(2.)).border_color(rgb(palette::FOCUS)))
             .when_else(
                 stacked,
                 |el| el.h(unit(DIVIDER)).w_full().cursor_row_resize(),

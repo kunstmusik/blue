@@ -208,7 +208,8 @@ impl Render for ColorPicker {
                             .child(
                                 Input::new(&self.input)
                                     .appearance(false)
-                                    .aria_label("Hex color"),
+                                    .aria_label("Hex color")
+                                    .blue_text(TextRole::Body),
                             ),
                     ),
             )

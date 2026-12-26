@@ -250,10 +250,12 @@ impl MixerPanel {
                 .bg(rgb(INPUT_FILL))
                 .text_color(rgb(palette::FOREGROUND))
                 .child(
-                    Input::new(&input)
-                        .h(unit(20.))
+                    Styled::h(Input::new(&input), unit(20.))
+                        .px(unit(2.))
+                        .py(unit(1.))
                         .appearance(false)
-                        .aria_label("Extra render time"),
+                        .aria_label("Extra render time")
+                        .blue_text(TextRole::Body),
                 )
                 .into_any_element()
         } else {
@@ -735,10 +737,12 @@ impl MixerPanel {
                                         .border_color(rgb(palette::FOCUS).opacity(0.4))
                                         .bg(rgb(palette::SURFACE).opacity(0.6))
                                         .child(
-                                            Input::new(&input)
-                                                .h(unit(24.))
+                                            Styled::h(Input::new(&input), unit(24.))
+                                                .px(unit(2.))
+                                                .py(unit(2.))
                                                 .appearance(false)
-                                                .aria_label("Group name"),
+                                                .aria_label("Group name")
+                                                .blue_text(TextRole::Body),
                                         ),
                                 )
                                 .when_some(error, |body, message| {

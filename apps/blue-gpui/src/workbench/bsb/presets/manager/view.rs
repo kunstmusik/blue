@@ -1,4 +1,5 @@
 use super::{Binding, Clipboard, Command, Manager, Prompt, TITLE, tree};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbPresetEdit};
@@ -269,9 +270,11 @@ impl Manager {
                     .min_w_0()
                     .when_some(renaming, |div, input| {
                         div.debug_selector(|| "bsb-preset-name".into()).child(
-                            Input::new(input)
+                            Styled::h(Input::new(input), unit(23.))
+                                .px(unit(6.))
+                                .py(unit(1.))
                                 .aria_label("Preset entry name")
-                                .h(unit(23.)),
+                                .blue_text(TextRole::Body),
                         )
                     })
                     .when(renaming.is_none(), |div| {
@@ -547,7 +550,7 @@ fn button(id: &'static str, label: &'static str) -> Button {
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(palette::SURFACE))
         .blue_text(TextRole::Body)
-        .child(label)
+        .blue_label(label)
 }
 
 struct MenuScope {

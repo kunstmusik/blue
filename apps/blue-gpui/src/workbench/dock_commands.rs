@@ -1,6 +1,7 @@
 //! Tab and title-bar menus capture a specific group. A callback for an old
 //! menu cannot operate on whichever tab happens to have focus later.
 use super::{Pane, Workbench, locations::locate};
+use crate::menus::bounded_popup;
 use gpui_kit::{
     component::{
         dock::*,
@@ -128,7 +129,7 @@ impl Target {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        menu = self.frame_items(menu);
+        menu = self.frame_items(bounded_popup(menu, window));
         if !self.can_move {
             return menu;
         }
@@ -138,7 +139,8 @@ impl Target {
                 continue;
             }
             let target = self.clone();
-            menu = menu.submenu(label, window, cx, move |mut menu, _, _| {
+            menu = menu.submenu(label, window, cx, move |menu, window, _| {
+                let mut menu = bounded_popup(menu, window);
                 for (name, edge) in [
                     ("Left", DockPlacement::Left),
                     ("Bottom", DockPlacement::Bottom),
@@ -156,8 +158,9 @@ impl Target {
         if self.edge != DockPlacement::Center {
             let target = self.clone();
             menu = menu
-                .submenu("Size Group", window, cx, move |menu, _, _| {
-                    menu.item(target.item("Increase", Command::Size(Some(32.))))
+                .submenu("Size Group", window, cx, move |menu, window, _| {
+                    bounded_popup(menu, window)
+                        .item(target.item("Increase", Command::Size(Some(32.))))
                         .item(target.item("Decrease", Command::Size(Some(-32.))))
                         .item(target.item("Default Size", Command::Size(None)))
                 })
@@ -241,9 +244,10 @@ impl Pane {
     pub(super) fn dock_menu(
         &self,
         mut menu: PopupMenu,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
+        menu = bounded_popup(menu, window);
         let Some(target) = self.target(cx.entity_id().into(), cx) else {
             return menu;
         };
@@ -282,5 +286,74 @@ impl Pane {
                 );
         }
         menu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        test_support::{SINE, open_score},
+        workbench::Playback,
+    };
+    use gpui_kit::{
+        self as gpui, Modifiers, MouseButton, TestAppContext, base::test_support::snapshots,
+        component::Theme, px, size, test::TestWindowExt,
+    };
+
+    #[gpui::test]
+    fn zoomed_tab_menu_reveals_last_command_and_allows_escape(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        view.dispatch_action(crate::ShowOutput);
+        view.update(|window, cx| {
+            Theme::global_mut(cx).font_size = px(32.);
+            window.refresh();
+        });
+        view.simulate_resize(size(px(1100.), px(400.)));
+        view.run_until_parked();
+
+        for confirm in [false, true] {
+            let at = view.debug_bounds("blue-tab-Output").unwrap().center();
+            let mods = Modifiers::default();
+            view.simulate_mouse_move(at, None, mods);
+            view.simulate_mouse_down(at, MouseButton::Right, mods);
+            view.simulate_mouse_up(at, MouseButton::Right, mods);
+            view.run_until_parked();
+            view.update(|window, _| {
+                let menu = window.find("popup-menu").bounds();
+                assert!(menu.size.height <= window.viewport_size().height * 0.75);
+                assert!(
+                    !snapshots(window)
+                        .iter()
+                        .any(|row| { row.label() == Some("Minimize Group") && row.visible() })
+                );
+            });
+
+            // Up wraps from the top to the last available command.
+            view.simulate_keystrokes("up");
+            view.run_until_parked();
+            view.update(|window, _| {
+                let row = snapshots(window)
+                    .into_iter()
+                    .find(|row| row.label() == Some("Minimize Group"))
+                    .unwrap();
+                assert_eq!(row.selected(), Some(true));
+                assert!(row.visible());
+                assert!(row.bounds().bottom() <= window.find("popup-menu").bounds().bottom());
+            });
+            view.simulate_keystrokes(if confirm { "enter" } else { "escape" });
+            view.run_until_parked();
+            view.update(|window, cx| {
+                assert!(window.try_find("popup-menu").is_none());
+                let shell = shell.read(cx);
+                let rail = shell.rail_items(cx);
+                for title in ["Output", "Score Object Editor"] {
+                    assert_eq!(rail.iter().any(|(_, _, name)| *name == title), confirm);
+                }
+                let Playback::Project(project) = &shell.playback else {
+                    panic!()
+                };
+                assert!(!project.read(cx).history().unwrap().dirty());
+            });
+        }
     }
 }

@@ -1,4 +1,5 @@
 use super::{BlueLive, BlueLiveEdit, Scope, palette, unit};
+use crate::style::{BlueButton, BlueTypography, TextRole};
 use gpui_kit::{
     component::{
         WindowExt,
@@ -149,7 +150,8 @@ impl Render for Rename {
             .child(
                 Textarea::new(&self.input)
                     .aria_label("SoundObject name")
-                    .w_full(),
+                    .w_full()
+                    .blue_text(TextRole::Body),
             )
             .when_some(self.error, |view, error| {
                 view.child(div().text_color(rgb(palette::WARNING)).child(error))
@@ -162,14 +164,14 @@ impl Render for Rename {
                     .child(
                         Button::new("blue-live-rename-cancel")
                             .outline()
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(cx.listener(|form, _, window, cx| form.dismiss(window, cx))),
                     )
                     .child(
                         Button::new("blue-live-rename-confirm")
                             .debug_selector(|| "blue-live-rename-confirm".into())
                             .primary()
-                            .label("Rename")
+                            .blue_label("Rename")
                             .on_click(cx.listener(|form, _, window, cx| form.confirm(window, cx))),
                     ),
             )

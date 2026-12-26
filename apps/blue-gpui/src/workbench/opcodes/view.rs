@@ -597,7 +597,8 @@ fn editable_field(
                     .w_full()
                     .appearance(false)
                     .bordered(false)
-                    .aria_label(label),
+                    .aria_label(label)
+                    .blue_text(TextRole::Body),
             ),
     )
 }

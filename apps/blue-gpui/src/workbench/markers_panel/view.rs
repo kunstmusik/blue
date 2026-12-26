@@ -1,4 +1,5 @@
 use super::{Field, Host, Intent, MarkersPanel, ObjectTimeBase, Row, Target};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -337,7 +338,7 @@ fn row_button(
                 .font_weight(FontWeight::NORMAL)
                 .disabled(target.is_none())
                 .tooltip(hint)
-                .label(label)
+                .blue_label_role(label, TextRole::Callout)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     if let Some(target) = &target {
                         cx.emit(intent(target.clone()));

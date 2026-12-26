@@ -2,6 +2,7 @@ use super::{
     Settings, input,
     view::{action, checkbox, text_field},
 };
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     controls::{self, Service, Status},
@@ -311,7 +312,7 @@ fn client_select(client: Client, cx: &Context<Settings>) -> Div {
     let select = Button::new("settings-client-target")
         .with_size(Size::Small)
         .outline()
-        .label(selected)
+        .blue_label(selected)
         .accessibility_label(format!("Client Target, {selected}"))
         .dropdown_caret(true)
         .w(unit(260.))

@@ -1,6 +1,7 @@
 //! Selected Track clip projection and its lower-editor actions.
 mod fields;
 mod waveform;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use fields::Field;
 
@@ -322,7 +323,7 @@ impl SoundObjectEditor {
                         Button::new("track-clip-preview")
                             .with_size(Size::Small)
                             .outline()
-                            .label("▶ Preview")
+                            .blue_label("▶ Preview")
                             .disabled(!state.previewable() || self.track_field_pending(cx))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if let Some(scope) =
@@ -359,7 +360,7 @@ impl SoundObjectEditor {
                         };
                     let button = Button::new(label)
                         .with_size(Size::Small)
-                        .label(label)
+                        .blue_label(label)
                         .aria_selected(selected);
                     let button = if selected {
                         button.primary()
@@ -490,7 +491,7 @@ impl SoundObjectEditor {
                     Button::new("track-clip-refresh-waveform")
                         .with_size(Size::Small)
                         .outline()
-                        .label("Refresh Waveform")
+                        .blue_label("Refresh Waveform")
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if view
                                 .track_scope(&selection, presentation, window, cx)

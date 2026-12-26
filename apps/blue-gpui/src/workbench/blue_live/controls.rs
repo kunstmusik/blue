@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     Disableable, Sizable, Size as ControlSize,
@@ -215,7 +216,8 @@ impl BlueLive {
                     let active = self.code_tab == code;
                     Button::new(("blue-live-tab", usize::from(code)))
                         .debug_selector(move || format!("blue-live-tab-{label}"))
-                        .label(label)
+                        .blue_label(label)
+                        .toggled(active)
                         .ghost()
                         .compact()
                         .h_full()
@@ -278,6 +280,7 @@ impl BlueLive {
             )
             .child(
                 button("blue-live-repeat", "Repeat")
+                    .toggled(repeating)
                     .when(repeating, |button| {
                         button
                             .bg(rgba(palette::ACCENT))
@@ -328,7 +331,7 @@ fn label(text: &'static str) -> Div {
 pub(super) fn button(id: &'static str, title: impl Into<SharedString>) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
-        .label(title)
+        .blue_label(title)
         .compact()
         .flex_none()
         .h(unit(24.))
@@ -339,4 +342,60 @@ pub(super) fn button(id: &'static str, title: impl Into<SharedString>) -> Button
         .bg(rgb(palette::SIDEBAR))
         .blue_text(TextRole::Body)
         .text_color(rgb(palette::MUTED))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        test_support::{SINE, open_score},
+        workbench::PanelKey,
+    };
+    use gpui_kit::{self as gpui, Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::Value;
+
+    fn state(view: &mut VisualTestContext, label: &str, property: &str) -> Value {
+        let tree: Value = view.update(|window, cx| {
+            // Refresh the cached dock subtree for a current AccessKit snapshot.
+            window.refresh();
+            window.draw(cx).clear(cx);
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+        });
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|node| &node["aria"])
+            .find(|aria| aria["label"] == label && aria.get(property).is_some())
+            .unwrap_or_else(|| panic!("missing {property} on {label}"))[property]
+            .clone()
+    }
+
+    #[gpui::test]
+    fn blue_live_reports_selected_tab_and_repeat_preference(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.activate_panel(PanelKey::BlueLive, window, cx)
+            })
+        });
+        view.run_until_parked();
+        view.simulate_accessibility_activation();
+        assert_eq!(state(&mut view, "Live Space", "toggled"), "True");
+        assert_eq!(state(&mut view, "Live Code", "toggled"), "False");
+        assert_eq!(state(&mut view, "Repeat", "toggled"), "False");
+
+        let repeat = view.debug_bounds("blue-live-repeat").unwrap().center();
+        view.simulate_click(repeat, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(state(&mut view, "Repeat", "toggled"), "True");
+
+        let code = view
+            .debug_bounds("blue-live-tab-Live Code")
+            .unwrap()
+            .center();
+        view.simulate_click(code, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(state(&mut view, "Live Space", "toggled"), "False");
+        assert_eq!(state(&mut view, "Live Code", "toggled"), "True");
+    }
 }

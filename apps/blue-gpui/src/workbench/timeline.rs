@@ -2,6 +2,7 @@
 pub(in crate::workbench) mod audio;
 mod bar;
 mod curves;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use curves::{CurveDisplay, CurveFrame};
 mod drag;
@@ -1870,7 +1871,7 @@ impl Render for Timeline {
                         el.child(
                             div().debug_selector(|| "timeline-back".into()).child(
                                 Button::new("timeline-back")
-                                    .label("Back")
+                                    .blue_label("Back")
                                     .ghost()
                                     .compact()
                                     .h(unit(22.))

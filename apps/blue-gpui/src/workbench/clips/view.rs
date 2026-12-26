@@ -1,5 +1,6 @@
 use super::launch::{BinState, LaunchFence, TransportAction, timing_label, track_key};
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -76,7 +77,7 @@ fn label_button(id: &'static str, label: impl Into<SharedString>) -> Button {
         .compact()
         .h(unit(30.))
         .px(unit(10.))
-        .label(label)
+        .blue_label(label)
 }
 
 fn menu_entries(

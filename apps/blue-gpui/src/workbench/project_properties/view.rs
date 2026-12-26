@@ -2,6 +2,7 @@ use super::{
     Grant, ProjectProperties, Scope, ScriptKind, Section, Snapshot,
     fields::{self, DependencyAction, Row, Text},
 };
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     script_permission,
@@ -10,6 +11,7 @@ use crate::{
 use gpui_kit::{
     base::{Disableable, ElementExt},
     component::{
+        ActiveTheme as _, Sizable as _, Size,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Editor, EditorState, Textarea},
@@ -52,17 +54,17 @@ impl Render for ProjectProperties {
         let scroll = self.scroll.clone();
         let title_caret = self.title_caret.clone();
         let content = match self.section {
-            Section::Information => self.information(values, title.as_ref(), scope.as_ref(), wide, cx),
+            Section::Information => self.information(values, title.as_ref(), scope.as_ref(), wide, window, cx),
             Section::Realtime => self.rows(
-                fields::REALTIME, values, scope.as_ref(), wide, cx,
+                fields::REALTIME, values, scope.as_ref(), wide, window, cx,
             ).child(compatibility("Audio and MIDI options, diagnostics and command flags are saved for compatibility.")),
             Section::Disk => self.rows(
-                fields::DISK, values, scope.as_ref(), wide, cx,
+                fields::DISK, values, scope.as_ref(), wide, window, cx,
             ).child(compatibility("File defaults, diagnostics and command flags are saved for compatibility.")),
             Section::Media => self.rows(
-                fields::MEDIA, values, scope.as_ref(), wide, cx,
+                fields::MEDIA, values, scope.as_ref(), wide, window, cx,
             ).child(compatibility("Media folder and import preferences are saved with the project.")),
-            Section::Clojure => self.dependencies(values, scope.as_ref(), wide, cx),
+            Section::Clojure => self.dependencies(values, scope.as_ref(), wide, window, cx),
         };
         let content = if wide {
             content
@@ -233,11 +235,15 @@ impl ProjectProperties {
         title: Option<&Entity<EditorState>>,
         scope: Option<&Scope>,
         wide: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let focused = title.is_some_and(|input| input.focus_handle(cx).is_focused(window));
         let title = match title {
             Some(input) => Editor::new(input)
                 .aria_label("Project title")
+                .font_family(cx.theme().font_family.clone())
+                .with_size(Size::Small)
                 .readonly(self.dirty(cx))
                 .appearance(false)
                 .bordered(false)
@@ -263,14 +269,14 @@ impl ProjectProperties {
             .child(field_row(
                 wide,
                 "Title",
-                control()
+                control(focused, window.rem_size())
                     .debug_selector(|| "project-properties-title".into())
                     .child(title),
             ))
             .child(field_row(
                 wide,
                 "Author",
-                self.text_control(Text::Author, values, scope, cx),
+                self.text_control(Text::Author, values, scope, window, cx),
             ))
             .child(
                 div()
@@ -279,7 +285,10 @@ impl ProjectProperties {
                     .flex_1()
                     .gap(unit(8.))
                     .child(label("Notes"))
-                    .child(self.text_control(Text::Notes, values, scope, cx).flex_1()),
+                    .child(
+                        self.text_control(Text::Notes, values, scope, window, cx)
+                            .flex_1(),
+                    ),
             )
             .child(field_row(
                 wide,
@@ -329,7 +338,7 @@ impl ProjectProperties {
                                 .debug_selector(move || id.into())
                                 .outline()
                                 .compact()
-                                .label("Withdraw")
+                                .blue_label("Withdraw")
                                 .accessibility_label(format!("Withdraw {name} permission"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     script_permission::revoke(&this.project, kind, cx);
@@ -360,7 +369,7 @@ impl ProjectProperties {
                             .debug_selector(|| "scripts-withdraw-clojure-libraries".into())
                             .outline()
                             .compact()
-                            .label("Withdraw")
+                            .blue_label("Withdraw")
                             .accessibility_label("Withdraw Clojure libraries permission")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 script_permission::revoke(
@@ -397,6 +406,7 @@ impl ProjectProperties {
         values: &Snapshot,
         scope: Option<&Scope>,
         wide: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         div()
@@ -408,7 +418,7 @@ impl ProjectProperties {
                 Row::Text(field) => field_row(
                     wide,
                     field.label(),
-                    self.text_control(field, values, scope, cx),
+                    self.text_control(field, values, scope, window, cx),
                 ),
                 Row::Check(field) => {
                     let scope = scope.cloned();
@@ -432,12 +442,15 @@ impl ProjectProperties {
         field: Text,
         values: &Snapshot,
         scope: Option<&Scope>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let id = field.id();
         let height = unit(24. + 16. * (field.rows().saturating_sub(1) as f32));
         let value = field.value(values).unwrap_or_default();
-        let box_view = control()
+        let draft = self.draft.as_ref().filter(|draft| draft.field == field);
+        let focused = draft.is_some_and(|draft| draft.input.focus_handle(cx).is_focused(window));
+        let box_view = control(focused, window.rem_size())
             .flex()
             .flex_col()
             .min_h(height)
@@ -446,9 +459,10 @@ impl ProjectProperties {
                 let selector = id.clone();
                 move || selector.clone()
             });
-        if let Some(draft) = self.draft.as_ref().filter(|draft| draft.field == field) {
+        if let Some(draft) = draft {
             return box_view.child(
                 Textarea::new(&draft.input)
+                    .with_size(Size::Small)
                     .aria_label(field.label())
                     .appearance(false)
                     .w_full()
@@ -499,6 +513,7 @@ impl ProjectProperties {
         values: &Snapshot,
         scope: Option<&Scope>,
         wide: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let entries = values.clojure_dependencies.as_deref().unwrap_or_default();
@@ -569,12 +584,12 @@ impl ProjectProperties {
                             .child(field_row(
                                 wide,
                                 Text::Coordinates(index).label(),
-                                self.text_control(Text::Coordinates(index), values, scope, cx),
+                                self.text_control(Text::Coordinates(index), values, scope, window, cx),
                             ))
                             .child(field_row(
                                 wide,
                                 Text::Version(index).label(),
-                                self.text_control(Text::Version(index), values, scope, cx),
+                                self.text_control(Text::Version(index), values, scope, window, cx),
                             ))
                             .child(
                                 div()
@@ -621,7 +636,7 @@ impl ProjectProperties {
             .debug_selector(move || selector.clone())
             .outline()
             .h(unit(26.))
-            .label(label)
+            .blue_label(label)
             .disabled(action.is_none() || scope.is_none())
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some((scope, edit)) = scope.as_ref().zip(
@@ -635,13 +650,24 @@ impl ProjectProperties {
     }
 }
 
-fn control() -> Div {
+fn control(focused: bool, rem: Pixels) -> Div {
     div()
         .min_w_0()
         .rounded(unit(8.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
-        .bg(rgb(crate::style::palette::FIELD_BACKGROUND))
+        .border_color(rgb(if focused {
+            palette::FOCUS
+        } else {
+            palette::SURFACE_EDGE
+        }))
+        // Extend the existing hairline outwards without changing the caret or field bounds.
+        .when(focused, |field| {
+            let spread = (unit(2.).to_pixels(rem) - px(1.)).max(px(0.));
+            field.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), rgb(palette::FOCUS).into()).spread_radius(spread),
+            ])
+        })
+        .bg(rgb(palette::FIELD_BACKGROUND))
 }
 
 fn label(text: &'static str) -> Div {

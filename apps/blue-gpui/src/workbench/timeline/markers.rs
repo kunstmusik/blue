@@ -509,7 +509,8 @@ impl Timeline {
                         Input::new(input)
                             .h(rems(1.))
                             .appearance(false)
-                            .aria_label("Marker name"),
+                            .aria_label("Marker name")
+                            .blue_text(TextRole::Body),
                     ),
             );
         } else {

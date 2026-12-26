@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     component::{
@@ -379,9 +380,13 @@ impl Manager {
         let name = editing.map_or_else(
             || div().truncate().child(name.to_owned()),
             |r| {
-                div()
-                    .debug_selector(|| "score-manager-name".into())
-                    .child(Input::new(&r.input).aria_label("Name").h(unit(23.)))
+                div().debug_selector(|| "score-manager-name".into()).child(
+                    Styled::h(Input::new(&r.input), unit(23.))
+                        .px(unit(6.))
+                        .py(unit(1.))
+                        .aria_label("Name")
+                        .blue_text(TextRole::Body),
+                )
             },
         );
         let scope = self.scope.clone();
@@ -492,7 +497,7 @@ impl Manager {
                                         Button::new("score-manager-cancel")
                                             .outline()
                                             .compact()
-                                            .label("Cancel")
+                                            .blue_label("Cancel")
                                             .track_focus(&self.cancel)
                                             .on_click(cx.listener(|s, _, w, cx| {
                                                 s.cancel_removal(w, cx);

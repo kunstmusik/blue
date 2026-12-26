@@ -1,4 +1,5 @@
 use super::{Action, Libraries, Requested, Review, Stage, host::Recovery};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::libraries::ImportSource;
@@ -132,7 +133,7 @@ impl Libraries {
                             |button| button.outline(),
                         )
                         .disabled(self.exchange_pending())
-                        .label(label)
+                        .blue_label(label)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Requested(action)))),
                 )
             }))
@@ -264,7 +265,7 @@ impl Libraries {
                             .debug_selector(|| "library-exchange-cancel".into())
                             .with_size(Size::Small)
                             .outline()
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(move |_, window, cx| {
                                 _ = cancel.update(cx, |pane, cx| {
                                     if pane.exchange_current(serial, window) {
@@ -293,7 +294,7 @@ impl Libraries {
                                 },
                             )
                             .disabled(!dialog.review.can_confirm())
-                            .label(label)
+                            .blue_label(label)
                             .on_click(move |_, window, cx| {
                                 _ = confirm.update(cx, |pane, cx| {
                                     pane.confirm_exchange(serial, window, cx);
@@ -433,7 +434,7 @@ fn import_source(
                         },
                         |button| button.outline(),
                     )
-                    .label(format!(
+                    .blue_label(format!(
                         "{} · {}",
                         candidate.breadcrumb.join(" / "),
                         candidate.node_id.chars().take(8).collect::<String>()

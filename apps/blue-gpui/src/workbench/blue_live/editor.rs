@@ -334,13 +334,16 @@ impl BlueLive {
                     .border_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .child({
-                        let editor = Editor::new(&draft.input).size_full().aria_label(if code {
-                            "Blue Live code editor"
-                        } else if matches!(&draft.kind, Kind::Script(_)) {
-                            "Live script editor"
-                        } else {
-                            "Live score editor"
-                        });
+                        let editor = Editor::new(&draft.input)
+                            .size_full()
+                            .blue_text(TextRole::Body)
+                            .aria_label(if code {
+                                "Blue Live code editor"
+                            } else if matches!(&draft.kind, Kind::Script(_)) {
+                                "Live script editor"
+                            } else {
+                                "Live score editor"
+                            });
                         if code {
                             crate::workbench::code_repository::offer(editor, &draft.input)
                         } else {

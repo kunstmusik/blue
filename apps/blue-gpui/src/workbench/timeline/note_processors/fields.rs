@@ -413,7 +413,8 @@ impl Row {
                     .child(
                         Textarea::new(&field.input)
                             .h(unit(23.))
-                            .aria_label(key.name()),
+                            .aria_label(key.name())
+                            .blue_text(TextRole::Body),
                     ),
             ));
         }
@@ -428,7 +429,8 @@ impl Row {
                         Textarea::new(ratios)
                             .h(unit(64.))
                             .readonly(true)
-                            .aria_label("Scale Ratios"),
+                            .aria_label("Scale Ratios")
+                            .blue_text(TextRole::Body),
                     ),
             ));
         }

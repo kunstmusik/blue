@@ -1,4 +1,5 @@
 use super::dialog::{MidiImportDialog, PAGE_SIZE};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::midi_import::{MidiImportLayerGroup, NOTE_PLACEHOLDERS};
@@ -139,7 +140,7 @@ impl Render for MidiImportDialog {
                             .outline()
                             .with_size(Size::Small)
                             .debug_selector(|| "midi-import-prev".into())
-                            .label("Previous")
+                            .blue_label("Previous")
                             .disabled(disabled || self.page == 0)
                             .on_click(cx.listener(|dialog, _, window, cx| {
                                 dialog.show_page(dialog.page.saturating_sub(1), window, cx)
@@ -150,7 +151,7 @@ impl Render for MidiImportDialog {
                             .outline()
                             .with_size(Size::Small)
                             .debug_selector(|| "midi-import-next".into())
-                            .label("Next")
+                            .blue_label("Next")
                             .disabled(disabled || self.page + 1 >= pages)
                             .on_click(cx.listener(|dialog, _, window, cx| {
                                 dialog.show_page(dialog.page + 1, window, cx)
@@ -191,7 +192,7 @@ impl Render for MidiImportDialog {
                 })))
             .child(div().child(Button::new("midi-import-help").ghost().with_size(Size::Small)
                 .debug_selector(|| "midi-import-help".into())
-                .label(if self.help { "▾ Template placeholders" } else { "▸ Template placeholders" })
+                .blue_label(if self.help { "▾ Template placeholders" } else { "▸ Template placeholders" })
                 .on_click(cx.listener(|dialog, _, _, cx| {
                     dialog.help = !dialog.help;
                     cx.notify();
@@ -220,7 +221,7 @@ impl Render for MidiImportDialog {
                     .child(
                         Button::new("midi-import-cancel")
                             .outline()
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .debug_selector(|| "midi-import-cancel".into())
                             .on_click(
                                 cx.listener(|dialog, _, window, cx| dialog.dismiss(window, cx)),
@@ -236,7 +237,7 @@ impl Render for MidiImportDialog {
                             )
                             .bg(rgb(palette::SELECTED_TAB))
                             .debug_selector(|| "midi-import-submit".into())
-                            .label(import_label)
+                            .blue_label(import_label)
                             .disabled(disabled || !self.rows.iter().any(|row| row.selected))
                             .on_click(
                                 cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)),
@@ -307,6 +308,7 @@ impl MidiImportDialog {
             .debug_selector(move || format!("midi-import-instrument-{index}"))
             .child(
                 Textarea::new(&fields.instrument)
+                    .blue_text(TextRole::Body)
                     .aria_label(format!("Instrument ID for {}", stream.stream_key))
                     .disabled(disabled || !row.selected)
                     .w_full()
@@ -316,6 +318,7 @@ impl MidiImportDialog {
             .debug_selector(move || format!("midi-import-template-{index}"))
             .child(
                 Textarea::new(&fields.template)
+                    .blue_text(TextRole::Body)
                     .aria_label(format!("Note template for {}", stream.stream_key))
                     .disabled(disabled || !row.selected)
                     .w_full()

@@ -389,9 +389,27 @@ fn script_test_cancels_on_selection_docking_and_window_close(cx: &mut TestAppCon
 #[gpui::test]
 fn script_test_cancel_and_replaced_workbench_ignore_delayed_result(cx: &mut TestAppContext) {
     let (dir, shell, mut view) = open_script_score(cx, true);
+    view.simulate_accessibility_activation();
+    let has_cancel = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["label"] == "Cancel Test")
+        })
+    };
+    assert!(!has_cancel(&mut view));
     let (_, cancelled) = begin_script_test(&mut view, &shell);
     view.run_until_parked();
+    assert!(has_cancel(&mut view));
     click(&mut view, "score-script-test");
+    view.run_until_parked();
+    assert!(!has_cancel(&mut view));
     assert!(cancelled.ticket.load(Ordering::Acquire));
     let (_, replaced) = begin_script_test(&mut view, &shell);
     view.update(|window, cx| {

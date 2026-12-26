@@ -308,7 +308,8 @@ impl CodeViewport {
                     .aria_label(label)
                     .bordered(false)
                     .h(relative(1.))
-                    .gutter_style(GutterStyle::default().with_gap(unit(6.))),
+                    .gutter_style(GutterStyle::default().with_gap(unit(6.)))
+                    .blue_text(TextRole::Body),
             ))
             .on_prepaint(move |bounds, window, cx| {
                 if !editor.focus_handle(cx).is_focused(window) {

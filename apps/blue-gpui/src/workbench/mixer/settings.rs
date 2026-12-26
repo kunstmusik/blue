@@ -1,6 +1,7 @@
 //! The host window owns modal focus. The form is a projection of the
 //! document, and each setting is an independent history operation.
 use super::{MixerPanel, inserts::Scope};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::MixerEdit;
@@ -128,7 +129,7 @@ impl MixerPanel {
                                 Button::new("mixer-settings-close")
                                     .outline()
                                     .compact()
-                                    .label("Close")
+                                    .blue_label("Close")
                                     .on_click(move |_, window, cx| {
                                         let id = quit
                                             .update(cx, |panel, cx| {

@@ -2,6 +2,7 @@
 //! Placement captures the originating panel and project revision, and only
 //! confirmation publishes through project history.
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -663,7 +664,8 @@ impl Render for Form {
                 div().id("clips-placement-start").w(unit(152.)).child(
                     Input::new(&fields.start)
                         .aria_label("Insertion beat")
-                        .w_full(),
+                        .w_full()
+                        .blue_text(TextRole::Body),
                 ),
             ))
             .child(field(
@@ -681,7 +683,8 @@ impl Render for Form {
                             .child(
                                 Input::new(&fields.duration)
                                     .aria_label("Duration in beats")
-                                    .w_full(),
+                                    .w_full()
+                                    .blue_text(TextRole::Body),
                             ),
                     )
                     .child(
@@ -689,7 +692,7 @@ impl Render for Form {
                             .debug_selector(|| "clips-placement-preview".into())
                             .compact()
                             .flex_shrink_0()
-                            .label("Refresh Preview")
+                            .blue_label("Refresh Preview")
                             .on_click(cx.listener(|form, _, window, cx| form.refresh(window, cx))),
                     ),
             ));
@@ -786,7 +789,7 @@ impl Render for Form {
                             .debug_selector(|| "clips-transfer-cancel".into())
                             .compact()
                             .ghost()
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(cx.listener(|form, _, window, cx| {
                                 if !form.composing(cx) {
                                     form.close(window, cx);
@@ -809,7 +812,7 @@ impl Render for Form {
                                     .text_color(rgb(palette::ON_PRIMARY))
                             })
                             .disabled(disabled)
-                            .label("Place in Score")
+                            .blue_label("Place in Score")
                             .on_click(cx.listener(Self::apply_click)),
                     ),
             )

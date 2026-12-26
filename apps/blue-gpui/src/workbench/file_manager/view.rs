@@ -1,4 +1,5 @@
 use super::{FileManager, preferences::Edit, tree::Row};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::file_manager::{Kind, Root, RootKind, same_identity};
@@ -121,7 +122,7 @@ impl FileManager {
                 .ghost()
                 .compact()
                 .h(unit(23.))
-                .label(label.clone())
+                .blue_label(label.clone())
                 .tooltip(label)
                 .disabled(index + 1 == self.levels.len())
                 .on_click(move |_, window, cx| {
@@ -403,7 +404,11 @@ impl FileManager {
                         .flex_col()
                         .gap(unit(7.))
                         .child("Name")
-                        .child(Input::new(&input))
+                        .child(
+                            Input::new(&input)
+                                .aria_label("Name")
+                                .blue_text(TextRole::Body),
+                        )
                         .child(
                             div()
                                 .blue_text(TextRole::Callout)
@@ -414,12 +419,12 @@ impl FileManager {
                 )
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(DialogClose::new().trigger(|button| button.blue_label("Cancel")))
                         .child(
                             DialogAction::new().child(
                                 Button::new("file-manager-rename-confirm")
                                     .primary()
-                                    .label("OK"),
+                                    .blue_label("OK"),
                             ),
                         ),
                 )

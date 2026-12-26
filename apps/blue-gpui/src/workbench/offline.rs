@@ -1,6 +1,7 @@
 //! Project-owned Render to Disk and CSD export. The worker owns the captured
 //! document, Csound process and unpublished files. The dialog owns presentation.
 use super::{PanelKey, Playback, Workbench, files, freeze::PreparedFreeze};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     engine::{
@@ -1111,7 +1112,7 @@ impl Render for Status {
                 div().flex().justify_end().child(
                     Button::new("offline-dismiss")
                         .debug_selector(|| "offline-dismiss".into())
-                        .label(if self.finished { "Close" } else { "Cancel" })
+                        .blue_label(if self.finished { "Close" } else { "Cancel" })
                         .disabled(!self.finished && self.job.cancel.cancelled())
                         .on_click(cx.listener(|status, _, window, cx| status.dismiss(window, cx))),
                 ),

@@ -1,6 +1,7 @@
 mod columns;
 mod keyboard;
 
+use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use columns::TrackerColumns;
 pub(super) use keyboard::KeyboardState;
 
@@ -519,7 +520,8 @@ fn row(
                         Textarea::new(field)
                             .readonly(!editable)
                             .h(unit(ROW_HEIGHT))
-                            .aria_label(col.name.clone()),
+                            .aria_label(col.name.clone())
+                            .blue_text(TextRole::Body),
                     );
                 }
                 let value = note.cells.get(column).map_or("", String::as_str);

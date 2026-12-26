@@ -2,6 +2,7 @@
 //! uses the same preparation path for Enter, blur, Save and Apply.
 use super::{Action, Request, Scope, Selection, SoundObjectEditor, State, TimeValue, row};
 use crate::style::unit;
+use crate::style::{BlueTypography, TextRole};
 use blue_data::project::{AudioClipEdit, AudioClipPatch, AudioClipSpeedMode};
 use gpui_kit::{
     component::{
@@ -425,7 +426,11 @@ impl SoundObjectEditor {
         let label = field.label();
         let selector = field.selector();
         if let Some(draft) = state.field.as_ref().filter(|draft| draft.field == field) {
-            let input = Input::new(&draft.input).aria_label(label).h(unit(25.));
+            let input = Styled::h(Input::new(&draft.input), unit(25.))
+                .px(unit(6.))
+                .py(unit(2.))
+                .aria_label(label)
+                .blue_text(TextRole::Body);
             return row(
                 label,
                 div().debug_selector(move || selector.into()).child(input),

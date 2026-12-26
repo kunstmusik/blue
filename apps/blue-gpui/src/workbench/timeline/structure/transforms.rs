@@ -1,6 +1,7 @@
 //! Score selection commands share the popup's captured revision and owner.
 //! A Shift dialog owns only its text until the same selection can commit.
 use super::*;
+use crate::style::{BlueButton, BlueTypography, TextRole};
 use blue_data::project::{SelectionEdit, SelectionTransform};
 use gpui_kit::component::{
     WindowExt,
@@ -700,7 +701,11 @@ impl Render for ShiftDraft {
                             .flex_1()
                             .min_w_0()
                             .debug_selector(|| "score-shift-beats".into())
-                            .child(Input::new(&self.input).aria_label("Shift by beats")),
+                            .child(
+                                Input::new(&self.input)
+                                    .aria_label("Shift by beats")
+                                    .blue_text(TextRole::Body),
+                            ),
                     ),
             )
             .when_some(self.error, |dialog, error| {
@@ -718,7 +723,7 @@ impl Render for ShiftDraft {
                     .gap(unit(8.))
                     .child(
                         Button::new("score-shift-cancel")
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .debug_selector(|| "score-shift-cancel".into())
                             .on_click(
                                 cx.listener(|draft, _, window, cx| draft.finish(false, window, cx)),
@@ -727,7 +732,7 @@ impl Render for ShiftDraft {
                     .child(
                         Button::new("score-shift-ok")
                             .primary()
-                            .label("OK")
+                            .blue_label("OK")
                             .debug_selector(|| "score-shift-ok".into())
                             .on_click(
                                 cx.listener(|draft, _, window, cx| draft.finish(true, window, cx)),

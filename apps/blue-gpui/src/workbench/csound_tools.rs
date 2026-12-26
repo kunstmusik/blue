@@ -6,6 +6,7 @@ mod options_file;
 #[cfg(test)]
 mod tests;
 
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -212,7 +213,7 @@ pub(super) fn button(id: &'static str, label: &'static str, accent: bool, cx: &A
         .px(unit(12.))
         .py_0()
         .blue_text(TextRole::Body)
-        .label(label)
+        .blue_label(label)
 }
 
 fn body() -> Div {

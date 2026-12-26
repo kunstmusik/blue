@@ -1,6 +1,7 @@
 //! A stale save leaves the draft and its original revision attached to the
 //! item. A dialog response only applies to that exact editor and host.
 use super::{Item, Origin};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -156,7 +157,7 @@ impl Item {
                                     Button::new("library-item-conflict-cancel")
                                         .debug_selector(|| "library-item-conflict-cancel".into())
                                         .outline()
-                                        .label("Cancel")
+                                        .blue_label("Cancel")
                                         .on_click(move |_, window, cx| {
                                             let _ = cancel.update(cx, |item, cx| {
                                                 item.respond_to_conflict(ticket, false, window, cx);
@@ -174,7 +175,7 @@ impl Item {
                                         )
                                         .bg(rgb(palette::FOCUS))
                                         .text_color(rgb(palette::BACKGROUND))
-                                        .label("Reload latest")
+                                        .blue_label("Reload latest")
                                         .on_click(move |_, window, cx| {
                                             let _ = reload.update(cx, |item, cx| {
                                                 item.respond_to_conflict(ticket, true, window, cx);

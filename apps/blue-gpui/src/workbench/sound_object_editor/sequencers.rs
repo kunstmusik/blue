@@ -2,6 +2,7 @@
 mod jmask;
 mod tracker;
 
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use tracker::TrackerColumns;
 
@@ -421,7 +422,7 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
         .h(unit(22.))
         .px(unit(6.))
         .py_0()
-        .label(label)
+        .blue_label(label)
 }
 
 fn toolbar() -> Div {
@@ -445,6 +446,7 @@ fn input(field: &DraftField, label: &'static str, editable: bool) -> Textarea {
         .readonly(!editable)
         .h(unit(23.))
         .aria_label(label)
+        .blue_text(TextRole::Body)
 }
 
 fn control(

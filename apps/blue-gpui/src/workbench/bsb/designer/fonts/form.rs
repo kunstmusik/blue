@@ -1,4 +1,5 @@
 use super::{BsbEdit, BsbFont, BsbProperty, BsbSurface, Draft, Scope};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -418,7 +419,7 @@ fn footer_button(id: &'static str, text: &'static str) -> Button {
         .py_0()
         .rounded(ButtonRounded::Small)
         .blue_text(TextRole::Body)
-        .child(text)
+        .blue_label(text)
 }
 
 #[cfg(test)]

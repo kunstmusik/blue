@@ -4,6 +4,7 @@ pub(super) mod files;
 pub(super) mod manager;
 
 use super::{Binding, BsbSurface, PanelKey, Workbench};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -238,9 +239,11 @@ impl Render for NamePrompt {
             .blue_text(TextRole::Body)
             .child(div().text_color(rgb(palette::MUTED)).child(label))
             .child(
-                div()
-                    .debug_selector(|| "bsb-preset-name".into())
-                    .child(Input::new(&self.input).aria_label(label)),
+                div().debug_selector(|| "bsb-preset-name".into()).child(
+                    Input::new(&self.input)
+                        .aria_label(label)
+                        .blue_text(TextRole::Body),
+                ),
             )
             .child(
                 div()
@@ -251,7 +254,7 @@ impl Render for NamePrompt {
                     .child(
                         Button::new("bsb-preset-cancel")
                             .debug_selector(|| "bsb-preset-cancel".into())
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(cx.listener(|prompt, _, window, cx| {
                                 prompt.finish(false, window, cx)
                             })),
@@ -260,7 +263,7 @@ impl Render for NamePrompt {
                         Button::new("bsb-preset-ok")
                             .debug_selector(|| "bsb-preset-ok".into())
                             .primary()
-                            .label("Add")
+                            .blue_label("Add")
                             .disabled(disabled)
                             .on_click(
                                 cx.listener(|prompt, _, window, cx| {

@@ -285,7 +285,8 @@ impl SoundObjectEditor {
                             .child(
                                 Input::new(&draft.resolution)
                                     .readonly(!current)
-                                    .h(unit(23.)),
+                                    .h(unit(23.))
+                                    .blue_text(TextRole::Body),
                             ),
                     ),
             )
@@ -304,7 +305,8 @@ impl SoundObjectEditor {
                             .child(
                                 Textarea::new(&draft.points)
                                     .readonly(!current)
-                                    .aria_label("Machine automation points"),
+                                    .aria_label("Machine automation points")
+                                    .blue_text(TextRole::Body),
                             ),
                     ),
             )

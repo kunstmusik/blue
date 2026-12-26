@@ -1,5 +1,6 @@
 //! Presentation for the active detached library draft.
 use super::{Content, Item, draft::Draft};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{ProjectOpcodeStyle, ResourceFieldKey};
@@ -603,9 +604,8 @@ fn toolbar_button(id: &'static str, caption: impl Into<SharedString>, disabled: 
         .border_color(rgb(palette::SURFACE_EDGE))
         .blue_text(TextRole::Callout)
         .font_weight(FontWeight::NORMAL)
-        .accessibility_label(caption.clone())
+        .blue_label_role(caption, TextRole::Callout)
         .disabled(disabled)
-        .child(caption)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
@@ -629,7 +629,8 @@ fn input(
                     .readonly(readonly)
                     .appearance(false)
                     .bordered(false)
-                    .aria_label(name),
+                    .aria_label(name)
+                    .blue_text(TextRole::Body),
             ),
     )
 }

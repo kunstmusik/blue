@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::input::{Input, InputEvent};
 
@@ -49,7 +50,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .h(unit(22.))
         .px(unit(6.))
         .py_0()
-        .label(label)
+        .blue_label(label)
 }
 
 pub(super) fn dialog_button(id: &'static str, label: &'static str) -> Button {
@@ -170,7 +171,13 @@ impl Render for Draft {
                         div()
                             .w(unit(96.))
                             .debug_selector(|| "processors-preset-name".into())
-                            .child(Input::new(input).h(unit(22.)).aria_label("Chain name")),
+                            .child(
+                                Styled::h(Input::new(input), unit(22.))
+                                    .px(unit(6.))
+                                    .py(unit(1.))
+                                    .aria_label("Chain name")
+                                    .blue_text(TextRole::Body),
+                            ),
                     )
                     .child(
                         button("processors-preset-ok", "OK")

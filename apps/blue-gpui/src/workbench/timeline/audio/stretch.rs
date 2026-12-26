@@ -1,6 +1,7 @@
 //! A Fit to Beats draft is owned by its dialog. It publishes only while its
 //! original Score frame, selection, document and revision still match.
 use super::*;
+use crate::style::{BlueButton, BlueTypography, TextRole};
 use blue_data::project::{AudioClipSpeedMode, EditError};
 use gpui_kit::component::{
     WindowExt,
@@ -229,9 +230,11 @@ impl Render for FitDraft {
             .gap(unit(6.))
             .child("Beats")
             .child(
-                div()
-                    .debug_selector(|| "audio-fit-beats".into())
-                    .child(Input::new(&self.input).aria_label("Beats")),
+                div().debug_selector(|| "audio-fit-beats".into()).child(
+                    Input::new(&self.input)
+                        .aria_label("Beats")
+                        .blue_text(TextRole::Body),
+                ),
             )
             .when_some(self.error.clone(), |dialog, error| dialog.child(error))
             .child(
@@ -243,7 +246,7 @@ impl Render for FitDraft {
                     .child(
                         Button::new("audio-fit-cancel")
                             .debug_selector(|| "audio-fit-cancel".into())
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(
                                 cx.listener(|draft, _, window, cx| draft.finish(false, window, cx)),
                             ),
@@ -251,7 +254,7 @@ impl Render for FitDraft {
                     .child(
                         Button::new("audio-fit-apply")
                             .primary()
-                            .label("Fit")
+                            .blue_label("Fit")
                             .disabled(self.beats(cx).is_none())
                             .on_click(
                                 cx.listener(|draft, _, window, cx| draft.finish(true, window, cx)),

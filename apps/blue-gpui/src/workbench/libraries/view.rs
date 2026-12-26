@@ -4,6 +4,7 @@ use super::{
     type_label,
     worker::TYPES,
 };
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::libraries::{LibraryType, NodeKind};
@@ -229,14 +230,14 @@ impl Libraries {
             .child(
                 Button::new("library-actions")
                     .ghost()
-                    .accessibility_label("Library actions")
                     .size(unit(28.))
                     .py_0()
                     .px_0()
                     .font_weight(FontWeight::BOLD)
                     .blue_text(TextRole::Title2)
                     .text_color(rgb(palette::MUTED))
-                    .label("⋮")
+                    .blue_label_role("⋮", TextRole::Title2)
+                    .accessibility_label("Library actions")
                     .dropdown_menu(move |menu, _, _| {
                         let owner = refresh.clone();
                         let mut menu = menu;

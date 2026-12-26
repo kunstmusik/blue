@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{MidiInputScale, MidiKeyMapping, MidiVelocityMapping};
@@ -136,7 +137,8 @@ impl Midi {
                     .h(unit(24.))
                     .aria_label(label)
                     .appearance(false)
-                    .bordered(false),
+                    .bordered(false)
+                    .blue_text(TextRole::Body),
             );
         }
         let scope = scope.clone();
@@ -213,7 +215,7 @@ impl Midi {
                     .px(unit(6.))
                     .bg(rgb(palette::SURFACE))
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .label("…")
+                    .blue_label("…")
                     .accessibility_label("Load Scala scale")
                     .disabled(!enabled || loading)
                     .on_click(cx.listener(move |view, _, window, cx| {

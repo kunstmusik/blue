@@ -5,6 +5,7 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
+use crate::style::BlueButton;
 #[cfg(test)]
 pub(crate) use helper::TestRuntime;
 
@@ -779,7 +780,7 @@ pub(crate) fn choice_dialog(
                             let answer = answer.clone();
                             let button = Button::new(id)
                                 .debug_selector(move || id.into())
-                                .label(label)
+                                .blue_label(label)
                                 .track_focus(focus)
                                 .on_click(move |_, window, cx| answer(choice, window, cx));
                             if choice == 0 {

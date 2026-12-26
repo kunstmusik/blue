@@ -1,10 +1,15 @@
 //! Blue's existing Electron palette and 100% CSS-pixel baseline.
 //! Authored score colors are computed separately by the score bar renderer.
+mod button;
+pub(crate) use button::BlueButton;
 mod typography;
 #[cfg(test)]
 mod typography_audit;
 
-use gpui_kit::{component::Theme, *};
+use gpui_kit::{
+    component::{Theme, ThemeToken},
+    *,
+};
 pub(crate) use typography::{BlueTypography, TextRole};
 
 pub(crate) const BASE_REM: f32 = 16.;
@@ -97,6 +102,7 @@ pub(crate) mod palette {
     pub(crate) const SURFACE: u32 = 0x16213e;
     pub(crate) const SIDEBAR: u32 = 0x10192a;
     pub(crate) const PANEL_HEADER: u32 = 0x151f36;
+    pub(crate) const TAB_ACTIVE_EDGE: u32 = 0x6fa6e6;
     pub(crate) const SELECTED_TAB: u32 = 0x203556;
     pub(crate) const BORDER: u32 = 0x273c5e;
     pub(crate) const SURFACE_EDGE: u32 = 0x0f3460;
@@ -111,6 +117,7 @@ pub(crate) mod palette {
     pub(crate) const POPOVER: u32 = 0x1e1e3a;
     pub(crate) const BUTTON: u32 = 0x172b49;
     pub(crate) const BUTTON_HOVER: u32 = 0x29466d;
+    pub(crate) const BUTTON_ACTIVE: u32 = 0x345481;
     pub(crate) const FOCUS: u32 = 0x60a5fa;
     pub(crate) const DANGER: u32 = 0xf87171;
     pub(crate) const WARNING: u32 = 0xfac875;
@@ -190,23 +197,82 @@ pub(crate) fn apply_theme(cx: &mut App) {
         t.foreground = rgb(palette::FOREGROUND).into();
         t.muted_foreground = rgb(palette::MUTED).into();
         t.border = rgb(palette::BORDER).into();
+        t.ring = rgb(palette::FOCUS).into();
+        // Kit uses input as a border color, including on default buttons.
+        t.input = rgb(palette::SURFACE_EDGE).into();
         t.primary = rgb(palette::PRIMARY).into();
+        t.primary_foreground = rgb(palette::ON_PRIMARY).into();
+        t.primary_hover = rgb(palette::PRIMARY_HOVER).into();
+        t.primary_active = t.primary_hover;
+        t.secondary_foreground = t.foreground;
         t.popover = rgb(palette::POPOVER).into();
         t.popover_foreground = rgb(palette::EMPHASIS).into();
         t.accent = rgba(palette::ACCENT).into();
         t.tokens.accent = t.accent.into();
         t.accent_foreground = rgb(palette::BRIGHT).into();
-        t.tab_bar = rgb(palette::SIDEBAR).into();
-        t.tab = t.tab_bar;
-        t.tab_active = rgb(palette::SELECTED_TAB).into();
+        t.tab_bar = rgb(palette::SURFACE).into();
+        t.tab = rgb(palette::SURFACE_EDGE).into();
+        t.tab_active = t.background;
+        // Kit 1.0 paints a 2rem dock tab. Equal stops make a hard three-unit
+        // edge across the entire selected tab, including its padding.
+        let edge = 3. / (2. * BASE_REM);
+        t.tokens.tab_active = ThemeToken::new(
+            t.tab_active,
+            linear_gradient(
+                180.,
+                linear_color_stop(rgb(palette::TAB_ACTIVE_EDGE), edge),
+                linear_color_stop(t.tab_active, edge),
+            ),
+        );
         t.tab_active_foreground = rgb(palette::EMPHASIS).into();
-        t.tab_foreground = rgb(palette::MUTED).into();
+        t.tab_foreground = t.foreground;
         t.button = rgb(palette::BUTTON).into();
         t.button_hover = rgb(palette::BUTTON_HOVER).into();
+        t.button_active = rgb(palette::BUTTON_ACTIVE).into();
         t.button_foreground = t.foreground;
+        t.button_primary = t.primary;
+        t.button_primary_hover = t.primary_hover;
+        t.button_primary_active = t.primary_active;
+        t.button_primary_foreground = t.primary_foreground;
         let style = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
         style.editor_background = Some(rgb(palette::CANVAS).into());
         style.editor_active_line = Some(rgb(palette::ACTIVE_LINE).into());
         style.editor_gutter_background = style.editor_background;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Theme, palette};
+    use gpui_kit::{self as gpui, Hsla, TestAppContext, linear_color_stop, linear_gradient, rgb};
+
+    #[gpui::test]
+    fn control_tokens_keep_state_colors_and_the_full_tab_edge(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        cx.read(|cx| {
+            let theme = Theme::global(cx);
+            assert_eq!(theme.ring, Hsla::from(rgb(palette::FOCUS)));
+            assert_eq!(theme.input, Hsla::from(rgb(palette::SURFACE_EDGE)));
+            for (token, color) in [
+                (theme.tokens.button, palette::BUTTON),
+                (theme.tokens.button_hover, palette::BUTTON_HOVER),
+                (theme.tokens.button_active, palette::BUTTON_ACTIVE),
+                (theme.tokens.button_primary, palette::PRIMARY),
+                (theme.tokens.button_primary_hover, palette::PRIMARY_HOVER),
+                (theme.tokens.button_primary_active, palette::PRIMARY_HOVER),
+                (theme.tokens.button_primary_foreground, palette::ON_PRIMARY),
+            ] {
+                assert_eq!(token.color, Hsla::from(rgb(color)));
+            }
+            // Catch a later theme update flattening the gradient to its fallback.
+            assert_eq!(
+                theme.tokens.tab_active.background,
+                linear_gradient(
+                    180.,
+                    linear_color_stop(rgb(palette::TAB_ACTIVE_EDGE), 3. / 32.),
+                    linear_color_stop(rgb(palette::BACKGROUND), 3. / 32.),
+                ),
+            );
+        });
+    }
 }

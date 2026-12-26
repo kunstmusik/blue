@@ -10,6 +10,7 @@ mod view;
 #[cfg(test)]
 pub(in crate::workbench) mod tests;
 
+use crate::style::BlueButton;
 use crate::{
     csound,
     style::{palette, unit},
@@ -329,14 +330,14 @@ impl Editor {
                             Button::new("code-repository-keep-editing")
                                 .debug_selector(|| "code-repository-keep-editing".into())
                                 .track_focus(&focus)
-                                .label("Keep Editing")
+                                .blue_label("Keep Editing")
                                 .on_click(move |_, window, cx| keep(false, window, cx)),
                         )
                         .child(
                             Button::new("code-repository-discard")
                                 .debug_selector(|| "code-repository-discard".into())
                                 .danger()
-                                .label("Discard Changes")
+                                .blue_label("Discard Changes")
                                 .on_click(move |_, window, cx| answer(true, window, cx)),
                         ),
                 )

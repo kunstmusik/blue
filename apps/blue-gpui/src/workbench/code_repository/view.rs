@@ -3,6 +3,7 @@ use super::{
     tree::{Action, can_move, parent_of},
     *,
 };
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     assets::IconName,
@@ -117,7 +118,7 @@ impl Render for Editor {
                 bar.child(
                     Button::new("code-repository-import")
                         .debug_selector(|| "code-repository-import".into())
-                        .label("Import…")
+                        .blue_label("Import…")
                         .disabled(!self.can_import(cx))
                         .on_click(cx.listener(|editor, _, window, cx| editor.import(window, cx))),
                 )
@@ -126,7 +127,7 @@ impl Render for Editor {
                 bar.child(
                     Button::new("code-repository-export")
                         .debug_selector(|| "code-repository-export".into())
-                        .label("Export…")
+                        .blue_label("Export…")
                         .tooltip("Export the saved Code Repository")
                         .disabled(!self.can_export())
                         .on_click(cx.listener(|editor, _, window, cx| editor.export(window, cx))),
@@ -136,7 +137,7 @@ impl Render for Editor {
                 bar.child(
                     Button::new("code-repository-retry")
                         .debug_selector(|| "code-repository-retry".into())
-                        .label("Retry")
+                        .blue_label("Retry")
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             editor.load(
                                 if choosing { Load::Refresh } else { Load::Retry },
@@ -161,7 +162,7 @@ impl Render for Editor {
             })
             .child(
                 Button::new("code-repository-cancel")
-                    .label("Cancel")
+                    .blue_label("Cancel")
                     .disabled(self.publication_pending())
                     .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
             )
@@ -172,7 +173,7 @@ impl Render for Editor {
                         Button::new("code-repository-insert")
                             .debug_selector(|| "code-repository-insert".into())
                             .primary()
-                            .label("Insert")
+                            .blue_label("Insert")
                             .disabled(self.pending || self.selected_snippet().is_none())
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.insert_snippet(window, cx)
@@ -183,7 +184,7 @@ impl Render for Editor {
                     bar.child(
                         Button::new("code-repository-save")
                             .debug_selector(|| "code-repository-save".into())
-                            .label(if self.saving() { "Saving…" } else { "Save" })
+                            .blue_label(if self.saving() { "Saving…" } else { "Save" })
                             .primary()
                             .disabled(
                                 self.pending
@@ -266,7 +267,7 @@ impl Editor {
             .child(
                 Button::new("code-repository-reload")
                     .debug_selector(|| "code-repository-reload".into())
-                    .label("Reload Saved Tree")
+                    .blue_label("Reload Saved Tree")
                     .disabled(!enabled)
                     .on_click(
                         cx.listener(|editor, _, window, cx| editor.load(Load::Refresh, window, cx)),
@@ -276,7 +277,7 @@ impl Editor {
                 bar.child(
                     Button::new("code-repository-use-saved")
                         .debug_selector(|| "code-repository-use-saved".into())
-                        .label("Use Saved Tree…")
+                        .blue_label("Use Saved Tree…")
                         .disabled(!enabled)
                         .on_click(
                             cx.listener(|editor, _, window, cx| editor.use_saved(window, cx)),
@@ -358,7 +359,7 @@ impl Editor {
                 view.child(
                     div().flex_none().px(unit(8.)).pb(unit(8.)).child(
                         Button::new("code-repository-apply-name")
-                            .label("Apply Name")
+                            .blue_label("Apply Name")
                             .on_click(cx.listener(|editor, _, _, cx| {
                                 if editor.settle(cx) {
                                     editor.name = None;

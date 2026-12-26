@@ -118,7 +118,8 @@ impl Timeline {
                     Input::new(input)
                         .h(unit(18.))
                         .appearance(false)
-                        .aria_label(label),
+                        .aria_label(label)
+                        .blue_text(TextRole::Body),
                 )
             })
             .when(inline.is_none(), |el| {

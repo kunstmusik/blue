@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::MachineApplyStatus;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -54,7 +55,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .h(unit(22.))
         .px(unit(6.))
         .py_0()
-        .label(label)
+        .blue_label(label)
 }
 
 pub(super) fn toolbar() -> Div {

@@ -394,20 +394,22 @@ pub(super) fn text_field(
         .gap(unit(4.))
         .child(
             div()
-                .font_weight(FontWeight::MEDIUM)
+                .blue_text(TextRole::Body)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette::MUTED))
                 .child(label),
         )
         .child(
             div().id(id).debug_selector(move || id.into()).child(
-                Input::new(value)
+                // Kit’s inherent Input::h only sets the multiline height.
+                Styled::h(Input::new(value), unit(30.))
                     .aria_label(label)
-                    .h(unit(30.))
                     .px(unit(10.))
+                    .py(unit(4.))
                     .w_full()
                     .blue_text(TextRole::Body)
                     .rounded(unit(6.))
-                    .bg(rgb(palette::CANVAS))
+                    .bg(rgb(palette::FIELD_BACKGROUND))
                     .border_1()
                     .border_color(rgb(palette::SURFACE_EDGE)),
             ),
@@ -475,4 +477,33 @@ pub(super) fn action(
                 })
                 .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TextRole, unit};
+    use gpui_kit::{self as gpui, Focusable, Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn single_line_field_keeps_body_metrics_and_editor_focus(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let (mut view, settings) = super::super::tests::open(cx);
+        for selector in ["settings-general", "settings-manual-url"] {
+            let bounds = view.debug_bounds(selector).unwrap();
+            view.simulate_click(bounds.center(), Modifiers::default());
+            view.run_until_parked();
+        }
+        let field = view.debug_bounds("settings-manual-url").unwrap();
+        view.update(|window, cx| {
+            let input = &settings.read(cx).manual_url;
+            assert!(input.focus_handle(cx).is_focused(window));
+            let rem = window.rem_size();
+            assert_eq!(field.size.height, unit(30.).to_pixels(rem));
+            let caret = input.read(cx).prepaint_caret_geometry().unwrap();
+            assert_eq!(
+                caret.line_height(),
+                unit(TextRole::Body.line_height()).to_pixels(rem)
+            );
+        });
+    }
 }

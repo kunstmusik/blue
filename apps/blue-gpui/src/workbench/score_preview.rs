@@ -1,5 +1,6 @@
 //! A score test reads an isolated snapshot and never starts a playback run.
 use super::{Playback, Workbench, sound_object_editor::TestScope};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     csound,
@@ -77,6 +78,15 @@ impl Request {
 }
 
 pub(crate) fn button(id: &'static str, target: &str, revision: u32) -> Button {
+    test_action(id, target, revision, false)
+}
+
+pub(super) fn test_action(id: &'static str, target: &str, revision: u32, running: bool) -> Button {
+    let (label, hint) = if running {
+        ("Cancel Test", "Cancel score test")
+    } else {
+        ("Test", "Test generated score")
+    };
     Button::new(SharedString::from(format!("{id}-{target}-{revision}")))
         .debug_selector(move || id.into())
         .outline()
@@ -84,8 +94,8 @@ pub(crate) fn button(id: &'static str, target: &str, revision: u32) -> Button {
         .h(unit(22.))
         .px(unit(8.))
         .py_0()
-        .label("Test")
-        .tooltip("Test generated score")
+        .blue_label(label)
+        .tooltip(hint)
         // Keep the original draft focused until its snapshot has been taken.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }

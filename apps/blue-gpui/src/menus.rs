@@ -236,6 +236,7 @@ pub(crate) const ROW_REM: f32 = if cfg!(target_os = "macos") {
 pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> Div {
     // The popover builds while GPUI is rebuilding the dispatch tree. Capture
     // enabled commands on the last complete frame, before focus moves.
+    use crate::style::BlueButton;
     let commands = window.use_keyed_state("menu-commands", cx, |_, _| {
         (None, Rc::<[Box<dyn Action>]>::default(), false)
     });
@@ -281,8 +282,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         let button = Button::new(id)
             .ghost()
             .compact()
-            .label(title)
-            .accessibility_label(title)
+            .blue_label(title)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                 let (target, actions, can_open_recent) = commands.read(cx).clone();
                 let mut menu = bounded_popup(menu, window)
@@ -313,7 +313,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
     row
 }
 
-fn bounded_popup(menu: PopupMenu, window: &Window) -> PopupMenu {
+pub(crate) fn bounded_popup(menu: PopupMenu, window: &Window) -> PopupMenu {
     let size = window.viewport_size();
     menu.scrollable(true)
         .max_w(size.width * 0.95)

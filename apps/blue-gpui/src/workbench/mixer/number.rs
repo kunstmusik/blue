@@ -67,17 +67,17 @@ impl MixerPanel {
                         .items_center()
                         .w(unit(56.))
                         .h(unit(18.))
-                        .px(unit(2.))
-                        .border_1()
+                        .border(unit(1.))
                         .border_color(rgb(palette::FOCUS))
                         .rounded(unit(2.))
                         .bg(rgb(palette::CANVAS))
                         .text_color(rgb(palette::FOREGROUND))
                         .child(
-                            Input::new(input)
+                            Styled::h(Input::new(input), unit(16.))
+                                .px(unit(2.))
+                                .py(unit(0.))
                                 .aria_label(format!("{name} level in dB"))
                                 .appearance(false)
-                                .h(unit(16.))
                                 .blue_text(TextRole::Body)
                                 .text_center(),
                         ),

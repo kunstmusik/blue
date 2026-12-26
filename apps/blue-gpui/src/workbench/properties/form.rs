@@ -196,7 +196,8 @@ impl ScoreObjectProperties {
                             .h_full()
                             .appearance(false)
                             .aria_label(field.label())
-                            .disabled(disabled),
+                            .disabled(disabled)
+                            .blue_text(TextRole::Body),
                     ),
             )
             .when_some(error, |el, error| {

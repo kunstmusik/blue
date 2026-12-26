@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use fields::Field;
@@ -331,7 +332,7 @@ fn compact_button(id: &'static str, text: &'static str, label: &'static str) -> 
         .debug_selector(move || id.into())
         .with_size(ControlSize::Small)
         .outline()
-        .label(text)
+        .blue_label(text)
         .accessibility_label(label)
 }
 
@@ -372,6 +373,7 @@ fn field(state: &LineState, kind: Field, editable: bool) -> Div {
             Input::new(&field.input)
                 .with_size(ControlSize::Small)
                 .disabled(!editable)
+                .blue_text(TextRole::Body)
         }))
 }
 

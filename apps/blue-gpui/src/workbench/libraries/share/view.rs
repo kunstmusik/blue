@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use blue_host::libraries::NodeKind;
 use gpui_kit::{
@@ -336,7 +337,7 @@ impl ShareDialog {
                             SharedString::from(format!("share-category-{id}")),
                             selected == Some(id),
                         )
-                        .label(node.name.clone())
+                        .blue_label(node.name.clone())
                         .disabled(self.write.is_some())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if destination {
@@ -503,12 +504,12 @@ impl ShareDialog {
                     card.child(feedback(false, message))
                 })
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(unit(4.))
-                        .child("Email")
-                        .child(Input::new(&self.email).disabled(disabled)),
+                    div().flex().flex_col().gap(unit(4.)).child("Email").child(
+                        Input::new(&self.email)
+                            .aria_label("Email")
+                            .disabled(disabled)
+                            .blue_text(TextRole::Body),
+                    ),
                 )
                 .child(
                     div()
@@ -516,7 +517,12 @@ impl ShareDialog {
                         .flex_col()
                         .gap(unit(4.))
                         .child("Password")
-                        .child(Input::new(&self.password).disabled(disabled)),
+                        .child(
+                            Input::new(&self.password)
+                                .aria_label("Password")
+                                .disabled(disabled)
+                                .blue_text(TextRole::Body),
+                        ),
                 )
                 .child(
                     primary(
@@ -630,7 +636,7 @@ impl ShareDialog {
                                 .danger()
                                 .with_size(Size::Small)
                                 .icon(Icon::new(IconName::Trash).size(unit(14.)))
-                                .label(if matches!(self.write, Some(Write::Remove)) { "Removing…" } else { "Remove Submission" })
+                                .blue_label(if matches!(self.write, Some(Write::Remove)) { "Removing…" } else { "Remove Submission" })
                                 .disabled(self.write.is_some() || !self.mutation_available())
                                 .on_click(cx.listener(|this, _, window, cx| this.review_remove(window, cx))),
                         ),
@@ -808,7 +814,7 @@ impl ShareDialog {
                                                 div().flex().justify_between().child("Public Description")
                                                     .child(muted(format!("{} / 65536 bytes", self.description.read(cx).text().len()))),
                                             )
-                                            .child(Textarea::new(&self.description).disabled(self.write.is_some() || self.busy(Lane::Prepare))),
+                                            .child(Textarea::new(&self.description).aria_label("Public Description").disabled(self.write.is_some() || self.busy(Lane::Prepare)).blue_text(TextRole::Body)),
                                     ),
                             ),
                     )
@@ -858,7 +864,7 @@ impl ShareDialog {
                         })
                         .size(unit(14.)),
                     )
-                    .label(node.display_name.clone())
+                    .blue_label(node.display_name.clone())
                     .disabled(self.write.is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if folder {
@@ -971,7 +977,7 @@ impl ShareDialog {
                                             |button| button.danger(),
                                             |button| button.primary(),
                                         )
-                                        .label(confirm)
+                                        .blue_label(confirm)
                                         .on_click(move |_, window, cx| {
                                             _ = publish
                                                 .update(cx, |this, cx| this.confirm(window, cx));
@@ -1089,7 +1095,7 @@ fn segment(id: &'static str, label: &'static str, selected: bool) -> Button {
         .h(unit(24.))
         .blue_text(TextRole::Body)
         .when(selected, |button| button.bg(rgb(palette::SELECTED_TAB)))
-        .label(label)
+        .blue_label(label)
 }
 
 fn row_button(id: impl Into<ElementId>, selected: bool) -> Button {
@@ -1106,7 +1112,7 @@ fn primary(id: &'static str, label: &'static str) -> Button {
     Button::new(id)
         .primary()
         .with_size(Size::Small)
-        .label(label)
+        .blue_label(label)
 }
 
 fn secondary(id: &'static str, label: &'static str) -> Button {
@@ -1114,7 +1120,7 @@ fn secondary(id: &'static str, label: &'static str) -> Button {
         .outline()
         .with_size(Size::Small)
         .bg(rgb(palette::SURFACE))
-        .label(label)
+        .blue_label(label)
 }
 
 fn link(id: &'static str, label: &'static str, url: &'static str) -> Button {
@@ -1122,7 +1128,7 @@ fn link(id: &'static str, label: &'static str, url: &'static str) -> Button {
         .ghost()
         .with_size(Size::Small)
         .text_color(rgb(palette::PRIMARY))
-        .label(label)
+        .blue_label(label)
         .on_click(move |_, _, cx| cx.open_url(url))
 }
 

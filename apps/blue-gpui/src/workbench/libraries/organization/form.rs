@@ -1,4 +1,5 @@
 use super::{Libraries, Mutation, Target};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -396,7 +397,8 @@ impl Libraries {
                             Input::new(&field)
                                 .with_size(Size::Small)
                                 .readonly(waiting)
-                                .aria_label("Folder name"),
+                                .aria_label("Folder name")
+                                .blue_text(TextRole::Body),
                         ),
                 )
             })
@@ -423,7 +425,7 @@ impl Libraries {
                                     .with_size(Size::Small)
                                     .outline()
                                     .disabled(waiting)
-                                    .label("Cancel")
+                                    .blue_label("Cancel")
                                     .on_click(move |_, window, cx| {
                                         _ = cancel.update(cx, |this, cx| {
                                             if this.organization_prompt_can_close(serial, cx) {
@@ -447,7 +449,7 @@ impl Libraries {
                                         |button| button.primary(),
                                     )
                                     .disabled(waiting)
-                                    .label(confirm_title)
+                                    .blue_label(confirm_title)
                                     .on_click(move |_, window, cx| {
                                         _ = confirm.update(cx, |this, cx| {
                                             if this

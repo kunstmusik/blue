@@ -4,6 +4,7 @@ use super::{
     Settings, input, reset_input,
     view::{action, text_field},
 };
+use crate::style::BlueButton;
 use crate::{
     engine::runtime::{RuntimeInspection, RuntimePreferences, inspect},
     style::{palette, unit},
@@ -416,7 +417,7 @@ impl Settings {
         let button = Button::new(id)
             .with_size(Size::Small)
             .outline()
-            .label(selected)
+            .blue_label(selected)
             .accessibility_label(accessible)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                 choices.iter().fold(menu, |menu, choice| {

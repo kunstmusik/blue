@@ -1,6 +1,7 @@
 use super::{
     Device, Session, State, UNSUPPORTED, device_labels, discover, preference_key, supported,
 };
+use crate::style::BlueButton;
 use crate::{
     settings::{self, MidiPreferenceKey, MidiPreferences},
     style::{palette, unit},
@@ -498,7 +499,7 @@ impl Midi {
                     Button::new("midi-input-disconnect")
                         .with_size(Size::Small)
                         .outline()
-                        .label("Disconnect")
+                        .blue_label("Disconnect")
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.stop_physical_input("MIDI input disconnected.", cx);
                         })),
@@ -530,7 +531,7 @@ impl Midi {
                     Button::new("midi-input-connect")
                         .with_size(Size::Small)
                         .outline()
-                        .label("Connect MIDI Input")
+                        .blue_label("Connect MIDI Input")
                         .disabled(!enabled)
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                             devices.iter().fold(menu, |menu, source| {

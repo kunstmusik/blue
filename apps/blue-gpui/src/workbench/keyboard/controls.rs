@@ -1,4 +1,5 @@
 use super::{Keyboard, Mode};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -197,8 +198,8 @@ impl Keyboard {
         label("Routing").child(
             Button::new("virtual-keyboard-routing")
                 .debug_selector(|| "virtual-keyboard-routing".into())
+                .blue_label(selected.label())
                 .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
-                .label(selected.label())
                 .compact()
                 .h(unit(26.))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -284,7 +285,7 @@ impl Keyboard {
             .child(
                 Button::new("virtual-keyboard-all-notes-off")
                     .debug_selector(|| "virtual-keyboard-all-notes-off".into())
-                    .label("All Notes Off")
+                    .blue_label("All Notes Off")
                     .compact()
                     .flex_none()
                     .ml_auto()

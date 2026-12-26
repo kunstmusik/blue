@@ -1,4 +1,5 @@
 use super::{MapEditor, Row, TimingMap};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -154,6 +155,7 @@ impl MapEditor {
                         Input::new(&row.coordinate)
                             .with_size(InputSize::Small)
                             .h(unit(23.))
+                            .blue_text(TextRole::Body)
                             .aria_label(format!("{coordinate} for row {}", index + 1))
                             .disabled(index == 0),
                     ),
@@ -165,6 +167,7 @@ impl MapEditor {
                         Input::new(&row.value)
                             .with_size(InputSize::Small)
                             .h(unit(23.))
+                            .blue_text(TextRole::Body)
                             .aria_label(format!("{value} for row {}", index + 1)),
                     ),
             )
@@ -173,7 +176,7 @@ impl MapEditor {
                     Button::new(("delete-timing-row", id))
                         .ghost()
                         .debug_selector(move || format!("timing-delete-{index}"))
-                        .label("Del")
+                        .blue_label("Del")
                         .accessibility_label(format!("Delete row {}", index + 1))
                         .disabled(index == 0)
                         .h(unit(23.))
@@ -216,7 +219,7 @@ fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
         .outline()
-        .label(text)
+        .blue_label(text)
         .h(unit(26.))
         .px(unit(12.))
 }

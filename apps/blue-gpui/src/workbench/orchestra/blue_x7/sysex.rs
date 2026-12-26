@@ -1,6 +1,7 @@
 //! The picker holds the project prompt only while choosing and decoding.
 //! The review owns immutable bytes and rechecks its original frame and revision.
 use super::super::{Orchestra, menu::Scope};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -243,7 +244,7 @@ impl Review {
             let cancel_button = Button::new("cancel-sysex")
                 .debug_selector(|| "cancel-sysex".into())
                 .outline()
-                .label("Cancel")
+                .blue_label("Cancel")
                 .on_click(move |_, window, cx| {
                     if !cancel.done.replace(true) {
                         window.close_dialog(cx);
@@ -267,7 +268,7 @@ impl Review {
                         .custom(variant)
                         .bg(rgb(palette::PRIMARY))
                         .text_color(rgb(palette::ON_PRIMARY))
-                        .label("Import Voice")
+                        .blue_label("Import Voice")
                         .on_click(move |_, window, cx| review.accept(&source, None, window, cx));
                     actions = actions.child(import);
                     let warning = "Importing replaces the voice parameters and Csound post code. \

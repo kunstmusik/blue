@@ -3,6 +3,7 @@ use super::{
     Settings,
     view::{checkbox, text_field},
 };
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -361,7 +362,7 @@ impl Settings {
         let button = Button::new(id)
             .with_size(Size::Small)
             .outline()
-            .label(selected)
+            .blue_label(selected)
             .accessibility_label(format!("{title}, {selected}"))
             .dropdown_caret(true)
             .disabled(!is_enabled)

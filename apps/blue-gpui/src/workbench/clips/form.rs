@@ -1,6 +1,7 @@
 //! Modal edit buffers keep the authored clip and the undo branch untouched
 //! until Apply validates the captured project, slot, and hosting frame.
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -281,12 +282,12 @@ impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.title();
         let control = |label, input: &Entity<InputState>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(unit(4.))
-                .child(label)
-                .child(Input::new(input).aria_label(label).w_full())
+            div().flex().flex_col().gap(unit(4.)).child(label).child(
+                Input::new(input)
+                    .aria_label(label)
+                    .w_full()
+                    .blue_text(TextRole::Body),
+            )
         };
         div()
             .id("clips-edit-dialog")
@@ -305,12 +306,13 @@ impl Render for Form {
             .map(|form| match &self.fields {
                 Fields::Metadata { name, color, .. } => form
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(unit(4.))
-                            .child("Name")
-                            .child(Textarea::new(name).aria_label("Name").h(unit(58.)).w_full()),
+                        div().flex().flex_col().gap(unit(4.)).child("Name").child(
+                            Textarea::new(name)
+                                .aria_label("Name")
+                                .h(unit(58.))
+                                .w_full()
+                                .blue_text(TextRole::Body),
+                        ),
                     )
                     .child(
                         div()
@@ -327,7 +329,11 @@ impl Render for Form {
                             unit(200.),
                             window,
                         ))
-                        .child(Editor::new(input)),
+                        .child(
+                            Editor::new(input)
+                                .aria_label("Clip score")
+                                .blue_text(TextRole::Body),
+                        ),
                 ),
             })
             .when_some(self.message.clone(), |form, message| {
@@ -340,7 +346,7 @@ impl Render for Form {
                     .gap(unit(8.))
                     .child(
                         Button::new("clips-edit-cancel")
-                            .label("Cancel")
+                            .blue_label("Cancel")
                             .on_click(cx.listener(|form, _, window, cx| {
                                 if !form.composing(cx) {
                                     form.close(window, cx);
@@ -351,7 +357,7 @@ impl Render for Form {
                         Button::new("clips-edit-save")
                             .debug_selector(|| "clips-edit-save".into())
                             .primary()
-                            .label("Save")
+                            .blue_label("Save")
                             .on_click(cx.listener(|form, _, window, cx| form.apply(window, cx))),
                     ),
             )

@@ -1,6 +1,7 @@
 //! The dialog fields own transient input buffers. Only the dialog owner can
 //! turn an accepted definition and the staged widget changes into a command.
 use super::Draft;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::workbench::code_repository;
 use crate::{
@@ -826,5 +827,5 @@ fn footer_button(id: &'static str, label: &'static str, radius: Pixels) -> Butto
         .text_color(rgb(palette::BRIGHT))
         .blue_text(TextRole::Callout)
         .font_weight(FontWeight::MEDIUM)
-        .child(label)
+        .blue_label_role(label, TextRole::Callout)
 }

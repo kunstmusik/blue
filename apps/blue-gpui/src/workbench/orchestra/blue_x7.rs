@@ -5,6 +5,7 @@ mod envelope;
 mod sysex;
 
 use super::{BeginField, FieldKind, Orchestra, code_frame, code_repository, menu::Scope};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     project::{Command, InstrumentTab, ProjectEditor},
@@ -894,7 +895,7 @@ fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, disabled: 
     let selector = id.clone();
     Button::new(id)
         .debug_selector(move || selector.to_string())
-        .label(text)
+        .blue_label(text)
         .disabled(disabled)
         .h(unit(26.))
         .px(unit(10.))

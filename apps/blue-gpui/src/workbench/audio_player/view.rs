@@ -1,4 +1,5 @@
 use super::AudioFilePlayer;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -48,7 +49,7 @@ impl Render for AudioFilePlayer {
                         .h(unit(26.))
                         .px(unit(8.))
                         .blue_text(TextRole::Body)
-                        .label("Open")
+                        .blue_label("Open")
                         .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
                 ),
             )

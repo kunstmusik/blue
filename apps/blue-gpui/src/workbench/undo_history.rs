@@ -1,4 +1,5 @@
 use super::{Command, PanelKey, Playback, ProjectEditor, Workbench};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     history::{HistoryEntry, HistoryPosition},
@@ -241,7 +242,7 @@ fn history_button(
             .h(unit(24.))
             .px(unit(10.))
             .blue_text(TextRole::Callout)
-            .label(label)
+            .blue_label_role(label, TextRole::Callout)
             .accessibility_label(tooltip.clone())
             .tooltip(tooltip)
             .disabled(!enabled || request.is_none())

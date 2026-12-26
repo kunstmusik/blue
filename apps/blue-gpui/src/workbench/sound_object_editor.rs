@@ -19,7 +19,6 @@ use gpui_kit::{
         button::Button,
         input::{EditorState, InputEvent, TextareaState},
     },
-    prelude::FluentBuilder,
     *,
 };
 use std::rc::Rc;
@@ -774,10 +773,7 @@ impl SoundObjectEditor {
             .as_ref()
             .map_or(("", 0), |scope| (scope.target(), scope.revision()));
         let running = self.score_test.object_ticket();
-        super::score_preview::button(id, target, revision)
-            .when(running.is_some(), |button| {
-                button.label("Cancel Test").tooltip("Cancel score test")
-            })
+        super::score_preview::test_action(id, target, revision, running.is_some())
             .disabled(scope.is_none())
             .on_click(cx.listener(move |view, _, window, cx| {
                 if let Some(scope) = &scope {

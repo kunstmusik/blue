@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::ScoreScriptLanguage;
@@ -105,7 +106,8 @@ impl Render for SoundObjectEditor {
                                     Textarea::new(command)
                                         .readonly(readonly)
                                         .h(unit(26.))
-                                        .aria_label("Command Line"),
+                                        .aria_label("Command Line")
+                                        .blue_text(TextRole::Body),
                                 ),
                         );
                 }
@@ -167,7 +169,7 @@ impl Render for SoundObjectEditor {
                         Button::new("sound-object-apply")
                             .with_size(Size::Small)
                             .outline()
-                            .label("Apply")
+                            .blue_label("Apply")
                             .disabled(readonly)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if let Some(scope) =
@@ -182,7 +184,7 @@ impl Render for SoundObjectEditor {
                     Button::new("sound-object-cancel")
                         .with_size(Size::Small)
                         .ghost()
-                        .label("Cancel")
+                        .blue_label("Cancel")
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if view.presentation == presentation
                                 && view
@@ -318,7 +320,7 @@ impl SoundObjectEditor {
         } else {
             ("sound-object-audio-file-tab", "Audio File")
         };
-        let button = Button::new(id).with_size(Size::Small).label(label);
+        let button = Button::new(id).with_size(Size::Small).blue_label(label);
         let button = if self.code_tab == code {
             button.outline()
         } else {
@@ -387,7 +389,7 @@ impl SoundObjectEditor {
                                     Button::new("sound-object-audio-browse")
                                         .with_size(Size::Small)
                                         .outline()
-                                        .label("Browse…")
+                                        .blue_label("Browse…")
                                         .disabled(readonly)
                                         .on_click(cx.listener(move |view, _, window, cx| {
                                             if let Some(scope) = view.rendered_scope(

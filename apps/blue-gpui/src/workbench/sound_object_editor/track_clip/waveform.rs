@@ -1,6 +1,7 @@
 //! A viewport projects the waveform, passage and ruler in source seconds.
 mod edges;
 use super::{Selection, SoundObjectEditor, State, WaveformPreview};
+use crate::style::BlueButton;
 use crate::style::{palette, unit};
 use blue_data::project::TrackClipDetails;
 use blue_host::AudioWaveform;
@@ -151,7 +152,7 @@ impl SoundObjectEditor {
                 .debug_selector(move || id.into())
                 .with_size(ButtonSize::Small)
                 .outline()
-                .label(label)
+                .blue_label(label)
                 .accessibility_label(accessible)
                 .disabled(disabled)
                 .on_click(cx.listener(move |view, _, window, cx| {
@@ -177,7 +178,7 @@ impl SoundObjectEditor {
                 .debug_selector(move || id.into())
                 .with_size(ButtonSize::Small)
                 .outline()
-                .label(label)
+                .blue_label(label)
                 .selected(selected)
                 .accessibility_label(accessible)
                 .disabled(disabled)
@@ -321,7 +322,7 @@ pub(super) fn view(
             .debug_selector(move || id.into())
             .with_size(ButtonSize::Small)
             .outline()
-            .label(label)
+            .blue_label(label)
             .accessibility_label(title)
             .disabled(disabled)
             .on_click(cx.listener(move |view, _, window, cx| {

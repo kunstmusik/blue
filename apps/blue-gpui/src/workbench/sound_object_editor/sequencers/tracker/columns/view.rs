@@ -13,7 +13,8 @@ pub(super) fn input(
             .aria_label(label)
             .h(unit(height))
             .w_full()
-            .disabled(disabled),
+            .disabled(disabled)
+            .blue_text(TextRole::Body),
     )
 }
 
@@ -100,7 +101,8 @@ impl TrackerColumns {
                     .aria_label("Column name")
                     .h(unit(26.))
                     .w_full()
-                    .readonly(!enabled),
+                    .readonly(!enabled)
+                    .blue_text(TextRole::Body),
             ),
             None => div().child(
                 button(("tracker-column-name", key), slot.column.name.clone())

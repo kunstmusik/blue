@@ -1,6 +1,7 @@
 //! Timeline owns a transient selection until a matching left release.
 //! Losing focus, capture, the original revision or the coordinate system cancels it.
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::RenderRange;
@@ -136,7 +137,7 @@ impl Timeline {
                                 .h(unit(17.))
                                 .px(unit(7.))
                                 .py_0()
-                                .label("Manage")
+                                .blue_label("Manage")
                                 .accessibility_label("Score Manager")
                                 .on_click(cx.listener(|timeline, _, window, cx| {
                                     timeline.open_manager(window, cx);
