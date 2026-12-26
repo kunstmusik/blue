@@ -197,10 +197,15 @@ export function checkDesktopWorkflow(name, workflow) {
 
   if (name === 'pr' || name === 'develop') {
     for (const lane of ['desktop-checks', 'desktop-packages']) {
+      const calls = jobs.filter((job) => job.uses === './.github/workflows/' + lane + '.yml');
       check(
         'DESKTOP_CALL',
-        jobs.some((job) => job.uses === './.github/workflows/' + lane + '.yml' && job.if == null),
-        'Call ' + lane + ' for each run',
+        calls.length === 1 &&
+          calls[0].if == null &&
+          calls[0].needs == null &&
+          calls[0].strategy == null &&
+          !calls[0]['continue-on-error'],
+        'Call ' + lane + ' once per run without depending on other jobs',
       );
     }
   } else if (name === 'desktop-checks') {
@@ -301,17 +306,48 @@ export function checkDesktopWorkflow(name, workflow) {
       'windows-x64': ['exe'],
       'linux-x64': ['AppImage', 'deb'],
     };
-    const runners = { 'macos-arm64': 'macos-', 'linux-x64': 'ubuntu-', 'windows-x64': 'windows-' };
-    const matrix = jobs.find((job) => job.strategy?.matrix?.include);
-    const rows = matrix?.strategy.matrix.include ?? [];
+    const runners = {
+      'macos-arm64': 'macos-26',
+      'linux-x64': 'ubuntu-22.04',
+      'windows-x64': 'windows-2022',
+    };
+    const matrix = workflow.jobs?.package;
+    const linuxJob = workflow.jobs?.['package-linux'];
+    const compatibility = workflow.jobs?.['linux-compatibility'];
+    const packages = [matrix, linuxJob];
+    const rows = packages.flatMap((job) => job?.strategy?.matrix?.include ?? []);
     check(
       'DESKTOP_MATRIX',
-      !matrix?.['continue-on-error'] &&
-        matrix?.if == null &&
-        matrix?.['runs-on'] === '${{ matrix.runs-on }}' &&
-        rows.every((row) => row['runs-on']?.startsWith(runners[row['target-id']])) &&
+      packages.every(
+        (job) =>
+          job?.['runs-on'] === '${{ matrix.runs-on }}' &&
+          !job['continue-on-error'] &&
+          job.if == null &&
+          job.needs == null &&
+          job.strategy?.['fail-fast'] === false &&
+          isDeepStrictEqual(Object.keys(job.strategy.matrix ?? {}), ['include']) &&
+          isDeepStrictEqual(job.steps, matrix?.steps) &&
+          job.env?.TARGET_ID === '${{ matrix.target-id }}' &&
+          isDeepStrictEqual(job.env, matrix?.env) &&
+          isDeepStrictEqual(job.defaults, matrix?.defaults),
+      ) &&
+        rows.every((row) => row['runs-on'] === runners[row['target-id']]) &&
         isDeepStrictEqual(rows.map((row) => row['target-id']).sort(), Object.keys(targets).sort()),
-      'Build the three native tester targets once each',
+      'Build the three native tester targets once each with the same required steps',
+    );
+    check(
+      'DESKTOP_APPIMAGE_COMPATIBILITY',
+      jobs.length === 3 &&
+        isDeepStrictEqual(
+          linuxJob?.strategy?.matrix?.include?.map((row) => row['target-id']),
+          ['linux-x64'],
+        ) &&
+        compatibility?.needs === 'package-linux' &&
+        compatibility.uses === './.github/workflows/appimage-compat.yml' &&
+        compatibility.if == null &&
+        compatibility.strategy == null &&
+        !compatibility['continue-on-error'],
+      'Run AppImage compatibility once after Linux succeeds, independently of other platforms',
     );
     const steps = matrix?.steps ?? [];
     const setup = steps.findIndex(
@@ -320,6 +356,22 @@ export function checkDesktopWorkflow(name, workflow) {
         !step['continue-on-error'] &&
         step.uses === './.github/actions/setup-blue-build' &&
         String(step.with?.['require-runtime-score-host']) === 'true',
+    );
+    const deployment = commandIndex(
+      steps,
+      /^echo "MACOSX_DEPLOYMENT_TARGET=15\.0" >> "\$GITHUB_ENV"$/,
+      "runner.os == 'macOS'",
+    );
+    check(
+      'DESKTOP_BUILD_ENVIRONMENT',
+      deployment >= 0 &&
+        deployment < setup &&
+        steps.some(
+          (step) =>
+            step.uses?.startsWith('actions/cache@') &&
+            step.with?.key?.includes('${{ matrix.runs-on }}-blue-test-release-'),
+        ),
+      'Set the macOS 15 deployment target before setup and separate release caches by runner image',
     );
     const java = commandIndex(steps, /^mvn -q -f packages\/blue-java\/pom\.xml clean verify$/m);
     const manual = commandIndex(steps, /^quarto render docs\/manual --to html$/m);
@@ -363,9 +415,7 @@ export function checkDesktopWorkflow(name, workflow) {
         verify > stage,
       'Build GPUI, verify the engine, stage the release payload and verify installers before upload',
     );
-    const uploads = jobs
-      .flatMap((job) => job.steps ?? [])
-      .filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
     check(
       'DESKTOP_UPLOAD_COUNT',
       uploads.length === 4,

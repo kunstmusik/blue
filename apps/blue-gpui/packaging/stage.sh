@@ -97,6 +97,14 @@ def report(*args):
 for binary in (app, engine, client):
     if platform == "darwin":
         valid = "arm64" in report("lipo", "-archs", binary).split()
+        if os.getenv("GITHUB_ACTIONS"):
+            metadata = report("xcrun", "vtool", "-arch", "arm64", "-show-build", binary)
+            fields = dict(line.split() for line in metadata.splitlines() if len(line.split()) == 2)
+            minimum = fields.get("minos", "")
+            require(fields.get("platform") == "MACOS" and minimum, "Missing macOS version for " + str(binary))
+            print(binary.name, "minimum macOS", minimum)
+            version = tuple(map(int, minimum.split(".")))
+            require(version <= (15, 0, 0), "Requires macOS newer than 15.0: " + str(binary))
     elif platform == "linux":
         valid = "x86-64" in report("file", "-b", binary)
     else:

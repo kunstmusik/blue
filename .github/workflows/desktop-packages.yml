@@ -15,20 +15,21 @@ jobs:
       matrix:
         include:
           - target-id: macos-arm64
-            runs-on: macos-15
-          - target-id: linux-x64
-            runs-on: ubuntu-22.04
+            runs-on: macos-26
           - target-id: windows-x64
             runs-on: windows-2022
-    defaults:
+    defaults: &package-defaults
       run:
         shell: bash
-    env:
+    env: &package-env
       TARGET_ID: ${{ matrix.target-id }}
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
-    steps:
+    steps: &package-steps
       - uses: actions/checkout@v5
+      - name: Keep macOS 15 as the deployment target
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-blue-build
         with:
           require-runtime-score-host: 'true'
@@ -60,7 +61,7 @@ jobs:
             ~/.cargo/git/db/
             apps/blue-gpui/target/release/build/*
             !apps/blue-gpui/target/release/build/blue-*
-          key: ${{ runner.os }}-${{ runner.arch }}-blue-test-release-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-test-release-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock') }}
       - name: Identify the Rust version and test revision
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -133,6 +134,21 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Let AppImage checks start even when another platform is queued or fails.
+  package-linux:
+    name: ${{ matrix.target-id }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target-id: linux-x64
+            runs-on: ubuntu-22.04
+    defaults: *package-defaults
+    env: *package-env
+    steps: *package-steps
+
   linux-compatibility:
-    needs: package
+    needs: package-linux
     uses: ./.github/workflows/appimage-compat.yml

@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: [ubuntu-24.04, windows-2022, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -121,7 +121,7 @@ jobs:
           grep -F "loopback_tcp_bound_probes_both_ports_before_reporting_ready ... ok" "$RUNNER_TEMP/engine-tests.log"
 
   gpui:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     defaults:
       run:
@@ -159,7 +159,7 @@ jobs:
             !apps/blue-gpui/target/debug/build/blue-data
             !apps/blue-gpui/target/debug/build/blue-gpui
             !apps/blue-gpui/target/debug/build/blue-host
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-macos-26-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
       - name: Check the independent desktop dependency inventory
         run: node ../../scripts/rust-licenses.mjs gpui
       - name: Check desktop assets and font notices
@@ -251,7 +251,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-22.04, windows-2022]
+        os: [macos-26, ubuntu-22.04, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:

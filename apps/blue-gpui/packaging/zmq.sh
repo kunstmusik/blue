@@ -35,6 +35,9 @@ cp "native/blue-engine/triplets/$base.cmake" "$work/triplets/$triplet.cmake"
 cat >> "$work/triplets/$triplet.cmake" <<'CMAKE'
 
 set(VCPKG_BUILD_TYPE release)
+if(VCPKG_CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(VCPKG_OSX_DEPLOYMENT_TARGET "15.0")
+endif()
 if(PORT STREQUAL "zeromq")
     set(VCPKG_LIBRARY_LINKAGE dynamic)
     # The pinned port otherwise derives WITH_LIBSODIUM_STATIC from BUILD_STATIC.

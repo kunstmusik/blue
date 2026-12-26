@@ -43,9 +43,21 @@ test('each entry point covers the same three branches and invokes both lanes', (
     rejected(name, 'DESKTOP_TRIGGER', (draft) => {
       draft.on[name === 'pr' ? 'pull_request' : 'push'].branches.pop();
     });
-    rejected(name, 'DESKTOP_CALL', (draft) => {
-      Object.values(draft.jobs).find((job) => job.uses?.endsWith('desktop-packages.yml')).if =
-        'false';
+    for (const id of ['checks', 'installers']) {
+      for (const change of [
+        { if: 'false' },
+        { needs: id === 'checks' ? 'installers' : 'checks' },
+        { strategy: { matrix: { repeat: [1, 2] } } },
+        { 'continue-on-error': true },
+      ]) {
+        rejected(name, 'DESKTOP_CALL', (draft) => Object.assign(draft.jobs[id], change));
+      }
+      rejected(name, 'DESKTOP_CALL', (draft) => {
+        draft.jobs.duplicate = draft.jobs[id];
+      });
+    }
+    rejected(name, 'DESKTOP_TRIGGER', (draft) => {
+      draft.on.push = {};
     });
   }
   rejected('pr', 'DESKTOP_TRIGGER', (draft) => {
@@ -131,6 +143,35 @@ function packageJob(draft) {
   return Object.values(draft.jobs).find((job) => job.strategy?.matrix?.include);
 }
 
+test('package each target on its reviewed runner with the matrix target ID', () => {
+  for (const [target, replacement] of [
+    ['macos-arm64', 'macos-15'],
+    ['windows-x64', 'windows-latest'],
+    ['linux-x64', 'ubuntu-latest'],
+  ]) {
+    rejected(packages, 'DESKTOP_MATRIX', (draft) => {
+      const rows = Object.values(draft.jobs).flatMap((job) => job.strategy?.matrix.include ?? []);
+      rows.find((row) => row['target-id'] === target)['runs-on'] = replacement;
+    });
+  }
+  rejected(packages, 'DESKTOP_MATRIX', (draft) => {
+    for (const id of ['package', 'package-linux']) draft.jobs[id].env.TARGET_ID = 'linux-x64';
+  });
+});
+
+test('retain the macOS deployment target and isolate caches when runner images change', () => {
+  requireCommand(
+    packages,
+    'DESKTOP_BUILD_ENVIRONMENT',
+    packageJob,
+    'MACOSX_DEPLOYMENT_TARGET=15.0',
+  );
+  rejected(packages, 'DESKTOP_BUILD_ENVIRONMENT', (draft) => {
+    const cache = packageJob(draft).steps.find((step) => step.uses?.startsWith('actions/cache@'));
+    cache.with.key = cache.with.key.replace('${{ matrix.runs-on }}-', '');
+  });
+});
+
 test('the target matrix, release payload and installer verification are required', () => {
   rejected(packages, 'DESKTOP_MATRIX', (draft) => {
     packageJob(draft).strategy.matrix.include[0]['target-id'] = 'macos-x64';
@@ -157,6 +198,30 @@ test('the target matrix, release payload and installer verification are required
     '/packaging/installers.sh',
   ]) {
     requireCommand(packages, 'DESKTOP_BUILD', packageJob, script);
+  }
+});
+
+test('AppImage checks require only a successful Linux package and respect cancellation', () => {
+  for (const change of [
+    { needs: 'package' },
+    { needs: ['package-linux', 'package'] },
+    { if: 'always()' },
+    { 'continue-on-error': true },
+    { strategy: { matrix: { repeat: [1, 2] } } },
+  ]) {
+    rejected(packages, 'DESKTOP_APPIMAGE_COMPATIBILITY', (draft) => {
+      Object.assign(draft.jobs['linux-compatibility'], change);
+    });
+  }
+  rejected(packages, 'DESKTOP_APPIMAGE_COMPATIBILITY', (draft) => {
+    draft.jobs['package-linux'].strategy.matrix.include.push(
+      draft.jobs.package.strategy.matrix.include.pop(),
+    );
+  });
+  for (const change of [{ needs: 'package' }, { 'continue-on-error': true }, { steps: [] }]) {
+    rejected(packages, 'DESKTOP_MATRIX', (draft) =>
+      Object.assign(draft.jobs['package-linux'], change),
+    );
   }
 });
 
