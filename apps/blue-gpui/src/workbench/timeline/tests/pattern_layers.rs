@@ -2,7 +2,7 @@ use super::*;
 use gpui::MouseButton::Left;
 use std::sync::atomic::Ordering;
 
-fn fixture() -> String {
+pub(in crate::workbench::timeline) fn fixture() -> String {
     TARGETS.replace("  </score>", r#"
     <patternsLayerGroup name="Parts"><patternBeatsLength>1</patternBeatsLength>
         <patternLayers>
@@ -21,6 +21,8 @@ fn pattern_stroke_owns_row_skips_reverses_and_erases_in_one_operation(cx: &mut T
     let (dir, shell, project, mut view) = setup(cx, &fixture());
     let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
     let state = |cx: &App| timeline.read(cx).groups[1].layers.clone();
+    view.update(|w, _| w.activate_window());
+    view.run_until_parked();
     let initial = cx.read(state);
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));

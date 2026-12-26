@@ -472,7 +472,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 14] {
+    ) -> [Subscription; 15] {
         [
             Self::subscribe_main(
                 cx,
@@ -547,6 +547,22 @@ impl Workbench {
                 },
             ),
             Self::subscribe_main(cx, score, window, Self::score_clipboard_command),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, score, event: &timeline::CellEdit, w, cx| {
+                    if this.timeline.as_ref() != Some(score)
+                        || this.timeline_host(cx) != Some(event.host())
+                        || !event.current(score.read(cx), cx)
+                    {
+                        return;
+                    }
+                    if this.apply_project_command(event.command(), w, cx) {
+                        score.update(cx, |s, cx| event.finish(s, cx));
+                    }
+                },
+            ),
             Self::subscribe_main(cx, score, window, Self::freeze_score_object),
             Self::subscribe_main(
                 cx,

@@ -6,7 +6,7 @@ mod header_context;
 mod layer_selection_tests;
 mod object_properties;
 mod pattern_grid;
-mod pattern_layers;
+pub(super) mod pattern_layers;
 mod piano_roll;
 mod redraw;
 use super::{Axis, MAX_ZOOM, ProjectEditor};
@@ -1322,7 +1322,7 @@ fn type_marker_name(view: &mut VisualTestContext, name: &str) {
     view.run_until_parked();
 }
 
-fn marker_project_key(view: &mut VisualTestContext, key: &str) {
+pub(super) fn marker_project_key(view: &mut VisualTestContext, key: &str) {
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {

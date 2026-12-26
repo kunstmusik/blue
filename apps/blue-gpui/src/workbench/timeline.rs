@@ -25,6 +25,8 @@ use multi::{MultiLine, RangeItem, RangeLayout};
 pub(super) mod marks;
 mod note_processors;
 mod pattern_layers;
+mod pattern_transfer;
+pub(super) use pattern_transfer::CellEdit;
 mod placement;
 mod ruler;
 mod selection;
@@ -363,6 +365,7 @@ pub(super) struct Timeline {
     marker_focus: FocusHandle,
     stroke: Option<pattern_layers::Stroke>,
     stroke_focus: FocusHandle,
+    cells: pattern_transfer::Cells,
     placement: Option<PlacementGesture>,
     placement_focus: FocusHandle,
     track_copy_focus: FocusHandle,
@@ -605,7 +608,8 @@ impl Timeline {
             curves.replace_catalog(&catalog);
             automation.replace_catalog(catalog);
         }
-        cx.observe(&project, |_this, _, cx| {
+        cx.observe(&project, |_this, project, cx| {
+            _this.cells.reconcile(project.read(cx).transport());
             #[cfg(test)]
             {
                 _this.work.project_notifications += 1;
@@ -639,6 +643,7 @@ impl Timeline {
             marker_focus: cx.focus_handle(),
             stroke: None,
             stroke_focus: cx.focus_handle(),
+            cells: Default::default(),
             placement: None,
             placement_focus: cx.focus_handle(),
             track_copy_focus: cx.focus_handle(),
@@ -1131,7 +1136,11 @@ impl Timeline {
                 cx,
             )
         };
-        let blank = if layer.accepts_new_phrase
+        let blank = if section.kind == "patterns"
+            && let Some(scope) = self.structure_scope(true, paint, cx)
+        {
+            self.structure_menu(blank, &scope, StructureMenu::Pattern(layer.key.clone()), cx)
+        } else if layer.accepts_new_phrase
             && let Some(scope) = &scope
         {
             self.structure_menu(
@@ -1622,6 +1631,7 @@ impl Render for Timeline {
             self.follow(axis, beat, window.rem_size());
         }
         let layout = ScoreLayout::default();
+        let key_layout = layout.clone();
         let curves = Rc::new(CurveFrame::new(project.transport(), &self.scroll));
         let ranges = RangeLayout::default();
         let selection = Rc::from(project.score_selection());
@@ -1933,7 +1943,13 @@ impl Render for Timeline {
         div()
             .child(div().absolute().track_focus(&self.stroke_focus))
             .track_focus(&self.placement_focus)
-            .on_key_down(cx.listener(Self::score_shortcut))
+            .on_key_down(cx.listener(move |s, event, w, cx| {
+                if s.stroke_focus.is_focused(w) {
+                    s.pattern_shortcut(event, &key_layout, axis, w, cx);
+                } else {
+                    s.score_shortcut(event, w, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

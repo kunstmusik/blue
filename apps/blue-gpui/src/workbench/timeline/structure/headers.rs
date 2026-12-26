@@ -192,6 +192,60 @@ impl Menu {
             .item(remove)
     }
 
+    fn source_item(&self, layer: &TimelineLayer, label: &'static str) -> PopupMenuItem {
+        let source = layer
+            .objects
+            .first()
+            .map(|o| (o.key.clone(), o.target.clone(), o.kind));
+
+        self.item(
+            command(label).disabled(source.is_none()),
+            move |s, w, cx| {
+                if s.pattern_draft_blocked(cx) {
+                    file_drop::refuse(file_drop::PENDING, w, cx);
+                    return;
+                }
+                if let Some((key, target, kind)) = &source {
+                    if let Some(target) = target {
+                        cx.emit(PickScore(target.clone()));
+                    } else if kind.ends_with("PolyObject") {
+                        cx.emit(Navigate::Enter(key.clone()));
+                    } else {
+                        file_drop::refuse(
+                            &format!(
+                                "The {} editor does not support embedded Pattern sources yet.",
+                                kind.rsplit('.').next().unwrap_or(kind)
+                            ),
+                            w,
+                            cx,
+                        );
+                    }
+                }
+            },
+        )
+    }
+    pub(super) fn pattern(
+        &self,
+        mut menu: PopupMenu,
+        target: pattern_transfer::Target,
+        cx: &App,
+    ) -> PopupMenu {
+        let Some(timeline) = self.timeline.upgrade() else {
+            return menu;
+        };
+        let s = timeline.read(cx);
+        let Some(layer) = target.layer(s) else {
+            return menu;
+        };
+        for action in pattern_transfer::Action::ALL {
+            let item = command(action.label()).disabled(!target.enabled(s, action));
+            let target = target.clone();
+            menu = menu.item(self.item(item, move |s, w, cx| {
+                s.transfer_cell(&target, action, w, cx)
+            }));
+        }
+        menu.separator().item(self.source_item(layer, "Properties"))
+    }
     pub(super) fn row(
         &self,
         mut menu: PopupMenu,
@@ -233,36 +287,10 @@ impl Menu {
             .map(PlacementKey::to_opaque_id)
             .unwrap_or_else(|| s.groups[g].key.to_opaque_id());
         let pattern = section.kind == "patterns";
-        let source = layer
-            .objects
-            .first()
-            .map(|o| (o.key.clone(), o.target.clone(), o.kind));
-        let source_item = |label| {
-            let source = source.clone();
-            self.item(
-                command(label).disabled(source.is_none()),
-                move |_, w, cx| {
-                    if let Some((key, target, kind)) = &source {
-                        if let Some(target) = target {
-                            cx.emit(PickScore(target.clone()));
-                        } else if kind.ends_with("PolyObject") {
-                            cx.emit(Navigate::Enter(key.clone()));
-                        } else {
-                            file_drop::refuse(
-                                &format!(
-                                    "The {} editor does not support embedded Pattern sources yet.",
-                                    kind.rsplit('.').next().unwrap_or(kind)
-                                ),
-                                w,
-                                cx,
-                            );
-                        }
-                    }
-                },
-            )
-        };
         if pattern {
-            menu = menu.item(source_item("Edit Sound Object")).separator();
+            menu = menu
+                .item(self.source_item(layer, "Edit Sound Object"))
+                .separator();
         }
         let add = |index| {
             (n == 1).then(|| StructureEdit::AddLayer {
@@ -309,7 +337,7 @@ impl Menu {
             .item(self.edit("Push Down", selection.push(&sections, true)))
             .separator();
         if pattern {
-            menu = menu.item(source_item("Properties")).separator();
+            menu = menu.item(self.source_item(layer, "Properties")).separator();
         } else if let Some(default) = layer.default_height {
             let guard = self.clone();
             let single = Heights::single(&scope, layer.height, section.kind == "tracks");

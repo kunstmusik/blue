@@ -2096,3 +2096,32 @@ guarding conflicting panel drafts. macOS desktop verification passed
 tests, portable checks, lint, OpenSpec and whitespace checks cover the
 batch. Original GPL work, no added dependencies, runtime services or
 packaging changes.
+
+## Phase 201b Pattern cell clipboard
+
+Compared the same two Pulse rows and empty row as Phase 201a in running
+Electron and GPUI on macOS, dark 1200×768 / 100% and 900×650 / 120% at
+scale 2. Copied a separate phrase in Electron first. Both menus order
+Cut, Copy, Paste, Delete, then Properties. Inactive targets dim the first
+two and Delete. Paste activates after copying a Pattern step, independently
+of the Score clipboard. Compared the pasted block with ruler spacing at
+both sizes. The disposable GPUI capture harness simulated an active frame
+for menu dispatch. The production checks run with the actual focus guards.
+GPUI retains the group banner and a keyboard focus mark. No physical
+keyboard, other platform or pixel identity claim.
+
+Ten focused tests cover offset mapping, overflow, duplicates, clipped
+rows, clipboard ownership, stale cut, unrelated property text, undo to
+clean, no-op paste preserving redo, branching, far extent and empty row
+encoding. Checked source routing on active and empty cells, same-name
+rows and the explicit unsupported-source refusal. Focused shortcuts
+cannot edit the old Score selection. Review added a guard before taking
+focus from other drafts, a visible cell marker and rejection of offscreen
+and ambiguous drag destinations. Existing [Pattern edits](../project-editing/evidence.md#phase-201a-pattern-cells-and-timing)
+provide the same typed history, conflict, reload, timing and playback
+path. User copying is single-cell. Multi-offset mapping is tested with
+a fixture only.
+
+The macOS desktop suite passed 1,886 tests with 110 ignored, both Clippy
+passes and build. Original GPL work with unchanged runtime, Node helper,
+dependencies and packaging.

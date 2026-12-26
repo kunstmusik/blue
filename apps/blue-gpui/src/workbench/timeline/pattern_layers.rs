@@ -27,6 +27,7 @@ pub(super) struct Stroke {
     viewport: Bounds<Pixels>,
     offset: Point<Pixels>,
     row: LayerKey,
+    start: Point<Pixels>,
     group: String,
     length: u32,
     span: Span,
@@ -34,7 +35,7 @@ pub(super) struct Stroke {
     _escape: Subscription,
 }
 
-fn hit(space: DragSpace, x: Pixels, length: u32) -> Option<u32> {
+pub(super) fn hit(space: DragSpace, x: Pixels, length: u32) -> Option<u32> {
     let local = x / space.rem;
     let axis = space.axis;
     if !(0.0..axis.width()).contains(&local) {
@@ -105,6 +106,7 @@ impl Timeline {
             .as_ref()
             .filter(|s| s.row == key)
             .map(|s| s.span);
+        let focused = self.focused_cell(&key, cx);
         let grid = blank.child(
             canvas(
                 |_, _, _| {},
@@ -169,6 +171,17 @@ impl Timeline {
                     } else {
                         draw(first, end);
                     }
+                    if let Some(index) = focused
+                        && entity.read(cx).stroke_focus.is_focused(window)
+                    {
+                        let x = bounds.left() + rem * axis.x(f64::from(index) * beats);
+                        let right = bounds.left() + rem * axis.x(f64::from(index + 1) * beats);
+                        let mark = Bounds::new(
+                            point(x, bounds.bottom() - px(2.)),
+                            size((right - x).max(px(1.)), px(2.)),
+                        );
+                        window.paint_quad(fill(mark, rgb(palette::FOCUS)));
+                    }
                 },
             )
             .absolute()
@@ -221,6 +234,7 @@ impl Timeline {
                         });
                     }
                 });
+                s.cells.forget_target();
                 w.focus(&s.stroke_focus, cx);
                 s.stroke = Some(Stroke {
                     scope: scope.clone(),
@@ -228,6 +242,7 @@ impl Timeline {
                     viewport,
                     offset,
                     row: row.clone(),
+                    start: e.position,
                     group: group.clone(),
                     length,
                     span: Span {
@@ -304,7 +319,13 @@ impl Timeline {
             let patch = history
                 .document()
                 .layer_patch(s.group, LayerEdit::SetPatternCells { updates });
-            cx.emit(ProjectOperation::Layer(patch));
+            if s.span.first == s.span.last && (position.y - s.start.y).abs() <= px(2.) {
+                cx.emit(CellEdit::paint(patch, s.scope, s.row, index));
+            } else {
+                // A range or a stroke released over a different row is
+                // not an unambiguous keyboard destination.
+                cx.emit(ProjectOperation::Layer(patch));
+            }
         }
     }
 }

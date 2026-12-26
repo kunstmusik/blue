@@ -17,11 +17,11 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone)]
 pub(super) struct StructureScope {
     mode: curves::ScoreMode,
-    host: AnyWindowHandle,
+    pub(super) host: AnyWindowHandle,
     root: EntityId,
     inspected: Option<PlacementKey>,
-    document: String,
-    revision: u32,
+    pub(super) document: String,
+    pub(super) revision: u32,
     path: Vec<PlacementKey>,
     pub(super) axis: Axis,
     selection: Rc<[String]>,
@@ -35,6 +35,7 @@ pub(in crate::workbench) struct FreezeRequest {
 }
 
 pub(super) enum StructureMenu {
+    Pattern(LayerKey),
     Header(LayerKey),
     Spacer(String),
     Layer {
@@ -56,6 +57,7 @@ pub(super) enum StructureMenu {
 }
 
 enum Choices {
+    Pattern(pattern_transfer::Target),
     Header(LayerKey),
     Spacer(String),
     Create(
@@ -97,6 +99,7 @@ impl Timeline {
         if self.structure_popup.is_none() {
             self.structure_generation += 1;
         }
+        self.cells.host_changed(host);
         self.audio_picker.host_changed(host);
         self.height_host_changed(host, cx);
         if self
@@ -589,10 +592,14 @@ impl Timeline {
         let menu_scope = scope.clone();
         let scope = scope.clone();
         let timeline = cx.weak_entity();
-        let preview = self.placement.is_some();
+        let preview = self.placement.is_some() || self.stroke.is_some();
         // Capture before a focusable name can take focus from an inline
         // field. Consuming the bubble alone comes too late to prevent blur.
-        let header = matches!(target, StructureMenu::Header(_) | StructureMenu::Spacer(_));
+        let header = matches!(
+            target,
+            StructureMenu::Header(_) | StructureMenu::Spacer(_) | StructureMenu::Pattern(_)
+        );
+        let pattern = matches!(target, StructureMenu::Pattern(_));
         let keyboard = request.clone();
         el.when_some(
             match &target {
@@ -618,11 +625,12 @@ impl Timeline {
             },
         )
         .when(header, |el| {
-            el.capture_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, window, cx| {
+            el.capture_any_mouse_down(cx.listener(move |s, event: &MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Right
                     && (s.layer_activity.is_some()
                         || s.marker_activity.is_some()
-                        || s.inline_draft_blocked(cx))
+                        || s.inline_draft_blocked(cx)
+                        || (pattern && s.pattern_draft_blocked(cx)))
                 {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -635,7 +643,7 @@ impl Timeline {
                 window.prevent_default();
                 let _ = pressed.take();
                 s.structure_generation += 1;
-                let had_placement = s.placement.is_some();
+                let had_placement = s.placement.is_some() || s.stroke.is_some();
                 s.cancel_placement(cx);
                 if s.gesture.take().is_some() {
                     cx.notify();
@@ -650,6 +658,15 @@ impl Timeline {
                     return;
                 }
                 let choices = match &target {
+                    StructureMenu::Pattern(row) => {
+                        let Some(target) = s.pattern_target(&scope, row, event.position, window)
+                        else {
+                            return;
+                        };
+                        s.cells.set_target(target.clone());
+                        window.focus(&s.stroke_focus, cx);
+                        Choices::Pattern(target)
+                    }
                     StructureMenu::Header(key) => Choices::Header(key.clone()),
                     StructureMenu::Spacer(owner) => Choices::Spacer(owner.clone()),
                     StructureMenu::Layer {
@@ -874,7 +891,10 @@ impl Timeline {
                 s.structure_popup = Some(OpenMenu {
                     popup: popup.downgrade(),
                     targets: match &choices {
-                        Choices::Header(_) | Choices::Spacer(_) | Choices::Create(..) => vec![],
+                        Choices::Pattern(_)
+                        | Choices::Header(_)
+                        | Choices::Spacer(_)
+                        | Choices::Create(..) => vec![],
                         Choices::TrackClip { target } => {
                             vec![target.clone()]
                         }
@@ -974,6 +994,10 @@ impl Timeline {
                 )
             };
             match choices {
+                Choices::Pattern(target) => {
+                    headers::Menu::new(timeline.clone(), menu_scope, generation)
+                        .pattern(menu, target, cx)
+                }
                 Choices::Header(key) => {
                     headers::Menu::new(timeline.clone(), menu_scope, generation)
                         .row(menu, key, window, cx)

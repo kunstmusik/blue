@@ -950,6 +950,14 @@ group and choose **Set Step Length…** to change the number of beats per
 cell. Existing cells keep their indices. Changes sound on the next Play.
 Use the row header to edit a supported source separately from its triggers.
 
+Right-click a cell for **Cut**, **Copy**, **Paste**, **Delete** and
+**Properties**. Properties opens the row source, even on an empty cell.
+Copying a step copies its active flag. Pasting on a different row uses
+that row’s own source. The Pattern clipboard is private to the project
+session and leaves text and Score object clipboards alone. Use Cmd/Ctrl+C,
+X or V and Delete on a focused cell. A drag through several steps does
+not select a keyboard destination.
+
 ### Arrange several phrases
 
 Right-click blank space on a Sound layer or Track. **Select Layer** selects
