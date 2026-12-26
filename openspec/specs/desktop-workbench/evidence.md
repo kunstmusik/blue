@@ -1931,3 +1931,9 @@ Review found that resizing or a manual scroll could hide a focused slot. Track v
 Compared Electron AudioPlayerPanel and AudioPlayerWaveform and the [two empty player captures](panel-review.md). F6 and waveform-focused keys extend the reference. O opens the picker, Space plays or pauses, Home, End and the arrows seek, L toggles looping and Escape cancels staging or stops and rewinds. Typing in a project editor stays local. A reveal uses the Window registry. A prepared project token survives the preview controls.
 
 Adversarial review found that keyboard clicks on release could also seek to zero. Only pointer clicks now seek by position. A GPUI test sends key down, repeat and up for Space and Enter at a nonzero position. The desktop suite passed 1,813 tests with 110 ignored. Ran the ignored trusted preview test separately against the local blue-engine. It passed with 24,000 stereo frames at 48 kHz and the expected sample values after a half-second seek. This verifies an offline excerpt. Physical audio, OS function-key handling, other formats and numeric screen-reader seek feedback remain open.
+
+## Phase 190 — Output log commands
+
+Compared Electron OutputPanel.tsx and the two initial [Output views](panel-review.md). Blue retains an explicit engine status. Copy All, Select All and Clear act on the engine text. Cmd/Ctrl+L is scoped to Output and leaves the project Loop command available elsewhere. Partial text selection and Electron's per-tab controls remain open.
+
+Independent review covered retained and unpublished bytes, notice offsets and replay. The log selection and clear test checks control labels, enablement, clipboard, project history, diagnostics and retention after an unrelated notification. The engine test verifies pending bytes, later notices and new runs. `pnpm rust:ui:verify` passed 1,813 tests with 110 ignored. Detached native window keyboard dispatch and screen-reader output are unverified.

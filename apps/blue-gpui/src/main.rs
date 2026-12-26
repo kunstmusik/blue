@@ -102,6 +102,7 @@ gpui::actions!(
         ShowProperties,
         ShowScoreEditor,
         ShowOutput,
+        ClearOutput,
         ShowMixer,
         ShowLibraries,
         OpenBlueShare,
@@ -222,6 +223,11 @@ fn bind_actions(cx: &mut App) {
             "ctrl-shift-z",
         ]
     };
+    let loop_key = if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-l"
+    };
     cx.bind_keys([
         KeyBinding::new(
             "ctrl-space",
@@ -245,15 +251,8 @@ fn bind_actions(cx: &mut App) {
         ),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
         KeyBinding::new("f9", RenderStopProject, None),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-l"
-            } else {
-                "ctrl-l"
-            },
-            ToggleLoop,
-            None,
-        ),
+        KeyBinding::new(loop_key, ToggleLoop, None),
+        KeyBinding::new(loop_key, ClearOutput, Some("OutputLog")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-a"

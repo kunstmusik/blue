@@ -1,4 +1,5 @@
-use crate::style::{BlueTypography, TextRole};
+use crate::engine::LogPosition;
+use crate::style::{BlueButton, BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::{
     pattern_editor::PatternEditor, piano_roll::PianoRollEditor, score_preview,
@@ -7,11 +8,20 @@ use crate::workbench::{
 use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
+use gpui_kit::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    input,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{component::ActiveTheme, *};
 use std::{cell::Cell, rc::Rc};
 
 pub struct Output {
+    pub(crate) focus: FocusHandle,
+    published: (u64, LogPosition),
+    cleared: (u64, LogPosition),
+    selected: bool,
     status: String,
     heading: SharedString,
     messages: SharedString,
@@ -28,20 +38,29 @@ impl Output {
         let subscription = cx.observe(player, |this, player, cx| {
             let player = player.read(cx);
             let status = player.status();
-            let messages = player.messages();
+            let published = player.output_position();
+            let changed = this.published != published;
             let failed = player.failed;
-            if this.status == status && this.messages == messages && this.failed == failed {
+            if this.status == status && !changed && this.failed == failed {
                 return;
             }
             if this.status != status {
                 this.heading = format!("blue-engine  /  {status}").into();
                 this.status = status;
             }
-            this.messages = messages;
+            if changed {
+                this.published = published;
+                this.messages = player.output_since(this.cleared);
+                this.selected = false;
+            }
             this.failed = failed;
             cx.notify();
         });
         Self {
+            focus: cx.focus_handle(),
+            published: player.read(cx).output_position(),
+            cleared: Default::default(),
+            selected: false,
             heading: format!("blue-engine  /  {status}").into(),
             status,
             messages: player.read(cx).messages(),
@@ -51,6 +70,49 @@ impl Output {
             syntax: None,
             _subscription: subscription,
         }
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        if !self.messages.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.messages.to_string()));
+        }
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.messages.is_empty() {
+            self.cleared = self.published;
+            self.messages = SharedString::default();
+            self.selected = false;
+            cx.notify();
+        }
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        if !self.messages.is_empty() && !self.selected {
+            self.selected = true;
+            cx.notify();
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = event.keystroke.modifiers;
+        let command = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control
+        };
+        let shortcut = command && !m.shift && !m.alt;
+        match event.keystroke.key.as_str() {
+            "a" if shortcut => self.select_all(cx),
+            "c" if shortcut => self.copy(cx),
+            "escape" if self.selected && m == Modifiers::default() => {
+                self.selected = false;
+                cx.notify();
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
     }
 
     fn sync_project(&mut self, project: &ProjectEditor) -> bool {
@@ -89,13 +151,18 @@ impl Output {
 
 impl Render for Output {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("output-log")
-            .overflow_y_scroll()
-            .size_full()
-            .p_2()
+        let empty = self.messages.is_empty();
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .debug_selector(|| "output-status".into())
                     .text_color(if self.failed {
                         rgb(palette::DANGER)
@@ -103,6 +170,48 @@ impl Render for Output {
                         rgb(palette::PRIMARY)
                     })
                     .child(self.heading.clone()),
+            )
+            .child(
+                Button::new("output-copy")
+                    .debug_selector(|| "output-copy".into())
+                    .ghost()
+                    .xsmall()
+                    .blue_label_role("Copy All", TextRole::Callout)
+                    .accessibility_label("Copy all engine output")
+                    .disabled(empty)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.copy(cx);
+                    })),
+            )
+            .child(
+                Button::new("output-clear")
+                    .debug_selector(|| "output-clear".into())
+                    .ghost()
+                    .xsmall()
+                    .blue_label_role("Clear", TextRole::Callout)
+                    .accessibility_label("Clear engine output")
+                    .disabled(empty)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.clear(cx);
+                    })),
+            );
+        let log = div()
+            .id("output-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .font_family(cx.theme().mono_font_family.clone())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    if this.selected {
+                        this.selected = false;
+                        cx.notify();
+                    }
+                }),
             )
             .children(self.syntax.iter().map(|(label, color)| {
                 div()
@@ -132,10 +241,32 @@ impl Render for Output {
                     .debug_selector(|| "output-messages".into())
                     .py_2()
                     .blue_text(TextRole::Body)
+                    .when(self.selected, |el| el.bg(rgba(palette::SELECTION)))
                     .child(self.messages.clone()),
-            )
+            );
+        div()
+            .id("output-log")
+            .debug_selector(|| "output-log".into())
+            .role(accesskit::Role::Log)
+            .key_context("OutputLog")
+            .aria_label("Engine output")
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .bg(rgb(palette::BACKGROUND))
-            .font_family(cx.theme().mono_font_family.clone())
+            .border_1()
+            .border_color(rgb(palette::BACKGROUND))
+            .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+            .p_2()
+            .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, _: &crate::ClearOutput, _, cx| this.clear(cx)))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| this.select_all(cx)))
+            .child(toolbar)
+            .child(log)
     }
 }
 

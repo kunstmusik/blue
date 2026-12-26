@@ -753,7 +753,13 @@ impl Workbench {
             }
             output
         });
-        let output_pane = pane(PanelKey::Output, output, PaneFocus::TrackContainer, cx);
+        let output_pane = pane(
+            PanelKey::Output,
+            output.clone(),
+            PaneFocus::LeaveUntracked,
+            cx,
+        );
+        output_pane.update(cx, |pane, cx| pane.focus = output.read(cx).focus.clone());
         let output = PanelId::from(output_pane.entity_id());
         bottom.push(output_pane);
         if let Some(view) = &mixer {
@@ -2409,6 +2415,8 @@ mod mixer_test;
 mod opcodes_test;
 #[cfg(test)]
 mod orchestra_test;
+#[cfg(test)]
+mod output_test;
 
 #[cfg(test)]
 mod score_editor_test;

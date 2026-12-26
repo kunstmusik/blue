@@ -26,8 +26,8 @@ use gpui_kit::{Context, SharedString, Task};
 use meter::MeterPass;
 pub(crate) use meter::{MeterFrame, MeterLane, MeterObservation, MeterPassId};
 pub(crate) use meter::{MeterLayout, MeterStrip, meter_layout_supported};
-pub(crate) use output::Log;
 use output::capture;
+pub(crate) use output::{Log, LogPosition};
 use std::{
     env,
     io::{self, Read, Write},
@@ -338,7 +338,7 @@ pub struct Player {
     pub(crate) generation: Arc<Mutex<()>>,
     monitor: Option<Task<()>>,
     log: Log,
-    messages: SharedString,
+    messages: output::PublishedLog,
     outcome: Option<String>,
     pub failed: bool,
     pub(crate) new_notice: bool,
@@ -645,7 +645,19 @@ impl Player {
     }
 
     pub fn messages(&self) -> SharedString {
-        self.messages.clone()
+        self.messages.text.clone()
+    }
+
+    pub(crate) fn output_position(&self) -> (u64, LogPosition) {
+        (self.transport_epoch, self.messages.position)
+    }
+
+    pub(crate) fn output_since(&self, cleared: (u64, LogPosition)) -> SharedString {
+        if self.transport_epoch == cleared.0 {
+            self.messages.since(cleared.1)
+        } else {
+            self.messages()
+        }
     }
 
     pub(crate) fn report_input(&mut self, error: String, cx: &mut Context<Self>) {
@@ -669,7 +681,7 @@ impl Player {
         self.transport_epoch = next_run();
         self.new_notice = false;
         self.log = Log::default();
-        self.messages = SharedString::default();
+        self.messages = output::PublishedLog::default();
         self.repeat_pass_notice();
     }
 
@@ -702,7 +714,7 @@ impl Player {
     fn refresh_messages(&mut self) {
         let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
         self.new_notice |= log.take_reveal();
-        if let Some(snapshot) = log.snapshot() {
+        if let Some(snapshot) = log.publish() {
             self.messages = snapshot;
         }
     }
@@ -1274,6 +1286,42 @@ mod tests {
         assert_eq!(player.elapsed(), Some(1.));
         player.stop();
         assert_eq!(player.elapsed(), None);
+    }
+
+    #[test]
+    fn clearing_published_output_preserves_pending_bytes_notices_and_new_runs() {
+        let mut player = Player::default();
+        player.log.lock().unwrap().notice("warning".into());
+        capture(&b"before"[..], player.log.clone());
+        player.refresh_messages();
+        capture(&b" after"[..], player.log.clone());
+        let cleared = player.output_position();
+        assert!(player.output_since(cleared).is_empty());
+        player.refresh_messages();
+        assert_eq!(player.output_since(cleared), " after");
+        assert_eq!(player.messages(), "warning\n\nbefore after");
+
+        // A repeated diagnostic is a new delivery, even with identical text.
+        player.log.lock().unwrap().notice("warning".into());
+        player.refresh_messages();
+        assert_eq!(player.output_since(cleared), "warning\n\n after");
+        assert!(player.log.lock().unwrap().retract("warning"));
+        player.refresh_messages();
+        assert_eq!(player.output_since(cleared), " after");
+
+        let cleared = player.output_position();
+        capture(&[0xff, b'x'][..], player.log.clone());
+        player.refresh_messages();
+        assert_eq!(player.output_since(cleared), "�x");
+        let cleared = player.output_position();
+        capture(&vec![b'a'; output::LOG_LIMIT + 1][..], player.log.clone());
+        player.refresh_messages();
+        assert_eq!(player.output_since(cleared).len(), output::LOG_LIMIT);
+        let cleared = player.output_position();
+        player.reset_messages();
+        capture(&b"before"[..], player.log.clone());
+        player.refresh_messages();
+        assert_eq!(player.output_since(cleared), "before");
     }
 
     #[test]

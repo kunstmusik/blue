@@ -16,8 +16,50 @@ use std::{
 pub(super) const LOG_LIMIT: usize = 32 * 1024;
 pub(crate) type Log = Arc<Mutex<LogTail>>;
 
+/// Published together with the rendered tail. A view can hide what it has
+/// already seen without consuming pending diagnostics or altering playback.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LogPosition {
+    bytes: u64,
+    notices: u64,
+}
+
+#[derive(Default)]
+pub(super) struct PublishedLog {
+    pub(super) text: SharedString,
+    pub(super) position: LogPosition,
+    header: usize,
+    // Only an invalid UTF-8 stream needs its original byte offsets retained.
+    raw: Option<Vec<u8>>,
+}
+
+impl PublishedLog {
+    pub(super) fn since(&self, cleared: LogPosition) -> SharedString {
+        if cleared == LogPosition::default() {
+            return self.text.clone();
+        }
+        let count = self
+            .position
+            .bytes
+            .saturating_sub(cleared.bytes)
+            .min(LOG_LIMIT as u64) as usize;
+        let prefix = if self.position.notices == cleared.notices {
+            ""
+        } else {
+            &self.text[..self.header]
+        };
+        let bytes = self
+            .raw
+            .as_deref()
+            .unwrap_or(&self.text.as_bytes()[self.header..]);
+        let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(count)..]);
+        format!("{prefix}{tail}").into()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct LogTail {
+    position: LogPosition,
     bytes: VecDeque<u8>,
     notice: Option<String>,
     reveal: bool,
@@ -27,6 +69,7 @@ pub(crate) struct LogTail {
 impl LogTail {
     // Keep the last delivery result above noisy startup and compiler output.
     pub(super) fn notice(&mut self, notice: String) {
+        self.position.notices += 1;
         self.notice = Some(notice);
         self.changed = true;
     }
@@ -35,6 +78,7 @@ impl LogTail {
     pub(super) fn retract(&mut self, notice: &str) -> bool {
         let shown = (self.notice.as_deref()).is_some_and(|shown| shown.starts_with(notice));
         if shown {
+            self.position.notices += 1;
             self.notice = None;
             self.changed = true;
         }
@@ -55,13 +99,26 @@ impl LogTail {
     }
 
     pub(crate) fn snapshot(&mut self) -> Option<SharedString> {
+        self.publish().map(|log| log.text)
+    }
+
+    pub(super) fn publish(&mut self) -> Option<PublishedLog> {
         if !std::mem::take(&mut self.changed) {
             return None;
         }
-        let text = String::from_utf8_lossy(self.bytes.make_contiguous());
-        Some(match &self.notice {
+        let bytes = self.bytes.make_contiguous();
+        let text = String::from_utf8_lossy(bytes);
+        let raw = matches!(text, std::borrow::Cow::Owned(_)).then(|| bytes.to_vec());
+        let header = self.notice.as_ref().map_or(0, |notice| notice.len() + 2);
+        let text = match &self.notice {
             Some(notice) => format!("{notice}\n\n{text}").into(),
             None => text.into(),
+        };
+        Some(PublishedLog {
+            text,
+            raw,
+            header,
+            position: self.position,
         })
     }
 }
@@ -77,6 +134,7 @@ pub(super) fn capture(mut pipe: impl Read, log: Log) {
         let discard = (tail.bytes.len() + count).saturating_sub(LOG_LIMIT);
         tail.bytes.drain(..discard);
         tail.bytes.extend(&block[..count]);
+        tail.position.bytes += count as u64;
         tail.changed = true;
     }
 }
