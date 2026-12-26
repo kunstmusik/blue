@@ -528,3 +528,15 @@ fn descending_legacy_line_cannot_bypass_recall_validation_as_a_noop() {
     assert!(doc.submit(recall).is_err());
     assert_eq!((save(&doc), doc.revision(), doc.history_state()), before);
 }
+
+#[test]
+fn root_id_does_not_shadow_a_nested_control() {
+    let mut doc = load(&XML.replacen(r#"BSBGroup">"#, r#"BSBGroup" uniqueId="gain-control">"#, 1));
+    let before = save(&doc);
+    assert_eq!(before.matches(r#"uniqueId="gain-control""#).count(), 2);
+    let change = doc.submit(op(&doc, gain(0.5))).unwrap().unwrap();
+    assert!(doc.to_csd().unwrap().contains("gk_blue_auto0 init 0.5"));
+    assert_eq!(save(&doc).matches(r#"uniqueId="gain-control""#).count(), 2);
+    doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+}

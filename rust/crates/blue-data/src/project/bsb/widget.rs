@@ -144,7 +144,7 @@ struct WidgetMetadata {
 impl WidgetMetadata {
     const FIELDS: &[&str] = &["objectName", "x", "y", "comment", "id", "parameterName"];
 
-    fn read(n: &Element, ids: &mut HashSet<String>) -> Result<Self> {
+    fn read(n: &Element, state: &mut ReadState<'_>, root: bool) -> Result<Self> {
         let mut id = n.attr("uniqueId");
         let child_id = n.one("id").map(Element::text).transpose()?;
         for alias in [n.attr("id"), child_id].into_iter().flatten() {
@@ -163,12 +163,30 @@ impl WidgetMetadata {
             }
             id = Some(alias);
         }
-        if let Some(id) = id {
-            if id.trim().is_empty() {
+        if let Some(value) = id {
+            if value.trim().is_empty() {
                 return Err(n.unsupported("empty widget identity"));
             }
-            if !ids.insert(id.to_owned()) {
-                return Err(n.unsupported("duplicate widget identity"));
+            if !root && !state.ids.insert(value.to_owned()) {
+                let (source, member) = match n.one("id") {
+                    Some(child) => (child, "#text"),
+                    None if n.attr("uniqueId").is_some() => (n, "@uniqueId"),
+                    None => (n, "@id"),
+                };
+                state.warnings.push(
+                    source
+                        .issue(
+                            "R-BSB-IDENTITY",
+                            Some(member),
+                            Some(value),
+                            "Duplicate widget identity was replaced with a unique identity.",
+                            "Save canonical widget identities; musical content is unchanged.",
+                        )
+                        .warning(),
+                );
+                // Only editor identity is duplicated. Keep the name and parameter
+                // bindings and wait for later siblings to reserve their IDs.
+                id = None;
             }
         }
         Ok(Self {
@@ -314,6 +332,7 @@ impl Widget {
         let mut root = Self::read_root(node, &mut state)?;
         // Java's basic widget writer omitted IDs. Reserve all authored IDs
         // first, including later siblings. The interface root is not a control.
+        state.ids.extend(root.meta.id.iter().cloned());
         root.assign_child_ids(&mut state.ids, &mut 0);
         Ok(root)
     }
@@ -462,7 +481,7 @@ impl Widget {
         }) {
             return Err(n.unsupported("widget version"));
         }
-        let meta = WidgetMetadata::read(n, &mut state.ids)?;
+        let meta = WidgetMetadata::read(n, state, root)?;
         let settings = match tag {
             "Group" => Settings::Group {
                 title: group_name(n)?,
@@ -564,8 +583,8 @@ impl Widget {
                     style,
                 }
             }
-            "HSliderBank" => Settings::SliderBank(SliderBank::read(n, &mut state.ids, true)?),
-            "VSliderBank" => Settings::SliderBank(SliderBank::read(n, &mut state.ids, false)?),
+            "HSliderBank" => Settings::SliderBank(SliderBank::read(n, state, true)?),
+            "VSliderBank" => Settings::SliderBank(SliderBank::read(n, state, false)?),
             "XYController" => Settings::XyController(XyController::read(n)?),
             "CheckBox" => Settings::Check {
                 label: n.string_or("label", "label")?,

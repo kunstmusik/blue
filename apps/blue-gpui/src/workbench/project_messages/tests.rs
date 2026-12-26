@@ -28,6 +28,22 @@ fn clipboard(cx: &TestAppContext) -> String {
 }
 
 #[gpui::test]
+fn duplicate_bsb_identity_repair_is_visible_in_project_messages(cx: &mut TestAppContext) {
+    let xml = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../rust/fixtures/bsb-controls.blue"
+    ))
+    .replacen(r#"uniqueId="tone""#, r#"uniqueId="amount""#, 1);
+    let (_dir, _shell, mut view) = open_score(cx, &xml, true);
+    assert!(cx.pending_prompt().is_none());
+    click(&mut view, "view-project-messages");
+    click(&mut view, "copy-project-messages");
+    let text = clipboard(cx);
+    assert!(text.contains("R-BSB-IDENTITY"), "{text}");
+    assert!(text.contains("Duplicate widget identity"), "{text}");
+}
+
+#[gpui::test]
 fn project_messages_keep_compatibility_warnings_separate_at_zoom(cx: &mut TestAppContext) {
     let invalid_score = migrated().replace("i1 0 2 440 0.2", "i1 0 invalid");
     let (_dir, shell, mut view) = open_score(cx, &invalid_score, true);

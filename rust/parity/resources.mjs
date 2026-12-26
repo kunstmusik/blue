@@ -1,4 +1,9 @@
-import { bankResources, widgetResources } from './widgets7.mjs';
+import {
+  bankResources,
+  duplicateWidgets,
+  repairedWidgetXml,
+  widgetResources,
+} from './widgets7.mjs';
 import { jmaskResources } from './jmask.mjs';
 import { objectResources } from './objects7.mjs';
 import { unitResources } from './unit.mjs';
@@ -179,6 +184,8 @@ export function resourceSuite(matches) {
         label + ' stable reference',
       );
       value.reopen = reopen.diagnostics;
+      if (duplicateWidgets.has(xml))
+        value.xml = repairedWidgetXml(value.xml, value.diagnostics, 'VSlider');
     }
     resources.push({ source, xml });
     expected.push(value);

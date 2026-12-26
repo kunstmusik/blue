@@ -102,7 +102,6 @@ fn invalid_widgets_and_unknown_naming_state_cannot_replace_a_project() {
     );
     let before = doc.project().unwrap().save_xml();
     for malformed in [
-        INTERFACE.replace("bsb-0", "root"),
         INTERFACE.replace("bsb-0", ""),
         INTERFACE.replace("BSBTextField", "BSBUnknown"),
         INTERFACE.replace("bsbObj\"", "other\""),
@@ -116,5 +115,24 @@ fn invalid_widgets_and_unknown_naming_state_cannot_replace_a_project() {
         let report = doc.load_xml(&project(&malformed), "bad.blue", "bad");
         assert!(!report.ok, "{malformed}");
         assert_eq!(doc.project().unwrap().save_xml(), before);
+    }
+}
+
+#[test]
+fn interface_root_is_reserved_only_for_generated_ids() {
+    for (interface, id, count) in [
+        (INTERFACE.replace("bsb-0", "root"), "root", 2),
+        (INTERFACE.replace("root", "bsb-1"), "bsb-1", 1),
+    ] {
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&project(&interface), "legacy.blue", "study");
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].issue.code, "R-BSB-UNIQUE-NAME-STATE");
+        let saved = doc.project().unwrap().save_xml();
+        assert_eq!(saved.matches(&format!(r#"uniqueId="{id}""#)).count(), count);
+        let reload = doc.load_xml(&saved, "saved.blue", "study");
+        assert!(reload.ok && reload.diagnostics.is_empty(), "{reload:?}");
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
     }
 }

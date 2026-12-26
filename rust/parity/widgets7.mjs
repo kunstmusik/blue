@@ -1,9 +1,40 @@
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { builder, widget } from './project4.mjs';
+
+// The fixtures have one duplicate and no missing IDs. Match just the fresh
+// UUID on the affected control, leaving every other byte under comparison.
+export function repairedWidgetXml(xml, diagnostics, family) {
+  assert.deepEqual(
+    diagnostics.map((d) => d.code),
+    ['R-BSB-IDENTITY'],
+  );
+  const generated = [
+    ...xml.matchAll(
+      /<bsbObject type="blue\.orchestra\.blueSynthBuilder\.BSB(\w+)"[^>]* uniqueId="(w-[0-9a-f-]{36})"/g,
+    ),
+  ];
+  assert.equal(generated.length, 1);
+  const [[tag, kind, id]] = generated;
+  assert.equal(kind, family);
+  assert.ok(!xml.includes('uniqueId="bsb-0"'));
+  return xml.replace(tag, tag.replace(id, 'bsb-0'));
+}
 
 export function widgetCases({ add, canonical }) {
   const study = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8');
   add('widgets7 control study', study, { csdIncludes: ['gk_blue_auto0 init 0.25'] });
+  add('widgets7 repair duplicate control', study.replace('uniqueId="tone"', 'uniqueId="amount"'), {
+    repairedWidget: 'CheckBox',
+    csdIncludes: ['gk_blue_auto0 init 0.25'],
+  });
+  add(
+    'widgets7 root shares nested control ID',
+    study.replace('BSBGroup">', 'BSBGroup" uniqueId="gain-control">'),
+    {
+      csdIncludes: ['gk_blue_auto0 init 0.25'],
+    },
+  );
   const project = (controls, text = '; widget', other = '') =>
     canonical.replace(
       '</arrangement>',
@@ -265,7 +296,16 @@ const signed = widget(
 );
 const signedSynth = builder(signed, '; inert');
 const signedEffect = '<effect><graphicInterface>' + signed + '</graphicInterface></effect>';
+export const duplicateWidgets = new Set(
+  [historicalSynth, historicalEffect].map((xml) =>
+    xml.replace('<id>VSlider</id>', '<id>HSlider</id>'),
+  ),
+);
 export const widgetResources = [
+  ...Array.from(duplicateWidgets, (xml) => [
+    xml.startsWith('<effect>') ? 'effect' : 'instrument',
+    xml,
+  ]),
   ['instrument', signedSynth],
   ['effect', signedEffect],
   [

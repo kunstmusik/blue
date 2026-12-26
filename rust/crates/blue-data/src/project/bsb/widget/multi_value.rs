@@ -1,4 +1,6 @@
-use super::{Element, Resolution, Result, WidgetMetadata, Writer, dimension, number, scalar};
+use super::{
+    Element, ReadState, Resolution, Result, WidgetMetadata, Writer, dimension, number, scalar,
+};
 use std::collections::HashSet;
 
 const CHILD_FIELDS: &[&str] = &[
@@ -79,7 +81,7 @@ impl SliderBank {
         "bsbObject",
     ];
 
-    pub(super) fn read(n: &Element, ids: &mut HashSet<String>, horizontal: bool) -> Result<Self> {
+    pub(super) fn read(n: &Element, state: &mut ReadState<'_>, horizontal: bool) -> Result<Self> {
         let (orientation, other_size) = if horizontal {
             (Orientation::Horizontal, Orientation::Vertical.size_field())
         } else {
@@ -106,7 +108,7 @@ impl SliderBank {
         };
         bank.sliders = n
             .many("bsbObject")
-            .map(|child| bank.read_slider(n, child, ids))
+            .map(|child| bank.read_slider(n, child, state))
             .collect::<Result<_>>()?;
         if bank.sliders.is_empty() {
             bank.sliders.push(BankSlider {
@@ -127,7 +129,7 @@ impl SliderBank {
         &self,
         bank: &Element,
         n: &Element,
-        ids: &mut HashSet<String>,
+        state: &mut ReadState<'_>,
     ) -> Result<BankSlider> {
         if n.attr("type") != Some(self.orientation.slider_type()) {
             return Err(bank.issue(
@@ -155,7 +157,7 @@ impl SliderBank {
                 .ok_or_else(|| n.unsupported("slider default outside quantization range"))?,
         };
         Ok(BankSlider {
-            meta: WidgetMetadata::read(n, ids)?,
+            meta: WidgetMetadata::read(n, state, false)?,
             value: self.snap(n, raw)?,
             length: dimension(n, self.orientation.size_field(), 150)?,
             random: n.bool_or("randomizable", true)?,

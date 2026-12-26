@@ -534,3 +534,92 @@ fn java_envelope_preserves_the_signed_segment_in_shared_widgets() {
         );
     }
 }
+
+#[test]
+fn duplicate_widget_ids_keep_authored_controls_and_reserve_later_ids() {
+    let source = include_str!("../../../fixtures/bsb-controls.blue")
+        .replace("uniqueId=\"wave\"", "uniqueId=\"bsb-0\"");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&source, "original", "study").ok);
+    let expected = doc
+        .project()
+        .unwrap()
+        .save_xml()
+        .replace("uniqueId=\"tone\"", "uniqueId=\"bsb-1\"")
+        .replace("uniqueId=\"H-a\"", "uniqueId=\"bsb-2\"")
+        .replace("uniqueId=\"V-b\"", "uniqueId=\"bsb-3\"");
+    let csd = doc.to_csd().unwrap();
+    let duplicate = source
+        .replace("uniqueId=\"tone\"", "uniqueId=\"amount\"")
+        .replace("uniqueId=\"H-a\"", "id=\"amount\"")
+        .replace(
+            "uniqueId=\"V-b\" version=\"2\">",
+            "version=\"2\"><id>amount</id>",
+        );
+    for _ in 0..2 {
+        let report = doc.load_xml(&duplicate, "duplicate", "study");
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.diagnostics.len(), 3);
+        for (diagnostic, member) in report.diagnostics.iter().zip(["@uniqueId", "@id", "#text"]) {
+            let issue = &diagnostic.issue;
+            assert_eq!(issue.code, "R-BSB-IDENTITY");
+            assert_eq!(issue.severity, "warning");
+            assert_eq!(issue.member.as_deref(), Some(member));
+            assert_eq!(issue.value.as_deref(), Some("amount"));
+        }
+        assert_eq!(doc.clone().project().unwrap().save_xml(), expected);
+        assert_eq!(doc.to_csd().unwrap(), csd);
+    }
+    let conflict = duplicate.replace(
+        "version=\"2\"><id>amount",
+        "id=\"other\" version=\"2\"><id>amount",
+    );
+    let failed = doc.load_xml(&conflict, "conflict", "study");
+    assert!(!failed.ok);
+    assert!(
+        failed
+            .diagnostics
+            .last()
+            .unwrap()
+            .issue
+            .path
+            .ends_with("/@id")
+    );
+    assert_eq!(doc.project().unwrap().save_xml(), expected);
+    let reload = doc.load_xml(&expected, "saved", "study");
+    assert!(reload.ok && reload.diagnostics.is_empty(), "{reload:?}");
+    assert_eq!(doc.project().unwrap().save_xml(), expected);
+    assert_eq!(doc.to_csd().unwrap(), csd);
+}
+
+#[test]
+fn repeated_group_id_on_an_automated_child_keeps_its_parameter_and_preset() {
+    let source = include_str!("../../../fixtures/bsb-controls.blue")
+        .replace(
+            r#"name="gain" uniqueId="gain-id""#,
+            r#"name="gain" uniqueId="gain-id" automationEnabled="true""#,
+        )
+        .replace(
+            r#"<soundLayer name="Layer 1">"#,
+            r#"<soundLayer name="Layer 1"><parameterId>gain-id</parameterId>"#,
+        );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&source, "original", "study").ok);
+    let canonical = doc.project().unwrap().save_xml();
+    let csd = doc.to_csd().unwrap();
+    let duplicate = source.replace(r#"uniqueId="gain-control""#, r#"uniqueId="section""#);
+    let report = doc.load_xml(&duplicate, "duplicate", "study");
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(
+        report.diagnostics[0].issue.value.as_deref(),
+        Some("section")
+    );
+    assert!(canonical.contains("<parameterId>gain-id</parameterId>"));
+    assert!(canonical.contains(r#"<setting name="gain">"#));
+    assert_eq!(
+        doc.project().unwrap().save_xml(),
+        canonical.replace(r#"uniqueId="gain-control""#, r#"uniqueId="bsb-0""#)
+    );
+    assert_eq!(doc.to_csd().unwrap(), csd);
+}

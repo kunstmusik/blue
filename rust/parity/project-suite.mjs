@@ -8,7 +8,7 @@ import { eventCases } from './events9.mjs';
 import { trackerCases } from './tracker9.mjs';
 import { lineCases } from './lines9.mjs';
 import { objectCases } from './objects7.mjs';
-import { widgetCases } from './widgets7.mjs';
+import { widgetCases, repairedWidgetXml } from './widgets7.mjs';
 import { processorCases7 } from './processors7.mjs';
 import { panningCases } from './panning.mjs';
 import { processorAliasCases } from './processor-aliases.mjs';
@@ -566,6 +566,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       controlledHeap = false,
       patternOracle,
       historicalFullScale,
+      repairedWidget,
     } = {},
   ) {
     if (
@@ -798,6 +799,10 @@ export function projectSuite(matches, prefixes = new Map()) {
           }
         }
       }
+    }
+    if (repairedWidget) {
+      result.before = repairedWidgetXml(result.before, report.diagnostics, repairedWidget);
+      result.edited = repairedWidgetXml(result.edited, report.diagnostics, repairedWidget);
     }
     expected.push(result);
   }
