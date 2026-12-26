@@ -6,6 +6,8 @@ Extend the measurement protocol alongside rust/model-measure.mjs in openspec/spe
 - [ ] 1.2 Measure dense timeline pan, selection and drag, Piano Roll note editing and nested BSB interaction to presented frame. Compare fixed edit, undo and redo sequences with retained history memory. Validate resulting project state outside timing.
 - [ ] 1.3 Retain raw samples, distributions, failures and measurement limits. Keep deterministic workload checks in ordinary tests and all timing opt-in. Revisit sharing only if measured retention warrants it.
 
+See the [measurement protocol and current results](../../specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol). Run the remaining application comparisons in an isolated account. A userData override alone does not redirect native home discovery.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

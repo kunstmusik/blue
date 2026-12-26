@@ -486,3 +486,52 @@ On macOS arm64 with Node 26.13.1, reran the inventory against the native, Node a
 - Ran `node --test rust/parity/compatibility.test.mjs rust/parity/corpus.test.mjs rust/parity/generation.test.mjs`. All 12 tests passed, including swapped results, changed source bytes, omitted aliases and cross-path evidence rejection. Rechecked the three historical Java path and digest pairs without executing them. The report had no Java host or additional controlled projects. All Java and desktop stages remained unrun in this scan.
 
 No embedded scripts, External commands, playback or rendering ran. The [earlier Java evidence](#phase-157-desktop-migration-assessment) remains historical. No new Linux, Windows, physical device or audible result is implied. Original documentation only, with no change to examples, grants, license scope, dependencies, packaging or notices.
+
+## Phase 215 Desktop measurement protocol
+
+**Opt in on an isolated machine.** Use a disposable login or VM without access to personal home directories, credentials or network services. Direct both preference roots, temporary files, library locations and CSOUNDRC to empty private paths. Verify the actual resolved paths before startup. The [Electron entry point](../../../packages/blue-app/src/main/main.ts) sets userData from BLUE_VERIFY_USER_DATA_PATH but reads two legacy sources via the native home directory. GPUI's [zoom preference](../../../apps/blue-gpui/src/zoom/preferences.rs) also uses the OS home. During the earlier 214a baseline Electron reached the existing legacy Code Repository despite a temporary userData profile. Discard that profile for performance purposes. Do not use an isolated browser renderer, disabled library startup or a portable microbenchmark to stand in for a complete app launch.
+
+### 215a Composition
+
+1. Pin both release builds and engine, media, project and profile hashes, object counts, active panel, theme and zoom. Record machine, OS, display refresh, storage, capture tool, power state and thermal limitations. Use copies of the [exchange study](../desktop-workbench/evidence.md#phase-211a-authored-composition-exchange) and a separately hashed dense, script-free variant. Run the clients serially, alternating which goes first each pair. Log timeouts, incorrect results and warmups. Preserve pair index, order, input hash, action, monotonic endpoints, elapsed time and outcome. Report range, median and nearest-rank p95 for at least 20 successes. Keep failures in the denominator.
+2. Use five fresh-process pairs on pristine profiles, with OS caching uncontrolled. Repeat using copies of a seeded profile with three discarded pairs and 20 recorded pairs. Time spawn to first displayed response to the same menu action, file acceptance to populated selectable Score and Save after one edit to both clean indicator and published file. Reopen outside the timer. Sample the entire process tree every 100 ms including helper and renderer processes. Report summed resident bytes at idle, open, peak, after history and five seconds after closing the project. This double counts shared pages and can miss short peaks. Report process exit separately.
+3. Use three warmups and 20 pairs per interaction from reset copies. Preposition off the clock. Measure pan, selection, drag, Piano Roll note move and nested BSB knob input to first changed presented frame, then release to committed state separately. Check a block of 100 alternating one-step moves, 100 undo and 100 redo actions against semantic state and savepoint identity outside timing. Retain invalid runs. No timing threshold in ordinary tests.
+
+### 215b Audio
+
+Use [the Phase 211b variable study and fixed control](../desktop-workbench/evidence.md#phase-211b-exchanged-composition-audio) separately. Record the same engine, driver, buffers, clock uncertainty and storage class. Measure command to compile completion, first verified non-silent frame, Stop to worker retirement and replay onset independently. For these two 48 kHz stereo 16-bit files, find the first frame with an absolute sample above 50, allowing one 64-frame block plus the initial sine zero crossing around frames 12000 and 24000 respectively. A frame offset in a file gives no wall-clock device latency. Keep paced capture, accelerated null, offline and physical results separate.
+
+For offline diagnostics, time monotonic pre-spawn through exit of a fresh Blue Engine process with the previously generated disk CSD. Use three warmup and 20 recorded pairs per study alternating Rust and TypeScript first, a new WAV each time, authored seconds divided by elapsed seconds and post-run comparison with the 211b PCM. Include process startup. Exclude project compilation, UI and PCM validation. Keep the larger study and desktop runs separate. For desktop cancellation use separate protected destination copies, trigger at the first callback at or above 5% and record actual progress. Time request to process retirement and staging cleanup. Require intact prior destination, no partial publication, then successful retry and verified PCM. Record any unsupported path as such.
+
+### Measurements at 4289e32ab
+
+The paired offline diagnostic used the four already generated Phase 211b CSDs in their project directory with the same Blue Engine executable (SHA-256 `dde7d4212b6a12c45fbd9f7a8eb239d2026d458b87e1eea2e1a5efbcdd521d57`), 48 kHz stereo, ksmps 64, WAV signed 16-bit, source WAV `a7d79e607a5c0619def7152e3fc17cf0147ea26a65d616acdc7057c4c31427e3`. Ran on Mac15,6 with macOS 27.0.1, Python 3.15.3 monotonic_ns backed by mach_absolute_time. OS cache, other processes and power state were uncontrolled. Invoked `blue-engine --run-csound -- -W -s -o <fresh-output.wav> <prepared.csd>` with an empty CSOUNDRC and disposable home. Validation ran after each timed interval. This isolates execution of those two compiler outputs on the same engine. It cannot rank application startup, compiler speed or driver latency.
+
+| Study and CSD producer | Median ms |      Range ms | p95 ms | Authored seconds per second at median |
+| ---------------------- | --------: | ------------: | -----: | ------------------------------------: |
+| Variable Rust          |    29.800 | 29.093–36.873 | 32.179 |                                134.23 |
+| Variable TypeScript    |    32.771 | 31.866–39.682 | 37.554 |                                122.06 |
+| Fixed Rust             |    32.692 | 31.103–34.925 | 34.872 |                                152.94 |
+| Fixed TypeScript       |    35.724 | 34.011–45.943 | 38.933 |                                139.96 |
+
+Inputs were retained from the [211b study](../desktop-workbench/evidence.md#phase-211b-exchanged-composition-audio) recorded at de909d610. The timed action at 4289e32ab did not regenerate these CSDs. The Rust text embeds an absolute temporary media path. Preserve the raw digests when relocating inputs and record new digests for any rewritten paths.
+
+| Input    | Rust disk CSD SHA-256                                              | TypeScript disk CSD SHA-256                                        |
+| -------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Variable | `6fdcc062c1278b08dd8f44e1021b02f491cb6bf3c23871070fc9727d31179cda` | `d8aee390c820cd68dfc0eb45c3b4210acf63fa9206cf7c536d9819022fd2579f` |
+| Fixed    | `bc593f8b95a46d655ee4335a1d7c188c1f21bd5add0bd88d000b77af68d26de8` | `82e244d2e5f5f24f93aa6ec7a78832dae6608bf4124a42db5a5dbdea3ed9bac3` |
+
+All 92 runs matched the respective baseline PCM byte for byte. First crossings were frames 12033 and 24001, with total lengths 192064 and 240064. The two PCM SHA-256 values are `4abaa8bee9c15fcbbeb656f63f05c5ba339f31fa41b326934cacb584187eac70` and `1b22d9a07e7732172677b71bdf5a6c8a7ff78d74299eafddeeecf95f41e289bb`. Each row below is in milliseconds, with warmups before the vertical bar. Variable ran first. TypeScript went first for the first warmup and Rust for the first retained pair. The order alternated within each study.
+
+```text
+variable rust 29.361, 29.65, 30.289 | 29.518, 29.105, 29.093, 30.796, 29.274, 29.218, 29.605, 29.984, 29.616, 30.524, 36.873, 31.839, 30.791, 31.255, 30.636, 29.446, 32.179, 29.325, 31.884, 29.177
+variable ts 68.285, 34.156, 32.089 | 32.007, 32.693, 31.884, 32.406, 32.404, 32.125, 32.529, 31.866, 33.173, 31.934, 39.682, 37.554, 32.872, 34.508, 34.053, 32.848, 34.247, 32.03, 35.627, 33.23
+fixed rust 30.663, 30.832, 30.525 | 33.549, 31.839, 32.041, 32.188, 32.91, 34.794, 33.508, 34.087, 33.624, 31.761, 31.103, 34.872, 34.925, 33.446, 32.474, 32.317, 33.333, 32.099, 31.901, 31.993
+fixed ts 33.923, 33.475, 33.104 | 45.943, 37.383, 35.075, 35.171, 34.568, 35.159, 37.241, 38.567, 36.617, 34.011, 35.006, 35.538, 35.936, 35.66, 34.885, 35.787, 38.933, 36.221, 34.669, 36.35
+```
+
+The 215a app launch and dense-editor measurements, 215b large case, control-to-audio, stop/replay and cancellation timings remain open on an isolated test desktop. This session did not launch Electron for timing. Existing opt-in probes and deterministic tests stay separate. No new dependency, service, runtime helper, UI change or distribution input.
+
+### Phase 215c Evidence reconciliation
+
+At 4289e32ab on macOS, pnpm rust:libraries:test passed 14 ordinary tests and the separate [live SQLite comparison](../../../rust/parity/library-interop.mjs) with disposable profiles, including verified backup and restore, stale revisions, migration and newer-schema refusal. This exercised the repository clients. Full application rollback remains open in the [readiness assessment](migration-readiness.md#phase-215c-release-gates).

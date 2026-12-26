@@ -6,6 +6,8 @@ Reconcile openspec/specs/rust-development/migration-readiness.md and platforms.m
 - [ ] 1.2 Exercise rollback on disposable project copies and backups. Review lossless round trips, audio, performance and unsupported workflows. Record a reasoned eligibility assessment without changing release configuration.
 - [ ] 1.3 Test or explicitly leave open nested definitions, duplicate names, library payloads, unresolved objects and media. Close both disposable clients before rehearsing rollback with verified SQLite backup, migration state and sidecars, original hashes and referenced media. Set BLUE_VERIFY_USER_DATA_PATH and BLUE_LIBRARY_LEGACY to separate fresh temporary directories. Use synthetic accounts and no production services.
 
+See the [measurement protocol and current results](../../specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol). Run the remaining application comparisons in an isolated account. A userData override alone does not redirect native home discovery.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

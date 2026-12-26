@@ -4,7 +4,9 @@ Use the controlled 211b composition and a larger deterministic variant under the
 
 - [ ] 1.1 Separate command to compilation, first verified non-silent sample, Stop to retirement and replay onset. Compare repeated runs and retained processes against 214b. Verify physical output only with authorized hardware.
 - [ ] 1.2 Measure rendered audio seconds per elapsed second and cancel to cleanup at matched progress. Verify PCM and recovery independently. Publish raw samples, missing stages and errors alongside successful distributions. No timing gates in ordinary CI.
-- [ ] 1.3 Predeclare the onset detector and clock. Use a known non-silent first frame or account for authored silence independently. Keep the exact exchanged composition and separately hashed constant-tempo control distinct. Report paced realtime, accelerated null and offline runs separately.
+- [x] 1.3 Predeclare the onset detector and clock. Use a known non-silent first frame or account for authored silence independently. Keep the exact exchanged composition and separately hashed constant-tempo control distinct. Report paced realtime, accelerated null and offline runs separately.
+
+See the [measurement protocol and current results](../../specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol). Run the remaining application comparisons in an isolated account. A userData override alone does not redirect native home discovery.
 
 ## Delivery
 
