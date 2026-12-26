@@ -349,10 +349,25 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
 }
 
 pub(crate) fn bounded_popup(menu: PopupMenu, window: &Window) -> PopupMenu {
-    let size = window.viewport_size();
-    menu.scrollable(true)
-        .max_w(size.width * 0.95)
-        .max_h(size.height * 0.75)
+    popup_with_minimum(menu, window, 128.)
+}
+
+pub(crate) fn popup_width(window: &Window) -> Pixels {
+    (window.viewport_size().width * 0.95).min(window.rem_size() * 31.25)
+}
+
+/// Kit only auto-scrolls menus with more than 20 entries. Even fewer
+/// choices can overflow when a narrow desktop is zoomed.
+pub(crate) fn popup_with_minimum(menu: PopupMenu, window: &Window, minimum: f32) -> PopupMenu {
+    let width = popup_width(window);
+    menu.min_w(
+        crate::style::unit(minimum)
+            .to_pixels(window.rem_size())
+            .min(width),
+    )
+    .scrollable(true)
+    .max_w(width)
+    .max_h(window.viewport_size().height * 0.75)
 }
 
 fn item_disabled(

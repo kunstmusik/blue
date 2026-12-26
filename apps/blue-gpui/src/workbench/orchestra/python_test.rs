@@ -1,6 +1,7 @@
 //! One Python Test owns the selected body draft and its host frame. The
 //! cancellable worker can return generated text without publishing a project edit.
 use super::{EDITOR_FILL, Orchestra};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     csound,
@@ -394,8 +395,8 @@ impl Orchestra {
                                     .debug_selector(|| "python-test".into())
                                     .outline()
                                     .h(unit(26.))
+                                    .blue_label(if busy { "Testing…" } else { "Test" })
                                     .accessibility_label("Test Python instrument (Cmd/Ctrl+T)")
-                                    .label(if busy { "Testing…" } else { "Test" })
                                     .disabled(busy)
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default()
@@ -410,7 +411,7 @@ impl Orchestra {
                                         .debug_selector(|| "python-test-cancel".into())
                                         .ghost()
                                         .h(unit(26.))
-                                        .label("Cancel")
+                                        .blue_label("Cancel")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_python_test(cx)
                                         })),
@@ -449,7 +450,7 @@ impl Orchestra {
                                 Button::new("python-test-dismiss")
                                     .ghost()
                                     .h(unit(24.))
-                                    .label("Dismiss")
+                                    .blue_label("Dismiss")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.cancel_python_test(cx)),
                                     ),

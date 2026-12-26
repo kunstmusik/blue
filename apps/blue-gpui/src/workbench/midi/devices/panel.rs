@@ -2,6 +2,7 @@ use super::{
     Device, Session, State, UNSUPPORTED, device_labels, discover, preference_key, supported,
 };
 use crate::style::BlueButton;
+use crate::style::popup;
 use crate::{
     settings::{self, MidiPreferenceKey, MidiPreferences},
     style::{palette, unit},
@@ -11,11 +12,7 @@ use crate::{
     },
 };
 use gpui_kit::{
-    component::{
-        Disableable, Sizable, Size,
-        button::Button,
-        menu::{DropdownMenu, PopupMenuItem},
-    },
+    component::{Disableable, Sizable, Size, button::Button, menu::DropdownMenu},
     prelude::FluentBuilder,
     *,
 };
@@ -551,7 +548,7 @@ impl Midi {
             Button::new("midi-input-scan")
                 .with_size(Size::Small)
                 .outline()
-                .label(if scanning {
+                .blue_label(if scanning {
                     "Scanning…"
                 } else {
                     "Scan MIDI Inputs"
@@ -610,27 +607,31 @@ impl Midi {
                         .outline()
                         .blue_label("Connect MIDI Input")
                         .disabled(!enabled)
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            devices.iter().fold(menu, |menu, source| {
-                                let view = view.clone();
-                                let scope = scope.clone();
-                                let source = source.clone();
-                                menu.item(PopupMenuItem::new(source.1.clone()).on_click(
-                                    move |_, window, cx| {
-                                        _ = view.update(cx, |view, cx| {
-                                            view.connect_midi(
-                                                &scope,
-                                                scan_id,
-                                                vec![source.clone()],
-                                                None,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                            })
-                        }),
+                        .dropdown_menu_with_anchor(
+                            Anchor::TopRight,
+                            move |menu, popup_window, _| {
+                                let menu = crate::menus::bounded_popup(menu, popup_window);
+                                devices.iter().fold(menu, |menu, source| {
+                                    let view = view.clone();
+                                    let scope = scope.clone();
+                                    let source = source.clone();
+                                    menu.item(popup::item(source.1.clone()).on_click(
+                                        move |_, window, cx| {
+                                            _ = view.update(cx, |view, cx| {
+                                                view.connect_midi(
+                                                    &scope,
+                                                    scan_id,
+                                                    vec![source.clone()],
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                })
+                            },
+                        ),
                 )
             })
             .when_some(self.devices.notice.as_ref(), |panel, notice| {

@@ -283,10 +283,11 @@ impl SendForm {
                         }
                     })
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(display_destination(&editor.entry.name).to_owned()),
+                        crate::style::control_text(
+                            display_destination(&editor.entry.name).to_owned(),
+                        )
+                        .min_w_0()
+                        .truncate(),
                     )
                     .child(
                         Icon::new(IconName::ChevronDown)

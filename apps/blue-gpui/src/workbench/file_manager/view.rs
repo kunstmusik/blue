@@ -10,7 +10,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         dialog::{DialogAction, DialogClose, DialogFooter},
         input::{Input, InputState},
-        menu::{ContextMenuExt, PopupMenuItem},
+        menu::ContextMenuExt,
     },
     prelude::FluentBuilder,
     *,
@@ -311,7 +311,8 @@ impl FileManager {
                 cx.notify();
             });
         })
-        .context_menu(move |mut menu, _, cx| {
+        .context_menu(move |menu, popup_window, cx| {
+            let mut menu = crate::menus::bounded_popup(menu, popup_window);
             let Some(view) = menu_owner.upgrade() else {
                 return menu;
             };
@@ -328,18 +329,18 @@ impl FileManager {
                 .any(|root| same_identity(&root.entry.canonical, &row.folder.entry.canonical));
             let busy = panel.preference_busy;
             if !row.cycle {
-                menu = menu.item(
-                    PopupMenuItem::new("Refresh Folder").on_click(move |_, _, cx| {
+                menu = menu.item(crate::style::popup::item("Refresh Folder").on_click(
+                    move |_, _, cx| {
                         _ = owner.update(cx, |panel, cx| panel.refresh_folder(&key, cx));
-                    }),
-                );
+                    },
+                ));
             }
             if let Some(root) = root {
                 let owner = menu_owner.clone();
                 let remove = root.clone();
                 if root.kind == RootKind::Favorite {
                     menu = menu.item(
-                        PopupMenuItem::new("Remove from Favorites")
+                        crate::style::popup::item("Remove from Favorites")
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
                                 _ = owner.update(cx, |panel, cx| {
@@ -351,17 +352,20 @@ impl FileManager {
                     );
                 }
                 let owner = menu_owner.clone();
-                menu = menu.item(PopupMenuItem::new("Rename Root").disabled(busy).on_click(
-                    move |_, window, cx| {
-                        _ = owner
-                            .update(cx, |panel, cx| panel.rename_root(root.clone(), window, cx));
-                    },
-                ));
+                menu = menu.item(
+                    crate::style::popup::item("Rename Root")
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            _ = owner.update(cx, |panel, cx| {
+                                panel.rename_root(root.clone(), window, cx)
+                            });
+                        }),
+                );
             } else if !favorite {
                 let owner = menu_owner.clone();
                 let folder = row.folder.clone();
                 menu = menu.item(
-                    PopupMenuItem::new("Add to Favorites")
+                    crate::style::popup::item("Add to Favorites")
                         .disabled(busy)
                         .on_click(move |_, _, cx| {
                             _ = owner.update(cx, |panel, cx| {

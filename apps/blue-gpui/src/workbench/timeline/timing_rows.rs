@@ -14,7 +14,7 @@ use gpui_kit::{
         Disableable, Icon, IconName,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        menu::{ContextMenuExt, PopupMenuItem},
+        menu::ContextMenuExt,
     },
     prelude::FluentBuilder,
     *,
@@ -247,18 +247,20 @@ impl Timeline {
                 let base = transport.patch.clone();
                 region
                     .id(("timeline-tempo-region", index))
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         let open = timeline.clone();
                         let open_base = base.clone();
-                        let mut menu = menu.item(PopupMenuItem::new("Edit Tempo Map…").on_click(
-                            move |_, window, cx| {
-                                let _ = open.update(cx, |timeline, cx| {
-                                    if timeline.current_timing(&open_base, cx) {
-                                        timeline.show_timing_map(TimingMap::Tempo, window, cx);
-                                    }
-                                });
-                            },
-                        ));
+                        let mut menu =
+                            menu.item(crate::style::popup::item("Edit Tempo Map…").on_click(
+                                move |_, window, cx| {
+                                    let _ = open.update(cx, |timeline, cx| {
+                                        if timeline.current_timing(&open_base, cx) {
+                                            timeline.show_timing_map(TimingMap::Tempo, window, cx);
+                                        }
+                                    });
+                                },
+                            ));
                         if has_next {
                             for (curve, label) in [
                                 (Curve::Constant, "Constant"),
@@ -267,7 +269,7 @@ impl Timeline {
                                 let timeline = timeline.clone();
                                 let base = base.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new(label)
+                                    crate::style::popup::item(label)
                                         .checked(point.curve == curve)
                                         .on_click(move |_, window, cx| {
                                             let _ = timeline.update(cx, |timeline, cx| {
@@ -287,7 +289,7 @@ impl Timeline {
                             let timeline = timeline.clone();
                             let base = base.clone();
                             menu = menu.separator().item(
-                                PopupMenuItem::new("Delete Tempo Point").on_click(
+                                crate::style::popup::item("Delete Tempo Point").on_click(
                                     move |_, window, cx| {
                                         let _ = timeline.update(cx, |timeline, cx| {
                                             timeline.edit_tempo_region(
@@ -366,11 +368,12 @@ impl Timeline {
                 let base = transport.patch.clone();
                 region
                     .id(("timeline-meter-region", index))
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         let open = timeline.clone();
                         let open_base = base.clone();
-                        let mut menu =
-                            menu.item(PopupMenuItem::new("Edit Time Signature Map…").on_click(
+                        let mut menu = menu.item(
+                            crate::style::popup::item("Edit Time Signature Map…").on_click(
                                 move |_, window, cx| {
                                     let _ = open.update(cx, |timeline, cx| {
                                         if timeline.current_timing(&open_base, cx) {
@@ -378,12 +381,13 @@ impl Timeline {
                                         }
                                     });
                                 },
-                            ));
+                            ),
+                        );
                         if bar > 1 {
                             let timeline = timeline.clone();
                             let base = base.clone();
                             menu = menu.separator().item(
-                                PopupMenuItem::new("Delete Time Signature Change").on_click(
+                                crate::style::popup::item("Delete Time Signature Change").on_click(
                                     move |_, window, cx| {
                                         let _ = timeline.update(cx, |timeline, cx| {
                                             timeline.remove_meter_region(&base, bar, window, cx);

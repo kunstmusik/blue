@@ -10,12 +10,7 @@ use crate::{
     style::{palette, unit},
 };
 use gpui_kit::{
-    component::{
-        Sizable, Size,
-        button::Button,
-        input::InputState,
-        menu::{DropdownMenu, PopupMenuItem},
-    },
+    component::{Sizable, Size, button::Button, input::InputState, menu::DropdownMenu},
     *,
 };
 
@@ -108,18 +103,21 @@ impl Settings {
             .blue_text(TextRole::Body)
             .bg(rgb(palette::CANVAS))
             .border_color(rgb(palette::SURFACE_EDGE))
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 choices.iter().fold(menu, |menu, &choice| {
                     let owner = owner.clone();
                     let expected = value.clone();
-                    menu.item(PopupMenuItem::new(label(choice)).on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |settings, cx| {
-                            if settings.output.value(cx) == expected {
-                                *field(&mut settings.output.choices) = choice;
-                                settings.changed(cx);
-                            }
-                        });
-                    }))
+                    menu.item(
+                        crate::style::popup::item(label(choice)).on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |settings, cx| {
+                                if settings.output.value(cx) == expected {
+                                    *field(&mut settings.output.choices) = choice;
+                                    settings.changed(cx);
+                                }
+                            });
+                        }),
+                    )
                 })
             });
         div()

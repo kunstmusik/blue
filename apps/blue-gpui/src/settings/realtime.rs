@@ -14,12 +14,7 @@ use blue_host::engine::audio_io::{
 };
 use gpui_kit::{
     base::A11yDisabledExt as _,
-    component::{
-        Sizable, Size,
-        button::Button,
-        input::InputState,
-        menu::{DropdownMenu, PopupMenuItem},
-    },
+    component::{Sizable, Size, button::Button, input::InputState, menu::DropdownMenu},
     prelude::FluentBuilder as _,
     *,
 };
@@ -419,20 +414,23 @@ impl Settings {
             .outline()
             .blue_label(selected)
             .accessibility_label(accessible)
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 choices.iter().fold(menu, |menu, choice| {
                     let owner = owner.clone();
                     let expected = value.clone();
                     let choice = choice.clone();
-                    menu.item(PopupMenuItem::new(choice.label().to_owned()).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |settings, cx| {
-                                if settings.runtime.value(cx) == expected {
-                                    settings.select_output(field, choice.clone(), window, cx);
-                                }
-                            });
-                        },
-                    ))
+                    menu.item(
+                        crate::style::popup::item(choice.label().to_owned()).on_click(
+                            move |_, window, cx| {
+                                let _ = owner.update(cx, |settings, cx| {
+                                    if settings.runtime.value(cx) == expected {
+                                        settings.select_output(field, choice.clone(), window, cx);
+                                    }
+                                });
+                            },
+                        ),
+                    )
                 })
             });
         div()

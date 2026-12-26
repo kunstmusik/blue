@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -7,7 +8,7 @@ use gpui_kit::{
         button::{Button, ButtonCustomVariant, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::DropdownMenu,
         popover::Popover,
     },
     prelude::FluentBuilder,
@@ -412,10 +413,11 @@ fn menu(
                             .child(selected),
                     ),
                 )
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, popup_window, _| {
+                    let mut menu = crate::menus::bounded_popup(menu, popup_window);
                     for (label, checked, op) in options.clone() {
                         let view = view.clone();
-                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        menu = menu.item(popup::item(label).checked(checked).on_click(
                             move |_, window, cx| {
                                 if !checked {
                                     let _ = view.update(cx, |this, cx| match op.clone() {

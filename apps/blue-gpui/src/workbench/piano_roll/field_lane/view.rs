@@ -42,14 +42,15 @@ impl PianoRollEditor {
                     .items_center()
                     .justify_between()
                     .gap(unit(4.))
-                    .child(div().truncate().child(selected.to_owned()))
+                    .child(crate::style::control_text(selected.to_owned()).truncate())
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .size(unit(14.))
                             .text_color(rgb(palette::MUTED)),
                     ),
             )
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 selector_binding
                     .roll
                     .field_definitions
@@ -64,9 +65,8 @@ impl PianoRollEditor {
                         menu.item(
                             PopupMenuItem::element(move |_, _| {
                                 let selector = selector.clone();
-                                div()
+                                crate::style::popup::label(name.clone())
                                     .debug_selector(move || selector.clone())
-                                    .child(name.clone())
                             })
                             .accessibility_label(label)
                             .checked(index == field)

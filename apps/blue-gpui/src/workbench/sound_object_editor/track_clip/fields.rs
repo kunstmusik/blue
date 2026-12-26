@@ -450,11 +450,10 @@ impl SoundObjectEditor {
                     .accessibility_label(label)
                     .disabled(!enabled)
                     .child(
-                        div()
+                        crate::style::control_text(field.value_text(state))
                             .w_full()
                             .text_left()
-                            .truncate()
-                            .child(field.value_text(state)),
+                            .truncate(),
                     )
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.begin_track_field(field, &selection, presentation, window, cx);

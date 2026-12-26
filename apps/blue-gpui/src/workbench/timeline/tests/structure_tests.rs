@@ -1551,6 +1551,36 @@ fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppCont
     };
     assert!(grid.tracks[0].notes[0].tied);
     assert_eq!(grid.tracks[0].notes[0].cells, ["8.00", ""]);
+    let check_status = |view: &mut VisualTestContext, label: &str| {
+        view.update(|window, _| {
+            let row = gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|node| node.label() == Some(label))
+                .unwrap();
+            assert!(
+                row.bounds().size.width >= crate::style::unit(24.).to_pixels(window.rem_size())
+            );
+        });
+    };
+    check_status(&mut view, "Track 1, step 0 status tied");
+    let probe = crate::style::probe::Probe::start();
+    click(&mut view, "tracker-status-0-0");
+    check_status(&mut view, "Track 1, step 0 status off");
+    let inner = view.debug_bounds("tracker-indicator-0-0").unwrap();
+    assert!(
+        inner.size.width
+            >= view.update(|window, _| crate::style::unit(23.).to_pixels(window.rem_size())),
+        "{inner:?}"
+    );
+    probe.assert_label(
+        "OFF",
+        crate::style::TextRole::Body,
+        gpui::rgb(crate::style::palette::FOREGROUND).into(),
+    );
+    drop(probe);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    check_status(&mut view, "Track 1, step 0 status tied");
 
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();

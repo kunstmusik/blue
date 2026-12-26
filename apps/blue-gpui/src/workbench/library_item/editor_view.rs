@@ -470,8 +470,7 @@ impl Item {
                 control.child(
                     Checkbox::new("library-process-on-load")
                         .debug_selector(|| "library-process-on-load".into())
-                        .label(Key::ProcessOnLoad.label())
-                        .accessibility_label(Key::ProcessOnLoad.label())
+                        .blue_label(Key::ProcessOnLoad.label())
                         .checked(checked)
                         .disabled(read_only)
                         .mx(unit(12.))
@@ -502,7 +501,7 @@ impl Item {
         let item = cx.weak_entity();
         let request = self.request;
         let current = current.to_owned();
-        toolbar_button(
+        choice_button(
             "library-sound-behavior",
             current.clone(),
             self.busy || draft.composing(cx),
@@ -511,13 +510,14 @@ impl Item {
         .bg(rgb(INPUT_FILL))
         .accessibility_label(format!("Time Behavior, {current}"))
         .child(Icon::new(IconName::ChevronDown).size(unit(14.)))
-        .dropdown_menu(move |menu, _, _| {
+        .dropdown_menu(move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
             ["Scale", "Repeat", "Repeat (Classic)", "None"]
                 .into_iter()
                 .fold(menu, |menu, choice| {
                     let item = item.clone();
                     menu.item(
-                        PopupMenuItem::new(choice)
+                        crate::style::popup::item(choice)
                             .checked(current == choice)
                             .on_click(move |_, window, cx| {
                                 _ = item.update(cx, |item, cx| {
@@ -557,7 +557,7 @@ impl Item {
             Classic => "Classic",
             Modern => "Modern",
         };
-        toolbar_button(
+        choice_button(
             "library-udo-style",
             caption,
             self.busy || draft.composing(cx),
@@ -566,7 +566,8 @@ impl Item {
         .bg(rgb(INPUT_FILL))
         .accessibility_label(format!("Style, {caption}"))
         .child(Icon::new(IconName::ChevronDown).size(unit(14.)))
-        .dropdown_menu(move |menu, _, _| {
+        .dropdown_menu(move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
             [
                 (Classic, "Classic", "library-udo-classic"),
                 (Modern, "Modern", "library-udo-modern"),
@@ -576,7 +577,7 @@ impl Item {
                 let item = item.clone();
                 menu.item(
                     PopupMenuItem::element(move |_, _| {
-                        div().debug_selector(move || selector.into()).child(label)
+                        crate::style::popup::label(label).debug_selector(move || selector.into())
                     })
                     .accessibility_label(label)
                     .checked(current == style)
@@ -592,7 +593,14 @@ impl Item {
 }
 
 fn toolbar_button(id: &'static str, caption: impl Into<SharedString>, disabled: bool) -> Button {
-    let caption = caption.into();
+    field_button(id, caption.into(), disabled, TextRole::Callout)
+}
+
+fn choice_button(id: &'static str, caption: impl Into<SharedString>, disabled: bool) -> Button {
+    field_button(id, caption.into(), disabled, TextRole::Body)
+}
+
+fn field_button(id: &'static str, caption: SharedString, disabled: bool, role: TextRole) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
         .ghost()
@@ -602,9 +610,9 @@ fn toolbar_button(id: &'static str, caption: impl Into<SharedString>, disabled: 
         .py_0()
         .border_1()
         .border_color(rgb(palette::SURFACE_EDGE))
-        .blue_text(TextRole::Callout)
+        .blue_text(role)
         .font_weight(FontWeight::NORMAL)
-        .blue_label_role(caption, TextRole::Callout)
+        .blue_label_role(caption, role)
         .disabled(disabled)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }

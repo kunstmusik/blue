@@ -178,6 +178,7 @@ fn custom_labels_selection_and_indicators() {
     check("highlighted command", rgb(p::BRIGHT), highlighted, TEXT);
     for adjacent in [menu, highlighted] {
         check("command focus", rgb(p::FOCUS), adjacent, INDICATOR);
+        check("destructive command", rgb(p::POPUP_DANGER), adjacent, TEXT);
     }
 
     // Settings section_link and status text.

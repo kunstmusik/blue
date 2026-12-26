@@ -181,6 +181,7 @@ impl MixerPanel {
         view: WeakEntity<Self>,
     ) -> impl IntoElement + use<> {
         row.context_menu(move |menu, window, cx| {
+            let menu = crate::menus::bounded_popup(menu, window);
             let Some(entity) = view.upgrade() else {
                 return menu;
             };
@@ -219,13 +220,13 @@ impl MixerPanel {
                     let text = label.to_owned();
                     let disabled = command.is_none();
                     PopupMenuItem::element(move |_, _| {
-                        let row = div().debug_selector(move || selector.into());
+                        let row = crate::style::popup::label(text.clone())
+                            .debug_selector(move || selector.into());
                         if disabled {
                             row.text_color(rgba(crate::style::palette::MENU_DISABLED))
                         } else {
                             row
                         }
-                        .child(text.clone())
                     })
                     .accessibility_label(label.to_owned())
                     .disabled(disabled)

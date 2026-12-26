@@ -67,6 +67,7 @@ impl Editor {
                             .child(
                                 Select::new(&capture.groups)
                                     .id("code-repository-capture-group-select")
+                                    .blue_text(TextRole::Body)
                                     .accessibility_label("Destination Group")
                                     .placeholder("Choose a group")
                                     .disabled(

@@ -651,9 +651,7 @@ fn menu_item(
     let target = target.clone();
     let view = view.clone();
     PopupMenuItem::element(move |_, _| {
-        div()
-            .debug_selector(move || format!("blue-live-menu-{label}"))
-            .child(label)
+        crate::style::popup::label(label).debug_selector(move || format!("blue-live-menu-{label}"))
     })
     .accessibility_label(label)
     .disabled(action.is_none())

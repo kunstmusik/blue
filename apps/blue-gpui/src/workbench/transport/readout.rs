@@ -58,9 +58,11 @@ impl Menu {
         let Some(root) = crate::window_content_id(window, cx) else {
             return popup;
         };
+        popup = crate::menus::bounded_popup(popup, window);
         for (index, name) in ["Primary", "Secondary"].into_iter().enumerate() {
             let state = self.clone();
-            popup = popup.submenu(name, window, cx, move |mut menu, window, cx| {
+            popup = popup.submenu(name, window, cx, move |menu, window, cx| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 if index == 1 {
                     menu = menu
                         .item(state.item(root, index, "Off", Readout::Off, None))
@@ -83,7 +85,8 @@ impl Menu {
                     let mode = Readout::Format(unit);
                     if unit == "SMPTE" {
                         let state = state.clone();
-                        menu = menu.submenu(label, window, cx, move |mut menu, _, _| {
+                        menu = menu.submenu(label, window, cx, move |menu, window, _| {
+                            let mut menu = crate::menus::bounded_popup(menu, window);
                             for choice in SmpteFormatChoice::ALL {
                                 menu = menu.item(state.item(
                                     root,
@@ -119,7 +122,7 @@ impl Menu {
         let pair = choice.map(|value| (value.frame_rate(), value.drop_frame()));
         let checked = self.modes[index] == mode && pair.is_none_or(|value| value == self.format);
         let state = self.clone();
-        PopupMenuItem::new(label)
+        crate::style::popup::item(label)
             .checked(checked)
             .on_click(move |_, window, cx| {
                 if crate::window_content_id(window, cx) != Some(root) {

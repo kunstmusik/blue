@@ -5,6 +5,7 @@ use super::{
     level::MIN_HEIGHT as MIN_FADER_HEIGHT,
     meters::view::PEAK_HEIGHT,
 };
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
@@ -308,7 +309,7 @@ impl MixerPanel {
                     .child(
                         Checkbox::new("mixer-enabled")
                             .checked(state.enabled)
-                            .label("Enabled")
+                            .blue_label("Enabled")
                             .with_size(ControlSize::Small)
                             .gap(unit(4.))
                             .text_color(rgb(palette::MUTED))

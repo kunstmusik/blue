@@ -1,6 +1,7 @@
 //! One text buffer, owned by the selected note. A blur may arrive after the
 //! next pointer press. Never obtain the edit target from the new selection.
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use blue_data::project::PianoRollPatch;
 use gpui_kit::{
@@ -342,12 +343,13 @@ impl PianoRollEditor {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .w(unit(65.25))
+                    .min_w(unit(69.))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .child(
                         Checkbox::new(("piano-roll-template-check", id))
                             .with_size(InputSize::XSmall)
-                            .label("Override")
+                            .gap(unit(4.))
+                            .blue_label("Override")
                             .checked(checked)
                             .disabled(!enabled)
                             .accessibility_label("Override note template")

@@ -415,7 +415,8 @@ impl Fields {
                                     .text_color(rgb(palette::MUTED)),
                             ),
                     )
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         [
                             (false, "Classic", "effect-definition-classic"),
                             (true, "Modern", "effect-definition-modern"),
@@ -425,7 +426,8 @@ impl Fields {
                             let weak = weak.clone();
                             menu.item(
                                 PopupMenuItem::element(move |_, _| {
-                                    div().debug_selector(move || id.into()).child(label)
+                                    crate::style::popup::label(label)
+                                        .debug_selector(move || id.into())
                                 })
                                 .accessibility_label(label)
                                 .checked(current == modern)

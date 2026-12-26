@@ -389,7 +389,8 @@ impl MixerPanel {
                             .child(div().truncate().child(mode_name(current)))
                             .child(Icon::new(IconName::ChevronDown).size(unit(10.))),
                     )
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         [Balance, StereoPan, DualPan]
                             .into_iter()
                             .fold(menu, |menu, mode| {
@@ -399,11 +400,9 @@ impl MixerPanel {
                                 let label = mode_name(mode);
                                 menu.item(
                                     PopupMenuItem::element(move |_, _| {
-                                        div()
-                                            .debug_selector(move || {
-                                                format!("mixer-pan-choice-{label}")
-                                            })
-                                            .child(label)
+                                        crate::style::popup::label(label).debug_selector(
+                                            move || format!("mixer-pan-choice-{label}"),
+                                        )
                                     })
                                     .accessibility_label(label)
                                     .checked(current == mode)

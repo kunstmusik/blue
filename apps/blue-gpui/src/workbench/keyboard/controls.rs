@@ -8,7 +8,7 @@ use gpui_kit::{
         button::Button,
         checkbox::Checkbox,
         input::{InputEvent, InputState, NumberInput},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::DropdownMenu,
     },
     prelude::FluentBuilder,
     *,
@@ -202,12 +202,13 @@ impl Keyboard {
                 .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
                 .compact()
                 .h(unit(26.))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, popup_window, _| {
+                    let menu = crate::menus::bounded_popup(menu, popup_window);
                     [Mode::Focused, Mode::Direct]
                         .into_iter()
                         .fold(menu, |menu, mode| {
                             let editor = editor.clone();
-                            menu.item(PopupMenuItem::new(mode.label()).on_click(
+                            menu.item(crate::style::popup::item(mode.label()).on_click(
                                 move |_, window, cx| {
                                     _ = editor.update(cx, |editor, cx| {
                                         if editor.in_host(window) {
@@ -230,9 +231,9 @@ impl Keyboard {
         let checked = self.velocity_override;
         let velocity = Checkbox::new("virtual-keyboard-velocity-override")
             .debug_selector(|| "virtual-keyboard-velocity-override".into())
-            .accessibility_label("Enable Velocity Override")
+            .blue_label("Velocity")
             .checked(checked)
-            .label("Velocity")
+            .accessibility_label("Enable Velocity Override")
             .text_color(rgb(palette::MUTED))
             .on_click(cx.listener(|this, value, window, cx| {
                 if this.in_host(window) {

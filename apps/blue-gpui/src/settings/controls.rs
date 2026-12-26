@@ -12,10 +12,8 @@ use blue_host::mcp::{Client, edit::Permission};
 use gpui_kit::{
     base::A11yDisabledExt as _,
     component::{
-        ActiveTheme as _, Sizable as _, Size,
-        button::Button,
-        input::InputState,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        ActiveTheme as _, Sizable as _, Size, button::Button, input::InputState,
+        menu::DropdownMenu as _,
     },
     prelude::FluentBuilder as _,
     *,
@@ -321,16 +319,17 @@ fn client_select(client: Client, cx: &Context<Settings>) -> Div {
         .blue_text(TextRole::Body)
         .bg(rgb(palette::CANVAS))
         .border_color(rgb(palette::SURFACE_EDGE))
-        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
             Client::ALL.into_iter().fold(menu, |menu, choice| {
                 let owner = owner.clone();
-                menu.item(
-                    PopupMenuItem::new(client_text(choice).0).on_click(move |_, _, cx| {
+                menu.item(crate::style::popup::item(client_text(choice).0).on_click(
+                    move |_, _, cx| {
                         let _ = owner.update(cx, |settings, cx| {
                             settings.choose_client(choice, cx);
                         });
-                    }),
-                )
+                    },
+                ))
             })
         });
     div()

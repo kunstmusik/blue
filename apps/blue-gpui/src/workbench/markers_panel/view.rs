@@ -1,5 +1,6 @@
 use super::{Field, Host, Intent, MarkersPanel, ObjectTimeBase, Row, Target};
 use crate::style::BlueButton;
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -8,7 +9,7 @@ use gpui_kit::{
         Icon, IconName,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Textarea,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        menu::DropdownMenu as _,
     },
     prelude::FluentBuilder,
     *,
@@ -125,7 +126,7 @@ impl MarkersPanel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(current)
+                    .child(crate::style::control_text(current))
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .size(unit(14.))
@@ -134,19 +135,19 @@ impl MarkersPanel {
             )
             .disabled(menu_target.is_none())
             .accessibility_label("Marker time base")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 if let Some(target) = &menu_target {
                     for (choice, label) in TIME_BASES {
                         let view = view.clone();
                         let target = target.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(label).checked(choice == base).on_click(
-                                move |_, _, cx| {
-                                    let _ = view.update(cx, |_, cx| {
-                                        cx.emit(Intent::TimeBase(target.clone(), choice));
-                                    });
-                                },
-                            ));
+                        menu = menu.item(popup::item(label).checked(choice == base).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |_, cx| {
+                                    cx.emit(Intent::TimeBase(target.clone(), choice));
+                                });
+                            },
+                        ));
                     }
                 }
                 menu
@@ -290,7 +291,11 @@ impl MarkersPanel {
                 .font_weight(FontWeight::NORMAL)
                 .disabled(on_begin.is_none())
                 .accessibility_label(label)
-                .child(div().w_full().truncate().child(value.clone()))
+                .child(
+                    crate::style::control_text(value.clone())
+                        .w_full()
+                        .truncate(),
+                )
                 .on_click(cx.listener(move |_, _, _, cx| {
                     if let Some(target) = &on_begin {
                         cx.emit(Intent::Begin(target.clone(), field));

@@ -449,7 +449,8 @@ impl Render for ProjectSounds {
                         .child("No items"),
                 )
             })
-            .context_menu(move |mut menu, window, cx| {
+            .context_menu(move |menu, window, cx| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 let Some(entity) = owner.upgrade() else {
                     return menu;
                 };
@@ -482,7 +483,7 @@ impl Render for ProjectSounds {
                     let selected = selected.clone();
                     let stamp = stamp.clone();
                     menu = menu.item(
-                        PopupMenuItem::element(move |_, _| div().child(label))
+                        PopupMenuItem::element(move |_, _| crate::style::popup::label(label))
                             .accessibility_label(label)
                             .disabled(!enabled)
                             .on_click(move |_, window, cx| {

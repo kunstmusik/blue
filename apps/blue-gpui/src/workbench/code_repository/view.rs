@@ -432,7 +432,8 @@ impl Editor {
         let row = if self.insertion.is_some() {
             row.into_any_element()
         } else {
-            row.context_menu(move |mut menu, window, cx| {
+            row.context_menu(move |menu, window, cx| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 let Some(editor) = owner.upgrade() else {
                     return menu;
                 };
@@ -465,7 +466,8 @@ impl Editor {
                     let mut destinations = Vec::new();
                     folders(root, root, &id, String::new(), &mut destinations);
                     if !destinations.is_empty() {
-                        let submenu = PopupMenu::build(window, cx, |menu, _, _| {
+                        let submenu = PopupMenu::build(window, cx, |menu, window, _| {
+                            let menu = crate::menus::bounded_popup(menu, window);
                             destinations
                                 .into_iter()
                                 .fold(menu, |menu, (label, destination)| {
@@ -507,7 +509,7 @@ fn action_item(
 ) -> PopupMenuItem {
     let owner = owner.clone();
     let id = id.to_owned();
-    PopupMenuItem::new(label.into()).on_click(move |_, window, cx| {
+    crate::style::popup::item(label.into()).on_click(move |_, window, cx| {
         let _ = owner.update(cx, |editor, cx| {
             if editor.generation == generation {
                 editor.action(&id, action.clone(), window, cx);

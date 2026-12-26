@@ -6,7 +6,7 @@ use crate::style::{palette, unit};
 use blue_data::project::MarkerSnapshot;
 use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt, PopupMenuItem},
+    menu::ContextMenuExt,
 };
 
 #[derive(Clone)]
@@ -587,9 +587,10 @@ impl Timeline {
                             cx.stop_propagation();
                             Self::press_marker(&source, axis, Some(&marker), &target, e, w, cx);
                         })
-                        .context_menu(move |menu, _, _| {
+                        .context_menu(move |menu, popup_window, _| {
+let menu = crate::menus::bounded_popup(menu, popup_window);
                             let (timeline, revision) = (timeline.clone(), revision.clone());
-                            menu.item(PopupMenuItem::new("Remove").on_click(move |_, window, cx| {
+                            menu.item(crate::style::popup::item("Remove").on_click(move |_, window, cx| {
                                 // A menu may outlive its opening press. Only remove
                                 // from the exact marker list the user inspected.
                                 let Some(current) = Self::prepare_press(&timeline, PressTarget::SharedTextOnly, &revision.document, revision.revision, window, cx) else {

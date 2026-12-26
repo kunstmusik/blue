@@ -1,6 +1,7 @@
 mod envelope;
 
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{AutomationCurve, MachineParameter, ScoreLinePoint};
@@ -8,7 +9,7 @@ use gpui_kit::component::{
     Disableable,
     checkbox::Checkbox,
     input::{Input, Textarea},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 pub(super) struct Draft {
@@ -159,7 +160,8 @@ impl SoundObjectEditor {
         )
         .accessibility_label("Private automation parameter")
         .disabled(!current || changed)
-        .dropdown_menu(move |menu, _, _| {
+        .dropdown_menu(move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
             binding
                 .sound
                 .parameters
@@ -169,7 +171,7 @@ impl SoundObjectEditor {
                     let scope = select_scope.clone();
                     let chosen = parameter.id.clone();
                     menu.item(
-                        PopupMenuItem::new(parameter_name(parameter))
+                        crate::style::popup::item(parameter_name(parameter))
                             .checked(chosen == selected)
                             .on_click(move |_, window, cx| {
                                 if let Some(scope) = &scope {
@@ -198,7 +200,7 @@ impl SoundObjectEditor {
         let enable_scope = scope.clone();
         let enabled = Checkbox::new("machine-automation-enabled")
             .debug_selector(|| "machine-automation-enabled".into())
-            .label("Enabled")
+            .blue_label("Enabled")
             .checked(draft.enabled)
             .disabled(!current)
             .on_click(cx.listener(move |editor, enabled: &bool, window, cx| {
@@ -219,14 +221,15 @@ impl SoundObjectEditor {
         let curve = view::button("machine-automation-curve", draft.curve.clone())
             .accessibility_label("Private automation curve")
             .disabled(!current)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 ["LINEAR", "STEP", "EXPONENTIAL"]
                     .into_iter()
                     .fold(menu, |menu, curve| {
                         let owner = owner.clone();
                         let scope = curve_scope.clone();
                         menu.item(
-                            PopupMenuItem::new(curve)
+                            crate::style::popup::item(curve)
                                 .checked(curve == active_curve)
                                 .on_click(move |_, window, cx| {
                                     if let Some(scope) = &scope {

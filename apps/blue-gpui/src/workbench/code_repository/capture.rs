@@ -57,6 +57,18 @@ impl SelectItem for Group {
         self.label.clone()
     }
 
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            crate::style::control_text(self.title())
+                .truncate()
+                .into_any_element(),
+        )
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        crate::style::control_text(self.title()).truncate()
+    }
+
     fn value(&self) -> &String {
         &self.id
     }

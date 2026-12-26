@@ -218,10 +218,11 @@ impl OpcodePanel {
                     .items_center()
                     .gap(unit(4.))
                     .child(Icon::new(IconName::Import).size(unit(14.)))
-                    .child("Import")
+                    .child(crate::style::control_text("Import"))
                     .child(Icon::new(IconName::ChevronDown).size(unit(14.))),
             )
             .dropdown_menu(move |menu, window, cx| {
+                let menu = crate::menus::bounded_popup(menu, window);
                 let Some(panel) = view.upgrade() else {
                     return menu;
                 };
@@ -260,9 +261,7 @@ pub(super) fn item(
     let from = from.clone();
     let target = target.map(str::to_owned);
     PopupMenuItem::element(move |_, _| {
-        div()
-            .debug_selector(move || format!("opcode-transfer-{label}"))
-            .child(label)
+        crate::style::popup::label(label).debug_selector(move || format!("opcode-transfer-{label}"))
     })
     .accessibility_label(label)
     .disabled(!enabled)

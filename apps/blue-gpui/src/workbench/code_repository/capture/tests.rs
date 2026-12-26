@@ -60,7 +60,14 @@ fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContex
     let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
     let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
     let before = fixture(&profile);
+    let probe = crate::style::probe::Probe::start();
     let editor = open(&mut view, &profile);
+    probe.assert_label(
+        "Code Repository (root)",
+        crate::style::TextRole::Body,
+        gpui::rgb(crate::style::palette::FOREGROUND).into(),
+    );
+    drop(probe);
     assert!(view.debug_bounds("code-repository-capture-group").is_some());
     let name = view.update(|window, cx| {
         let capture = editor.read(cx).capture.as_ref().unwrap();
@@ -69,6 +76,17 @@ fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContex
         assert!(!editor.read(cx).changed(cx));
         capture.name.clone()
     });
+    let probe = crate::style::probe::Probe::start();
+    click(&mut view, "code-repository-capture-group");
+    probe.assert_label(
+        "\u{00a0}\u{00a0}Effects",
+        crate::style::TextRole::Body,
+        gpui::rgb(crate::style::palette::FOREGROUND).into(),
+    );
+    drop(probe);
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.update(|window, cx| window.has_active_dialog(cx)));
     choose(&editor, "linen", &mut view);
     assert!(view.update(|_, cx| {
         editor

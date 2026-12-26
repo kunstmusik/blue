@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::popup;
 use blue_data::project::BsbWidgetType;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
@@ -50,7 +51,7 @@ impl Target {
     ) -> PopupMenuItem {
         match selection::arrange(layout, &self.selection, x, style) {
             Some(edit) => self.item(name.into(), edit),
-            None => PopupMenuItem::element(move |_, _| div().child(name)).disabled(true),
+            None => popup::item(name).disabled(true),
         }
     }
 
@@ -60,15 +61,8 @@ impl Target {
 
     fn command(&self, label: String, command: Command) -> PopupMenuItem {
         let target = self.clone();
-        let name = label.clone();
-        PopupMenuItem::element(move |_, _| {
-            let selector = format!("bsb-widget-{name}");
-            div()
-                .debug_selector(move || selector.clone())
-                .child(name.clone())
-        })
-        .accessibility_label(label)
-        .on_click(move |_, window, cx| {
+        let selector = format!("bsb-widget-{label}");
+        popup::identified(label, selector).on_click(move |_, window, cx| {
             if !target.frame.current(window, cx) {
                 return;
             }
@@ -176,6 +170,7 @@ impl Menu {
             origin: (x, y),
             widget,
         } = self;
+        menu = crate::menus::bounded_popup(menu, window);
         let n = target.selection.len();
         if n > 0 {
             let remove = if n == 1 {

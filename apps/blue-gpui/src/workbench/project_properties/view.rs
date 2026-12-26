@@ -221,7 +221,7 @@ impl ProjectProperties {
                         button.bg(rgba(crate::style::palette::PROPERTY_SELECTED))
                     })
                     .accessibility_label(label)
-                    .child(div().w_full().child(label))
+                    .child(crate::style::control_text(label).w_full())
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate(section, window, cx);

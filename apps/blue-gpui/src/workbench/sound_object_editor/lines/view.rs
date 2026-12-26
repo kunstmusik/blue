@@ -186,7 +186,7 @@ impl SoundObjectEditor {
                         .child(
                             Checkbox::new("score-line-linked")
                                 .checked(curve.end_points_linked)
-                                .label("Link Endpoints")
+                                .blue_label("Link Endpoints")
                                 .disabled(!editable || dirty)
                                 .on_click(cx.listener(move |editor, checked, window, cx| {
                                     if let Some(scope) = &link {
@@ -210,7 +210,7 @@ impl SoundObjectEditor {
                         .child(
                             Checkbox::new("score-line-right-bound")
                                 .checked(curve.right_bound)
-                                .label("Right Bound")
+                                .blue_label("Right Bound")
                                 .disabled(!editable || dirty)
                                 .on_click(cx.listener(move |editor, checked, window, cx| {
                                     if let Some(scope) = &right {

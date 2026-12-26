@@ -1,5 +1,6 @@
 //! A local ruler draft shares the window's modal focus and never writes on blur.
 use super::*;
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::Disableable,
@@ -265,14 +266,14 @@ impl RulerForm {
             .border_color(rgba(palette::DIVIDER))
             .bg(rgb(palette::SURFACE))
             .when(disabled, |el| el.opacity(0.5))
-            .child(trigger.dropdown_menu(move |menu, _, _| {
+            .child(trigger.dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 FORMATS.into_iter().fold(menu, |menu, (value, label)| {
                     let view = view.clone();
                     menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            div()
+                            crate::style::popup::label(label)
                                 .debug_selector(move || format!("piano-roll-ruler-format-{value}"))
-                                .child(label)
                         })
                         .accessibility_label(label)
                         .checked(value == selected)
@@ -370,7 +371,7 @@ impl Render for RulerForm {
                     .debug_selector(|| "piano-roll-ruler-global".into())
                     .child(
                         Checkbox::new("piano-roll-ruler-global")
-                            .label("Use Global Ruler Settings")
+                            .blue_label("Use Global Ruler Settings")
                             .with_size(InputSize::Small)
                             .checked(global)
                             .disabled(!current)
@@ -433,7 +434,7 @@ impl Render for RulerForm {
                                     .debug_selector(|| "piano-roll-ruler-secondary-enabled".into())
                                     .child(
                                         Checkbox::new("piano-roll-ruler-secondary-enabled")
-                                            .label("Enabled")
+                                            .blue_label("Enabled")
                                             .with_size(InputSize::Small)
                                             .checked(enabled)
                                             .disabled(global || !current)

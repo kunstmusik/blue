@@ -226,7 +226,8 @@ impl Timeline {
             .accessibility_label(format!("Note Processors – {}", target.1))
             .tooltip(format!("Note Processors – {}", target.1))
             .disabled(!editable && !ancestor)
-            .dropdown_menu(move |mut menu, window, cx| {
+            .dropdown_menu(move |menu, window, cx| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 let Some(timeline) = timeline.upgrade() else {
                     return menu;
                 };
@@ -237,9 +238,8 @@ impl Timeline {
                         PopupMenuItem::element({
                             let label = label.clone();
                             move |_, _| {
-                                div()
+                                crate::style::popup::label(label.clone())
                                     .debug_selector(move || format!("score-navigate-{depth}"))
-                                    .child(label.clone())
                             }
                         })
                         .accessibility_label(label)
@@ -281,7 +281,8 @@ impl Timeline {
                     let timeline = timeline.downgrade();
                     menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            div().debug_selector(move || selector.into()).child(label)
+                            crate::style::popup::label(label)
+                                .debug_selector(move || selector.into())
                         })
                         .accessibility_label(label)
                         .on_click(move |_, window, cx| {

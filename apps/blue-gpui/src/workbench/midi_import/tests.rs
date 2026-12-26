@@ -127,10 +127,19 @@ fn midi_mapping_errors_keep_the_draft_and_valid_selection_saves(cx: &mut TestApp
     let (shell, mut view) = open(cx, project.into());
     let path = dir.path().join("mapping.mid");
     fs::write(&path, midi(2)).unwrap();
+    let probe = crate::style::probe::Probe::start();
     view.dispatch_action(ImportMidiFile);
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     view.run_until_parked();
 
+    for label in ["Track", "SoundObject"] {
+        probe.assert_label(
+            label,
+            crate::style::TextRole::Body,
+            gpui::rgb(crate::style::palette::FOREGROUND).into(),
+        );
+    }
+    drop(probe);
     replace(&mut view, "midi-import-instrument-0", "0");
     // Enter inside a field must leave both the dialog and original window active.
     view.simulate_keystrokes("enter");

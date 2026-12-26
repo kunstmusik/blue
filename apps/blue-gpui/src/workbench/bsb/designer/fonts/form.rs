@@ -22,7 +22,34 @@ const STYLES: [&str; 4] = ["Plain", "Bold", "Italic", "Bold Italic"];
 const RAISED: u32 = 0x111a2d;
 
 type Families = SearchableVec<Family>;
-type Styles = Vec<&'static str>;
+type Styles = Vec<StyleChoice>;
+
+#[derive(Clone)]
+struct StyleChoice(&'static str);
+
+impl SelectItem for StyleChoice {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.0.into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            crate::style::control_text(self.0)
+                .truncate()
+                .into_any_element(),
+        )
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        crate::style::control_text(self.0).truncate()
+    }
+}
 
 #[derive(Clone)]
 struct Family {
@@ -58,11 +85,10 @@ impl PartialEq for Family {
 
 impl Family {
     fn text(&self) -> Div {
-        div()
+        crate::style::control_text(self.name.clone())
             .min_w_0()
             .truncate()
             .font_family(self.face.clone())
-            .child(self.name.clone())
     }
 }
 
@@ -133,7 +159,7 @@ impl Chooser {
             .filter(|&i| i < STYLES.len());
         let style = cx.new(|cx| {
             SelectState::new(
-                STYLES.to_vec(),
+                STYLES.map(StyleChoice).to_vec(),
                 Some(IndexPath::default().row(index.unwrap_or(0))),
                 window,
                 cx,
@@ -301,6 +327,7 @@ impl Render for Chooser {
                                         div()
                                             .p(unit(8.))
                                             .text_color(rgb(palette::MUTED))
+                                            .blue_text(TextRole::Body)
                                             .child("No matching fonts")
                                     }),
                             ),

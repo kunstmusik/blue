@@ -3,7 +3,7 @@
 mod files;
 
 use super::Orchestra;
-use crate::style::{BlueTypography, TextRole};
+use crate::style::{BlueButton, popup};
 use crate::{
     style::{palette, unit},
     workbench::{
@@ -173,10 +173,9 @@ impl Orchestra {
                     .border_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SURFACE))
-                    .blue_text(TextRole::Body)
+                    .blue_label("+ Add")
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label("Add an instrument")
-                    .child("+ Add")
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                         let Some(scope) = view
                             .upgrade()
@@ -238,7 +237,7 @@ impl Orchestra {
             });
             let add_view = view.clone();
             let add_scope = scope.clone();
-            menu.min_w(window.rem_size() * 11.)
+            crate::menus::popup_with_minimum(menu, window, 176.)
                 .item(item(
                     "orchestra-toggle-enabled",
                     if enabled { "Disable" } else { "Enable" },
@@ -758,7 +757,7 @@ fn add_instrument_choices(
     scope: &Scope,
     window: &Window,
 ) -> PopupMenu {
-    menu.min_w(window.rem_size() * (180. / 16.))
+    crate::menus::popup_with_minimum(menu, window, 180.)
         .item(item(
             "orchestra-add-generic",
             "Generic Instrument",
@@ -805,8 +804,7 @@ fn item(
 ) -> PopupMenuItem {
     let view = view.clone();
     let scope = scope.clone();
-    PopupMenuItem::element(move |_, _| div().debug_selector(move || selector.into()).child(label))
-        .accessibility_label(label)
+    popup::identified(label, selector)
         .disabled(choice.is_none())
         .on_click(move |_, window, cx| {
             if let Some(choice) = choice.as_ref() {

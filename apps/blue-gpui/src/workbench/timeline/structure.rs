@@ -6,6 +6,7 @@ mod select;
 mod transforms;
 
 use super::*;
+use crate::style::popup;
 use crate::workbench::PanelKey;
 use crate::workbench::clips::{Drag as ClipsDrag, transfer as clips_transfer};
 use crate::workbench::library_transfer::{self, ProjectDrag, Transfer};
@@ -931,24 +932,19 @@ impl Timeline {
                 let timeline = timeline.clone();
                 let guard = menu_scope.clone();
                 menu.item(
-                    PopupMenuItem::element(|_, _| {
-                        div()
-                            .debug_selector(|| "score-object-note-processors".into())
-                            .child("Edit Note Processors")
-                    })
-                    .accessibility_label("Edit Note Processors")
-                    .on_click(move |_, window, cx| {
-                        let _ = timeline.update(cx, |timeline, cx| {
-                            if timeline.structure_generation == generation
-                                && timeline.structure_current(&guard, window, cx)
-                            {
-                                timeline.show_note_processors(dialog.clone(), window, cx);
-                            }
-                        });
-                    }),
+                    popup::identified("Edit Note Processors", "score-object-note-processors")
+                        .on_click(move |_, window, cx| {
+                            let _ = timeline.update(cx, |timeline, cx| {
+                                if timeline.structure_generation == generation
+                                    && timeline.structure_current(&guard, window, cx)
+                                {
+                                    timeline.show_note_processors(dialog.clone(), window, cx);
+                                }
+                            });
+                        }),
                 )
             };
-            let menu = menu.min_w(window.rem_size() * 11.);
+            let menu = crate::menus::popup_with_minimum(menu, window, 176.);
             let freeze = |menu: PopupMenu, targets: &[String]| {
                 let Some(score) = timeline.upgrade() else {
                     return menu;
@@ -976,12 +972,8 @@ impl Timeline {
                     scope: menu_scope.clone(),
                 };
                 let timeline = timeline.clone();
-                menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        div().debug_selector(|| "score-freeze".into()).child(label)
-                    })
-                    .accessibility_label(label)
-                    .on_click(move |_, window, cx| {
+                menu.item(popup::identified(label, "score-freeze").on_click(
+                    move |_, window, cx| {
                         let _ = timeline.update(cx, |score, cx| {
                             if score.structure_generation == generation
                                 && score.structure_current(&request.scope, window, cx)
@@ -990,8 +982,8 @@ impl Timeline {
                                 cx.emit(request.clone());
                             }
                         });
-                    }),
-                )
+                    },
+                ))
             };
             match choices {
                 Choices::Pattern(target) => {
@@ -1021,7 +1013,8 @@ impl Timeline {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
                         let timeline = timeline.clone();
                         let scope = menu_scope.clone();
-                        move |menu, _, _| {
+                        move |menu, window, _| {
+                            let menu = crate::menus::bounded_popup(menu, window);
                             options.iter().fold(menu, |menu, (label, op)| {
                                 menu.item(structure_item(
                                     label,
@@ -1130,7 +1123,7 @@ fn structure_item(
     scope: StructureScope,
     generation: u64,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+    popup::item(label).on_click(move |_, window, cx| {
         let _ = timeline.update(cx, |s, cx| {
             s.choose_structure(&scope, generation, op.clone(), window, cx);
         });
@@ -1156,12 +1149,9 @@ fn clipboard_item(
         _ => "",
     };
     let item = if selector.is_empty() {
-        PopupMenuItem::new(label)
+        popup::item(label)
     } else {
-        PopupMenuItem::element(move |_, _| {
-            div().debug_selector(move || selector.into()).child(label)
-        })
-        .accessibility_label(label)
+        popup::identified(label, selector)
     };
     item.on_click(move |_, window, cx| {
         let _ = timeline.update(cx, |s, cx| {

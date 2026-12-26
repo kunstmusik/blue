@@ -1,5 +1,6 @@
 //! A column configuration edits a detached value in the Track Properties draft.
 use super::{view::input, *};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use blue_data::project::MidiInputScale;
 use gpui_kit::component::checkbox::Checkbox;
@@ -512,7 +513,7 @@ fn toggle(
 ) -> Div {
     div().debug_selector(move || id.into()).child(
         Checkbox::new(id)
-            .label(label)
+            .blue_label(label)
             .checked(checked)
             .disabled(disabled)
             .on_click(on_click),

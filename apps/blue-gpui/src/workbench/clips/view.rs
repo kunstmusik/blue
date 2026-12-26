@@ -1,6 +1,7 @@
 use super::launch::{BinState, LaunchFence, TransportAction, timing_label, track_key};
 use super::*;
 use crate::style::BlueButton;
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -91,18 +92,7 @@ fn menu_entries(
         let view = view.clone();
         let selector = format!("clips-menu-{label}");
         menu = menu.item(
-            PopupMenuItem::element({
-                let selector = selector.clone();
-                let label = label.clone();
-                move |_, _| {
-                    let selector = selector.clone();
-                    div()
-                        .debug_selector(move || selector.clone())
-                        .child(label.clone())
-                }
-            })
-            .accessibility_label(label)
-            .on_click(move |_, window, cx| {
+            popup::identified(label, selector).on_click(move |_, window, cx| {
                 // Close the menu before opening a modal on the same host.
                 let action = action.clone();
                 let scope = scope.clone();
@@ -128,25 +118,21 @@ fn playback_item(
     view: WeakEntity<Clips>,
     action: Option<TransportAction>,
 ) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, _| {
-        let selector = selector.clone();
-        div().debug_selector(move || selector.clone()).child(label)
-    })
-    .accessibility_label(label)
-    .disabled(action.is_none())
-    .on_click(move |_, window, cx| {
-        let Some(action) = action.clone() else { return };
-        let host = window.window_handle();
-        let view = view.clone();
-        let fence = fence.clone();
-        cx.defer(move |cx| {
-            let _ = host.update(cx, |_, window, cx| {
-                let _ = view.update(cx, |clips, cx| {
-                    clips.transport_action(&fence, action.clone(), window, cx);
+    popup::identified(label, selector)
+        .disabled(action.is_none())
+        .on_click(move |_, window, cx| {
+            let Some(action) = action.clone() else { return };
+            let host = window.window_handle();
+            let view = view.clone();
+            let fence = fence.clone();
+            cx.defer(move |cx| {
+                let _ = host.update(cx, |_, window, cx| {
+                    let _ = view.update(cx, |clips, cx| {
+                        clips.transport_action(&fence, action.clone(), window, cx);
+                    });
                 });
             });
-        });
-    })
+        })
 }
 
 pub(super) fn authored_color(text: &str) -> Rgba {
@@ -245,7 +231,8 @@ impl Clips {
         label_button("clips-score-actions", "Score ⌄")
             .debug_selector(|| "clips-score-actions".into())
             .accessibility_label("Score actions")
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 menu.item(playback_item(
                     if play_label == "Join Score" {
                         "clips-score-join"
@@ -343,10 +330,11 @@ impl Clips {
                     .ghost()
                     .w(unit(24.))
                     .p_0()
+                    .blue_label("⋯")
                     .accessibility_label(action_label)
-                    .label("⋯")
                     .disabled(!return_ready && cancel.is_none())
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         menu.item(playback_item(
                             format!("clips-track-return-{column}"),
                             "Return to Score",
@@ -378,8 +366,8 @@ impl Clips {
                     .w(unit(24.))
                     .p_0()
                     .disabled(!self.track_stop_available(track))
+                    .blue_label(if cancel_stop { "×" } else { "■" })
                     .accessibility_label(transport_label)
-                    .label(if cancel_stop { "×" } else { "■" })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.transport_action(
                             &fence,
@@ -400,12 +388,13 @@ impl Clips {
         let select_quantization = {
             let scope = scope.clone();
             let weak = cx.weak_entity();
-            move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            move |menu: PopupMenu, window: &mut Window, _: &mut Context<PopupMenu>| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 for value in QUANTIZATIONS {
                     let scope = scope.clone();
                     let weak = weak.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(quantization_label(value))
+                        popup::item(quantization_label(value))
                             .checked(value == quantization)
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |clips, cx| {
@@ -425,12 +414,13 @@ impl Clips {
         let select_mode = {
             let scope = scope.clone();
             let weak = cx.weak_entity();
-            move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            move |menu: PopupMenu, window: &mut Window, _: &mut Context<PopupMenu>| {
+                let mut menu = crate::menus::bounded_popup(menu, window);
                 for value in MODES {
                     let scope = scope.clone();
                     let weak = weak.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(mode_label(value))
+                        popup::item(mode_label(value))
                             .checked(value == mode)
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |clips, cx| {
@@ -634,12 +624,12 @@ impl Clips {
                     .h_full()
                     .p_0()
                     .disabled(!self.scene_available(scene))
-                    .accessibility_label(launch_label)
-                    .label(if feedback == Some("Queued") {
+                    .blue_label(if feedback == Some("Queued") {
                         "×"
                     } else {
                         "▷"
                     })
+                    .accessibility_label(launch_label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select(Target::Scene(launch_scene.clone()), window, cx);
                         this.transport_action(
@@ -689,7 +679,8 @@ impl Clips {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select(target.clone(), window, cx);
                     }))
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         menu_entries(
                             menu,
                             context_entries.clone(),
@@ -718,9 +709,10 @@ impl Clips {
                     .ghost()
                     .w(unit(26.))
                     .p_0()
+                    .blue_label("⋯")
                     .accessibility_label(format!("{}, scene actions", scene.name))
-                    .label("⋯")
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         menu_entries(menu, entries.clone(), menu_scope.clone(), weak.clone())
                     }),
             )
@@ -1037,8 +1029,8 @@ impl Clips {
                             && !feedback.playing
                             && feedback.pending.is_none(),
                     )
+                    .blue_label(leading)
                     .accessibility_label(leading_label)
-                    .label(leading)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if occupied {
                             this.select(Target::Cell(launch_slot.clone()), window, cx);
@@ -1054,7 +1046,8 @@ impl Clips {
                     })),
             )
             .child(div().w(px(1.)).h_full().bg(rgb(palette::SURFACE_EDGE)))
-            .child(body.context_menu(move |menu, _, cx| {
+            .child(body.context_menu(move |menu, popup_window, cx| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 let Some(entity) = weak.upgrade() else {
                     return menu;
                 };

@@ -1,5 +1,6 @@
 //! One local draft for both project rulers. No object or marker conversions.
 use super::*;
+use crate::style::BlueButton;
 use crate::{
     settings::SmpteFormatChoice,
     style::{BlueTypography, TextRole},
@@ -9,7 +10,7 @@ use gpui_kit::component::{
     Icon, IconName,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 #[derive(Clone, Copy)]
@@ -245,11 +246,12 @@ impl Ruler {
                                             .text_color(rgb(palette::MUTED)),
                                     ),
                             )
-                            .dropdown_menu(move |mut menu, _, _| {
+                            .dropdown_menu(move |menu, popup_window, _| {
+                                let mut menu = crate::menus::bounded_popup(menu, popup_window);
                                 for (value, label) in choices {
                                     let owner = owner.clone();
                                     menu = menu.item(
-                                        PopupMenuItem::new(label)
+                                        crate::style::popup::item(label)
                                             .checked(value == selected)
                                             .on_click(move |_, window, cx| {
                                                 let _ = owner.update(cx, |form, cx| {
@@ -318,7 +320,7 @@ impl Render for Ruler {
                     .child(heading("Secondary Ruler"))
                     .child(
                         Checkbox::new("score-ruler-enabled")
-                            .label("Enabled")
+                            .blue_label("Enabled")
                             .checked(self.values.enabled)
                             .on_change(cx.listener(|form, &enabled, _, cx| {
                                 form.values.enabled = enabled;

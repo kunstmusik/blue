@@ -5,6 +5,7 @@ mod form;
 mod tests;
 
 use super::{Binding, BsbSurface};
+use crate::style::BlueButton;
 use crate::{
     style::{palette, unit},
     workbench::{
@@ -113,6 +114,7 @@ pub(super) fn button(view: &BsbSurface, cx: &mut Context<BsbSurface>) -> AnyElem
     });
     Button::new("bsb-choose-font")
         .debug_selector(|| "bsb-choose-font".into())
+        .blue_label("…")
         .accessibility_label("Choose Font")
         .ghost()
         .compact()
@@ -126,7 +128,6 @@ pub(super) fn button(view: &BsbSurface, cx: &mut Context<BsbSurface>) -> AnyElem
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(palette::SIDEBAR))
         .text_color(rgb(palette::FOREGROUND))
-        .child("…")
         .on_click(cx.listener(move |surface, _, window, cx| {
             if let Some(target) = &target {
                 open(surface, target.clone(), window, cx);

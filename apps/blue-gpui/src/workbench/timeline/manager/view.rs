@@ -216,7 +216,8 @@ impl Manager {
         let insert = index.map_or(self.groups.len(), |i| i + 1);
         let add = small_button("score-manager-group-add", "Add Layer Group", "+")
             .disabled(self.confirmation.is_some())
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 GROUP_TYPES
                     .into_iter()
                     .fold(menu, |menu, (group_type, label, id)| {
@@ -224,9 +225,8 @@ impl Manager {
                         let view = view.clone();
                         menu.item(
                             PopupMenuItem::element(move |_, _| {
-                                div()
+                                crate::style::popup::label(label)
                                     .debug_selector(move || format!("score-manager-add-{id}"))
-                                    .child(label)
                             })
                             .accessibility_label(label)
                             .on_click(move |_, w, cx| {
@@ -482,7 +482,7 @@ impl Manager {
                                     .debug_selector(|| "score-manager-delete-empty".into())
                                     .child(
                                         Checkbox::new("score-manager-delete-empty")
-                                            .label("Delete empty Layer Groups")
+                                            .blue_label("Delete empty Layer Groups")
                                             .checked(confirmation.delete_empty)
                                             .on_click(cx.listener(|s, checked, _, cx| {
                                                 if let Some(c) = &mut s.confirmation {
@@ -520,7 +520,7 @@ impl Manager {
                                         Button::new("score-manager-delete")
                                             .outline()
                                             .compact()
-                                            .label(
+                                            .blue_label(
                                                 if matches!(
                                                     confirmation.removal.edit,
                                                     StructureEdit::RemoveGroup { .. }

@@ -74,10 +74,10 @@ impl Menu {
         // Ask the same validator used at commit. Never publish or retain this
         // candidate. In particular, a Track may have hidden mixer dependencies.
         let Some(timeline) = self.timeline.upgrade() else {
-            return PopupMenuItem::new(label).disabled(true);
+            return crate::style::popup::item(label).disabled(true);
         };
         let Some(history) = timeline.read(cx).project.read(cx).history() else {
-            return PopupMenuItem::new(label).disabled(true);
+            return crate::style::popup::item(label).disabled(true);
         };
         let document = history.document();
         let request = document.structure_patch(edit.clone());
@@ -86,7 +86,7 @@ impl Menu {
             .submit(ProjectOperation::Structure(request))
             .is_err()
         {
-            return PopupMenuItem::new(format!("{label} (linked content)")).disabled(true);
+            return crate::style::popup::item(format!("{label} (linked content)")).disabled(true);
         }
         let scope = self.scope.clone();
         self.item(
@@ -172,19 +172,25 @@ impl Menu {
             menu = menu.item(self.step_length(owner, length));
         }
         menu.separator()
-            .submenu("Add Layer Group", window, cx, move |menu, _, _| {
-                manager::GROUP_TYPES
-                    .into_iter()
-                    .fold(menu, |menu, (group_type, label, _)| {
-                        menu.item(guard.edit(
-                            label,
-                            Some(StructureEdit::AddGroup {
-                                group_type,
-                                index: index + 1,
-                            }),
-                        ))
-                    })
-            })
+            .submenu(
+                "Add Layer Group",
+                window,
+                cx,
+                move |menu, popup_window, _| {
+                    let menu = crate::menus::bounded_popup(menu, popup_window);
+                    manager::GROUP_TYPES
+                        .into_iter()
+                        .fold(menu, |menu, (group_type, label, _)| {
+                            menu.item(guard.edit(
+                                label,
+                                Some(StructureEdit::AddGroup {
+                                    group_type,
+                                    index: index + 1,
+                                }),
+                            ))
+                        })
+                },
+            )
             .item(self.item(command("Rename Layer Group"), move |s, w, cx| {
                 s.rename_group(key.clone(), w, cx)
             }))
@@ -362,7 +368,8 @@ impl Menu {
                 let menu = match &selected {
                     Ok(rows) => rows.submenu(&guard, menu, rows.caption(), w, cx),
                     Err(reason) => menu.item(
-                        PopupMenuItem::new(format!("Selected Layers · {reason}")).disabled(true),
+                        crate::style::popup::item(format!("Selected Layers · {reason}"))
+                            .disabled(true),
                     ),
                 };
                 group.submenu(&guard, menu, "This Layer Group", w, cx)

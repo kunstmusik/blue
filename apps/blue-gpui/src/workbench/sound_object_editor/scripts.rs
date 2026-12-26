@@ -1,6 +1,7 @@
 //! Script authoring and Test use the same detached draft snapshot as other
 //! score editors. The Workbench owns the request and the native host runs it.
 use super::*;
+use crate::style::BlueButton;
 use crate::style::unit;
 use blue_data::project::ScoreScriptLanguage;
 use gpui_kit::{
@@ -32,7 +33,7 @@ impl SoundObjectEditor {
         let input = draft.code.entity_id();
         let checkbox = Checkbox::new(("score-script-process-on-load", draft.code.entity_id()))
             .debug_selector(|| "score-script-process-on-load".into())
-            .label("Process on Load")
+            .blue_label("Process on Load")
             .checked(draft.process_on_load.unwrap_or(false))
             .disabled(readonly)
             .on_click(cx.listener(move |view, checked: &bool, window, cx| {

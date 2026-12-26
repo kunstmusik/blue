@@ -4,6 +4,7 @@
 mod tests;
 
 use super::{Command, EditOwner, PanelKey, Workbench};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     panels::CodeViewport,
@@ -424,7 +425,7 @@ impl Render for ScratchPad {
                     .child(
                         Checkbox::new("scratch-pad-wrap")
                             .debug_selector(|| "scratch-pad-wrap".into())
-                            .label("Word Wrap")
+                            .blue_label("Word Wrap")
                             .small()
                             .checked(buffer.wrap)
                             .disabled(disabled)

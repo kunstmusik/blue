@@ -1,5 +1,6 @@
 //! Project snap controls and the marker row entry in the ruler menu.
 use super::{markers::MarkerRevision, timing::TimingMap, *};
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::snap::snap_label;
@@ -38,11 +39,7 @@ impl Timeline {
         let label = |text: String| {
             div()
                 .blue_text(TextRole::Callout)
-                .font_weight(if cfg!(target_os = "macos") {
-                    FontWeight::LIGHT
-                } else {
-                    FontWeight::NORMAL
-                })
+                .font_weight(FontWeight::NORMAL)
                 .whitespace_nowrap()
                 .child(text)
         };
@@ -99,23 +96,27 @@ impl Timeline {
                                     .size(unit(12.))
                                     .text_color(color),
                             )
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, w, cx| {
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
+                                let mut menu = crate::menus::bounded_popup(menu, w);
                                 for label in ["Musical", "Triplets", "Time", "SMPTE", "Samples"] {
                                     let (timeline, revision) = (timeline.clone(), revision.clone());
-                                    menu = menu.submenu(label, w, cx, move |mut menu, _, _| {
-                                        for &choice in MARKER_SNAP_VALUES
-                                            .iter()
-                                            .filter(|v| snap_label(v).0 == label)
-                                        {
-                                            menu = menu.item(snap_item(
-                                                choice,
-                                                value,
-                                                timeline.clone(),
-                                                revision.clone(),
-                                            ));
-                                        }
-                                        menu
-                                    });
+                                    menu =
+                                        menu.submenu(label, w, cx, move |menu, popup_window, _| {
+                                            let mut menu =
+                                                crate::menus::bounded_popup(menu, popup_window);
+                                            for &choice in MARKER_SNAP_VALUES
+                                                .iter()
+                                                .filter(|v| snap_label(v).0 == label)
+                                            {
+                                                menu = menu.item(snap_item(
+                                                    choice,
+                                                    value,
+                                                    timeline.clone(),
+                                                    revision.clone(),
+                                                ));
+                                            }
+                                            menu
+                                        });
                                 }
                                 menu.separator().item(snap_item(
                                     "AUTO",
@@ -150,10 +151,11 @@ impl Timeline {
                             .dropdown_menu_with_anchor(
                                 Anchor::TopRight,
                                 move |menu, window, cx| {
+                                    let menu = crate::menus::bounded_popup(menu, window);
                                     let (timeline, revision) =
                                         (ruler_timeline.clone(), ruler_revision.clone());
                                     let menu = menu.item(
-                                        PopupMenuItem::new("Markers").checked(visible).on_click(
+                                        popup::item("Markers").checked(visible).on_click(
                                             move |_, _, cx| {
                                                 _ = timeline.update(cx, |s, cx| {
                                                     s.commit_marker(
@@ -181,7 +183,7 @@ fn snap_item(
     timeline: WeakEntity<Timeline>,
     revision: MarkerRevision,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(snap_label(choice).1)
+    popup::item(snap_label(choice).1)
         .checked(choice == selected)
         .on_click(move |_, _, cx| {
             _ = timeline.update(cx, |s, cx| {
@@ -235,18 +237,20 @@ fn timing_items(
     ] {
         let patch = document.score_timing_patch(edit);
         let timeline = timeline.clone();
-        menu = menu.item(PopupMenuItem::new(label).checked(visible).on_click(
-            move |_, window, cx| {
-                if window.window_handle() != host
-                    || crate::window_content_id(window, cx) != Some(root)
-                {
-                    return;
-                }
-                let _ = timeline.update(cx, |timeline, cx| {
-                    timeline.submit_timing_request(patch.clone(), window, cx);
-                });
-            },
-        ));
+        menu = menu.item(
+            popup::item(label)
+                .checked(visible)
+                .on_click(move |_, window, cx| {
+                    if window.window_handle() != host
+                        || crate::window_content_id(window, cx) != Some(root)
+                    {
+                        return;
+                    }
+                    let _ = timeline.update(cx, |timeline, cx| {
+                        timeline.submit_timing_request(patch.clone(), window, cx);
+                    });
+                }),
+        );
     }
     for (selector, label, map) in [
         ("timeline-configure-ruler", "Ruler Configuration…", None),
@@ -264,11 +268,7 @@ fn timing_items(
         let timeline = timeline.clone();
         let revision = revision.clone();
         menu = menu.item(
-            PopupMenuItem::element(move |_, _| {
-                div().debug_selector(move || selector.into()).child(label)
-            })
-            .accessibility_label(label)
-            .on_click(move |_, window, cx| {
+            popup::identified(label, selector).on_click(move |_, window, cx| {
                 let timeline = timeline.clone();
                 let revision = revision.clone();
                 window.defer(cx, move |window, cx| {
@@ -299,7 +299,7 @@ fn timing_items(
     for (label, increase) in [("Zoom Score In", true), ("Zoom Score Out", false)] {
         let timeline = timeline.clone();
         let revision = revision.clone();
-        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        menu = menu.item(popup::item(label).on_click(move |_, window, cx| {
             if window.window_handle() != host || crate::window_content_id(window, cx) != Some(root)
             {
                 return;

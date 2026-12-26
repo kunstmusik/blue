@@ -182,7 +182,7 @@ impl SoundFontViewer {
                             .items_center()
                             .gap(unit(6.))
                             .child(Icon::new(IconName::FolderOpen).size(unit(13.)))
-                            .child("Choose file"),
+                            .child(crate::style::control_text("Choose file")),
                     )
                     .on_click(cx.listener(|viewer, _, window, cx| viewer.choose(window, cx))),
             )

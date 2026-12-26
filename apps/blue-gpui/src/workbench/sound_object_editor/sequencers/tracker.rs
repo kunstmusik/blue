@@ -1,6 +1,7 @@
 mod columns;
 mod keyboard;
 
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use columns::TrackerColumns;
 pub(super) use keyboard::KeyboardState;
@@ -298,22 +299,18 @@ fn track_header(
     let items = move |menu: PopupMenu| {
         let owner = owner.clone();
         let scope = menu_scope.clone();
-        let properties = PopupMenuItem::element(|_, _| {
-            div()
-                .debug_selector(|| "tracker-edit-properties".into())
-                .child("Edit Track Properties...")
-        })
-        .on_click({
-            let owner = owner.clone();
-            let scope = scope.clone();
-            move |_, window, cx| {
-                if let Some(scope) = &scope {
-                    _ = owner.update(cx, |view, cx| {
-                        view.edit_tracker_columns(index, scope, window, cx)
-                    });
+        let properties = popup::identified("Edit Track Properties...", "tracker-edit-properties")
+            .on_click({
+                let owner = owner.clone();
+                let scope = scope.clone();
+                move |_, window, cx| {
+                    if let Some(scope) = &scope {
+                        _ = owner.update(cx, |view, cx| {
+                            view.edit_tracker_columns(index, scope, window, cx)
+                        });
+                    }
                 }
-            }
-        });
+            });
         let menu = menu
             .item(track_action(
                 "Duplicate",
@@ -378,11 +375,13 @@ fn track_header(
             .w_full()
             .debug_selector(move || format!("tracker-track-{index}"))
             .disabled(!editable)
-            .dropdown_menu(move |menu, _, _| dropdown(menu)),
+            .dropdown_menu(move |menu, window, _| {
+                dropdown(crate::menus::bounded_popup(menu, window))
+            }),
     );
     let action = if editable {
         action
-            .context_menu(move |menu, _, _| items(menu))
+            .context_menu(move |menu, window, _| items(crate::menus::bounded_popup(menu, window)))
             .into_any_element()
     } else {
         action.into_any_element()
@@ -409,7 +408,7 @@ fn track_action(
     owner: WeakEntity<SoundObjectEditor>,
     action: impl Fn(&mut TrackerContent) + 'static,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+    popup::item(label).on_click(move |_, window, cx| {
         if let Some(scope) = &scope {
             _ = owner.update(cx, |view, cx| {
                 view.change_sequence(scope, window, cx, |content| {
@@ -468,9 +467,23 @@ fn row(
                         .debug_selector(move || format!("tracker-status-{track}-{step}"))
                         .ghost()
                         .compact()
+                        .px_0()
                         .size_full()
-                        .label(status)
-                        .accessibility_label(format!("Track {}, step {} status", track + 1, step))
+                        .child(
+                            crate::style::control_text(status).debug_selector(move || {
+                                format!("tracker-indicator-{track}-{step}")
+                            }),
+                        )
+                        .accessibility_label(format!(
+                            "Track {}, step {} status {}",
+                            track + 1,
+                            step,
+                            match status {
+                                "OFF" => "off",
+                                "-" => "tied",
+                                _ => "normal",
+                            }
+                        ))
                         .tooltip("Cycle note status: normal, tied, off")
                         .disabled(!buttons)
                         .on_click(move |_, window, cx| {
@@ -547,7 +560,11 @@ fn row(
                             step,
                             col.name
                         ))
-                        .child(div().w_full().truncate().child(display.to_owned()))
+                        .child(
+                            crate::style::control_text(display.to_owned())
+                                .w_full()
+                                .truncate(),
+                        )
                         .on_click(move |_, window, cx| {
                             if let Some(scope) = &cell_scope {
                                 _ = owner.update(cx, |view, cx| {

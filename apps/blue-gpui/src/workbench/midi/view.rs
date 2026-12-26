@@ -1,5 +1,6 @@
 use super::*;
 use crate::style::BlueButton;
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{MidiInputScale, MidiKeyMapping, MidiVelocityMapping};
@@ -8,7 +9,7 @@ use gpui_kit::{
         Disableable, Icon, IconName,
         button::{Button, ButtonVariants},
         input::Textarea,
-        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu},
     },
     prelude::FluentBuilder,
 };
@@ -222,26 +223,25 @@ impl Midi {
                         view.choose_scale(&choose_scope, window, cx);
                     })),
             )
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 let weak = weak.clone();
                 let scope = reset_scope.clone();
-                menu.item(
-                    PopupMenuItem::new("Reset (12TET)")
-                        .disabled(!reset)
-                        .on_click(move |_, window, cx| {
-                            _ = weak.update(cx, |view, cx| {
-                                view.apply(
-                                    &scope,
-                                    MidiInputEdit {
-                                        scale: Some(MidiInputScale::default()),
-                                        ..Default::default()
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                )
+                menu.item(popup::item("Reset (12TET)").disabled(!reset).on_click(
+                    move |_, window, cx| {
+                        _ = weak.update(cx, |view, cx| {
+                            view.apply(
+                                &scope,
+                                MidiInputEdit {
+                                    scale: Some(MidiInputScale::default()),
+                                    ..Default::default()
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ))
             })
     }
 }
@@ -321,19 +321,18 @@ fn mapping<T: Copy + PartialEq + 'static, const N: usize>(
                             .text_color(rgb(palette::MUTED)),
                     ),
             )
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 options.into_iter().fold(menu, |menu, (value, label)| {
                     let view = view.clone();
                     let scope = scope.clone();
-                    menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(value == current)
-                            .on_click(move |_, window, cx| {
-                                _ = view.update(cx, |view, cx| {
-                                    view.apply(&scope, edit(value), window, cx);
-                                });
-                            }),
-                    )
+                    menu.item(popup::item(label).checked(value == current).on_click(
+                        move |_, window, cx| {
+                            _ = view.update(cx, |view, cx| {
+                                view.apply(&scope, edit(value), window, cx);
+                            });
+                        },
+                    ))
                 })
             }),
     )

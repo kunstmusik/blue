@@ -1,5 +1,6 @@
 //! Split Snap control and the Notes toolbar's Ruler trigger.
 use super::*;
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::workbench::snap::snap_label;
 use gpui_kit::{
@@ -224,16 +225,14 @@ impl PianoRollEditor {
         let editor = cx.weak_entity();
         let trigger = self.timing.step_focus.clone();
         let menu = PopupMenu::build(window, cx, move |mut menu, window, cx| {
-            menu = menu
-                .action_context(trigger)
-                .min_w(unit(140.).to_pixels(window.rem_size()));
+            menu = crate::menus::popup_with_minimum(menu, window, 140.).action_context(trigger);
             for (index, (label, values)) in GROUPS.into_iter().enumerate() {
                 if index == 2 {
                     menu = menu.separator();
                 }
                 let submenu = PopupMenu::build(window, cx, |menu, window, _| {
                     values.iter().fold(
-                        menu.min_w(unit(140.).to_pixels(window.rem_size())),
+                        crate::menus::popup_with_minimum(menu, window, 140.),
                         |menu, &value| {
                             menu.item(step_item(
                                 value,
@@ -353,28 +352,23 @@ fn step_item(
     epoch: u64,
 ) -> PopupMenuItem {
     let label = snap_label(value).1;
-    PopupMenuItem::element(move |_, _| {
-        div()
-            .debug_selector(move || format!("piano-roll-snap-{value}"))
-            .child(label)
-    })
-    .accessibility_label(label)
-    .checked(value == selected)
-    .on_click(move |_, window, cx| {
-        let _ = editor.update(cx, |editor, cx| {
-            if editor
-                .timing
-                .step_menu
-                .as_ref()
-                .is_some_and(|menu| menu.epoch == epoch)
-            {
-                editor.emit_timing(
-                    scope.clone(),
-                    TimingAction::SetStep { epoch, value },
-                    window,
-                    cx,
-                );
-            }
-        });
-    })
+    popup::identified(label, format!("piano-roll-snap-{value}"))
+        .checked(value == selected)
+        .on_click(move |_, window, cx| {
+            let _ = editor.update(cx, |editor, cx| {
+                if editor
+                    .timing
+                    .step_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.epoch == epoch)
+                {
+                    editor.emit_timing(
+                        scope.clone(),
+                        TimingAction::SetStep { epoch, value },
+                        window,
+                        cx,
+                    );
+                }
+            });
+        })
 }

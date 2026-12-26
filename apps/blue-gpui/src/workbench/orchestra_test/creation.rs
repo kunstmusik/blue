@@ -16,7 +16,14 @@ fn assert_design_mode(view: &mut VisualTestContext) {
 
 #[gpui::test]
 fn add_builder_from_toolbar_and_row_submenu(cx: &mut TestAppContext) {
+    let probe = crate::style::probe::Probe::start();
     let (_dir, _shell, project, mut view) = setup(cx);
+    probe.assert_label(
+        "+ Add",
+        crate::style::TextRole::Body,
+        gpui::rgb(crate::style::palette::BRIGHT).into(),
+    );
+    drop(probe);
     let original = cx.read(|cx| project.read(cx).instruments().to_vec());
 
     click(&mut view, "orchestra-add");

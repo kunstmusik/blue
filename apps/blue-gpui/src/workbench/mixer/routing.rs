@@ -216,6 +216,7 @@ impl MixerPanel {
         let view = cx.weak_entity();
         strip
             .context_menu(move |menu, window, cx| {
+                let menu = crate::menus::bounded_popup(menu, window);
                 let Some(panel) = view.upgrade() else {
                     return menu;
                 };
@@ -234,9 +235,8 @@ impl MixerPanel {
                     .min_w(unit(176.).to_pixels(window.rem_size()))
                     .item(
                         PopupMenuItem::element(|_, _| {
-                            div()
+                            crate::style::popup::label("Remove SubChannel")
                                 .debug_selector(|| "mixer-remove-subchannel".into())
-                                .child("Remove SubChannel")
                         })
                         .accessibility_label("Remove SubChannel")
                         .on_click(move |_, window, cx| {

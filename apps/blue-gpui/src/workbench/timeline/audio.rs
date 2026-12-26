@@ -45,9 +45,8 @@ pub(super) fn add_audio_item(
 ) -> PopupMenu {
     menu.item(
         PopupMenuItem::element(|_, _| {
-            div()
+            crate::style::popup::label("Add AudioClip…")
                 .debug_selector(|| "score-add-audio-clip".into())
-                .child("Add AudioClip…")
         })
         .accessibility_label("Add AudioClip…")
         .on_click(move |_, window, cx| {
@@ -82,9 +81,8 @@ pub(super) fn clip_media_items(
     let refresh_target = target.clone();
     menu.item(
         PopupMenuItem::element(|_, _| {
-            div()
+            crate::style::popup::label("Relink Audio File…")
                 .debug_selector(|| "score-relink-audio".into())
-                .child("Relink Audio File…")
         })
         .accessibility_label("Relink Audio File…")
         .on_click(move |_, window, cx| {
@@ -104,7 +102,7 @@ pub(super) fn clip_media_items(
         }),
     )
     .item(
-        PopupMenuItem::element(|_, _| div().child("Refresh Waveform"))
+        PopupMenuItem::element(|_, _| crate::style::popup::label("Refresh Waveform"))
             .accessibility_label("Refresh Waveform")
             .on_click(move |_, window, cx| {
                 let _ = refresh_view.update(cx, |view, cx| {

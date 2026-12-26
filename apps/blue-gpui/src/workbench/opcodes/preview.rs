@@ -62,7 +62,6 @@ impl OpcodePanel {
             .px(unit(12.))
             .py_0()
             .blue_text(TextRole::Body)
-            .font_weight(FontWeight::MEDIUM)
             .accessibility_label("Test Opcode")
             .disabled(!self.accepts_editor_commands(cx) || self.composing(cx))
             .child(
@@ -71,7 +70,7 @@ impl OpcodePanel {
                     .items_center()
                     .gap(unit(4.))
                     .child(Icon::new(IconName::Play).size(unit(12.)))
-                    .child("Test Opcode"),
+                    .child(crate::style::control_text("Test Opcode")),
             )
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|panel, _, window, cx| {

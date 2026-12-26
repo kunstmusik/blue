@@ -1,7 +1,8 @@
 //! Blue's existing Electron palette and 100% CSS-pixel baseline.
 //! Authored score colors are computed separately by the score bar renderer.
 mod button;
-pub(crate) use button::BlueButton;
+pub(crate) mod popup;
+pub(crate) use button::{BlueButton, control_text};
 #[cfg(test)]
 mod contrast;
 #[cfg(test)]
@@ -157,6 +158,8 @@ pub(crate) mod palette {
     pub(crate) const CONTROL_FOCUS: u32 = 0x99d5ff;
     pub(crate) const FOCUS: u32 = 0x60a5fa;
     pub(crate) const DANGER: u32 = 0xf87171;
+    // Remain readable over both the popup and its translucent selection.
+    pub(crate) const POPUP_DANGER: u32 = 0xffaaaa;
     pub(crate) const WARNING: u32 = 0xfac875;
     pub(crate) const SYNTAX_PAUSED: u32 = 0xabb6cc;
     pub(crate) const SYNTAX_RECOVERY: u32 = 0xf8bb65;

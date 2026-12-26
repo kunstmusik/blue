@@ -10,10 +10,7 @@ use blue_data::project::TrackInstrumentKind;
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
     assets::IconName,
-    component::{
-        Icon,
-        menu::{ContextMenuExt, PopupMenuItem},
-    },
+    component::{Icon, menu::ContextMenuExt},
 };
 
 fn accepts(value: &Transfer, document: &str) -> bool {
@@ -157,7 +154,7 @@ impl Timeline {
                           enabled: bool,
                           request: fn(String) -> TrackInstrumentRequest| {
                         let (timeline, track) = (timeline.clone(), track.clone());
-                        PopupMenuItem::new(label)
+                        crate::style::popup::item(label)
                             .disabled(!enabled)
                             .on_click(move |_, _, cx| {
                                 let _ = timeline.update(cx, |_, cx| {
@@ -168,7 +165,7 @@ impl Timeline {
                 };
                 let paste = {
                     let (timeline, target) = (timeline.clone(), target.clone());
-                    PopupMenuItem::new("Paste")
+                    crate::style::popup::item("Paste")
                         .disabled(!ready || value.is_none())
                         .on_click(move |_, _, cx| {
                             if let Some(value) = &value {
@@ -185,20 +182,27 @@ impl Timeline {
                         assigned,
                         TrackInstrumentRequest::Open,
                     ))
-                    .submenu("Use New Instrument", window, cx, move |menu, _, _| {
-                        NEW_INSTRUMENTS
-                            .into_iter()
-                            .fold(menu, |menu, (label, kind)| {
-                                let (timeline, target) = (timeline.clone(), target.clone());
-                                let item = PopupMenuItem::new(label).disabled(!ready);
-                                menu.item(item.on_click(move |_, _, cx| {
-                                    let _ = timeline.update(cx, |_, cx| {
-                                        let edit = LayerEdit::NewInstrument { instrument: kind };
-                                        change_instrument(&target, edit, cx);
-                                    });
-                                }))
-                            })
-                    })
+                    .submenu(
+                        "Use New Instrument",
+                        window,
+                        cx,
+                        move |menu, popup_window, _| {
+                            let menu = crate::menus::bounded_popup(menu, popup_window);
+                            NEW_INSTRUMENTS
+                                .into_iter()
+                                .fold(menu, |menu, (label, kind)| {
+                                    let (timeline, target) = (timeline.clone(), target.clone());
+                                    let item = crate::style::popup::item(label).disabled(!ready);
+                                    menu.item(item.on_click(move |_, _, cx| {
+                                        let _ = timeline.update(cx, |_, cx| {
+                                            let edit =
+                                                LayerEdit::NewInstrument { instrument: kind };
+                                            change_instrument(&target, edit, cx);
+                                        });
+                                    }))
+                                })
+                        },
+                    )
                     .separator()
                     .item(request(
                         "Cut",

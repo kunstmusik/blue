@@ -147,6 +147,7 @@ impl Heights {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
+        menu = crate::menus::bounded_popup(menu, window);
         let count = if self.track { 10 } else { 9 };
         let mut preset = false;
         for step in 1..=count {
@@ -155,7 +156,7 @@ impl Heights {
             preset |= checked;
             menu = menu.item(self.command(
                 guard,
-                PopupMenuItem::new(format!("{height}px")).checked(checked),
+                crate::style::popup::item(format!("{height}px")).checked(checked),
                 Some(height),
             ));
         }
@@ -165,7 +166,7 @@ impl Heights {
                 |height| format!("Custom ({height}px)"),
             );
             menu = menu.item(
-                PopupMenuItem::new(status)
+                crate::style::popup::item(status)
                     .checked(self.current.is_some())
                     .disabled(true),
             );
@@ -192,13 +193,14 @@ impl Heights {
                     "Change Default for New Layers",
                     window,
                     cx,
-                    move |menu, _, _| {
+                    move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         (0..count).fold(menu, |menu, index| {
                             let height = (index + 1) * MIN_HEIGHT;
                             let owner = owner.clone();
                             menu.item(
                                 g.item(
-                                    PopupMenuItem::new(format!("{height}px"))
+                                    crate::style::popup::item(format!("{height}px"))
                                         .checked(height as u64 == default),
                                     move |s, _, cx| {
                                         if let Some(history) = s.project.read(cx).history() {

@@ -181,7 +181,8 @@ impl Render for MidiImportDialog {
                     (MidiImportLayerGroup::SoundObject, "midi-import-sound-object", "SoundObject"),
                 ].into_iter().map(|(group, id, label)| {
                     div().debug_selector(move || id.into()).child(
-                        Radio::new(id).label(label).checked(self.group == group).disabled(disabled)
+                        Radio::new(id).accessibility_label(label).checked(self.group == group).disabled(disabled)
+                            .child(crate::style::control_text(label).when(disabled, |text| text.text_color(cx.theme().muted_foreground)))
                             .on_click(cx.listener(move |dialog, _, _, cx| {
                                 if !dialog.busy {
                                     dialog.group = group;

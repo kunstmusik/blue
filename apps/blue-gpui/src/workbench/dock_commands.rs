@@ -128,7 +128,7 @@ impl Target {
 
     fn item(&self, label: &'static str, command: Command) -> PopupMenuItem {
         let target = self.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        crate::style::popup::item(label).on_click(move |_, window, cx| {
             if let Some(host) = target.host {
                 if window.window_handle() == host {
                     target.dispatch_from_child(host, command, cx);

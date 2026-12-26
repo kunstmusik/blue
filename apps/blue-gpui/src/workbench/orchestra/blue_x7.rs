@@ -21,7 +21,7 @@ use gpui_kit::{
         Icon, IconName,
         button::{Button, ButtonRounded},
         input::{Editor as TextEditor, Textarea},
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu},
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
@@ -766,19 +766,22 @@ impl View<'_, '_> {
                     .text_color(rgb(palette::MUTED)),
             )
             .debug_selector(move || selector.clone())
-            .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+            .dropdown_menu(move |menu: PopupMenu, popup_window, _| {
+                let mut menu = crate::menus::bounded_popup(menu, popup_window);
                 for (i, label) in items.iter().cloned().enumerate() {
                     let value = min + i as i64;
                     let target = target.clone();
                     let weak = weak.clone();
                     let key = key.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if target.current(this, window, cx) {
-                                target.set(&key, value, cx);
-                            }
-                        });
-                    }));
+                    menu = menu.item(crate::style::popup::item(label).on_click(
+                        move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                if target.current(this, window, cx) {
+                                    target.set(&key, value, cx);
+                                }
+                            });
+                        },
+                    ));
                 }
                 menu
             })

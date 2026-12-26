@@ -5,6 +5,7 @@ use super::{
     worker::TYPES,
 };
 use crate::style::BlueButton;
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::libraries::{LibraryType, NodeKind};
@@ -14,7 +15,7 @@ use gpui_kit::{
         Icon, Sizable, Size as InputSize,
         button::{Button, ButtonVariants},
         input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::DropdownMenu,
     },
     prelude::FluentBuilder,
     *,
@@ -207,23 +208,19 @@ impl Libraries {
                             .items_center()
                             .justify_between()
                             .gap(unit(4.))
-                            .child(div().truncate().child(filter_label(self.filter)))
+                            .child(crate::style::control_text(filter_label(self.filter)).truncate())
                             .child(Icon::new(IconName::ChevronDown).size(unit(13.))),
                     )
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         std::iter::once(None)
                             .chain(TYPES.map(Some))
                             .fold(menu, |menu, kind| {
                                 let owner = view.clone();
                                 let label = filter_label(kind);
-                                menu.item(
-                                    PopupMenuItem::element(move |_, _| div().child(label))
-                                        .accessibility_label(label)
-                                        .on_click(move |_, _, cx| {
-                                            _ = owner
-                                                .update(cx, |this, cx| this.set_filter(kind, cx));
-                                        }),
-                                )
+                                menu.item(popup::item(label).on_click(move |_, _, cx| {
+                                    _ = owner.update(cx, |this, cx| this.set_filter(kind, cx));
+                                }))
                             })
                     }),
             )
@@ -238,7 +235,8 @@ impl Libraries {
                     .text_color(rgb(palette::MUTED))
                     .blue_label_role("⋮", TextRole::Title2)
                     .accessibility_label("Library actions")
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         let owner = refresh.clone();
                         let mut menu = menu;
                         for (label, action) in [
@@ -252,8 +250,7 @@ impl Libraries {
                         ] {
                             let source = refresh.clone();
                             menu = menu.item(
-                                PopupMenuItem::element(move |_, _| div().child(label))
-                                    .accessibility_label(label)
+                                popup::item(label)
                                     .disabled(disabled || action.is_none())
                                     .on_click(move |_, _, cx| {
                                         if let Some(action) = action {
@@ -264,8 +261,7 @@ impl Libraries {
                             );
                         }
                         menu.separator().item(
-                            PopupMenuItem::element(|_, _| div().child("Refresh Libraries"))
-                                .accessibility_label("Refresh Libraries")
+                            popup::item("Refresh Libraries")
                                 .disabled(disabled)
                                 .on_click(move |_, _, cx| {
                                     _ = owner.update(cx, |this, cx| this.refresh(cx));

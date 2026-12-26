@@ -11,11 +11,7 @@ use blue_data::project::{
 };
 use gpui_kit::{
     base::Disableable as _,
-    component::{
-        Sizable as _, Size,
-        button::Button,
-        menu::{DropdownMenu as _, PopupMenuItem},
-    },
+    component::{Sizable as _, Size, button::Button, menu::DropdownMenu as _},
     *,
 };
 use serde::{Deserialize, Serialize};
@@ -374,18 +370,21 @@ impl Settings {
             .border_color(rgb(palette::SURFACE_EDGE));
         let control: AnyElement = if is_enabled {
             button
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {
+                    let menu = crate::menus::bounded_popup(menu, popup_window);
                     choices.iter().fold(menu, |menu, &choice| {
                         let owner = owner.clone();
                         let expected = value.clone();
-                        menu.item(PopupMenuItem::new(label(choice)).on_click(move |_, _, cx| {
-                            let _ = owner.update(cx, |settings, cx| {
-                                if settings.project == expected && enabled(&settings.project) {
-                                    *field(&mut settings.project) = choice;
-                                    settings.changed(cx);
-                                }
-                            });
-                        }))
+                        menu.item(crate::style::popup::item(label(choice)).on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |settings, cx| {
+                                    if settings.project == expected && enabled(&settings.project) {
+                                        *field(&mut settings.project) = choice;
+                                        settings.changed(cx);
+                                    }
+                                });
+                            },
+                        ))
                     })
                 })
                 .into_any_element()

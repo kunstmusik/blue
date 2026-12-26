@@ -2,15 +2,16 @@ use super::{
     OpcodeEvent, OpcodePanel, OpcodeSelection,
     transfer::{self, Clipboard, Transfer},
 };
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
-use crate::style::{palette, rem_value, unit};
+use crate::style::{palette, unit};
 use blue_data::project::{OpcodeDefinition, ProjectOpcodeStyle};
 use gpui_kit::{
     base::Disableable,
     component::{
         Icon, IconName,
         button::{Button, ButtonVariants},
-        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu},
     },
     *,
 };
@@ -189,7 +190,7 @@ impl OpcodePanel {
                             .items_center()
                             .gap(unit(4.))
                             .child(Icon::new(IconName::Plus).size(unit(14.)))
-                            .child("Add"),
+                            .child(crate::style::control_text("Add")),
                     )
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -236,7 +237,7 @@ impl OpcodePanel {
                     .items_center()
                     .justify_between()
                     .gap(unit(4.))
-                    .child(div().truncate().child(label))
+                    .child(crate::style::control_text(label).truncate())
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .size(unit(14.))
@@ -267,22 +268,19 @@ impl OpcodePanel {
                 ]
                 .into_iter()
                 .fold(
-                    menu.min_w(window.rem_size() * rem_value(128.)),
+                    crate::menus::bounded_popup(menu, window),
                     |menu, (selector, label, style)| {
                         let action = OpcodeCommand::Convert(selected.id.clone(), style);
                         let view = view.clone();
                         let from = from.clone();
                         menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                div().debug_selector(move || selector.into()).child(label)
-                            })
-                            .accessibility_label(label)
-                            .checked(selected.style == style_name(style))
-                            .on_click(move |_, window, cx| {
-                                let _ = view.update(cx, |panel, cx| {
-                                    panel.emit_command(action.clone(), &from, window, cx);
-                                });
-                            }),
+                            popup::identified(label, selector)
+                                .checked(selected.style == style_name(style))
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |panel, cx| {
+                                        panel.emit_command(action.clone(), &from, window, cx);
+                                    });
+                                }),
                         )
                     },
                 )
@@ -308,16 +306,13 @@ impl OpcodePanel {
                 let enabled = panel.accepts_command(&action, &from, window, cx);
                 let view = view.clone();
                 let from = from.clone();
-                PopupMenuItem::element(move |_, _| {
-                    div().debug_selector(move || selector.into()).child(label)
-                })
-                .accessibility_label(label)
-                .disabled(!enabled)
-                .on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |panel, cx| {
-                        panel.emit_command(action.clone(), &from, window, cx);
-                    });
-                })
+                popup::identified(label, selector)
+                    .disabled(!enabled)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |panel, cx| {
+                            panel.emit_command(action.clone(), &from, window, cx);
+                        });
+                    })
             };
             let group = panel.rows.ids.len() > 1 && panel.rows.contains(&target);
             let enabled = panel.accepts_transfer(&from, window, cx);
@@ -342,8 +337,7 @@ impl OpcodePanel {
             );
             let export = (view.clone(), from.clone(), target.clone());
             let available = Clipboard::read(cx).is_some();
-            let menu = menu
-                .min_w(window.rem_size() * rem_value(176.))
+            let menu = crate::menus::popup_with_minimum(menu, window, 176.)
                 .item(item(
                     "opcode-move-up",
                     "Push Up",
@@ -375,7 +369,8 @@ impl OpcodePanel {
                     OpcodeCommand::Duplicate(target.clone()),
                 ))
                 .separator()
-                .submenu("Export", window, cx, move |menu, _, _| {
+                .submenu("Export", window, cx, move |menu, popup_window, _| {
+                    let menu = crate::menus::bounded_popup(menu, popup_window);
                     let option = |csound, label| {
                         transfer::item(
                             &export.0,

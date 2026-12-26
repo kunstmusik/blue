@@ -5,6 +5,7 @@ pub(super) use graph::Drag;
 mod tests;
 
 use super::*;
+use crate::style::BlueButton;
 use blue_data::project::{JMaskContent, JMaskGenerationMode, JMaskGenerator, JMaskParameter};
 pub(super) use form::Key;
 use form::{Control, Edit, Kind, Pages};
@@ -128,7 +129,7 @@ fn apply_menu(
     checked: Option<bool>,
     edit: impl Fn(&mut JMaskContent) + 'static,
 ) -> PopupMenuItem {
-    let mut item = PopupMenuItem::new(label);
+    let mut item = crate::style::popup::item(label);
     if let Some(checked) = checked {
         item = item.checked(checked);
     }
@@ -167,7 +168,8 @@ impl SoundObjectEditor {
         let visibility = button("jmask-visibility", "⌄")
             .accessibility_label("Parameter Visibility")
             .disabled(!buttons)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 let SoundObjectContent::JMask { settings } = &binding.content else {
                     return menu;
                 };
@@ -192,7 +194,7 @@ impl SoundObjectEditor {
         let seed_scope = scope.clone();
         let seed = Checkbox::new("jmask-use-seed")
             .debug_selector(|| "jmask-use-seed".into())
-            .label("Seed")
+            .blue_label("Seed")
             .checked(settings.seed_used)
             .disabled(!editable)
             .on_click(cx.listener(move |view, enabled: &bool, window, cx| {
@@ -213,7 +215,8 @@ impl SoundObjectEditor {
         let modes = button("jmask-mode", mode_name(mode))
             .accessibility_label("JMask generation mode")
             .disabled(!buttons)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 [JMaskGenerationMode::Legacy, JMaskGenerationMode::Current]
                     .into_iter()
                     .fold(menu, |menu, value| {
@@ -422,7 +425,7 @@ fn draft_menu(
     let selector = format!("{id}-{label}");
     PopupMenuItem::element(move |_, _| {
         let selector = selector.clone();
-        div().debug_selector(move || selector.clone()).child(label)
+        crate::style::popup::label(label).debug_selector(move || selector.clone())
     })
     .accessibility_label(label)
     .checked(checked)
@@ -484,7 +487,8 @@ impl Row<'_, '_> {
             .debug_selector(move || format!("jmask-generator-{index}"))
             .accessibility_label(format!("p{} generator", index + 1))
             .disabled(!self.editable)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, popup_window, _| {
+                let menu = crate::menus::bounded_popup(menu, popup_window);
                 let menu = Generator::ALL.into_iter().fold(menu, |menu, choice| {
                     menu.item(draft_menu(
                         owner.clone(),
@@ -603,7 +607,8 @@ impl Row<'_, '_> {
                     .debug_selector(move || id.clone())
                     .accessibility_label(label)
                     .disabled(!self.editable)
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, popup_window, _| {
+                        let menu = crate::menus::bounded_popup(menu, popup_window);
                         choices
                             .iter()
                             .copied()
@@ -629,7 +634,7 @@ impl Row<'_, '_> {
                 form_row().child(
                     Checkbox::new(id.clone())
                         .debug_selector(move || id.clone())
-                        .label(label)
+                        .blue_label(label)
                         .checked(*value)
                         .disabled(!self.editable)
                         .on_click(self.cx.listener(move |view, _, window, cx| {

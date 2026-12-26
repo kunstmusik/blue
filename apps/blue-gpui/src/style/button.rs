@@ -1,6 +1,10 @@
 //! Kit sizes its internal row independently of the button's outer text style.
 use super::{BlueTypography, TextRole};
-use gpui_kit::{Div, ParentElement, SharedString, Styled, component::button::Button, div};
+use gpui_kit::{
+    Div, FontWeight, ParentElement, SharedString, Styled,
+    component::{button::Button, checkbox::Checkbox},
+    div,
+};
 
 pub(crate) trait BlueButton: Sized {
     /// Set the visible and accessible label. Apply any more descriptive
@@ -20,6 +24,28 @@ impl BlueButton for Button {
     }
 }
 
+// Use a wrapping child for toggles and a separate label box for single-line
+// buttons. The Kit control owns focus, checked state and disabled colors.
+impl BlueButton for Checkbox {
+    fn blue_label_role(self, text: impl Into<SharedString>, role: TextRole) -> Self {
+        let text = text.into();
+        self.accessibility_label(text.clone())
+            .child(control_label(text, role))
+    }
+}
+
+/// For a value sharing a row with an icon, or an editor-specific layout.
+pub(crate) fn control_text(text: impl Into<SharedString>) -> Div {
+    control_label(text, TextRole::Body)
+}
+
+fn control_label(text: impl Into<SharedString>, role: TextRole) -> Div {
+    div()
+        .font_weight(FontWeight::NORMAL)
+        .blue_text(role)
+        .child(super::measured(text))
+}
+
 fn label_box(role: TextRole) -> Div {
     div()
         .min_w_0()
@@ -36,7 +62,9 @@ mod tests {
         test_support,
     };
     use gpui_kit::{
-        self as gpui, Context, IntoElement, Render, TestAppContext, Window, component::Sizable, rgb,
+        self as gpui, Context, IntoElement, Render, TestAppContext, Window,
+        component::{Disableable, Sizable},
+        rgb,
     };
 
     struct Labels;
@@ -46,6 +74,18 @@ mod tests {
             div()
                 .font_family("Roboto")
                 .blue_text(TextRole::Title2)
+                .child(
+                    Checkbox::new("checked")
+                        .checked(true)
+                        .small()
+                        .blue_label("Snap"),
+                )
+                .child(
+                    Checkbox::new("disabled")
+                        .disabled(true)
+                        .blue_label("Override")
+                        .accessibility_label("Override note template"),
+                )
                 .child(Button::new("save").xsmall().blue_label("Save"))
                 .child(
                     Button::new("add")
@@ -61,12 +101,29 @@ mod tests {
         let probe = Probe::start();
         let (_, view) = cx.add_window_view(|_, _| Labels);
         view.update(|window, cx| window.draw(cx).clear(cx));
+        probe.assert_label("Snap", TextRole::Body, rgb(palette::FOREGROUND).into());
+        probe.assert_label(
+            "Override",
+            TextRole::Body,
+            rgb(palette::CONTROL_MUTED).into(),
+        );
         probe.assert_label("Save", TextRole::Body, rgb(palette::BRIGHT).into());
         probe.assert_label("+", TextRole::Callout, rgb(palette::BRIGHT).into());
         view.update(|window, _| {
-            for (id, name) in [("save", "Save"), ("add", "Add channel")] {
-                let button = gpui::base::test_support::find(window, &[], &id.into()).unwrap();
-                assert_eq!(button.label(), Some(name));
+            for (id, name) in [
+                ("save", "Save"),
+                ("add", "Add channel"),
+                ("checked", "Snap"),
+                ("disabled", "Override note template"),
+            ] {
+                let control = gpui::base::test_support::find(window, &[], &id.into()).unwrap();
+                assert_eq!(control.label(), Some(name));
+                if id == "checked" {
+                    assert_eq!(control.checked(), Some(true));
+                }
+                if id == "disabled" {
+                    assert_eq!(control.disabled(), Some(true));
+                }
             }
         });
     }

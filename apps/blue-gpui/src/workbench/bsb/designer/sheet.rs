@@ -4,6 +4,7 @@ mod collections;
 mod edit;
 mod entries;
 
+use crate::style::{BlueButton, popup};
 use crate::style::{BlueTypography, TextRole};
 pub(super) use collections::LineColor;
 
@@ -18,7 +19,7 @@ use gpui_kit::{
         button::{Button, ButtonRounded, ButtonVariants},
         checkbox::Checkbox,
         input::Textarea,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::DropdownMenu,
     },
     prelude::FluentBuilder,
     *,
@@ -148,6 +149,7 @@ fn tab(cx: &mut Context<BsbSurface>, grid: bool, selected: bool) -> impl IntoEle
     Button::new(id)
         .ghost()
         .debug_selector(move || id.into())
+        .blue_label(title)
         .accessibility_label(if grid { "Grid" } else { "Properties" })
         .h_full()
         .flex_1()
@@ -166,7 +168,6 @@ fn tab(cx: &mut Context<BsbSurface>, grid: bool, selected: bool) -> impl IntoEle
         } else {
             palette::MUTED
         }))
-        .child(title)
         .on_click(cx.listener(move |s, _, window, cx| s.show_grid(grid, window, cx)))
 }
 
@@ -324,18 +325,16 @@ fn text_field(
         })
         .bg(rgb(look.fill))
         .text_color(rgb(if empty { palette::MUTED } else { foreground }))
-        .blue_text(TextRole::Body)
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .when(look.right, |text| text.text_right())
-                .child(if empty {
-                    look.placeholder.to_owned()
-                } else {
-                    entry.value.clone()
-                }),
+            crate::style::control_text(if empty {
+                look.placeholder.to_owned()
+            } else {
+                entry.value.clone()
+            })
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .when(look.right, |text| text.text_right()),
         )
         .on_click(cx.listener(move |s, _, window, cx| s.start_property(entry.clone(), window, cx)))
         .into_any_element()
@@ -389,8 +388,12 @@ fn dropdown(
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(fill))
         .text_color(rgb(palette::FOREGROUND))
-        .blue_text(TextRole::Body)
-        .child(div().flex_1().min_w_0().truncate().child(value))
+        .child(
+            crate::style::control_text(value)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
         .child(
             Icon::new(IconName::ChevronDown)
                 .size(unit(12.))
@@ -411,22 +414,18 @@ fn dropdown(
                 let edit = choice.edit.clone();
                 let surface = surface.clone();
                 menu = menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        let id = id.clone();
-                        div().debug_selector(move || id.clone()).child(label)
-                    })
-                    .accessibility_label(label)
-                    .checked(choice.selected)
-                    .on_click(move |_, window, cx| {
-                        if window.window_handle() == host
-                            && root.is_some()
-                            && crate::window_content_id(window, cx) == root
-                        {
-                            let _ = surface.update(cx, |view, cx| {
-                                view.design_edit(&binding, edit.clone(), window, cx);
-                            });
-                        }
-                    }),
+                    popup::identified(label, id)
+                        .checked(choice.selected)
+                        .on_click(move |_, window, cx| {
+                            if window.window_handle() == host
+                                && root.is_some()
+                                && crate::window_content_id(window, cx) == root
+                            {
+                                let _ = surface.update(cx, |view, cx| {
+                                    view.design_edit(&binding, edit.clone(), window, cx);
+                                });
+                            }
+                        }),
                 );
             }
             menu

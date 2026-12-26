@@ -532,7 +532,8 @@ impl PianoRollEditor {
         };
         let generation = (self.field_generation, self.property_generation);
         let editor = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
             [
                 (
                     PianoFieldType::Continuous,
@@ -553,7 +554,8 @@ impl PianoRollEditor {
                     let editor = editor.clone();
                     menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            div().debug_selector(move || selector.into()).child(label)
+                            crate::style::popup::label(label)
+                                .debug_selector(move || selector.into())
                         })
                         .accessibility_label(label)
                         .checked(checked)

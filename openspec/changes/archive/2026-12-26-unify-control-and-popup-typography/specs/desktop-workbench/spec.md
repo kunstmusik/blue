@@ -2,7 +2,7 @@
 
 ### Requirement: Shared editor control and popup labels
 
-Blue SHALL render standard button, checkbox, radio, select, dropdown, context menu and submenu labels at Body 13/16, with Callout 12/15 shortcuts. Controls SHALL preserve accessible names, semantic states and action ownership.
+Blue SHALL render standard button, checkbox, radio, select, dropdown and popup command labels including submenu contents at Body 13/16, with Callout 12/15 shortcuts. When Kit alone supplies the check state, submenu title, danger highlight or key badge, Blue SHALL retain that semantic control and record the styling constraint. Controls SHALL preserve accessible names, semantic states and action ownership.
 
 #### Scenario: Inspect nested controls
 

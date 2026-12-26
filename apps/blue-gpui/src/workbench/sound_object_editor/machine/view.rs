@@ -193,15 +193,15 @@ fn choices<T: Copy + Eq + 'static>(
     button(id, name(selected))
         .debug_selector(move || id.into())
         .disabled(scope.is_none())
-        .dropdown_menu(move |menu, _, _| {
+        .dropdown_menu(move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
             options.iter().copied().fold(menu, |menu, value| {
                 let scope = scope.clone();
                 let owner = owner.clone();
                 menu.item(
                     PopupMenuItem::element(move |_, _| {
-                        div()
+                        crate::style::popup::label(name(value))
                             .debug_selector(move || format!("{id}-{}", name(value)))
-                            .child(name(value))
                     })
                     .accessibility_label(name(value))
                     .checked(value == selected)
@@ -446,7 +446,7 @@ impl SoundObjectEditor {
                             .items_center()
                             .gap(unit(6.))
                             .children(mark)
-                            .child("Apply to Audio"),
+                            .child(crate::style::control_text("Apply to Audio")),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         if let Some(scope) = &scope
@@ -476,7 +476,7 @@ impl SoundObjectEditor {
         let scope = scope.clone();
         Checkbox::new("machine-edit-code")
             .debug_selector(|| "machine-edit-code".into())
-            .label("Edit code")
+            .blue_label("Edit code")
             .checked(state.binding.sound.edit_enabled)
             .disabled(scope.is_none() || state.changed(cx))
             .on_click(cx.listener(move |editor, checked: &bool, window, cx| {

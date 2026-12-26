@@ -1,6 +1,7 @@
 //! Bind a menu to the frame, document revision and target that opened it.
 use super::layout::{Layout, Rect, option_text};
 use super::{Binding, BsbSurface, presets::Action};
+use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbPresetEdit};
@@ -63,9 +64,7 @@ impl MenuScope {
         };
         PopupMenuItem::element(move |_, _| {
             let selector = selector.clone();
-            div()
-                .debug_selector(move || selector.clone())
-                .child(name.clone())
+            crate::style::popup::label(name.clone()).debug_selector(move || selector.clone())
         })
         .accessibility_label(label)
         .on_click(move |_, window, cx| {
@@ -95,7 +94,7 @@ impl MenuScope {
     ) -> PopupMenuItem {
         let scope = self.clone();
         PopupMenuItem::element(move |_, _| {
-            div().debug_selector(move || selector.into()).child(label)
+            crate::style::popup::label(label).debug_selector(move || selector.into())
         })
         .accessibility_label(label)
         .on_click(move |_, window, cx| {
@@ -167,8 +166,7 @@ impl MenuScope {
                 ))
                 .item(self.command("bsb-preset-manage", "Manage Presets", Action::Manage));
         } else if children.is_empty() {
-            menu =
-                menu.item(PopupMenuItem::element(|_, _| div().child("No presets")).disabled(true));
+            menu = menu.item(crate::style::popup::item("No presets").disabled(true));
         }
         menu
     }
@@ -333,10 +331,8 @@ impl BsbSurface {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SIDEBAR))
                     .text_color(rgb(palette::BRIGHT))
-                    .blue_text(TextRole::Body)
-                    .accessibility_label("Presets")
+                    .blue_label("Presets")
                     .disabled(read_only)
-                    .child("Presets")
                     .child(Icon::new(IconName::ChevronDown).size(unit(12.)))
                     .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                         let Some(scope) = MenuScope::open(&view, window, cx) else {
@@ -362,9 +358,7 @@ impl BsbSurface {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SIDEBAR))
                     .text_color(rgb(palette::BRIGHT))
-                    .blue_text(TextRole::Body)
-                    .child("Update")
-                    .accessibility_label("Update")
+                    .blue_label("Update")
                     .disabled(read_only || update.is_none())
                     .when(read_only || update.is_none(), |button| button.opacity(0.5))
                     .on_click(move |_, window, cx| {

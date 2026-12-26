@@ -3,6 +3,7 @@
 mod form;
 mod mutation;
 
+use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use mutation::{Mutation, MutationRequest, MutationResult};
 
@@ -224,7 +225,8 @@ impl Libraries {
                 }
             }),
         )
-        .context_menu(move |mut menu, window, cx| {
+        .context_menu(move |menu, window, cx| {
+            let mut menu = crate::menus::bounded_popup(menu, window);
             let Some(view) = owner.upgrade() else {
                 return menu;
             };
@@ -258,12 +260,11 @@ impl Libraries {
                 let target = target.clone();
                 menu = menu.item(
                     PopupMenuItem::element(move |_, _| {
-                        div()
-                            .debug_selector(move || format!("library-{}", action.id()))
-                            .when(matches!(action, Action::Delete), |row| {
-                                row.text_color(rgb(palette::DANGER))
-                            })
-                            .child(action.label())
+                        popup::action_label(
+                            action.label(),
+                            enabled && matches!(action, Action::Delete),
+                        )
+                        .debug_selector(move || format!("library-{}", action.id()))
                     })
                     .accessibility_label(action.label())
                     .disabled(!enabled)
