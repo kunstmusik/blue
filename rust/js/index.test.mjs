@@ -500,40 +500,47 @@ test(
   },
 );
 
-test(
-  'Zak historical timing is visible but cannot be authored through public property edits',
-  {
-    skip:
-      !existsSync(moduleUrl) &&
-      process.env.BLUE_WASM_REQUIRED !== '1' &&
-      'Build Node bindings first',
-  },
-  (t) => {
-    const doc = new BlueProject(createRequire(import.meta.url)('../target/node/blue_data_wasm.js'));
-    t.after(() => doc.close());
-    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8').replace(
-      '</soundLayer>',
-      '<soundObject type="ZakLineObject"><timeBehavior>-1</timeBehavior>' +
-        '<repeatPoint>1</repeatPoint></soundObject></soundLayer>',
-    );
-    assert.ok(doc.load(xml, 'zak.blue', 'properties').ok);
-    const zak = doc.scoreObjectPropertiesTargets().find((row) => row.kind === 'zakLineObject');
-    assert.equal(zak.timeBehavior, 'NOT_SUPPORTED');
-    const { document, revision } = doc.patch(null, {});
-    const patch = { document, revision, target: zak.id };
-    assert.throws(() =>
-      doc.applyScoreObjectProperties({
-        ...patch,
-        op: { type: 'setTimeBehavior', behavior: zak.timeBehavior },
-      }),
-    );
-    assert.equal(
-      doc.applyScoreObjectProperties({ ...patch, op: { type: 'rename', name: 'Curve' } }),
-      true,
-    );
-    assert.deepEqual(doc.scoreObjectProperties(zak.id), { ...zak, name: 'Curve' });
-  },
-);
+for (const [type, kind] of [
+  ['ZakLineObject', 'zakLineObject'],
+  ['LineObject', 'lineObject'],
+]) {
+  test(
+    `${type} historical timing is visible but cannot be authored through public property edits`,
+    {
+      skip:
+        !existsSync(moduleUrl) &&
+        process.env.BLUE_WASM_REQUIRED !== '1' &&
+        'Build Node bindings first',
+    },
+    (t) => {
+      const doc = new BlueProject(
+        createRequire(import.meta.url)('../target/node/blue_data_wasm.js'),
+      );
+      t.after(() => doc.close());
+      const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8').replace(
+        '</soundLayer>',
+        `<soundObject type="${type}"><timeBehavior>-1</timeBehavior>` +
+          '<repeatPoint>1</repeatPoint></soundObject></soundLayer>',
+      );
+      assert.ok(doc.load(xml, 'curve.blue', 'properties').ok);
+      const curve = doc.scoreObjectPropertiesTargets().find((row) => row.kind === kind);
+      assert.equal(curve.timeBehavior, 'NOT_SUPPORTED');
+      const { document, revision } = doc.patch(null, {});
+      const patch = { document, revision, target: curve.id };
+      assert.throws(() =>
+        doc.applyScoreObjectProperties({
+          ...patch,
+          op: { type: 'setTimeBehavior', behavior: curve.timeBehavior },
+        }),
+      );
+      assert.equal(
+        doc.applyScoreObjectProperties({ ...patch, op: { type: 'rename', name: 'Curve' } }),
+        true,
+      );
+      assert.deepEqual(doc.scoreObjectProperties(curve.id), { ...curve, name: 'Curve' });
+    },
+  );
+}
 
 test(
   'score object property snapshots detach and accepted edits alone cancel compilation',

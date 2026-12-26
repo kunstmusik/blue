@@ -191,11 +191,11 @@ impl TimeBehavior {
     }
 
     fn read(node: &Element, kind: &str, owner: &Element) -> Result<Self> {
-        // Zak curves use placement coordinates directly. Embedded CSD is
+        // Named and Zak lines use placement coordinates directly. Embedded CSD is
         // inert. Other scalable objects need separate transform semantics.
         let unsupported = || match kind {
             "Comment" | "AudioFile" | "FrozenSoundObject" => Ok(Self::None),
-            "ZakLineObject" | "CSDSoundObject" => Ok(Self::NotSupported),
+            "LineObject" | "ZakLineObject" | "CSDSoundObject" => Ok(Self::NotSupported),
             // Legacy Sound always migrates to Audio. An explicit Machine
             // can suppress its authored score timing only in Audio mode.
             "Sound" => Ok(Self::NotSupported),

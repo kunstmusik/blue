@@ -460,6 +460,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **225. [Reference and time limits](specs/project-xml/evidence.md#phase-225-reference-and-time-limits).** Keep source keys distinct from generated IDs. Check the two mixed ordinal conventions, automation ownership, project PPQ and large coordinates on native and WebAssembly.
 - **225b. [Explicit timing](specs/project-xml/evidence.md#phase-225b-explicit-timing).** Retain the unsupported timing sentinel and repeat point on Zak and embedded CSD objects. Normalize inert Comment and AudioFile markers.
 - **226. [Inactive Machine timing](specs/project-xml/evidence.md#phase-226-inactive-machine-timing).** Preserve Audio Machine and Sound timing across transfer and recurring Pattern rows. Restore the exact mode on undo after enabling Score or Both.
+- **227. [Named control lines](specs/project-xml/evidence.md#phase-227-named-control-lines).** Retain inactive timing on LineObject across copies, movement and multiple saves. Normalize empty line names before checking for duplicates on import. Follow up separately on direct Electron editor patches and addLine calls that can author conflicting names.
 
 ### Desktop follow-ups
 

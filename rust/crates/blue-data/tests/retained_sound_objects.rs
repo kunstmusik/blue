@@ -1,7 +1,11 @@
-//! Embedded CSD, Zak lines and hidden frozen sources retain their authored XML.
+//! Embedded CSD, named and Zak lines, and hidden frozen sources retain their authored XML.
 use blue_data::project::{ProjectDocument, ProjectEdit, ProjectOperation};
 
 const SINE: &str = include_str!("../../../fixtures/sine.blue");
+const LINE: &str = r#"<soundObject type="LineObject">
+    <line name="gain" version="2" min="0" max="1">
+      <linePoint x="0" y="0"/><linePoint x="1" y="1"/>
+    </line></soundObject>"#;
 const ZAK: &str = r#"<soundObject type="ZakLineObject"><zakSpace>9</zakSpace>
     <zakline channel="7" min="-4" max="4"><points>0,0 0.5,0.75 1,1</points></zakline>
     <zakline channel="0" min="0" max="1" version="2" bdresolution="0.0250">
@@ -347,13 +351,12 @@ fn clipped_repeat_cannot_skip_a_reachable_embedded_csd() {
 #[test]
 fn historical_timing_survives_movement_and_replay_without_changing_generation() {
     use blue_data::project::{SelectionEdit, SelectionMove};
-    for original in [ZAK, EMBEDDED] {
+    for (kind, original) in [
+        ("LineObject", LINE),
+        ("ZakLineObject", ZAK),
+        ("CSDSoundObject", EMBEDDED),
+    ] {
         let baseline = load(&placed(original));
-        let kind = if original == ZAK {
-            "ZakLineObject"
-        } else {
-            "CSDSoundObject"
-        };
         let saved = save(&baseline);
         let (_, body) = saved.split_once(&format!("{kind}\"")).unwrap();
         let (fields, _) = body.split_once("</soundObject>").unwrap();
@@ -370,10 +373,16 @@ fn historical_timing_survives_movement_and_replay_without_changing_generation() 
             let before = save(&doc);
             assert!(before.contains("<timeBehavior>-1</timeBehavior>"));
             assert!(before.contains("<frameCount>240</frameCount>"));
-            assert_eq!(save(&load(&before)), before);
-            if original == ZAK {
-                assert_eq!(doc.to_csd().unwrap(), baseline.to_csd().unwrap());
-                assert_eq!(doc.to_disk_csd().unwrap(), baseline.to_disk_csd().unwrap());
+            let reopened = load(&before);
+            assert_eq!(save(&reopened), before);
+            if original != EMBEDDED {
+                for loaded in [&doc, &reopened] {
+                    assert_eq!(loaded.to_csd().unwrap(), baseline.to_csd().unwrap());
+                    assert_eq!(
+                        loaded.to_disk_csd().unwrap(),
+                        baseline.to_disk_csd().unwrap()
+                    );
+                }
             } else {
                 for result in [doc.to_csd(), doc.to_disk_csd()] {
                     assert!(result.unwrap_err().path.ends_with("/csdText"));
@@ -407,11 +416,18 @@ fn historical_timing_survives_movement_and_replay_without_changing_generation() 
 }
 
 #[test]
-fn zak_history_can_restore_but_public_edits_cannot_introduce_the_sentinel() {
+fn line_history_can_restore_but_public_edits_cannot_introduce_the_sentinel() {
+    for original in [LINE, ZAK] {
+        check_timing_history(original);
+    }
+}
+
+fn check_timing_history(original: &str) {
     use blue_data::project::{EditError, ObjectPropertyEdit, TimeBehavior};
-    let input = ZAK.replace(
-        "<zakSpace>",
-        "<timeBehavior>-1</timeBehavior><repeatPoint>1</repeatPoint><zakSpace>",
+    let input = original.replacen(
+        '>',
+        "><timeBehavior>-1</timeBehavior><repeatPoint>1</repeatPoint>",
+        1,
     );
     let mut doc = load(&placed(&input));
     let before = save(&doc);

@@ -35,9 +35,30 @@ const explicitTiming = (mode) =>
 
 export const retainedObjects = [
   ...['-1', 'NOT_SUPPORTED'].flatMap((mode) => [
+    [`Line timing ${mode}`, object('LineObject', explicitTiming(mode))],
     [`Zak timing ${mode}`, zak(explicitTiming(mode) + current)],
     [`CSD timing ${mode}`, csd(explicitTiming(mode) + payload)],
   ]),
+  ...['name', 'varName'].map((attribute) => [
+    'Line ' + attribute + ' fallback conflicts with explicit name',
+    object(
+      'LineObject',
+      explicitTiming('-1') +
+        `<line ${attribute}="" min="0" max="1"/><line name="line0" min="0" max="1"/>`,
+    ),
+    true,
+  ]),
+  ['Line sentinel alone', object('LineObject', '<timeBehavior>-1</timeBehavior>')],
+  [
+    'Line duplicate mode',
+    object('LineObject', explicitTiming('-1') + '<timeBehavior>0</timeBehavior>'),
+    true,
+  ],
+  [
+    'Line duplicate repeat',
+    object('LineObject', explicitTiming('-1') + '<repeatPoint>2</repeatPoint>'),
+    true,
+  ],
   ['Zak sentinel alone', zak('<timeBehavior>-1</timeBehavior>')],
   ['CSD sentinel alone', csd('<timeBehavior>NOT_SUPPORTED</timeBehavior>')],
   ['Zak duplicate mode', zak(explicitTiming('-1') + '<timeBehavior>0</timeBehavior>'), true],
@@ -126,13 +147,13 @@ export const retainedObjects = [
   ['CSD foreign type', object('other.CSDSoundObject', payload), true],
 ];
 
-export async function checkEmbeddedCsdTiming({ page, inspect, rust }) {
+export async function checkRetainedObjectTiming({ page, inspect, rust }) {
   const project = (type, mode) =>
     '<blueData version="2.10.1"><soundObjectLibrary>' +
     `<soundObject type="${type}" objRefId="doc">${explicitTiming(mode)}</soundObject>` +
     '</soundObjectLibrary></blueData>';
   const invalid = [];
-  for (const type of ['CSDSoundObject', 'ZakLineObject']) {
+  for (const type of ['CSDSoundObject', 'ZakLineObject', 'LineObject']) {
     for (const mode of ['-1', 'NOT_SUPPORTED']) {
       const reports = await inspect(project(type, mode), page, false, (xml) => {
         const library = xml.match(/<soundObjectLibrary>[\s\S]*?<\/soundObjectLibrary>/)[0];

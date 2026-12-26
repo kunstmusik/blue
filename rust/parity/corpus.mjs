@@ -11,7 +11,7 @@ import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mj
 import { combinedCases, combinedFailures, assertCombinedSave } from './combined.mjs';
 import { checkWriterStability } from './save-stability.mjs';
 import { checkWidgetStability } from './widget-stability.mjs';
-import { checkEmbeddedCsdTiming } from './retained-objects.mjs';
+import { checkRetainedObjectTiming } from './retained-objects.mjs';
 import { checkRhinoClasses } from './legacy-scripts.mjs';
 import { checkProjectVersions } from './project-versions.mjs';
 import { checkEarlyMixer } from './early-mixer.mjs';
@@ -539,7 +539,7 @@ async function inventory(page) {
     checkRhinoClasses,
     checkWidgetStability,
     checkWriterStability,
-    checkEmbeddedCsdTiming,
+    checkRetainedObjectTiming,
     inspectMixerEnabled,
     checkEarlyMixer,
   ]) {

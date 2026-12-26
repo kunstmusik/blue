@@ -11,6 +11,27 @@ import { ZakLineObject } from './zak-line-object';
 import { Element } from '../serialization/xml-reader';
 
 describe('LineObject CSD parity', () => {
+  for (const attribute of ['name', 'varName']) {
+    it(`resolves empty ${attribute} before generation and collision checks`, () => {
+      const source = (second: string) =>
+        Element.parse(
+          `<soundObject type="LineObject"><timeBehavior>-1</timeBehavior>
+          <line ${attribute}="" version="2" min="0" max="1">
+            <linePoint x="0" y="0"/><linePoint x="1" y="1"/>
+          </line>${second}</soundObject>`,
+        );
+      const original = LineObject.loadFromXML(source(''));
+      for (const object of [original, LineObject.loadFromXML(original.saveAsXML())]) {
+        expect(object.getLines()[0]?.varName).toBe('line0');
+        const data = new CompileData();
+        object.generateForCSD(new TimeContext(), data, 0, -1);
+        expect(data.getArrangement().generateOrchestra(data)).toContain('gkline0\ttablei ');
+      }
+      const conflict = source('<line name="line0" min="0" max="1"/>');
+      expect(() => LineObject.loadFromXML(conflict)).toThrow(/Duplicate line name/);
+    });
+  }
+
   it('generates tables, orchestra code, and score notes for LineObject', () => {
     const lineObject = new LineObject();
     lineObject.setStartTime(TimePosition.beats(2));

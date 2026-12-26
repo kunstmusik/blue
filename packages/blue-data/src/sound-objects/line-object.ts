@@ -63,7 +63,7 @@ export class LineObject extends AbstractSoundObject {
   }
 
   override saveAsXML(_objRefMap?: ObjRefSaveMap): Element {
-    const elem = getBasicXML(this, 'blue.soundObject.LineObject');
+    const elem = getBasicXML(this, 'blue.soundObject.LineObject', this.getTimeBehavior());
     for (let index = 0; index < this._lines.length; index++) {
       const line = this._lines[index]!;
       const lineElem = elem.addElement('line');
@@ -106,7 +106,8 @@ export class LineObject extends AbstractSoundObject {
     const identities = new Set<string>();
     for (const node of data.getElements('line')) {
       const line = readLineXml(node, context);
-      if (node.getAttribute('name') === null && node.getAttribute('varName') === null)
+      // Use the persisted identity before checking collisions or compiling.
+      if (!(node.getAttribute('name') ?? node.getAttribute('varName')))
         line.varName = `line${obj._lines.length}`;
       if (identities.has(line.varName))
         throw context.at(node).error({
@@ -189,8 +190,7 @@ export class LineObject extends AbstractSoundObject {
     return tableNums;
   }
 
-  private generateLineInstrument(line: LineData): string {
-    const lineName = line.varName || 'line';
+  private generateLineInstrument(lineName: string): string {
     return `kphase line p4, p3, p5\ngk${lineName}\ttablei kphase, p6, 1`;
   }
 
@@ -214,7 +214,7 @@ export class LineObject extends AbstractSoundObject {
         instrumentNumber = cachedInstrument;
       } else {
         const instrument = new GenericInstrument();
-        instrument.setText(this.generateLineInstrument(line));
+        instrument.setText(this.generateLineInstrument(lineName));
         instrumentNumber = compileData.addInstrument(instrument);
         compileData.setCompilationVariable(key, instrumentNumber);
       }

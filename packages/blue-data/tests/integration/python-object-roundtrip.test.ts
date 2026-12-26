@@ -175,7 +175,7 @@ describe('JavaScriptObject', () => {
 });
 
 describe('explicit historical time behavior', () => {
-  for (const type of ['blue.soundObject.ZakLineObject', 'CSDSoundObject']) {
+  for (const type of ['LineObject', 'blue.soundObject.ZakLineObject', 'CSDSoundObject']) {
     for (const mode of ['-1', 'NOT_SUPPORTED']) {
       it(`retains ${mode} on ${type} through copies and repeated saves`, () => {
         const repeat = '<repeatPoint type="FRAME"><frameCount>240</frameCount></repeatPoint>';

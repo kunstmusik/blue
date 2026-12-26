@@ -18,6 +18,27 @@ export function lineCases({ add, canonical, replace }) {
       .replace('<renderStartTime>0', '<renderStartTime>0.5')
       .replace('<renderEndTime>-1', '<renderEndTime>1.5'),
   );
+  add(
+    'named line sentinel and dormant repeat preserve clipped phases',
+    place(
+      object(
+        0,
+        '<timeBehavior>NOT_SUPPORTED</timeBehavior><repeatPoint>0.25</repeatPoint>' + line('gain'),
+      ),
+    )
+      .replace('<renderStartTime>0', '<renderStartTime>0.5')
+      .replace('<renderEndTime>-1', '<renderEndTime>1.5'),
+    { csdIncludes: ['i2\t0.0\t1\t0.25\t0.75\t1'] },
+  );
+  for (const attribute of ['name', 'varName']) {
+    add(
+      'named line empty ' + attribute + ' uses the saved control name',
+      place(
+        object(0, '<timeBehavior>-1</timeBehavior>' + line('').replace('name=', attribute + '=')),
+      ),
+      { csdIncludes: ['gkline0\ttablei kphase, p6, 1'] },
+    );
+  }
   // The original phrase is silent. The tracker supplies the pitch and the
   // control instrument supplies the gain, so all three paths must work.
   const track = `<soundObject type="blue.soundObject.TrackerObject">
