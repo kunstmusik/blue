@@ -274,13 +274,29 @@ impl Workbench {
             }
             match action {
                 Action::Preview => self.audition_score_from_clip(scope.clone(), window, cx),
-                Action::Edit(patch) => {
-                    if !self.competing_project_draft(cx) && !self.timeline_renaming(cx) {
-                        self.run_project_command(
-                            ProjectOperation::AudioClip(patch.clone()).into(),
-                            window,
-                            cx,
-                        );
+                Action::Edit(patch) | Action::Nudge(patch, ..) => {
+                    if let Action::Nudge(_, focus, _) = action
+                        && (!window.is_window_active() || !focus.is_focused(window))
+                    {
+                        return;
+                    }
+                    if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
+                        return;
+                    }
+                    // Publication may synchronously refresh the selection. Scope
+                    // focus retention to this command and retract it on failure.
+                    if let Action::Nudge(_, _, range) = action {
+                        view.update(cx, |editor, _| {
+                            editor.publishing_nudge(scope, Some(range.clone()))
+                        });
+                    }
+                    if !self.run_project_command(
+                        ProjectOperation::AudioClip(patch.clone()).into(),
+                        window,
+                        cx,
+                    ) && matches!(action, Action::Nudge(..))
+                    {
+                        view.update(cx, |editor, _| editor.publishing_nudge(scope, None));
                     }
                 }
                 Action::FinishField(id) => {

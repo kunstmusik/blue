@@ -383,6 +383,7 @@ impl SoundObjectEditor {
             return;
         }
         let scope = Scope {
+            waveform: None,
             selection: draft.scope.selection.clone(),
             host: self.host,
             root,

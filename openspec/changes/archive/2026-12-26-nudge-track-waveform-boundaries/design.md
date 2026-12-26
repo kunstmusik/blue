@@ -18,7 +18,7 @@ Fade keyboard controls, additional waveform detail and stretch scheduling stay s
 
 At 9478e224f inspect packages/blue-app/src/renderer/components/workbench/panels/score-object/editors/AudioClipWaveformEditor.tsx. Capture an interior stereo excerpt with source start and end focused in turn, narrow edges and reversed fades. Compare source-line handles, fade controls and ruler, focus, Left/Right, Shift and key repeat. Reuse current GPUI source handles and focus color.
 
-Source observations only. Before editing, capture Electron on macOS at 2× display scale, dark theme, 1200×768 at 100% and 900×650 at 120%. Record actual window and content sizes, focus, icon, disabled state, spacing, zoom and typography against DESIGN.md and docs/typography.md. Use the same disposable project and interaction states in GPUI. Record unavailable Electron states explicitly.
+Running baseline before implementation at 8e9a90310 on macOS, 2× dark, in an isolated Electron profile. The reference used 1200×768 at 100% and 900×650 at 120%, a 5 s stereo 48 kHz recording, a reversed 1–4 s selection with 0.1 and 0.2 s fades, and a separate 3.97–4 s selection. Double-click the source and focus In. Right including repeat moved it once to 1.01 (3.98 on the short selection). Tab focused Out and Shift+Left set it to 3.999. Keep that interaction and position the new focus target at the existing line. Match the ruler, stereo peaks and reversed fades without introducing new controls or layout dimensions. The matched GPUI comparison is recorded in desktop evidence.
 
 ## Constitution and license review
 

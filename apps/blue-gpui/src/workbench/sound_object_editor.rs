@@ -390,6 +390,7 @@ impl SoundObjectEditor {
             self.cancel_line_drag();
             self.cancel_jmask_drag();
             self.cancel_waveform_drag();
+            self.reset_waveform_focus(cx);
             self.cancel_machine_automation_drag();
             self.sync_machine_mount(cx);
             self.observe_audio(cx);

@@ -38,11 +38,15 @@ pub(in crate::workbench) struct Scope {
     host: AnyWindowHandle,
     root: EntityId,
     presentation: u64,
+    // Only waveform gestures pin a detail observation. A reload can replace
+    // it at the same path without advancing the project revision.
+    waveform: Option<Arc<blue_host::AudioWaveform>>,
 }
 
 pub(in crate::workbench) enum Action {
     Preview,
     Edit(AudioClipPatch),
+    Nudge(AudioClipPatch, FocusHandle, std::ops::Range<f64>),
     FinishField(EntityId),
 }
 
@@ -54,6 +58,9 @@ pub(super) struct State {
     viewport: waveform::Viewport,
     plot_width: f32,
     wave_focus: FocusHandle,
+    edge_focus: [FocusHandle; 2],
+    arrows: [Option<[Subscription; 2]>; 2],
+    accepted_range: Option<std::ops::Range<f64>>,
     range_drag: Option<waveform::Gesture>,
     field: Option<fields::Draft>,
     field_error: Option<String>,
@@ -131,6 +138,26 @@ impl State {
 }
 
 impl SoundObjectEditor {
+    pub(super) fn reset_waveform_focus(&mut self, cx: &mut Context<Self>) {
+        if let Some(track) = &mut self.track_clip {
+            track.edge_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+            track.accepted_range = None;
+            track.arrows = [None, None];
+        }
+    }
+
+    pub(in crate::workbench) fn publishing_nudge(
+        &mut self,
+        scope: &Scope,
+        range: Option<std::ops::Range<f64>>,
+    ) {
+        if let Some(track) = &mut self.track_clip
+            && track.selection == scope.selection
+        {
+            track.accepted_range = range;
+        }
+    }
+
     pub(crate) fn has_track_clip(&self) -> bool {
         self.track_clip.is_some()
     }
@@ -165,6 +192,9 @@ impl SoundObjectEditor {
                     viewport: waveform::Viewport::for_clip(&clip),
                     plot_width: 0.,
                     wave_focus: cx.focus_handle(),
+                    edge_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                    arrows: [None, None],
+                    accepted_range: None,
                     range_drag: None,
                     clip,
                     granted,
@@ -186,11 +216,25 @@ impl SoundObjectEditor {
         let old = self.track_clip.take();
         self.track_clip = next.map(|mut track| {
             if let Some(old) = old.filter(|old| old.same_source(&track)) {
+                // Retain the active edge across its own accepted nudge only.
+                // Undo, replacement and fresh media lose the old key target.
+                let accepted = old.same_observation(&track)
+                    && old.selection.revision.checked_add(1) == Some(track.selection.revision)
+                    && old.accepted_range.as_ref().is_some_and(|range| {
+                        range.start == track.clip.media.source_start_seconds
+                            && Some(range.end) == track.clip.media.source_end_seconds
+                    });
+                if accepted {
+                    track.edge_focus = old.edge_focus;
+                    track.arrows = old.arrows;
+                }
                 track.viewport.retain_view(old.viewport);
                 track.plot_width = old.plot_width;
                 track.wave_focus = old.wave_focus;
                 track.field = old.field;
-                track.field_error = old.field_error;
+                if !accepted || track.field.is_some() {
+                    track.field_error = old.field_error;
+                }
             }
             track
         });
@@ -233,7 +277,37 @@ impl SoundObjectEditor {
             host: self.host,
             root: crate::window_content_id(window, cx)?,
             presentation,
+            waveform: None,
         })
+    }
+
+    fn waveform_scope(
+        &self,
+        selection: &Selection,
+        presentation: u64,
+        displayed: &Arc<blue_host::AudioWaveform>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Scope> {
+        let mut scope = self.track_scope(selection, presentation, window, cx)?;
+        if !self.waveform_current(displayed, cx) {
+            return None;
+        }
+        scope.waveform = Some(displayed.clone());
+        Some(scope)
+    }
+
+    fn waveform_current(&self, displayed: &Arc<blue_host::AudioWaveform>, cx: &App) -> bool {
+        let Some(state) = &self.track_clip else {
+            return false;
+        };
+        let detail = self
+            .project
+            .read(cx)
+            .waveform_detail(&state.clip.media.path);
+        matches!((&state.waveform, detail),
+            (Some(WaveformPreview::Ready(rendered)), Some(WaveformPreview::Ready(current)))
+                if Arc::ptr_eq(displayed, rendered) && Arc::ptr_eq(displayed, current))
     }
 
     fn track_selection_current(&self, selection: &Selection, cx: &App) -> bool {
@@ -258,6 +332,10 @@ impl SoundObjectEditor {
     ) -> bool {
         self.track_scope(&scope.selection, scope.presentation, window, cx)
             .is_some_and(|current| current.host == scope.host && current.root == scope.root)
+            && scope
+                .waveform
+                .as_ref()
+                .is_none_or(|wave| self.waveform_current(wave, cx))
     }
 
     pub(super) fn render_track_clip(&self, cx: &Context<Self>) -> Option<Div> {

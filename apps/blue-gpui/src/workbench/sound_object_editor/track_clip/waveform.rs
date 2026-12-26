@@ -256,8 +256,10 @@ pub(super) fn view(
     let viewport = state.viewport.range(duration);
     let span = viewport.end - viewport.start;
     let ranges = passage(&state.clip, duration);
-    let editable = can_edit && state.clip.media.source_end_seconds.is_some() && span > 0.;
+    // A shorter replacement can clip the painted selection, but its edge
+    // must never become an authored endpoint through a drag or keystroke.
     let source_end = state.source_end().unwrap_or(duration).min(duration);
+    let editable = can_edit && state.clip.media.source_end_seconds == Some(source_end) && span > 0.;
     let endpoints = state.clip.media.source_start_seconds..source_end;
     let fade_in = state.clip.media.fade_in_seconds;
     let fade_out = state.clip.media.fade_out_seconds;
@@ -312,6 +314,14 @@ pub(super) fn view(
     let visible = viewport.clone();
     let edge_view = visible.clone();
     let rate = source.sample_rate;
+    let key_targets = edges::key_targets(
+        state,
+        presentation,
+        editable && rate > 0 && endpoints.start < endpoints.end,
+        &viewport,
+        &endpoints,
+        cx,
+    );
     let pan = |id: &'static str,
                label: &'static str,
                title: &'static str,
@@ -437,6 +447,7 @@ pub(super) fn view(
                                 edges::input(
                                     owner.clone(),
                                     selection_for_edges,
+                                    source.clone(),
                                     presentation,
                                     plot,
                                     hitboxes,
@@ -448,6 +459,7 @@ pub(super) fn view(
                     .absolute()
                     .inset_0(),
                 )
+                .children(key_targets)
                 .when(sampled, |plot| {
                     plot.child(
                         div()

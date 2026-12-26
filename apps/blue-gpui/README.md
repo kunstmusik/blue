@@ -257,6 +257,8 @@ Use the waveform zoom controls or scroll over the waveform to magnify the
 overview. Scroll horizontally or hold Shift while scrolling to pan. These
 controls do not change the Score zoom or the recording.
 
+Focus a source boundary in the lower waveform. **Left** and **Right** move that edge by 10 ms, or 1 ms with **Shift**. Use **Option** on macOS or **Alt** on Linux and Windows for one frame of the original recording. Tab moves from In to Out. Each press is one edit. If a replacement is shorter than the saved range, correct Source Out in the fields before trimming on the waveform.
+
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.
 The source status strip hides in very short windows to preserve editing space.

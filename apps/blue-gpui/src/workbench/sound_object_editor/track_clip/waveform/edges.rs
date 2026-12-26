@@ -1,7 +1,8 @@
 //! Source-frame trim, slip, and fade gestures owned by the selected Track waveform.
 use super::super::{Action, Request, Scope, Selection, SoundObjectEditor, State};
-use crate::style::unit;
+use crate::style::{palette, unit};
 use blue_data::project::AudioClipEdit;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use std::ops::Range;
 
@@ -268,37 +269,14 @@ impl Plot {
                 let rate = f64::from(self.rate);
                 let time = self.second(handle) + dt_source;
                 let frames = (time * rate).round();
-                let mut range = self.source.clone();
-                match handle {
-                    Handle::In => {
-                        let limit = (range.end * rate + 1e-9).floor() - 1.;
-                        if limit < 0. {
-                            return None;
-                        }
-                        range.start = frames.clamp(0., limit) / rate;
-                    }
-                    Handle::Out => {
-                        let limit = (range.start * rate - 1e-9).ceil() + 1.;
-                        let last = (self.duration * rate).round();
-                        if limit > last {
-                            return None;
-                        }
-                        range.end = frames.clamp(limit, last) / rate;
-                    }
-                    _ => unreachable!(),
-                }
-                let delta = match handle {
-                    Handle::In => range.start - self.source.start,
-                    Handle::Out => range.end - self.source.end,
-                    _ => unreachable!(),
-                };
-                if !(delta * f64::from(motion) > 0. && range.start < range.end) {
-                    return None;
-                }
-                let edit = AudioClipEdit::SetSourceRange {
-                    start_seconds: range.start,
-                    end_seconds: Some(range.end),
-                };
+                let (range, edit) = trim(
+                    &self.source,
+                    self.rate,
+                    self.duration,
+                    handle,
+                    frames,
+                    f64::from(motion),
+                )?;
                 Some((
                     Preview {
                         source: range,
@@ -393,11 +371,21 @@ pub(in crate::workbench::sound_object_editor) struct Gesture {
     _blur: Subscription,
 }
 
+impl State {
+    fn handle_focus(&self, handle: Handle) -> &FocusHandle {
+        match handle {
+            Handle::In => &self.edge_focus[0],
+            Handle::Out => &self.edge_focus[1],
+            _ => &self.wave_focus,
+        }
+    }
+}
+
 impl Gesture {
     pub(super) fn preview<'a>(&'a self, track: &State, window: &Window) -> Option<&'a Preview> {
         (self.scope.host == window.window_handle()
             && window.is_window_active()
-            && track.wave_focus.is_focused(window))
+            && track.handle_focus(self.handle).is_focused(window))
         .then_some(&self.preview)
     }
 }
@@ -415,14 +403,16 @@ impl SoundObjectEditor {
     ) -> bool {
         self.host == window.window_handle()
             && self.track_clip.as_ref().is_some_and(|state| {
-                state.range_drag.is_some() && state.wave_focus.is_focused(window)
+                state
+                    .range_drag
+                    .as_ref()
+                    .is_some_and(|drag| state.handle_focus(drag.handle).is_focused(window))
             })
     }
 
     fn press_waveform_handle(
         &mut self,
-        selection: &Selection,
-        presentation: u64,
+        scope: Scope,
         plot: &Plot,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -435,11 +425,10 @@ impl SoundObjectEditor {
         let fade_height = unit(FADE_STRIP_HEIGHT)
             .to_pixels(window.rem_size())
             .min(plot.bounds.size.height);
-        if let Some(scope) = self.track_scope(selection, presentation, window, cx)
-            && let Some(state) = &mut self.track_clip
+        if let Some(state) = &mut self.track_clip
             && let Some(handle) = plot.handle_at(event.position, slop, fade_height)
         {
-            let focus = state.wave_focus.clone();
+            let focus = state.handle_focus(handle).clone();
             window.focus(&focus, cx);
             let activation = cx.observe_window_activation(window, |editor, window, cx| {
                 if !window.is_window_active() && editor.cancel_waveform_drag() {
@@ -477,12 +466,11 @@ impl SoundObjectEditor {
         let Some(state) = &mut self.track_clip else {
             return;
         };
-        let focused = state.wave_focus.is_focused(window);
         let Some(mut drag) = state.range_drag.take() else {
             return;
         };
         if &drag.plot != plot
-            || !focused
+            || !state.handle_focus(drag.handle).is_focused(window)
             || !window.is_window_active()
             || !self.track_scope_current(&drag.scope, window, cx)
             || self.track_field_pending(cx)
@@ -522,6 +510,7 @@ impl SoundObjectEditor {
 pub(super) fn input(
     entity: WeakEntity<SoundObjectEditor>,
     selection: Selection,
+    displayed: std::sync::Arc<blue_host::AudioWaveform>,
     presentation: u64,
     plot: Plot,
     hitboxes: Vec<(Handle, Hitbox)>,
@@ -538,7 +527,11 @@ pub(super) fn input(
             && hitboxes.iter().any(|(_, hitbox)| hitbox.is_hovered(window))
         {
             _ = down.update(cx, |editor, cx| {
-                editor.press_waveform_handle(&selection, presentation, &pressed, event, window, cx);
+                if let Some(scope) =
+                    editor.waveform_scope(&selection, presentation, &displayed, window, cx)
+                {
+                    editor.press_waveform_handle(scope, &pressed, event, window, cx);
+                }
             });
         }
     });
@@ -579,4 +572,275 @@ pub(super) fn input(
             });
         }
     });
+}
+
+// Absorb roundoff from converting a frame index to seconds and back.
+fn frame_tolerance(frame: f64) -> f64 {
+    (frame.abs() * 2. * f64::EPSILON).max(1e-9)
+}
+
+/// Preserve the untouched authored endpoint, including fractional frames.
+fn trim(
+    source: &Range<f64>,
+    rate: u32,
+    duration: f64,
+    edge: Handle,
+    frame: f64,
+    direction: f64,
+) -> Option<(Range<f64>, AudioClipEdit)> {
+    if rate == 0 || !frame.is_finite() {
+        return None;
+    }
+    let rate = f64::from(rate);
+    // A shorter replacement must not turn a one-frame key into a destructive trim.
+    if source.end > duration {
+        return None;
+    }
+    let mut range = source.clone();
+    let delta = match edge {
+        Handle::In => {
+            let end = range.end * rate;
+            let last = (end + frame_tolerance(end)).floor() - 1.;
+            if last < 0. {
+                return None;
+            }
+            range.start = frame.clamp(0., last) / rate;
+            range.start - source.start
+        }
+        Handle::Out => {
+            let start = range.start * rate;
+            let first = (start - frame_tolerance(start)).ceil() + 1.;
+            let last = (duration * rate).round();
+            if first > last {
+                return None;
+            }
+            range.end = frame.clamp(first, last) / rate;
+            range.end - source.end
+        }
+        _ => return None,
+    };
+    if !(delta * direction > 0. && range.start < range.end) {
+        return None;
+    }
+    let edit = AudioClipEdit::SetSourceRange {
+        start_seconds: range.start,
+        end_seconds: Some(range.end),
+    };
+    Some((range, edit))
+}
+
+fn requested_frame(second: f64, rate: u32, direction: f64, modifiers: Modifiers) -> f64 {
+    let rate = f64::from(rate);
+    if modifiers.alt {
+        let frame = second * rate;
+        let tolerance = frame_tolerance(frame);
+        if direction > 0. {
+            (frame + tolerance).floor() + 1.
+        } else {
+            (frame - tolerance).ceil() - 1.
+        }
+    } else {
+        let step = if modifiers.shift { 0.001 } else { 0.01 };
+        ((second + direction * step) * rate).round()
+    }
+}
+
+pub(super) fn key_targets(
+    state: &State,
+    presentation: u64,
+    editable: bool,
+    viewport: &Range<f64>,
+    endpoints: &Range<f64>,
+    cx: &Context<SoundObjectEditor>,
+) -> Vec<Stateful<Div>> {
+    let Some(super::WaveformPreview::Ready(displayed)) = &state.waveform else {
+        return vec![];
+    };
+    if !editable {
+        return vec![];
+    }
+    [
+        (Handle::In, endpoints.start, "track-wave-in", "Source start"),
+        (Handle::Out, endpoints.end, "track-wave-out", "Source end"),
+    ]
+    .into_iter()
+    .filter(|(_, sec, _, _)| *sec >= viewport.start && *sec <= viewport.end)
+    .map(|(handle, second, id, label)| {
+        let displayed = displayed.clone();
+        let focus = state.handle_focus(handle).clone();
+        let selection = state.selection.clone();
+        let position = ((second - viewport.start) / (viewport.end - viewport.start)) as f32;
+        let modifier = if cfg!(target_os = "macos") {
+            "Option"
+        } else {
+            "Alt"
+        };
+        let tip = format!("{label} · ←/→ 10 ms · Shift 1 ms · {modifier} 1 frame");
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .track_focus(&focus)
+            .absolute()
+            .left(relative(position))
+            .ml(unit(-4.))
+            .w(unit(8.))
+            .h_full()
+            .focus(|style| style.border_2().border_color(rgb(palette::FOCUS)))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_key_up(cx.listener(|editor, event: &KeyUpEvent, _, _| {
+                if let Some(state) = &mut editor.track_clip {
+                    match event.keystroke.key.as_str() {
+                        "left" => state.arrows[0] = None,
+                        "right" => state.arrows[1] = None,
+                        _ => {}
+                    }
+                }
+            }))
+            .on_key_down(
+                cx.listener(move |editor, event: &KeyDownEvent, window, cx| {
+                    let direction = match event.keystroke.key.as_str() {
+                        "left" => -1.,
+                        "right" => 1.,
+                        _ => return,
+                    };
+                    if !focus.is_focused(window) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    if !window.is_window_active() {
+                        return;
+                    }
+                    let Some(state) = &editor.track_clip else {
+                        return;
+                    };
+                    if state.handle_focus(handle) != &focus || state.selection != selection {
+                        return;
+                    }
+                    // X11 can send multiple unmarked downs for one physical press.
+                    let key = usize::from(direction > 0.);
+                    if state.arrows[key].is_some() {
+                        return;
+                    }
+                    let blur = cx.on_blur(&focus, window, |editor, _, _| {
+                        if let Some(state) = &mut editor.track_clip {
+                            state.arrows = [None, None];
+                        }
+                    });
+                    let deactivate = cx.observe_window_activation(window, |editor, window, _| {
+                        if !window.is_window_active()
+                            && let Some(state) = &mut editor.track_clip
+                        {
+                            state.arrows = [None, None];
+                        }
+                    });
+                    if let Some(state) = &mut editor.track_clip {
+                        state.arrows[key] = Some([blur, deactivate]);
+                    }
+                    let m = event.keystroke.modifiers;
+                    if event.is_held || m.platform || m.control || m.function || m.alt && m.shift {
+                        return;
+                    }
+                    let Some(scope) =
+                        editor.waveform_scope(&selection, presentation, &displayed, window, cx)
+                    else {
+                        return;
+                    };
+                    if !editor.project_editable
+                        || editor.inspector_pending
+                        || editor.project.read(cx).project_code_composing(cx)
+                        || editor.track_field_pending(cx)
+                    {
+                        return;
+                    }
+                    if editor.cancel_waveform_drag() {
+                        cx.notify();
+                    }
+                    let Some(state) = &editor.track_clip else {
+                        return;
+                    };
+                    let Some(super::WaveformPreview::Ready(wave)) = &state.waveform else {
+                        return;
+                    };
+                    let Some(end) = state.clip.media.source_end_seconds else {
+                        return;
+                    };
+                    let source = state.clip.media.source_start_seconds..end;
+                    let frame = requested_frame(second, wave.sample_rate, direction, m);
+                    let Some((range, edit)) = trim(
+                        &source,
+                        wave.sample_rate,
+                        wave.duration_seconds,
+                        handle,
+                        frame,
+                        direction,
+                    ) else {
+                        return;
+                    };
+                    match editor.checked_track_edit(edit, state, cx) {
+                        Ok(patch) => {
+                            cx.emit(Request::TrackClip(
+                                scope,
+                                Action::Nudge(patch, focus.clone(), range),
+                            ));
+                        }
+                        Err(error) => editor.track_field_error(error, cx),
+                    }
+                }),
+            )
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn waveform_boundary_resolves_long_sources_and_rejects_shorter_replacements() {
+        let one = Modifiers {
+            alt: true,
+            ..Modifiers::none()
+        };
+        let source = 24_576_012.0 / 48_000.0..24_576_014.0 / 48000.;
+        let next = requested_frame(source.start, 48000, 1., one);
+        let (range, _) = trim(&source, 48000, 600., Handle::In, next, 1.).unwrap();
+        assert_eq!(range.start, 24_576_013.0 / 48000.);
+        assert_eq!(range.end, source.end);
+        let replaced = 0.125..0.628;
+        let previous = requested_frame(0.5, 48000, -1., one);
+        assert!(trim(&replaced, 48000, 0.5, Handle::Out, previous, -1.).is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn waveform_boundary_steps_follow_the_source_rate_and_keep_the_opposite_edge() {
+        let one = Modifiers {
+            alt: true,
+            ..Modifiers::none()
+        };
+        let fine = Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        };
+        for rate in [44100, 48000, 96000] {
+            let hz = f64::from(rate);
+            assert_eq!(requested_frame(0., rate, 1., Modifiers::none()), hz / 100.);
+            assert_eq!(requested_frame(0., rate, 1., fine), (hz / 1000.).round());
+            assert_eq!(requested_frame(10.25 / hz, rate, 1., one), 11.);
+            assert_eq!(requested_frame(10.25 / hz, rate, -1., one), 10.);
+            assert_eq!(requested_frame(11. / hz, rate, 1., one), 12.);
+            assert_eq!(requested_frame(11. / hz, rate, -1., one), 10.);
+            let narrow = 1. / hz..2. / hz;
+            assert!(trim(&narrow, rate, 1., Handle::In, 3., 1.).is_none());
+            assert!(trim(&narrow, rate, 1., Handle::Out, 0., -1.).is_none());
+            let full = 0.0..1.;
+            assert!(trim(&full, rate, 1., Handle::In, -1., -1.).is_none());
+            assert!(trim(&full, rate, 1., Handle::Out, hz + 1., 1.).is_none());
+            let source = 0.75 / hz..12.25 / hz;
+            let (left, _) = trim(&source, rate, 1., Handle::In, 100., 1.).unwrap();
+            assert_eq!(left, 11. / hz..source.end);
+            let (right, _) = trim(&source, rate, 1., Handle::Out, 0., -1.).unwrap();
+            assert_eq!(right, source.start..2. / hz);
+        }
+    }
 }

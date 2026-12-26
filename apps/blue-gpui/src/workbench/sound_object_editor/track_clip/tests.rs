@@ -782,6 +782,31 @@ fn track_clip_waveform_fade_out_escapes_full_duration_tie(cx: &mut TestAppContex
     let initial = cx.read(current);
     assert_eq!(initial.media.fade_in_seconds, 0.);
     assert!((initial.media.fade_out_seconds - 0.503).abs() < 1e-6);
+    let has_error = |cx: &gpui_kit::App| {
+        shell
+            .read(cx)
+            .score_panel()
+            .unwrap()
+            .sound_object
+            .read(cx)
+            .track_clip
+            .as_ref()
+            .unwrap()
+            .field_error
+            .is_some()
+    };
+    click(&mut view, "track-wave-in");
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    assert_eq!(cx.read(current), initial);
+    assert!(cx.read(has_error));
+    view.simulate_keystrokes("left");
+    view.run_until_parked();
+    assert!(cx.read(current).media.source_start_seconds < initial.media.source_start_seconds);
+    assert!(!cx.read(has_error));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), initial);
     let plot = view.debug_bounds("track-wave-source").unwrap();
     let nominal_span = initial.media.source_end_seconds.unwrap() as f32;
     let x_for = |sec: f64| plot.left() + plot.size.width * (sec as f32 / nominal_span);
@@ -799,4 +824,210 @@ fn track_clip_waveform_fade_out_escapes_full_duration_tie(cx: &mut TestAppContex
         "fade_out remained deadlocked at {}",
         updated.media.fade_out_seconds
     );
+}
+
+#[gpui::test]
+fn track_waveform_boundary_keys_follow_focus_and_reopen_exact_frames(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    use gpui_kit::{KeyDownEvent, Keystroke, MouseButton::Left, point, px, size};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("clip.blue");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../../rust/fixtures/scheduled-track-excerpt.blue")
+            .replace(">48000<", ">44100<")
+            .replace("<fileStart>", "<audioDuration>1</audioDuration><fileStart>"),
+    )
+    .unwrap();
+    test_support::write_track_wave(&root.join("source.wav"), 2000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(
+            path.clone(),
+            true,
+            None,
+            Some(root.clone()),
+        )),
+    );
+    view.simulate_resize(size(px(1320.), px(960.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "timeline-clip-0-0-0");
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleGroupZoom);
+    view.run_until_parked();
+
+    let current = |cx: &gpui_kit::App| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let editor = editor.read(cx);
+        let document = editor.history().unwrap().document();
+        document
+            .track_clip_details(editor.selected_track_clip().unwrap())
+            .unwrap()
+    };
+    let history = |cx: &gpui_kit::App| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let h = editor.read(cx).history().unwrap();
+        (h.dirty(), h.redo_label().is_some())
+    };
+    let original = cx.read(current);
+    let release = |view: &mut gpui_kit::VisualTestContext, key: &str| {
+        view.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: Keystroke {
+                key: key.rsplit('-').next().unwrap().into(),
+                ..Default::default()
+            },
+        });
+        view.run_until_parked();
+    };
+    let press = |view: &mut gpui_kit::VisualTestContext, key: &str| {
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        release(view, key);
+    };
+    click(&mut view, "track-wave-in");
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    assert_eq!(cx.read(current).media.source_start_seconds, 6480. / 48000.);
+    view.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            key: "right".into(),
+            ..Default::default()
+        },
+        is_held: true,
+        prefer_character_input: false,
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(current).media.source_start_seconds, 6480. / 48000.);
+    release(&mut view, "right");
+    press(&mut view, "shift-left");
+    assert_eq!(cx.read(current).media.source_start_seconds, 6432. / 48000.);
+    press(&mut view, "tab");
+    press(&mut view, "alt-right");
+    let moved = cx.read(current);
+    assert_eq!(moved.media.source_start_seconds, 6432. / 48000.);
+    assert_eq!(moved.media.source_end_seconds, Some(30145. / 48000.));
+    assert_eq!(moved.start, original.start);
+    // An X11 repeat after releasing Shift is still the same physical press.
+    view.simulate_keystrokes("alt-shift-left");
+    view.run_until_parked();
+    view.simulate_keystrokes("alt-left");
+    view.run_until_parked();
+    assert_eq!(cx.read(current), moved);
+    release(&mut view, "left");
+    // A vetoed inverse must not look like the subsequent Undo restoring its range.
+    view.update(|_, cx| shell.update(cx, |s, _| s.picking = true));
+    press(&mut view, "alt-left");
+    assert_eq!(cx.read(current), moved);
+    view.update(|_, cx| shell.update(cx, |s, _| s.picking = false));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(current).media.source_end_seconds,
+        original.media.source_end_seconds
+    );
+    // The previous end's focus cannot survive a history change.
+    press(&mut view, "alt-left");
+    assert_eq!(cx.read(history), (true, true));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), moved);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(history), (false, false));
+    // An unrelated drag preview must never supply the authored endpoint to the key.
+    let start = view.debug_bounds("track-wave-in").unwrap().center();
+    let end = point(start.x + px(67.), start.y);
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, Left, mods);
+    view.simulate_mouse_move(end, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), moved);
+    press(&mut view, "alt-right");
+    view.simulate_mouse_up(end, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(current).media.source_start_seconds, 6433. / 48000.);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), moved);
+    assert_eq!(cx.read(history), (false, true));
+    click(&mut view, "track-wave-in");
+    press(&mut view, "alt-left");
+    assert_eq!(cx.read(current).media.source_start_seconds, 6431. / 48000.);
+    assert_eq!(cx.read(history), (true, false));
+    let panel = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
+    let (owner, scope) = view.update(|window, cx| {
+        let editor = panel.read(cx);
+        let state = editor.track_clip.as_ref().unwrap();
+        let Some(WaveformPreview::Ready(wave)) = &state.waveform else {
+            unreachable!()
+        };
+        let scope = editor
+            .waveform_scope(&state.selection, editor.presentation, wave, window, cx)
+            .unwrap();
+        assert!(editor.track_scope_current(&scope, window, cx));
+        (editor.project.clone(), scope)
+    });
+    // Same path and project revision, but these 48,000 frames now last 0.5 s.
+    let source = root.join("source.wav");
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes[24..28].copy_from_slice(&96000u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&(96000u32 * 4).to_le_bytes());
+    std::fs::write(&source, bytes).unwrap();
+    let before_reload = cx.read(current);
+    view.update(|window, cx| {
+        owner.update(cx, |project, cx| project.reload_waveform("source.wav", cx));
+        // The Workbench publication check must fail before the panel resyncs.
+        assert!(!panel.read(cx).track_scope_current(&scope, window, cx));
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        let editor = panel.read(cx);
+        let state = editor.track_clip.as_ref().unwrap();
+        let Some(WaveformPreview::Ready(wave)) = &state.waveform else {
+            unreachable!()
+        };
+        assert_eq!(wave.duration_seconds, 0.5);
+        assert_eq!(scope.selection, state.selection);
+        assert!(!editor.track_scope_current(&scope, window, cx));
+    });
+    assert!(view.debug_bounds("track-wave-out").is_none());
+    press(&mut view, "alt-left");
+    assert_eq!(cx.read(current), before_reload);
+    // Painting clips the visible range. A pointer trim must not adopt that
+    // shorter displayed Out value as the authored endpoint.
+    let plot = view.debug_bounds("track-wave-source").unwrap();
+    let pos = point(
+        plot.left() + plot.size.width * (before_reload.media.source_start_seconds / 0.5) as f32,
+        plot.center().y,
+    );
+    let to = point(pos.x + px(64.), pos.y);
+    let revision = cx.read(|cx| owner.read(cx).document().unwrap().revision());
+    view.simulate_mouse_move(pos, None, mods);
+    view.simulate_mouse_down(pos, Left, mods);
+    view.update(|window, cx| assert!(!panel.read(cx).waveform_drag_focused(window)));
+    view.simulate_mouse_move(to, Left, mods);
+    view.simulate_mouse_up(to, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), before_reload);
+    assert_eq!(
+        cx.read(|cx| owner.read(cx).document().unwrap().revision()),
+        revision
+    );
+    let reopened = ProjectEditor::with_runtime(path, true, None, Some(root));
+    let document = reopened.history().unwrap().document();
+    let key = document.keyed_score_timeline()[0].layers[0].clips[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(document.track_clip_details(&key), Some(moved));
 }
