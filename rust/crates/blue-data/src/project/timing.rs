@@ -563,6 +563,23 @@ impl TimeState {
         self.frame_rate
     }
 
+    pub(super) fn smpte_drop_frame(&self) -> bool {
+        self.drop_frame
+    }
+
+    fn set_smpte_format(
+        &mut self,
+        rate: f64,
+        drop_frame: bool,
+    ) -> std::result::Result<(), super::EditError> {
+        if !is_supported_smpte_rate(rate) || (drop_frame && !is_drop_frame_rate(rate)) {
+            return Err(super::EditError::InvalidSmpteFormat);
+        }
+        self.frame_rate = rate;
+        self.drop_frame = drop_frame;
+        Ok(())
+    }
+
     pub(super) fn smpte_rate(&self) -> String {
         let suffix = if self.drop_frame { "df" } else { "" };
         format!("{}{suffix}", self.frame_rate)
@@ -588,18 +605,12 @@ impl TimeState {
             .copied()
             .find(|value| *value == defaults.snap_value)
             .ok_or(EditError::UnknownSnapValue)?;
-        if !is_supported_smpte_rate(defaults.smpte_frame_rate)
-            || (defaults.smpte_drop_frame && !is_drop_frame_rate(defaults.smpte_frame_rate))
-        {
-            return Err(EditError::InvalidSmpteFormat);
-        }
+        self.set_smpte_format(defaults.smpte_frame_rate, defaults.smpte_drop_frame)?;
         self.time_display = primary;
         self.secondary_enabled = defaults.secondary_ruler_enabled;
         self.secondary_display = secondary;
         self.snap_enabled = defaults.snap_enabled;
         self.snap_value = snap;
-        self.frame_rate = defaults.smpte_frame_rate;
-        self.drop_frame = defaults.smpte_drop_frame;
         Ok(())
     }
 

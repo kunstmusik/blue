@@ -2612,3 +2612,11 @@ Compared the current [control service boundaries](../host-execution/evidence.md#
 - Keep Output and startup recovery visible. Defer the optional Csound warning dialog and global message-color setting until settings work verifies the alert policy, legible text and terminal behavior against Electron. Disk message-level bits remain independent. No blanket claim about profile flags.
 
 Independent review narrowed the first-prefix rules, bounded datagram semantics, action authorization and retained mixer behavior. Checked the inventory, strict current and archived OpenSpec changes, delivery records and whitespace.
+
+## Phase 241 SMPTE editing
+
+The Score ruler context menu now opens [Ruler Configuration](../../../apps/blue-gpui/src/workbench/timeline/timing/ruler.rs). It commits a single revision-checked project edit. The [playhead menu](../../../apps/blue-gpui/src/workbench/transport/readout.rs) sets independent per-window displays. A chosen SMPTE rate belongs to the project. Closing a draft leaves the project and redo history unchanged. The [model checks](../project-editing/evidence.md#phase-241-smpte-display-changes) cover all ten supported combinations and preservation of existing timing.
+
+Compared Electron’s RulerConfigDialog and ToolbarDisplays with GPUI on the sine fixture on macOS at 1200×768 and 100% zoom and 900×650 and 120%, 2× dark. The two ruler choices, SMPTE list and playhead submenus were inspected at both sizes. Electron’s bulk time conversion controls are intentionally absent. Format changes cannot convert authored data. The menu uses the UI typeface and only readout values inherit the time display font. Physical keyboard behavior, other display scales and other platforms remain unverified.
+
+Headless checks exercise staged changes, cancellation, validation, marker rename composition, applied history, saving, undo and redo. The independent review prompted additional coverage of malformed frame labels, invalid coordinates, ramp rounding and stale draft state. The locked desktop suite passed 2,158 tests with 125 opt-in tests skipped, both Clippy runs and the build. The integrated portable suite passed on native Rust, Node WASM and Chromium WASM. No dependency, production Node boundary or licensing change.

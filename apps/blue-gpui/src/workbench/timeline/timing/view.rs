@@ -215,7 +215,7 @@ fn action_column() -> Div {
         .flex_none()
 }
 
-fn button(id: &'static str, text: &'static str) -> Button {
+pub(super) fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
         .outline()

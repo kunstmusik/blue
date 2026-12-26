@@ -1,4 +1,5 @@
-//! Electron toolbar-formatters.ts with both displays synced to the project ruler.
+//! Electron toolbar-formatters.ts with independent playhead display modes.
+use super::Readout;
 use blue_data::project::{RenderRange, Transport};
 
 #[derive(Clone, Copy)]
@@ -31,14 +32,27 @@ pub(in crate::workbench) fn display_position(
     }
 }
 
+#[cfg(test)]
 pub(in crate::workbench) fn playhead(
     t: &Transport,
     start: f64,
     clock: PlayheadClock,
 ) -> [String; 2] {
+    playhead_modes(t, start, clock, Default::default())
+}
+
+pub(super) fn playhead_modes(
+    t: &Transport,
+    start: f64,
+    clock: PlayheadClock,
+    modes: [Readout; 2],
+) -> [String; 2] {
     let (beat, seconds) = display_position(t, start, clock);
-    t.ruler_formats()
-        .map(|unit| position(t, beat, seconds, unit))
+    std::array::from_fn(|index| match modes[index] {
+        Readout::Off => String::new(),
+        Readout::Sync => position(t, beat, seconds, t.ruler_formats()[index]),
+        Readout::Format(unit) => position(t, beat, seconds, unit),
+    })
 }
 
 pub(in crate::workbench) fn selection(t: &Transport, range: RenderRange) -> [String; 3] {
@@ -210,6 +224,22 @@ mod tests {
         assert_eq!(
             selection(&t, t.patch.range),
             ["00:01:00;02", "00:10:00;00", "00:08:59;28"]
+        );
+    }
+
+    #[test]
+    fn explicit_secondary_smpte_uses_the_shared_drop_frame_format() {
+        let t = transport(
+            r#"<timeState><smpteFrameRate>59.94</smpteFrameRate><smpteDropFrame>true</smpteDropFrame></timeState>"#,
+        );
+        assert_eq!(
+            playhead_modes(
+                &t,
+                60.06,
+                PlayheadClock::Idle,
+                [Readout::Sync, Readout::Format("SMPTE")]
+            ),
+            ["60.06", "00:01:00;04"]
         );
     }
 

@@ -25,6 +25,22 @@ pub struct ScoreTimingView {
 #[derive(Retained, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ScoreTimingEdit {
+    SetRuler {
+        primary: String,
+        secondary: String,
+        #[serde(rename = "secondaryEnabled")]
+        secondary_enabled: bool,
+        #[serde(rename = "frameRate")]
+        frame_rate: f64,
+        #[serde(rename = "dropFrame")]
+        drop_frame: bool,
+    },
+    SetSmpteFormat {
+        #[serde(rename = "frameRate")]
+        frame_rate: f64,
+        #[serde(rename = "dropFrame")]
+        drop_frame: bool,
+    },
     SetTempoEnabled {
         enabled: bool,
     },
@@ -50,6 +66,8 @@ pub enum ScoreTimingEdit {
 impl ScoreTimingEdit {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::SetRuler { .. } => "Configure Score Rulers",
+            Self::SetSmpteFormat { .. } => "Change SMPTE Format",
             Self::SetTempoEnabled { enabled: true } => "Enable Tempo Map",
             Self::SetTempoEnabled { enabled: false } => "Disable Tempo Map",
             Self::SetTempoVisible { .. } => "Change Tempo Editor Visibility",
@@ -121,6 +139,31 @@ impl ProjectDocument {
         let before = &project.score.timing;
         let mut timing = before.clone();
         match edit {
+            ScoreTimingEdit::SetRuler {
+                primary,
+                secondary,
+                secondary_enabled,
+                frame_rate,
+                drop_frame,
+            } => {
+                let display = |name: &str| {
+                    super::DISPLAYS
+                        .iter()
+                        .copied()
+                        .find(|v| *v == name)
+                        .ok_or(EditError::InvalidTimeDisplay)
+                };
+                timing.state.time_display = display(primary)?;
+                timing.state.secondary_display = display(secondary)?;
+                timing.state.secondary_enabled = *secondary_enabled;
+                timing.state.set_smpte_format(*frame_rate, *drop_frame)?;
+            }
+            ScoreTimingEdit::SetSmpteFormat {
+                frame_rate,
+                drop_frame,
+            } => {
+                timing.state.set_smpte_format(*frame_rate, *drop_frame)?;
+            }
             ScoreTimingEdit::SetTempoEnabled { enabled } => {
                 if *enabled && !timing.tempo.enabled {
                     validate_tempo(&timing.tempo.points, before.tempo.points[0].beat)?;

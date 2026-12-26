@@ -87,6 +87,10 @@ impl Transport {
         self.state.smpte_frame_rate()
     }
 
+    pub fn smpte_drop_frame(&self) -> bool {
+        self.state.smpte_drop_frame()
+    }
+
     pub fn sample_rate(&self) -> f64 {
         self.display_sample_rate
     }
@@ -137,25 +141,13 @@ impl Transport {
         )
     }
 
-    /// Resolve marker entry using the project clock. SMPTE is converted to
-    /// its frame start, then the marker command stores the nearest millisecond.
+    /// Text entry uses the same first representable millisecond inside a
+    /// typed frame as the inspector. Moving a marker still rounds to nearest.
     pub fn parse_marker_time(
         &self,
         text: &str,
         base: super::ObjectTimeBase,
     ) -> Result<f64, EditError> {
-        if base == super::ObjectTimeBase::Smpte {
-            let seconds = crate::time::parse_smpte(text.trim(), &self.state.smpte_rate())
-                .map_err(|_| EditError::InvalidObjectTime)?;
-            return self
-                .context
-                .resolve(
-                    TimeInput::Position(TimePosition(crate::time::TimeValue::Seconds(seconds))),
-                    None,
-                )
-                .map(|resolved| resolved.beats)
-                .map_err(|_| EditError::InvalidObjectTime);
-        }
         self.parse_object_time(text, base, false)
     }
 

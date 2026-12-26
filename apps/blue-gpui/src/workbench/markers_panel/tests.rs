@@ -248,7 +248,7 @@ fn markers_smpte_display_edits_frames_without_persisting_the_format(cx: &mut Tes
         let p = project.read(cx);
         let marker = &p.marker_state().unwrap().markers[0];
         assert_eq!(marker.time_base, ObjectTimeBase::Time);
-        assert_eq!(marker.beat, Some(0.083));
+        assert_eq!(marker.beat, Some(0.084));
         let row = &panel.read(cx).rows[0];
         assert_eq!(row.display_base, ObjectTimeBase::Smpte);
         assert_eq!(row.time, "00:00:00:02");
@@ -258,7 +258,7 @@ fn markers_smpte_display_edits_frames_without_persisting_the_format(cx: &mut Tes
     cx.read(|cx| {
         let row = &panel.read(cx).rows[0];
         assert_eq!(row.display_base, ObjectTimeBase::Time);
-        assert_eq!(row.time, "0:00:00.083");
+        assert_eq!(row.time, "0:00:00.084");
     });
 }
 

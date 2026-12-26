@@ -25,7 +25,9 @@ impl UndoOperation {
             Self::Marker(_) | Self::ScratchPad(_) => true,
             Self::ProjectProperties(change) => change.is_silent(),
             Self::ScoreTiming(TimingAction::Edit(edit)) => match edit {
-                ScoreTimingEdit::SetTempoVisible { .. }
+                ScoreTimingEdit::SetRuler { .. }
+                | ScoreTimingEdit::SetSmpteFormat { .. }
+                | ScoreTimingEdit::SetTempoVisible { .. }
                 | ScoreTimingEdit::SetTempoRowVisible { .. }
                 | ScoreTimingEdit::SetMeterVisible { .. } => true,
                 ScoreTimingEdit::SetTempoEnabled { .. }

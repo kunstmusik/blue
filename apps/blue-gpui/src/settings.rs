@@ -14,6 +14,7 @@ mod tests;
 
 pub(crate) use manual::page_url as manual_page_url;
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
+pub(crate) use project::SmpteFormatChoice;
 pub(crate) use store::folder;
 pub(crate) use store::{
     Control, Defaults, SavedKey, current, default_udo_style, follow_preferences, install,

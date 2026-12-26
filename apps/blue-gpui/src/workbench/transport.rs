@@ -1,6 +1,8 @@
 //! The workbench owns transport actions. Buttons and menus route to the same
 //! guarded document operations, even when high zoom moves controls off the bar.
 mod display;
+mod readout;
+pub(super) use readout::{FORMATS, Readout};
 pub(super) mod format;
 use super::{Command, Playback, ProjectEditor, Workbench};
 use crate::engine::{LauncherCommand, LauncherStatus};
@@ -775,6 +777,7 @@ impl Workbench {
             self.preview_range(cx),
             clock,
             self.recovery_label(cx),
+            readout::Menu::new(self.playhead_modes, project, cx),
             cx,
         );
         let port = project

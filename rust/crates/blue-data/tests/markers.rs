@@ -393,7 +393,7 @@ fn explicit_marker_time_base_keeps_history_and_round_trips() {
 }
 
 #[test]
-fn smpte_marker_text_uses_nearest_millisecond_time_storage() {
+fn smpte_marker_text_stays_in_the_typed_frame_on_reload() {
     use blue_data::project::ObjectTimeBase;
 
     let mut doc = fixture("BEATS");
@@ -415,6 +415,54 @@ fn smpte_marker_text_uses_nearest_millisecond_time_storage() {
     .unwrap();
     let marker = &doc.marker_state().unwrap().markers[0];
     assert_eq!(marker.time_base, ObjectTimeBase::Time);
-    assert_eq!(marker.beat, Some(0.166));
-    assert!(save(&doc).contains("<milliseconds>83</milliseconds>"));
+    assert_eq!(marker.beat, Some(0.168));
+    assert!(save(&doc).contains("<milliseconds>84</milliseconds>"));
+    let reopened = load(&save(&doc), "reopened");
+    let beat = reopened.marker_state().unwrap().markers[0].beat.unwrap();
+    assert_eq!(beat, 0.168);
+    let transport = reopened.transport().unwrap();
+    assert_eq!(
+        transport
+            .smpte_at(transport.project_seconds_at(beat))
+            .unwrap(),
+        "00:00:00:02"
+    );
+}
+
+#[test]
+fn smpte_marker_exact_milliseconds_survive_delayed_tempo_map_round_trip() {
+    use blue_data::project::ObjectTimeBase::Smpte;
+    for (rate, label, ms, curve) in [
+        (25, "00:00:00:01", 40, "LINEAR"),
+        (60, "00:00:00:03", 50, "CONSTANT"),
+    ] {
+        let xml=include_str!("../../../fixtures/targets.blue").replacen("<score>",&format!(r#"
+          <markersList><marker name="Opening" time="2"/></markersList>
+          <score><timeContext><tempoMap><enabled>true</enabled>
+          <tempoPoint beat="2" tempo="60" curve="{curve}"/>
+          <tempoPoint beat="6" tempo="120" curve="CONSTANT"/>
+          </tempoMap></timeContext><timeState version="2"><smpteFrameRate>{rate}</smpteFrameRate></timeState>"#),1);
+        let mut doc = load(&xml, "delayed");
+        let t = doc.transport().unwrap();
+        let beat = t.parse_marker_time(label, Smpte).unwrap();
+        let patch = edit(
+            &doc.marker_state().unwrap(),
+            MarkerEdit::SetTime {
+                source_index: 0,
+                beat,
+                time_base: Smpte,
+            },
+        );
+        doc.submit(patch).unwrap().unwrap();
+        let xml = save(&doc);
+        assert!(xml.contains(&format!("<milliseconds>{ms}</milliseconds>")));
+        let restored = load(&xml, "restored");
+        let t = restored.transport().unwrap();
+        let beat = restored.marker_state().unwrap().markers[0].beat.unwrap();
+        assert_eq!(t.format_object_time(beat, Smpte, false).unwrap(), label);
+        assert_ne!(
+            t.format_object_time(beat - 1e-7, Smpte, false).unwrap(),
+            label
+        );
+    }
 }

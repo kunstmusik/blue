@@ -225,3 +225,171 @@ fn changing_the_score_revision_retires_a_floating_map(cx: &mut TestAppContext) {
     child.run_until_parked();
     assert!(child.debug_bounds("meter-map-editor").is_some());
 }
+
+#[gpui::test]
+fn smpte_ruler_draft_is_local_until_confirmed_and_survives_save_and_replay(
+    cx: &mut TestAppContext,
+) {
+    let (dir, shell, mut view) = open_score(cx, &SINE.replacen("<score>", TIMING, 1), true);
+    let project = cx.read(|cx| project(&shell, cx));
+    let choose = |view: &mut VisualTestContext| {
+        click(view, "timeline-ruler-menu");
+        click(view, "timeline-configure-ruler");
+        click(view, "score-ruler-primary");
+        view.simulate_keystrokes("up up up enter");
+        view.run_until_parked();
+        click(view, "score-ruler-smpte");
+        view.simulate_keystrokes("up up enter");
+        view.run_until_parked();
+    };
+    choose(&mut view);
+    click(&mut view, "score-ruler-cancel");
+    cx.read(|cx| {
+        let preview = project.read(cx);
+        assert!(!preview.history().unwrap().dirty());
+        assert_eq!(preview.transport().unwrap().smpte_frame_rate(), 24.);
+    });
+    choose(&mut view);
+    click(&mut view, "score-ruler-ok");
+    cx.read(|cx| {
+        let preview = project.read(cx);
+        let t = preview.transport().unwrap();
+        assert_eq!(t.ruler_formats(), ["SMPTE", "TIME"]);
+        assert_eq!(t.smpte_frame_rate(), 59.94);
+        assert!(t.smpte_drop_frame());
+        assert_eq!(
+            preview.history().unwrap().undo_label(),
+            Some("Configure Score Rulers")
+        );
+    });
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert!(reopened.transport().unwrap().smpte_drop_frame());
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let preview = project.read(cx);
+        assert!(preview.history().unwrap().dirty());
+        assert_eq!(preview.transport().unwrap().smpte_frame_rate(), 24.);
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn smpte_toolbar_modes_are_local_but_the_pair_follows_project_history(cx: &mut TestAppContext) {
+    use crate::workbench::transport::Readout;
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| project(&shell, cx));
+    let menu = |view: &mut VisualTestContext, keys: &str| {
+        let point = view.debug_bounds("blue-time").unwrap().center();
+        view.simulate_mouse_down(point, gpui::MouseButton::Right, Modifiers::default());
+        view.simulate_mouse_up(point, gpui::MouseButton::Right, Modifiers::default());
+        view.run_until_parked();
+        view.simulate_keystrokes(keys);
+        view.run_until_parked();
+    };
+    menu(&mut view, "up right enter");
+    cx.read(|cx| {
+        assert_eq!(shell.read(cx).playhead_modes, [Readout::Sync, Readout::Off]);
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    menu(&mut view, "down right up up up right up up enter");
+    cx.read(|cx| {
+        assert_eq!(
+            shell.read(cx).playhead_modes,
+            [Readout::Format("SMPTE"), Readout::Off]
+        );
+        let preview = project.read(cx);
+        assert!(preview.transport().unwrap().smpte_drop_frame());
+        assert_eq!(
+            preview.history().unwrap().undo_label(),
+            Some("Change SMPTE Format")
+        );
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(shell.read(cx).playhead_modes[0], Readout::Format("SMPTE"));
+        let preview = project.read(cx);
+        assert_eq!(preview.transport().unwrap().smpte_frame_rate(), 24.);
+        assert!(!preview.history().unwrap().dirty());
+    });
+    menu(&mut view, "down right enter");
+    cx.read(|cx| {
+        assert_eq!(shell.read(cx).playhead_modes[0], Readout::Sync);
+        assert_eq!(
+            project.read(cx).history().unwrap().redo_label(),
+            Some("Change SMPTE Format")
+        );
+    });
+    // A pending invalid inspector field must survive the command. The
+    // readout mode, project rate and redo branch all stay unchanged.
+    click(&mut view, "timeline-block-0-0-0");
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    replace(&mut view, "score-properties-duration", "0");
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    let revision = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+    menu(&mut view, "up right up up up right up up enter");
+    cx.read(|cx| {
+        let owner = shell.read(cx);
+        assert!(owner.property_draft(cx));
+        assert_eq!(owner.playhead_modes, [Readout::Sync, Readout::Off]);
+        let preview = project.read(cx);
+        let history = preview.history().unwrap();
+        assert_eq!(history.document().revision(), revision);
+        assert!(!history.dirty());
+        assert_eq!(history.redo_label(), Some("Change SMPTE Format"));
+    });
+}
+
+#[gpui::test]
+fn smpte_ruler_keeps_a_marker_rename_and_its_composition(cx: &mut TestAppContext) {
+    use gpui::{EntityInputHandler, MouseButton::Left, MouseDownEvent, MouseUpEvent};
+    let xml = crate::test_support::TARGETS.replacen(
+        "<score>",
+        r#"<markersList><marker name="Opening" time="1"/></markersList><score>"#,
+        1,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let position = view.debug_bounds("timeline-marker-0").unwrap().center();
+    let modifiers = Modifiers::default();
+    view.simulate_click(position, modifiers);
+    view.simulate_event(MouseDownEvent {
+        button: Left,
+        position,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    view.simulate_event(MouseUpEvent {
+        button: Left,
+        position,
+        modifiers,
+        click_count: 2,
+    });
+    view.run_until_parked();
+    let input = cx.read(|cx| timeline.read(cx).marker_rename_input().unwrap().clone());
+    view.simulate_input("Verse");
+    for composing in [false, true] {
+        view.update(|window, cx| {
+            if composing {
+                input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, "七", None, window, cx)
+                });
+            }
+            let before = input.read(cx).value().to_string();
+            timeline.update(cx, |timeline, cx| timeline.show_ruler_settings(window, cx));
+            assert_eq!(timeline.read(cx).marker_rename_input(), Some(&input));
+            assert_eq!(input.read(cx).value().to_string(), before);
+            assert_eq!(input.read(cx).is_composing(), composing);
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("score-ruler-editor").is_none());
+        assert!(view.debug_bounds("timeline-marker-name").is_some());
+    }
+}

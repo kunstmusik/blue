@@ -249,15 +249,16 @@ fn timing_items(
         ));
     }
     for (selector, label, map) in [
+        ("timeline-configure-ruler", "Ruler Configuration…", None),
         (
             "timeline-edit-tempo-map",
             "Edit Tempo Map…",
-            TimingMap::Tempo,
+            Some(TimingMap::Tempo),
         ),
         (
             "timeline-edit-meter-map",
             "Edit Time Signature Map…",
-            TimingMap::Meter,
+            Some(TimingMap::Meter),
         ),
     ] {
         let timeline = timeline.clone();
@@ -283,7 +284,11 @@ fn timing_items(
                             .transport()
                             .is_some_and(|view| view.patch == revision)
                         {
-                            timeline.show_timing_map(map, window, cx);
+                            if let Some(map) = map {
+                                timeline.show_timing_map(map, window, cx);
+                            } else {
+                                timeline.show_ruler_settings(window, cx);
+                            }
                         }
                     });
                 });

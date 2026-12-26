@@ -52,7 +52,9 @@ fn apply(doc: &mut ProjectDocument, edit: ScoreTimingEdit) -> blue_data::project
     // Showing or hiding a row makes no sound. The rest is unclassified.
     let expected = matches!(
         edit,
-        ScoreTimingEdit::SetTempoVisible { .. }
+        ScoreTimingEdit::SetRuler { .. }
+            | ScoreTimingEdit::SetSmpteFormat { .. }
+            | ScoreTimingEdit::SetTempoVisible { .. }
             | ScoreTimingEdit::SetTempoRowVisible { .. }
             | ScoreTimingEdit::SetMeterVisible { .. }
     )
@@ -349,4 +351,154 @@ fn meter_visibility_replays_without_changing_the_maps_or_placements() {
     assert_eq!(doc.history_state(), changed);
     assert_eq!(save(&doc), edited);
     assert_eq!(doc.keyed_score_timeline(), timeline);
+}
+
+#[test]
+fn smpte_ruler_edits_preserve_subframes_and_performance_across_reload_and_history() {
+    let xml = XML
+        .replacen(
+            "<score>",
+            r#"<markersList><marker name="Cut" time="0.012345"/></markersList><score>"#,
+            1,
+        )
+        .replacen(
+            "            <csoundBeats>0</csoundBeats>",
+            "            <csoundBeats>0.012345</csoundBeats>",
+            1,
+        );
+    let mut doc = load(&xml);
+    apply(
+        &mut doc,
+        ScoreTimingEdit::ReplaceTempo {
+            points: vec![
+                tempo(0., 60., Curve::Linear),
+                tempo(4., 120., Curve::Constant),
+            ],
+        },
+    );
+    apply(&mut doc, ScoreTimingEdit::SetTempoEnabled { enabled: true });
+    let original = save(&doc);
+    let objects = doc.object_properties_targets();
+    let markers = doc.marker_state().unwrap().markers;
+    let realtime = doc.to_csd().unwrap();
+    let disk = doc.to_disk_csd().unwrap();
+    let edit = ScoreTimingEdit::SetRuler {
+        primary: "SMPTE".into(),
+        secondary: "BBT".into(),
+        secondary_enabled: true,
+        frame_rate: 59.94,
+        drop_frame: true,
+    };
+    let change = apply(&mut doc, edit.clone());
+    let authored = save(&doc);
+    assert_eq!(objects, doc.object_properties_targets());
+    assert_eq!(markers, doc.marker_state().unwrap().markers);
+    let restored = load(&authored);
+    assert_eq!(save(&restored), authored);
+    assert_eq!(restored.to_csd().unwrap(), realtime);
+    assert_eq!(restored.to_disk_csd().unwrap(), disk);
+    let transport = restored.transport().unwrap();
+    assert_eq!(transport.ruler_formats(), ["SMPTE", "BBT"]);
+    assert!(transport.secondary_ruler_enabled());
+    assert_eq!(transport.smpte_frame_rate(), 59.94);
+    assert!(transport.smpte_drop_frame());
+    for text in [
+        "00:01:00;03",
+        "00:01:00:04",
+        "00:00:60;00",
+        "-01:00:00;00",
+        "00:00:00;60",
+    ] {
+        assert!(
+            transport
+                .parse_marker_time(text, ObjectTimeBase::Smpte)
+                .is_err()
+        );
+        assert!(
+            transport
+                .parse_object_time(text, ObjectTimeBase::Smpte, false)
+                .is_err()
+        );
+    }
+    for text in ["00:01:00;04", "00:10:00;00", "123:45:10;18"] {
+        let beat = transport
+            .parse_object_time(text, ObjectTimeBase::Smpte, false)
+            .unwrap();
+        assert_eq!(
+            transport
+                .format_object_time(beat, ObjectTimeBase::Smpte, false)
+                .unwrap(),
+            text
+        );
+    }
+    let patch = doc.score_timing_patch(edit);
+    assert!(
+        doc.submit(ProjectOperation::ScoreTiming(patch))
+            .unwrap()
+            .is_none()
+    );
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), original);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), authored);
+}
+
+#[test]
+fn reject_invalid_display_choices_atomically() {
+    let mut doc = load(XML);
+    for (frame_rate, drop_frame) in [(25., true), (29.9, false), (f64::NAN, false)] {
+        let patch = doc.score_timing_patch(ScoreTimingEdit::SetSmpteFormat {
+            frame_rate,
+            drop_frame,
+        });
+        reject(&mut doc, patch, EditError::InvalidSmpteFormat);
+    }
+    let patch = doc.score_timing_patch(ScoreTimingEdit::SetRuler {
+        primary: "SMPTE".into(),
+        secondary: "FRAMES".into(),
+        secondary_enabled: true,
+        frame_rate: 29.97,
+        drop_frame: true,
+    });
+    reject(&mut doc, patch, EditError::InvalidTimeDisplay);
+}
+
+#[test]
+fn smpte_changes_only_display_xml_with_automation_and_audio_clips() {
+    let automated = include_str!("../../../fixtures/automation-gain.blue")
+        .replace(
+            r#"automationEnabled="false""#,
+            r#"automationEnabled="true""#,
+        )
+        .replace(
+            r#"<soundLayer name="Layer 1">"#,
+            r#"<soundLayer name="Layer 1"><parameterId>study-gain</parameterId>"#,
+        );
+    for xml in [
+        automated.as_str(),
+        include_str!("../../../fixtures/scheduled-track-media.blue"),
+    ] {
+        let mut doc = load(xml);
+        let original = save(&doc);
+        let change = apply(
+            &mut doc,
+            ScoreTimingEdit::SetSmpteFormat {
+                frame_rate: 29.97,
+                drop_frame: true,
+            },
+        );
+        let edited = save(&doc);
+        // The Score clock owns the first pair. The nested layer group
+        // has an independent timeState that must keep its original rate.
+        let expected = original
+            .replacen("<smpteFrameRate>24</smpteFrameRate>", "<smpteFrameRate>29.97</smpteFrameRate>", 1)
+            .replacen("<smpteFrameRate>24.0</smpteFrameRate>", "<smpteFrameRate>29.97</smpteFrameRate>\n      <smpteDropFrame>true</smpteDropFrame>", 1);
+        assert_ne!(expected, original);
+        assert_eq!(edited, expected);
+        assert_eq!(save(&load(&edited)), expected);
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(save(&doc), original);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&doc), expected);
+    }
 }

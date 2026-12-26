@@ -149,6 +149,15 @@ pub(in crate::project) fn format_object_time(
         TimeValue::Bbf(bar, beat, hundredths) => format!("{bar}.{beat}.{hundredths:02}"),
         TimeValue::Time(h, m, s, ms) => format!("{h}:{m:02}:{s:02}.{ms:03}"),
         TimeValue::Seconds(seconds) if base == ObjectTimeBase::Smpte => {
+            // A delayed first tempo point can lose low bits on the return
+            // trip from TIME to beats to seconds. Recover a whole millisecond
+            // only when it maps to this exact beat, preserving subframe inputs.
+            let rounded = (seconds * 1000.).round() / 1000.;
+            let seconds = if context.tempo.seconds_to_beats(rounded) == beats {
+                rounded
+            } else {
+                seconds
+            };
             format_smpte(seconds, smpte_rate).map_err(|_| EditError::InvalidObjectTime)?
         }
         TimeValue::Seconds(seconds) => display_decimal(seconds, 6),

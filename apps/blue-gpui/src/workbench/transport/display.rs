@@ -1,8 +1,9 @@
 //! Match the two content-sized cards in Electron's ToolbarDisplays.
-use super::{Layout, PlayheadClock, details, format};
+use super::{Layout, PlayheadClock, details, format, readout::Menu};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{RenderRange, Transport};
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
     component::{ActiveTheme, tooltip::Tooltip},
     prelude::FluentBuilder,
@@ -15,13 +16,19 @@ pub(super) fn cards(
     preview: Option<RenderRange>,
     clock: PlayheadClock,
     recovery: Option<&'static str>,
+    menu: Option<Menu>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let (playhead, selection, tip) = if let Some(t) = project {
         // Use the same transient interval the timeline is currently painting.
         let range = preview.unwrap_or(t.patch.range);
         (
-            format::playhead(t, range.start, clock),
+            format::playhead_modes(
+                t,
+                range.start,
+                clock,
+                menu.as_ref().map(|m| m.modes).unwrap_or_default(),
+            ),
             format::selection(t, range),
             Some(details(t, range, clock).join("\n")),
         )
@@ -32,7 +39,7 @@ pub(super) fn cards(
             None,
         )
     };
-    render_cards(layout, playhead, selection, tip, recovery, cx)
+    render_cards(layout, playhead, selection, tip, recovery, menu, cx)
 }
 
 pub(super) fn welcome_cards(layout: Layout, cx: &App) -> impl IntoElement + use<> {
@@ -41,6 +48,7 @@ pub(super) fn welcome_cards(layout: Layout, cx: &App) -> impl IntoElement + use<
         layout,
         ["0.00".into(), format::clock(0.)],
         std::array::from_fn(|_| "—".into()),
+        None,
         None,
         None,
         cx,
@@ -53,6 +61,7 @@ fn render_cards(
     selection: [String; 3],
     tip: Option<String>,
     recovery: Option<&'static str>,
+    menu: Option<Menu>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let wide = layout.width >= 1360.;
@@ -145,7 +154,14 @@ fn render_cards(
                     compact_text,
                     play_gap,
                     ["blue-time-primary", "blue-time-secondary"],
-                )),
+                    cx,
+                ))
+                .map(|card| match menu {
+                    Some(menu) => card
+                        .context_menu(move |popup, window, cx| menu.build(popup, window, cx))
+                        .into_any_element(),
+                    None => card.into_any_element(),
+                }),
         )
         .when(pair, |el| {
             el.child(
@@ -159,6 +175,7 @@ fn render_cards(
                         compact_text,
                         selection_gap,
                         ["blue-range-start", "blue-range-end", "blue-range-length"],
+                        cx,
                     )),
             )
         })
@@ -195,7 +212,6 @@ fn card(layout: Layout, label: &'static str, min_width: f32, cx: &App) -> Div {
                     .children(label.chars().map(|ch| ch.to_string())),
             )
         })
-        .font_family(cx.theme().mono_font_family.clone())
         .text_color(rgb(palette::BRIGHT))
         .blue_text(TextRole::Body)
 }
@@ -205,8 +221,10 @@ fn values<const N: usize>(
     compact_text: bool,
     gap: f32,
     selectors: [&'static str; N],
+    cx: &App,
 ) -> Div {
     div()
+        .font_family(cx.theme().mono_font_family.clone())
         .flex()
         .w_full()
         .when(compact_text, |row| row.blue_text(TextRole::Subheadline))

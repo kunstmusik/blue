@@ -190,27 +190,15 @@ impl MarkersPanel {
         cx.notify();
     }
 
-    fn show_time_base(
-        &mut self,
-        index: usize,
-        beat: f64,
-        base: ObjectTimeBase,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_time_base(&mut self, index: usize, base: ObjectTimeBase, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
         if base != ObjectTimeBase::Smpte && row.display_base != ObjectTimeBase::Smpte {
             return;
         }
-        // The TIME coordinate stores whole milliseconds. Use the exact
-        // submitted SMPTE beat for its label so an authored frame boundary
-        // that rounded down to a millisecond still displays the entered frame.
-        let displayed_beat = if base == ObjectTimeBase::Smpte {
-            beat
-        } else if let Some(beat) = row.marker.beat {
-            beat
-        } else {
+        // Render the committed TIME value so the label agrees with a reload.
+        let Some(displayed_beat) = row.marker.beat else {
             return;
         };
         if let Some(time) = self
@@ -523,18 +511,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut displayed_time = None;
+        let mut displayed_base = None;
         match result {
             Ok(Some(operation)) => {
                 if let ProjectOperation::Marker(MarkerPatch {
-                    op:
-                        MarkerEdit::SetTime {
-                            beat, time_base, ..
-                        },
+                    op: MarkerEdit::SetTime { time_base, .. },
                     ..
                 }) = &operation
                 {
-                    displayed_time = Some((*beat, *time_base));
+                    displayed_base = Some(*time_base);
                 }
                 if !self.run_prepared_project_command(
                     operation.into(),
@@ -553,8 +538,8 @@ impl Workbench {
         }
         view.update(cx, |view, cx| {
             view.finish(cx);
-            if let Some((beat, time_base)) = displayed_time {
-                view.show_time_base(index, beat, time_base, cx);
+            if let Some(time_base) = displayed_base {
+                view.show_time_base(index, time_base, cx);
             }
         });
         true

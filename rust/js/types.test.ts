@@ -218,6 +218,23 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         revision,
         edit: { type: 'replaceTempo', points: timing.tempoPoints },
       };
+      project.applyScoreTiming({
+        ...tempo,
+        edit: {
+          type: 'setRuler',
+          primary: 'SMPTE',
+          secondary: 'TIME',
+          secondaryEnabled: true,
+          frameRate: 29.97,
+          dropFrame: true,
+        },
+      });
+      project.applyScoreTiming({
+        ...tempo,
+        edit: { type: 'setSmpteFormat', frameRate: 24, dropFrame: false },
+      });
+      // @ts-expect-error The rate and counting mode must be selected together.
+      project.applyScoreTiming({ ...tempo, edit: { type: 'setSmpteFormat', frameRate: 24 } });
       const changedTiming: boolean = project.applyScoreTiming(tempo);
       void changedTiming;
       project.applyScoreTiming({

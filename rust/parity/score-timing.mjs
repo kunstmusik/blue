@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { isDeepStrictEqual } from 'node:util';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
@@ -32,6 +31,20 @@ export function scoreTimingCases({ add, sparse, replace }) {
         { type: 'setTempoVisible', visible: true },
         { type: 'setTempoRowVisible', visible: false },
         { type: 'setMeterVisible', visible: false },
+        {
+          type: 'setRuler',
+          primary: 'SMPTE',
+          secondary: 'BBST',
+          secondaryEnabled: true,
+          frameRate: 29.97,
+          dropFrame: true,
+        },
+        ...[23.976, 24, 25, 29.97, 30, 50, 59.94, 60].flatMap((frameRate) =>
+          (frameRate === 29.97 || frameRate === 59.94 ? [false, true] : [false]).map(
+            (dropFrame) => ({ type: 'setSmpteFormat', frameRate, dropFrame }),
+          ),
+        ),
+        { type: 'setSmpteFormat', frameRate: 60, dropFrame: false },
         { type: 'replaceTempo', points },
         { type: 'replaceMeters', entries },
       ],
@@ -83,6 +96,19 @@ function applyReferenceTiming(project, edit) {
   const context = score.getTimeContext();
   const tempo = context.getTempoMap();
   switch (edit.type) {
+    case 'setRuler':
+    case 'setSmpteFormat': {
+      const view = score.getTimeState();
+      if (edit.type === 'setRuler') {
+        view.setTimeDisplay(edit.primary);
+        view.setSecondaryTimeDisplay(edit.secondary);
+        view.setSecondaryRulerEnabled(edit.secondaryEnabled);
+      }
+      view.setSmpteFrameRate(edit.frameRate);
+      view.setSmpteDropFrame(edit.dropFrame);
+      context.setSmpteFrameRate(edit.frameRate);
+      break;
+    }
     case 'setTempoEnabled':
       tempo.setEnabled(edit.enabled);
       break;
@@ -132,10 +158,10 @@ export function scoreTimingReference(project, edits, load) {
   });
   const before = state(project);
   const steps = edits.map((edit) => {
-    const prior = projectTiming(project);
+    const prior = project.saveToString();
     applyReferenceTiming(project, edit);
     const next = state(project);
-    return { changed: !isDeepStrictEqual(prior, next.timing), ...next };
+    return { changed: prior !== next.xml, ...next };
   });
   const { changed: _changed, ...final } = steps.at(-1);
   assert.deepEqual(state(load(final.xml)), final);

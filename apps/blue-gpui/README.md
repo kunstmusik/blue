@@ -760,8 +760,9 @@ columns can no longer be matched, copy the notes again.
 
 The root score shows the project's primary ruler and an optional second ruler.
 You can compare beats and measures with clock time, seconds, samples or SMPTE
-timecode. The second row is for reading only. The score reads its ruler formats from the project. Changing these global
-formats in GPUI is still pending. Each piano roll has its own
+timecode. The second row is for reading only. Right-click the Score ruler and choose **Ruler Configuration…** to set the primary ruler, optional secondary ruler and SMPTE format. These choices are saved with the project and support Undo. Changing the display leaves existing event times alone.
+
+Right-click the playhead readout in the toolbar to choose a format for each line or follow its matching ruler. The secondary line can be turned off. These display choices belong to this window. Choosing a different SMPTE rate changes the shared project format. Each piano roll has its own
 [ruler settings](#set-the-roll-grid-and-rulers). You can [edit markers and the snap grid](#mark-a-passage-and-set-the-grid).
 
 In an editable project, click the primary ruler above the root score to set

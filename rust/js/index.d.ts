@@ -453,6 +453,15 @@ export type ScoreTiming = {
   meters: ScoreMeterChange[];
 };
 export type ScoreTimingEdit =
+  | {
+      type: 'setRuler';
+      primary: ScoreObjectTimeBase | 'SMPTE';
+      secondary: ScoreObjectTimeBase | 'SMPTE';
+      secondaryEnabled: boolean;
+      frameRate: number;
+      dropFrame: boolean;
+    }
+  | { type: 'setSmpteFormat'; frameRate: number; dropFrame: boolean }
   | { type: 'setTempoEnabled'; enabled: boolean }
   | { type: 'setTempoVisible'; visible: boolean }
   | { type: 'setTempoRowVisible'; visible: boolean }

@@ -1,5 +1,6 @@
 //! Detached timing map drafts are bound to one score, revision and frame.
 //! Route map confirmation and timeline gestures through the same guard.
+mod ruler;
 mod view;
 
 #[cfg(test)]
@@ -86,6 +87,15 @@ impl Scope {
 }
 
 impl Timeline {
+    fn prepare_timing_modal(&mut self, cx: &mut Context<Self>) {
+        self.gesture = None;
+        self.marker_activity = None;
+        self.cancel_placement(cx);
+        self.cancel_curve_gesture(cx);
+        self.cancel_multi_line(cx);
+        self.structure_generation += 1;
+    }
+
     pub(super) fn show_timing_map(
         &mut self,
         map: TimingMap,
@@ -129,12 +139,7 @@ impl Timeline {
         let project = self.project.clone();
 
         // Opening a modal never settles an unrelated field or consumes redo.
-        self.gesture = None;
-        self.marker_activity = None;
-        self.cancel_placement(cx);
-        self.cancel_curve_gesture(cx);
-        self.cancel_multi_line(cx);
-        self.structure_generation += 1;
+        self.prepare_timing_modal(cx);
 
         let form = cx.new(|cx: &mut Context<MapEditor>| {
             cx.observe_in(&project, window, |form, _, window, cx| {
