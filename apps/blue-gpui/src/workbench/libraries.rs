@@ -134,15 +134,18 @@ pub(super) struct Libraries {
 
 impl Libraries {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(not(test))]
+        let source = Some(Source::User);
+        #[cfg(test)]
+        let source = None;
+        #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+        let source = source.filter(|_| !cx.has_global::<super::visual_audit::Audit>());
         Self {
             focus: cx.focus_handle(),
             item: None,
             search: SearchInput::mount("".into(), window, cx),
             scroll: ScrollHandle::new(),
-            #[cfg(not(test))]
-            source: Some(Source::User),
-            #[cfg(test)]
-            source: None,
+            source,
             worker: None,
             revision: None,
             store_identity: std::rc::Rc::new(()),

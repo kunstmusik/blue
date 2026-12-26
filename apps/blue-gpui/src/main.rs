@@ -526,7 +526,7 @@ impl Render for WindowContent {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 fn document_content<V: Render>(view: Entity<V>, cx: &mut App) -> Entity<WindowContent> {
     cx.new(|_| WindowContent {
         view: view.into(),
@@ -657,6 +657,10 @@ fn open_workbench(input: Input, cx: &mut App) {
 }
 
 fn main() -> std::io::Result<()> {
+    #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+    if workbench::visual_audit::run_if_requested()? {
+        return Ok(());
+    }
     #[cfg(all(
         target_os = "macos",
         feature = "physical-midi",

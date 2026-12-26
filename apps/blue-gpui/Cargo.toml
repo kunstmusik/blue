@@ -10,6 +10,7 @@ name = "Blue"
 path = "src/main.rs"
 
 [features]
+visual-audit = ["gpui-kit/test-support"]
 zoom-probe = []
 physical-midi = ["blue-host/physical-midi"]
 

@@ -36,6 +36,8 @@ mod score_panel;
 pub(crate) mod score_preview;
 mod snap;
 pub(crate) mod sound_object_editor;
+#[cfg(all(feature = "visual-audit", target_os = "macos"))]
+pub(crate) mod visual_audit;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;

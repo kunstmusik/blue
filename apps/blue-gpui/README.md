@@ -25,6 +25,24 @@ cargo run --locked -- ../../rust/fixtures/sine.blue
 cargo run --locked -- --edit-project /path/to/study.blue
 ```
 
+## Repeat desktop visual checks
+
+On macOS with an active graphical session, use the pinned toolchain from the repository root. Keep the executable named `Blue` so macOS identifies the application correctly. The older `blue-gpui` development executable may still exist in a reused target directory.
+
+```sh
+node rust/toolchain.mjs gpui build --locked --features visual-audit --bin Blue
+capture=$(mktemp -d /private/tmp/blue-views.XXXXXXXX)
+HOME=$(mktemp -d /private/tmp/blue-home.XXXXXXXX) apps/blue-gpui/target/debug/Blue --visual-audit "$capture"
+wc -l "$capture/capture.tsv"
+node rust/toolchain.mjs gpui build --locked --bin Blue
+```
+
+Use a new absolute empty directory each time. A failure may leave partial images. Only a successful run publishes the 55-line manifest, including its header. The tool checks effective zoom, active panel, command dispatch, nonuniform pixels and dimensions. It uses temporary settings, a copy of the sine fixture, offscreen native windows, no library helper and an isolated File Manager home. Libraries therefore shows unavailable storage. The earlier four-root comparison used a disposable database. This opt-in feature is excluded from ordinary builds.
+
+Compare both directories with [the panel review](../../openspec/specs/desktop-workbench/panel-review.md). In Electron use a fresh disposable profile, Reset Windows, dark appearance, the same project, and the Window commands. Match logical content sizes 1200 × 768 at 100% and 900 × 650 at 120%. Compare the same selection, content, display scale and runtime state. Inspect text baselines, cut-off controls, dividers and focused tabs. Record differences in the capability evidence. A manifest alone cannot verify the resulting pixels, keyboard behavior, native menus or physical displays.
+
+Run `pnpm rust:ui:verify` for the independent checks on toolbar and ruler bounds, zoomed dock menus, accessible names, toggle states and the keyboard path to dock commands. These run without refreshing a visual baseline.
+
 ## Blue Share
 
 From an editable project choose **Tools → Blue Share**. Choose Instruments, Effects or SoundObjects. Use **Import** to browse the latest submissions or a category, check the author and description, and add an independent copy to the user library. This uses the existing library database and does not edit the project.

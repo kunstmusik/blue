@@ -100,6 +100,10 @@ impl FileManager {
         open: impl Fn(FileTarget, PathBuf, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+        if let Some(audit) = cx.try_global::<super::visual_audit::Audit>() {
+            return Self::with_paths(None, Some(audit.home.clone()), open, cx);
+        }
         Self::with_paths(
             config_dir().map(|dir| dir.join("file-manager.json")),
             std::env::home_dir(),

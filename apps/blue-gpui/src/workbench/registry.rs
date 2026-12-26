@@ -465,6 +465,12 @@ impl Workbench {
             el = el.on_boxed_action(&*key.action(), move |_, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     if Self::owns_window(window, cx) {
+                        #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+                        if cx.has_global::<super::visual_audit::Audit>() {
+                            cx.global_mut::<super::visual_audit::Audit>()
+                                .routes
+                                .push(key);
+                        }
                         this.activate_panel(key, window, cx);
                     }
                 });
