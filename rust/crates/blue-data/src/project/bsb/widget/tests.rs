@@ -381,3 +381,69 @@ fn replacement_keys_are_isolated_between_instruments_and_effects() {
         }]
     );
 }
+
+#[test]
+fn historical_widget_metadata_and_exact_steps_survive_canonical_reload() {
+    let xml = r#"<graphicInterface>
+        <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" id="root" groupName="A &amp; B">
+            <groupName>A &amp; B</groupName>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" id="label" uniqueId="label">
+                <id>label</id><objectName>shared</objectName><label>Text</label>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider">
+                <id>bsb-0</id><objectName>shared</objectName><value>0.26</value>
+                <bdresolution>0.250</bdresolution><resolution>0.5</resolution>
+                <parameterName> Loud &amp; soft </parameterName>
+            </bsbObject>
+        </bsbObject></graphicInterface>"#;
+    let tree = Widget::root(&Element::parse(xml).unwrap()).unwrap();
+    let canonical = write(&tree);
+    assert!(canonical.contains(r#"BSBGroup" uniqueId="root">"#));
+    assert!(canonical.contains("<groupName>A &amp; B</groupName>"));
+    assert!(canonical.contains(r#"uniqueId="label">"#));
+    assert!(canonical.contains(r#"uniqueId="bsb-0">"#));
+    assert!(!canonical.contains("<id>"));
+    assert!(!canonical.contains("<resolution>"));
+    assert!(canonical.contains("<value>0.25</value>"));
+    assert!(canonical.contains("<bdresolution>0.250</bdresolution>"));
+    assert!(canonical.contains("<parameterName> Loud &amp; soft </parameterName>"));
+    assert_eq!(canonical, write(&tree.clone()));
+    assert_eq!(
+        canonical,
+        write(&Widget::root(&Element::parse(&canonical).unwrap()).unwrap())
+    );
+}
+
+#[test]
+fn reject_conflicting_or_unconsumed_widget_metadata() {
+    for (attributes, fields, suffix) in [
+        (r#"id="one""#, "<id>two</id>", "/@id"),
+        (
+            r#"groupName="one""#,
+            "<groupName>two</groupName>",
+            "/@groupName",
+        ),
+        (r#"editEnabled="false""#, "", "/@editEnabled"),
+        (r#"parameterName="unused""#, "", "/@parameterName"),
+    ] {
+        let xml = format!(
+            r#"<graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" {attributes}>{fields}</bsbObject></graphicInterface>"#
+        );
+        let issue = Widget::root(&Element::parse(&xml).unwrap()).unwrap_err();
+        assert!(issue.path.ends_with(suffix), "{issue:?}");
+    }
+    for fields in [
+        "<resolution>bad</resolution><bdresolution>0.5</bdresolution>",
+        "<resolution>0.5</resolution><bdresolution>bad</bdresolution>",
+        "<parameterName><nested/></parameterName>",
+        "<id>same</id><id>same</id>",
+    ] {
+        let xml = format!(
+            r#"<graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBVSlider">{fields}</bsbObject></graphicInterface>"#
+        );
+        assert!(
+            Widget::root(&Element::parse(&xml).unwrap()).is_err(),
+            "{fields}"
+        );
+    }
+}

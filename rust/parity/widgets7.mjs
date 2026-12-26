@@ -27,6 +27,11 @@ export function widgetCases({ add, canonical }) {
     ),
   );
   add('widgets7 blank parameter', project(automated.replace('>pick<', '>   <')));
+  add('widgets7 historical metadata', project(historical, 'kGain init &lt;gain&gt;'), {
+    csdIncludes: ['kGain init 0.25'],
+  });
+  for (const [name, control] of invalidMetadata)
+    add('widgets7 historical reject ' + name, project(control), { reject: true });
   add('widgets7 inverted value', project(inverted), { reject: true });
   add(
     'widgets7 legacy controls',
@@ -196,7 +201,67 @@ const effect =
   '<effect><name>widgets7</name>' +
   synth.match(/<graphicInterface>[\s\S]*?<\/graphicInterface>/)[0] +
   '</effect>';
+// Keep all historical widget IDs explicit so live XML comparisons also
+// exercise the position of parameterName in each widget's canonical output.
+const step = '<resolution>0.5</resolution>';
+const exact = '<bdresolution>0.250</bdresolution>';
+const historical = widget(
+  'Group',
+  'nested',
+  '<parameterName> Group &amp; controls </parameterName>' +
+    [
+      ['HSlider', '<objectName>gain</objectName><value>0.26</value>' + step + exact],
+      ['VSlider', exact + step + '<value>0.48</value>'],
+      ['Knob', '<id>Knob</id><value>0.75</value>'],
+      ['CheckBox', '<selected>true</selected>'],
+      ['TextField', '<value> a &amp; b </value>'],
+      ['Value', '<defaultValue>0.7</defaultValue>'],
+      ['Label', '<label>Controls</label>'],
+      ['Dropdown', ''],
+      ['SubChannelDropdown', ''],
+      ['LineObject', ''],
+      ['FileSelector', ''],
+    ]
+      .map(([kind, fields], index) => {
+        const control = widget(
+          kind,
+          kind,
+          fields + '<parameterName> p-' + kind + ' </parameterName>',
+        );
+        return index % 2
+          ? control.replace(' uniqueId="' + kind + '">', '><id>' + kind + '</id>')
+          : control.replace('uniqueId=', 'id=');
+      })
+      .join(''),
+).replace('uniqueId="nested"', 'id="nested" groupName="Low &amp; high"');
+const invalidMetadata = [
+  ['id attribute', historical.replace('id="HSlider"', 'uniqueId="other" id="HSlider"')],
+  [
+    'id element',
+    historical.replace('id="Knob"', 'uniqueId="Knob"').replace('<id>Knob', '<id>other'),
+  ],
+  ['zero width', historical.replace('<parameterName>', '<width>0</width><parameterName>')],
+  [
+    'negative slider length',
+    historical.replace('<value>0.26', '<sliderWidth>-1</sliderWidth><value>0.26'),
+  ],
+  [
+    'group name',
+    historical.replace('<parameterName>', '<groupName>Other</groupName><parameterName>'),
+  ],
+  ['ignored legacy step', historical.replace(step, '<resolution>bad</resolution>')],
+  ['exact step', historical.replace(exact, '<bdresolution>bad</bdresolution>')],
+];
+const historicalSynth = builder(historical, '; historical controls');
+const historicalEffect =
+  '<effect><name>historical controls</name>' +
+  historicalSynth.match(/<graphicInterface>[\s\S]*?<\/graphicInterface>/)[0] +
+  '</effect>';
 export const widgetResources = [
+  ['instrument', historicalSynth],
+  ['effect', historicalEffect],
+  ['instrument', builder(invalidMetadata[1][1], '; conflict'), true],
+  ['effect', historicalEffect.replace('id="nested"', 'id="nested" uniqueId="other"'), true],
   ['instrument', synth],
   ['effect', effect],
   ['instrument', builder(inverted, '; widgets7'), true],

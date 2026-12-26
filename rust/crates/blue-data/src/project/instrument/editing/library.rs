@@ -4,7 +4,7 @@ use crate::project::{
     BlueData, EditError, ProjectDocument,
     blue_x7::BLUE_X7,
     bsb::editing::{project_binding_ids, subchannels, validate_design_depth},
-    instrument::{BSB, Builder, GENERIC, GenericInstrument, JS, PYTHON},
+    instrument::{BSB, Builder, GENERIC, GenericInstrument, JS, PYTHON, RHINO},
     mixer::{Parameter, instrument_writer_targets},
     score::layers::TrackInstrumentKind,
     xml::{Element, Writer},
@@ -135,6 +135,7 @@ fn read(xml: &str, normalize: bool) -> Result<GenericInstrument, EditError> {
     }
     match node.attr("type") {
         Some(GENERIC | BSB | BLUE_X7 | PYTHON | JS) => {}
+        Some(RHINO) if normalize => {}
         Some(_) if normalize => return Err(EditError::UnsupportedInstrumentClipboard),
         _ => return Err(invalid),
     }

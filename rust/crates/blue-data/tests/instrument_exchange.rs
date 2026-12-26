@@ -239,6 +239,40 @@ fn standalone_import_keeps_insertion_order_and_rekeys_the_imported_copy() {
 }
 
 #[test]
+fn historical_rhino_instrument_import_normalizes_before_binding_and_undo() {
+    let file = r#"<instrument type="blue.orchestra.RhinoInstrument"><name>Legacy</name><instrumentText>  // legacy text  </instrumentText></instrument>"#;
+    let canonical = InstrumentClipboard::from_library_xml(file).unwrap();
+    assert!(
+        canonical
+            .xml()
+            .contains("blue.orchestra.JavaScriptInstrument")
+    );
+    assert!(canonical.xml().contains(">  // legacy text  <"));
+    let mut doc = load(XML);
+    let before = save(&doc);
+    let anchor = target(&doc, "1").id;
+    let applied = apply(&mut doc, import(&anchor, file));
+    let imported = target(&doc, "3");
+    assert_eq!(
+        doc.copy_library_instrument(&imported.id).unwrap().xml(),
+        canonical.xml()
+    );
+    let saved = save(&doc);
+    assert!(!saved.contains("Rhino"));
+    assert_eq!(save(&load(&saved)), saved);
+    let redo = doc.replay(&applied.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    let bad = command(
+        &doc,
+        import(&anchor, &file.replace("blue.orchestra.", "other.")),
+    );
+    rejects(&mut doc, bad, EditError::UnsupportedInstrumentImport);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(target(&doc, "3").id, imported.id);
+    assert_eq!(save(&doc), saved);
+}
+
+#[test]
 fn malformed_unsupported_and_stale_imports_preserve_history() {
     let mut doc = load(XML);
     let anchor = target(&doc, "1").id;

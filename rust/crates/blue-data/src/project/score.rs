@@ -1049,10 +1049,11 @@ impl Object {
         } else {
             ""
         });
-        let kind = if raw == "blue.clojure.soundObject.ClojureObject" {
-            "ClojureObject"
-        } else {
-            raw.strip_prefix("blue.soundObject.").unwrap_or(raw)
+        let kind = match raw {
+            "blue.clojure.soundObject.ClojureObject" => "ClojureObject",
+            // Match Java's historical class name only, never arbitrary Rhino suffixes.
+            "blue.soundObject.RhinoObject" => "JavaScriptObject",
+            _ => raw.strip_prefix("blue.soundObject.").unwrap_or(raw),
         };
         if root && kind != "PolyObject" {
             return Err(node.issue(

@@ -10,8 +10,6 @@ const CHILD_FIELDS: &[&str] = &[
     "bdresolution",
     "randomizable",
     "valueDisplayEnabled",
-    "id",
-    "parameterName",
 ];
 
 pub(super) struct Control<'a> {
@@ -95,7 +93,7 @@ impl SliderBank {
             orientation,
             min,
             max,
-            resolution: Resolution::for_bank_slider(n)?,
+            resolution: Resolution::for_slider(n)?,
             length: dimension(n, orientation.size_field(), 150)?,
             gap: n
                 .one("gap")
@@ -150,14 +148,14 @@ impl SliderBank {
         // An authored value bypasses member snapping. An omitted value
         // inherits the member's initialized default before bank snapping.
         let (min, max) = range(n, "minimum", "maximum")?;
-        let resolution = Resolution::for_bank_slider(n)?;
+        let resolution = Resolution::for_slider(n)?;
         let raw = match n.one("value") {
             Some(v) => v.number()?,
             None => slider_value(0., min, max, &resolution)
                 .ok_or_else(|| n.unsupported("slider default outside quantization range"))?,
         };
         Ok(BankSlider {
-            meta: WidgetMetadata::read(n, ids, true)?,
+            meta: WidgetMetadata::read(n, ids)?,
             value: self.snap(n, raw)?,
             length: dimension(n, self.orientation.size_field(), 150)?,
             random: n.bool_or("randomizable", true)?,
@@ -166,19 +164,7 @@ impl SliderBank {
     }
 
     fn snap(&self, node: &Element, raw: f64) -> Result<f64> {
-        let snap = |value| slider_value(value, self.min, self.max, &self.resolution);
-        let value =
-            snap(raw).ok_or_else(|| node.unsupported("slider value outside quantization range"))?;
-        if snap(value) != Some(value) {
-            return Err(node.issue(
-                "value",
-                Some("value"),
-                Some(&number(raw)),
-                "Slider value does not snap to a stable value within the bank range.",
-                "Supply a value and bank resolution that survive saving and reloading.",
-            ));
-        }
-        Ok(value)
+        stable_slider_value(node, raw, self.min, self.max, &self.resolution)
     }
 
     pub(super) fn assign_child_ids(&mut self, ids: &mut HashSet<String>, next: &mut usize) {
@@ -335,6 +321,30 @@ impl XyController {
         w.leaf("valueDisplayEnabled", self.display);
         w.leaf("randomizable", self.random);
     }
+}
+
+/// A quantized result beyond the range can be clamped on a second load.
+/// Check it before publishing an ordinary slider or a bank member.
+pub(super) fn stable_slider_value(
+    node: &Element,
+    raw: f64,
+    min: f64,
+    max: f64,
+    resolution: &Resolution,
+) -> Result<f64> {
+    let snap = |value| slider_value(value, min, max, resolution);
+    let value =
+        snap(raw).ok_or_else(|| node.unsupported("slider value outside quantization range"))?;
+    if snap(value) != Some(value) {
+        return Err(node.one("value").unwrap_or(node).issue(
+            "value",
+            Some("value"),
+            Some(&number(raw)),
+            "Slider value does not snap to a stable value within its range.",
+            "Supply a value and resolution that survive saving and reloading.",
+        ));
+    }
+    Ok(value)
 }
 
 pub(super) fn slider_value(value: f64, min: f64, max: f64, resolution: &Resolution) -> Option<f64> {

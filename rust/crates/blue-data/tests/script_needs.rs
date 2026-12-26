@@ -95,6 +95,33 @@ fn sources(document: &ProjectDocument) -> [Vec<u8>; 3] {
 }
 
 #[test]
+fn historical_rhino_types_preserve_the_same_javascript_permission_scope() {
+    let current = project();
+    let historical = current
+        .replace(
+            "blue.orchestra.JavaScriptInstrument",
+            "blue.orchestra.RhinoInstrument",
+        )
+        .replace(
+            "blue.soundObject.JavaScriptObject",
+            "blue.soundObject.RhinoObject",
+        );
+    assert_eq!(historical.matches("Rhino").count(), 3);
+    let expected = load(&current);
+    let migrated = load(&historical);
+    let xml = |d: &ProjectDocument| d.project().unwrap().checked_save_xml().unwrap();
+    assert_eq!(xml(&migrated), xml(&expected));
+    assert_eq!(sources(&migrated), sources(&expected));
+    assert_eq!(migrated.stored_scripts(), expected.stored_scripts());
+    assert!(migrated.stored_scripts().javascript.is_some());
+    assert_eq!(
+        migrated.render_script_needs(false),
+        expected.render_script_needs(false)
+    );
+    assert_eq!(xml(&load(&xml(&migrated))), xml(&expected));
+}
+
+#[test]
 fn a_change_to_a_script_anywhere_changes_the_source_of_its_kind_only() {
     let xml = project();
     let before = sources(&load(&xml));

@@ -9,6 +9,8 @@ import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
 import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mjs';
 import { combinedCases, combinedFailures, assertCombinedSave } from './combined.mjs';
+import { checkWidgetStability } from './widget-stability.mjs';
+import { checkRhinoClasses } from './legacy-scripts.mjs';
 import { checkProjectVersions } from './project-versions.mjs';
 import { inspectMixerEnabled } from './mixer-enabled.mjs';
 import { visitExamples } from './examples.mjs';
@@ -476,12 +478,14 @@ async function inventory(page) {
     );
     return;
   }
-  const cases = await checkProjectVersions({ page, inspect, rust, readProjectXml });
-  execFileSync(native, ['--replacements'], {
-    input: JSON.stringify([cases.initial, cases.invalid]),
-  });
-  await assertAtomicMigration(cases, Project);
-  if (page) await page.evaluate(assertAtomicMigration, cases);
+  for (const check of [checkProjectVersions, checkRhinoClasses, checkWidgetStability]) {
+    const cases = await check({ page, inspect, rust, readProjectXml });
+    execFileSync(native, ['--replacements'], {
+      input: JSON.stringify([cases.initial, cases.invalid]),
+    });
+    await assertAtomicMigration(cases, Project);
+    if (page) await page.evaluate(assertAtomicMigration, cases);
+  }
   await inspectAudioLayers(page);
   await inspectMixerEnabled({ page, rust, readProjectXml, Project, assertAtomicMigration });
   await inspectHistoricalReferences(page);

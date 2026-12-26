@@ -142,24 +142,26 @@ struct WidgetMetadata {
 }
 
 impl WidgetMetadata {
-    const FIELDS: &[&str] = &["objectName", "x", "y", "comment"];
+    const FIELDS: &[&str] = &["objectName", "x", "y", "comment", "id", "parameterName"];
 
-    fn read(n: &Element, ids: &mut HashSet<String>, aliases: bool) -> Result<Self> {
+    fn read(n: &Element, ids: &mut HashSet<String>) -> Result<Self> {
         let mut id = n.attr("uniqueId");
-        if aliases {
-            let child_id = n.one("id").map(Element::text).transpose()?;
-            for alias in [n.attr("id"), child_id].into_iter().flatten() {
-                if id.is_some_and(|id| id != alias) {
-                    return Err(n.issue(
-                        "value",
-                        Some("@uniqueId"),
-                        None,
-                        "Conflicting widget identity aliases.",
-                        "Supply supported, unambiguous widget data.",
-                    ));
-                }
-                id = Some(alias);
+        let child_id = n.one("id").map(Element::text).transpose()?;
+        for alias in [n.attr("id"), child_id].into_iter().flatten() {
+            if id.is_some_and(|id| id != alias) {
+                return Err(n.issue(
+                    "value",
+                    Some(if n.attr("uniqueId").is_some() {
+                        "@uniqueId"
+                    } else {
+                        "@id"
+                    }),
+                    None,
+                    "Conflicting widget identity aliases.",
+                    "Supply supported, unambiguous widget data.",
+                ));
             }
+            id = Some(alias);
         }
         if let Some(id) = id {
             if id.trim().is_empty() {
@@ -215,6 +217,27 @@ impl WidgetMetadata {
             w.leaf("parameterName", &self.parameter_name);
         }
     }
+}
+
+fn group_name(n: &Element) -> Result<String> {
+    let alias = n.attr("groupName");
+    if let Some(child) = n.one("groupName") {
+        let title = child.text()?;
+        if alias.is_some_and(|name| name != title) {
+            return Err(n.issue(
+                "value",
+                Some("@groupName"),
+                None,
+                "Conflicting group name aliases.",
+                "Supply supported, unambiguous widget data.",
+            ));
+        }
+        return Ok(title.to_owned());
+    }
+    Ok(alias
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Group")
+        .to_owned())
 }
 
 #[derive(Clone, Debug)]
@@ -422,12 +445,10 @@ impl Widget {
             }
         };
         fields.extend(extra);
-        let multi_value = matches!(tag, "HSliderBank" | "VSliderBank" | "XYController");
-        let attrs = if multi_value {
-            fields.extend(["id", "parameterName"]);
-            &["type", "uniqueId", "version", "id"][..]
+        let attrs = if tag == "Group" {
+            &["type", "uniqueId", "id", "groupName"][..]
         } else {
-            &["type", "uniqueId", "version"][..]
+            &["type", "uniqueId", "id", "version"][..]
         };
         n.shape(attrs, &fields, &["bsbObject"])?;
         if tag == "XYController" && n.attr("version").is_some() {
@@ -441,13 +462,13 @@ impl Widget {
         }) {
             return Err(n.unsupported("widget version"));
         }
-        let meta = WidgetMetadata::read(n, &mut state.ids, multi_value)?;
+        let meta = WidgetMetadata::read(n, &mut state.ids)?;
         let settings = match tag {
             "Group" => Settings::Group {
-                title: n.string_or("groupName", "Group")?,
+                title: group_name(n)?,
                 show: n.bool_or("titleEnabled", true)?,
-                width: integer(n, "width", 20)?,
-                height: integer(n, "height", 20)?,
+                width: dimension(n, "width", 20)?,
+                height: dimension(n, "height", 20)?,
                 colors: [
                     color(n, "backgroundColor", "0x00000033")?,
                     color(n, "borderColor", "0x000000ff")?,
@@ -477,7 +498,7 @@ impl Widget {
             "Label" => label::read(n)?,
             "TextField" => Settings::Text(
                 n.string_or("value", "")?,
-                integer(n, "textFieldWidth", 100)?,
+                dimension(n, "textFieldWidth", 100)?,
             ),
             "Value" => {
                 let min = scalar(n, "minimum", 0.)?;
@@ -509,7 +530,7 @@ impl Widget {
                         value = value * (max - min) + min;
                     }
                     Dial::Knob {
-                        width: integer(n, "knobWidth", 60)?,
+                        width: dimension(n, "knobWidth", 60)?,
                         label: n.string_or("label", "label")?,
                         show: n.bool_or("labelEnabled", false)?,
                         font: Font::read(n)?,
@@ -524,18 +545,10 @@ impl Widget {
                         return Err(n.unsupported("opposing slider dimension"));
                     }
                     let resolution = Resolution::for_slider(n)?;
-                    value = if value <= min {
-                        min
-                    } else if value >= max {
-                        max
-                    } else if resolution.value <= 0. {
-                        value
-                    } else {
-                        min + resolution.quantize(value - min, false)
-                    };
+                    value = multi_value::stable_slider_value(n, value, min, max, &resolution)?;
                     Dial::Slider {
                         axis,
-                        length: integer(n, axis, 150)?,
+                        length: dimension(n, axis, 150)?,
                         resolution,
                     }
                 };
@@ -874,6 +887,7 @@ impl Widget {
                 font,
                 children,
             } => {
+                self.meta.write_parameter_name(w);
                 w.leaf("groupName", title);
                 w.leaf("titleEnabled", show);
                 w.leaf("width", width);
@@ -901,9 +915,12 @@ impl Widget {
                 w.leaf("minimum", number(*min));
                 w.leaf("maximum", number(*max));
                 w.leaf("value", number(*value));
-                match style {
-                    Dial::Slider { resolution, .. } => w.leaf("bdresolution", &resolution.text),
-                    Dial::Knob { width, .. } => w.leaf("knobWidth", width),
+                if let Dial::Slider { resolution, .. } = style {
+                    w.leaf("bdresolution", &resolution.text);
+                }
+                self.meta.write_parameter_name(w);
+                if let Dial::Knob { width, .. } = style {
+                    w.leaf("knobWidth", width);
                 }
                 w.leaf("randomizable", random);
                 w.leaf("valueDisplayEnabled", display);
@@ -925,6 +942,7 @@ impl Widget {
                 w.leaf("minimum", number(*min));
                 w.leaf("maximum", number(*max));
                 w.leaf("defaultValue", number(*value));
+                self.meta.write_parameter_name(w);
             }
             Settings::Check {
                 label,
@@ -932,27 +950,37 @@ impl Widget {
                 randomizable,
             } => {
                 w.leaf("automationAllowed", self.meta.automate);
+                self.meta.write_parameter_name(w);
                 w.leaf("label", label);
                 w.leaf("selected", selected);
                 w.leaf("randomizable", randomizable);
             }
-            Settings::Dropdown(d) => d.write(w, self.meta.automate),
-            Settings::Channel(channel) => w.leaf("channelOutput", channel),
-            Settings::Lines(lines) => lines.write(w),
+            Settings::Dropdown(d) => d.write(w, &self.meta),
+            Settings::Channel(channel) => {
+                self.meta.write_parameter_name(w);
+                w.leaf("channelOutput", channel);
+            }
+            Settings::Lines(lines) => {
+                self.meta.write_parameter_name(w);
+                lines.write(w);
+            }
             Settings::File {
                 path,
                 width,
                 channel,
             } => {
+                self.meta.write_parameter_name(w);
                 w.leaf("fileName", path);
                 w.leaf("textFieldWidth", width);
                 w.leaf("stringChannelEnabled", channel);
             }
             Settings::Text(value, width) => {
                 w.leaf("value", value);
+                self.meta.write_parameter_name(w);
                 w.leaf("textFieldWidth", width);
             }
             Settings::Label(label, font) => {
+                self.meta.write_parameter_name(w);
                 w.leaf("label", label);
                 font.write(w);
             }

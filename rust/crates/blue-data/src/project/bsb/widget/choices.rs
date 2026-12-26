@@ -1,4 +1,4 @@
-use super::{Element, HashSet, Result, Writer, label};
+use super::{Element, HashSet, Result, WidgetMetadata, Writer, label};
 
 #[derive(Clone, Debug)]
 pub(super) struct Dropdown {
@@ -85,8 +85,9 @@ impl Dropdown {
             self.items[self.selected].value.clone()
         }
     }
-    pub fn write(&self, w: &mut Writer, automate: bool) {
-        w.leaf("automationAllowed", automate);
+    pub fn write(&self, w: &mut Writer, meta: &WidgetMetadata) {
+        w.leaf("automationAllowed", meta.automate);
+        meta.write_parameter_name(w);
         w.leaf("selectedIndex", self.selected);
         w.leaf("fontSize", self.size);
         w.leaf("randomizable", self.random);

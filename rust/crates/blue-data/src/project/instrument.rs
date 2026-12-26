@@ -19,6 +19,7 @@ pub(super) const GENERIC: &str = "blue.orchestra.GenericInstrument";
 
 const PYTHON: &str = "blue.orchestra.PythonInstrument";
 const JS: &str = "blue.orchestra.JavaScriptInstrument";
+const RHINO: &str = "blue.orchestra.RhinoInstrument";
 const DEFAULT_GENERIC_NAME: &str = "untitled";
 
 #[derive(Clone, Debug, Default)]
@@ -368,7 +369,8 @@ impl GenericInstrument {
         let kind = match node.attr("type") {
             Some(GENERIC) => GENERIC,
             Some(PYTHON) => PYTHON,
-            Some(JS) => JS,
+            // Java ObjectUtilities maps the pre-rename class before deserialization.
+            Some(JS | RHINO) => JS,
             Some(BSB) => BSB,
             _ => {
                 return Err(node.issue(

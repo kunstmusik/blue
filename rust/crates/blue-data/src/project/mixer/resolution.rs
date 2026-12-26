@@ -59,15 +59,8 @@ impl Resolution {
         Self::parse(node, &format!("{significant}e{exponent}"))
     }
     pub fn for_slider(node: &Element) -> Result<Self> {
-        if let Some(value) = node.one("bdresolution") {
-            if node.one("resolution").is_some() {
-                return Err(node.unsupported("competing slider resolutions"));
-            }
-            return Self::parse(value, value.text()?);
-        }
-        Self::legacy_slider(node)
-    }
-    pub fn for_bank_slider(node: &Element) -> Result<Self> {
+        // Electron validates both forms, then prefers the exact decimal
+        // independent of child order for sliders and bank members alike.
         let legacy = node
             .one("resolution")
             .map(Self::rounded_legacy_slider)
@@ -89,19 +82,6 @@ impl Resolution {
             None => Self::parse(node, "0.1"),
             Some(rounded) => Self::stripped_legacy(node, rounded),
         }
-    }
-    fn legacy_slider(node: &Element) -> Result<Self> {
-        match node.one("resolution") {
-            Some(legacy) => Self::parse_legacy_slider(legacy),
-            None => Self::parse(node, "0.1"),
-        }
-    }
-    fn parse_legacy_slider(legacy: &Element) -> Result<Self> {
-        let rounded = Self::rounded_legacy_slider(legacy)?;
-        Self::parse(
-            legacy,
-            &super::super::xml::number(rounded as f64 / 100000.0),
-        )
     }
     fn rounded_legacy_slider(legacy: &Element) -> Result<i128> {
         scaled(legacy.number()?, 5, false)
@@ -317,7 +297,7 @@ mod tests {
     #[test]
     fn coarse_bank_resolution_round_trips_as_a_parameter() {
         let legacy = Element::parse("<bsbObject><resolution>10</resolution></bsbObject>").unwrap();
-        let coarse = Resolution::for_bank_slider(&legacy).unwrap();
+        let coarse = Resolution::for_slider(&legacy).unwrap();
         assert_eq!(coarse.text, "1E+1");
         assert_eq!(coarse.quantize(17.0, false), 20.0);
         assert_eq!(
@@ -349,7 +329,7 @@ mod tests {
 
         let exact =
             Element::parse("<bsbObject><bdresolution>10</bdresolution></bsbObject>").unwrap();
-        let exact = Resolution::for_bank_slider(&exact).unwrap();
+        let exact = Resolution::for_slider(&exact).unwrap();
         assert_eq!(exact.text, "10");
         assert_eq!(exact.quantize(17.0, false), 10.0);
     }

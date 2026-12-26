@@ -5,6 +5,7 @@ import { unitResources } from './unit.mjs';
 import { payloadResources } from './payload.mjs';
 import { polyResources } from './poly.mjs';
 import { historicalResources } from './historical.mjs';
+import { rhinoResources, electronScriptXml } from './legacy-scripts.mjs';
 import { selectResources } from './selection.mjs';
 // Resource entry points accept one item at a time. Provenance never selects
 // a more permissive parser, even with a resource from an older library.
@@ -137,6 +138,7 @@ const inputs = [
   ],
   ...bankResources,
   ...jmaskResources,
+  ...rhinoResources,
 ];
 
 export function resourceSuite(matches) {
@@ -157,7 +159,13 @@ export function resourceSuite(matches) {
   }
   for (const { source, xml, reject } of selectResources(inputs, matches)) {
     const { label } = source;
-    const value = reference(source, xml);
+    const legacy = rhinoResources.some(([, fixture]) => fixture === xml);
+    if (legacy) {
+      const raw = reference(source, xml);
+      assert.equal(raw.ok, false);
+      assert.equal(raw.diagnostics[0].code, 'type');
+    }
+    const value = reference(source, legacy ? electronScriptXml(xml) : xml);
     assert.equal(value.ok, !reject, label + ' ' + JSON.stringify(value.diagnostics));
     if (value.ok) {
       const reopen = reference(source, value.xml);
