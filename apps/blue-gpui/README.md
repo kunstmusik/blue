@@ -1498,6 +1498,13 @@ Allowed scripts run with no further question. Python and Clojure have your user 
 
 **Settings → Scripts** lists remembered projects, with **Remove**, and holds the path of the Java helper. Project Properties shows the open project's permission and can withdraw it. A script or playback already running is not stopped.
 
+In **Settings → Scripts**, you can enter an absolute path to a trusted Python
+library folder. Apply the change and reopen the project. Packaged top-level
+modules take precedence. Leaving it empty keeps the packaged search path.
+An unavailable configured folder can prevent the shared Java helper from
+starting, including for Clojure. Correct or clear the path and reopen.
+This setting does not grant permission to run a script.
+
 Python and Clojure need Java 17+ and Blue's helper. Blue looks for it in `--java-jar`, then the path in Settings, then beside the application, then (debug builds) in the checkout. To build it, run `pnpm --filter @blue/java-runtime build` with Maven installed.
 
 ## Play a trusted JavaScript project

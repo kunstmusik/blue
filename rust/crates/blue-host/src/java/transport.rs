@@ -174,6 +174,28 @@ fn verify_dependencies_loaded(
     Ok(())
 }
 
+fn user_library(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err("Use an absolute path for the Python library folder.".into());
+    }
+    let folder = path.canonicalize().map_err(|error| {
+        format!(
+            "Cannot open Python library folder {}: {error}",
+            path.display()
+        )
+    })?;
+    std::fs::read_dir(&folder).map_err(|error| {
+        format!(
+            "Cannot read Python library folder {}: {error}",
+            path.display()
+        )
+    })?;
+    folder
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Java requires a Unicode Python library path.".into())
+}
+
 impl Helper {
     pub(super) fn start(
         config: &JavaConfig,
@@ -184,11 +206,18 @@ impl Helper {
             return Err("Java request cancelled".into());
         }
         let validated = super::validate_clojure_dependencies(clojure_dependencies)?;
+        // The Java helper creates absent user roots. Check on the host worker
+        // first, before a typo can create a folder or launch a process.
+        let user_lib = config
+            .user_python_lib
+            .as_deref()
+            .map(user_library)
+            .transpose()?;
         let token = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
         #[cfg(test)]
         let fake = TEST_LAUNCHER.with(|slot| slot.borrow_mut().as_mut().map(|f| f(config)));
         #[cfg(test)]
-        let (mut helper, init) = if let Some(fake) = fake {
+        let (mut helper, mut init) = if let Some(fake) = fake {
             let mut fake = fake?;
             let (tx, requests) = mpsc::channel::<(Vec<u8>, Instant)>();
             let (replies, rx) = mpsc::channel();
@@ -251,7 +280,10 @@ impl Helper {
             Self::spawn_real(config, &validated, &token, cancelled)?
         };
         #[cfg(not(test))]
-        let (mut helper, init) = Self::spawn_real(config, &validated, &token, cancelled)?;
+        let (mut helper, mut init) = Self::spawn_real(config, &validated, &token, cancelled)?;
+        if let Some(path) = user_lib {
+            init["jythonUserPythonLibRoot"] = Value::String(path);
+        }
         let health = helper.call("runtime.health", json!({}))?;
         if !health["methods"]
             .as_array()
@@ -564,6 +596,63 @@ fn decode(frame: &[u8], id: &str) -> Result<Reply, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn user_python_library_is_checked_before_launch_and_sent_with_the_packaged_root() {
+        let folder = std::env::temp_dir();
+        let mut config = JavaConfig::new(folder.join("fake.jar"), &folder);
+        with_test_launcher(
+            |config| {
+                let user = config
+                    .user_python_lib
+                    .as_ref()
+                    .map(|path| path.canonicalize().unwrap());
+                let packaged = config.jar.with_file_name("pythonLib");
+                Ok(FakeHelper {
+                    killed: Arc::default(),
+                    respond: Box::new(move |method, params| {
+                        Ok(match method {
+                            "runtime.health" => json!({ "methods": ["session.init"] }),
+                            "session.init" => {
+                                assert_eq!(params["jythonPythonLibRoot"], json!(packaged));
+                                assert_eq!(params["jythonUserPythonLibRoot"], json!(user));
+                                json!({"projectSessionId":1, "jythonReady":true, "dependenciesLoaded":[]})
+                            }
+                            "session.close" => json!({}),
+                            other => panic!("unexpected method {other}"),
+                        })
+                    }),
+                })
+            },
+            || {
+                Helper::start(&config, &[], Arc::default()).unwrap();
+                config.user_python_lib = Some(folder.clone());
+                Helper::start(&config, &[], Arc::default()).unwrap();
+                config.user_python_lib = Some("relative".into());
+                assert!(
+                    Helper::start(&config, &[], Arc::default())
+                        .err()
+                        .unwrap()
+                        .contains("absolute")
+                );
+                let missing = folder.join(format!("absent-blue-library-{}", std::process::id()));
+                config.user_python_lib = Some(missing.clone());
+                assert_eq!(
+                    Helper::start(&config, &[], Arc::new(AtomicBool::new(true)))
+                        .err()
+                        .unwrap(),
+                    "Java request cancelled"
+                );
+                assert!(
+                    Helper::start(&config, &[], Arc::default())
+                        .err()
+                        .unwrap()
+                        .contains("absent-blue-library")
+                );
+                assert!(!missing.exists());
+            },
+        );
+    }
+
     #[test]
     fn reject_truncated_mismatched_and_corrupt_replies() {
         assert!(read_frame(&mut &b"{}"[..]).is_err());

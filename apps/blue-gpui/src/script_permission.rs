@@ -869,7 +869,11 @@ pub(crate) fn restore(editor: &mut ProjectEditor, cx: &App) {
     let on_disk = ScriptKind::ALL.map(|kind| fingerprint(document, kind));
     let clj_on_disk = clojure_fingerprint(document);
     let deps = document.clojure_dependencies().to_vec();
-    let chosen = crate::settings::current(cx).java_helper;
+    let settings = crate::settings::current(cx);
+    let chosen = settings.java_helper;
+    editor.set_user_python_lib(
+        (!settings.user_python_lib.is_empty()).then(|| settings.user_python_lib.into()),
+    );
     editor.set_on_disk(on_disk.clone());
     editor.set_clojure_libraries_on_disk(clj_on_disk.clone());
     if let Some(path) = path {

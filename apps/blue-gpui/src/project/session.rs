@@ -110,6 +110,7 @@ pub(crate) struct ProjectSession {
     clojure_libraries: Option<ClojureLibraryGrant>,
     /// The helper, only while Java is allowed and one was found.
     java: Option<blue_host::JavaConfig>,
+    user_python_lib: Option<PathBuf>,
     /// Where `--java-jar` said the helper is. It grants nothing by itself.
     launch_jar: Option<PathBuf>,
     /// The file's canonical path, kept for while the file is missing.
@@ -217,6 +218,7 @@ impl ProjectSession {
             external_grant_fingerprint: None,
             clojure_libraries: None,
             java: None,
+            user_python_lib: None,
             launch_jar: None,
             canonical: None,
             on_disk: None,
@@ -440,12 +442,22 @@ impl ProjectSession {
         }
     }
 
+    /// Capture the preference once on activation, including an explicit launch grant.
+    pub(super) fn set_user_python_lib(&mut self, folder: Option<PathBuf>) {
+        if let Some(config) = &mut self.java {
+            config.user_python_lib.clone_from(&folder);
+        }
+        self.user_python_lib = folder;
+    }
+
     pub(super) fn use_helper(&mut self, jar: &Path) {
         if self.grant(ScriptKind::Java).is_some() && self.java.is_none() {
             let directory = self
                 .directory()
                 .map_or_else(std::env::temp_dir, Path::to_path_buf);
-            self.java = Some(blue_host::JavaConfig::new(jar, &directory));
+            let mut config = blue_host::JavaConfig::new(jar, &directory);
+            config.user_python_lib.clone_from(&self.user_python_lib);
+            self.java = Some(config);
             self.refresh(None);
         }
     }

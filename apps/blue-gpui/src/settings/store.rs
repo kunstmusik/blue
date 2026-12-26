@@ -95,6 +95,8 @@ pub(crate) struct Defaults {
     /// Empty uses the helper that comes with the application.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub java_helper: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_python_lib: String,
     #[serde(default, skip_serializing_if = "is_default")]
     pub osc: Control,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -181,6 +183,7 @@ impl Default for Defaults {
             midi: MidiPreferences::default(),
             midi_import_sound_object: false,
             java_helper: String::new(),
+            user_python_lib: String::new(),
             osc: Control::default(),
             mcp: Control::default(),
             manual_url: default_manual_url(),
@@ -332,6 +335,11 @@ impl Store {
         defaults.midi.validate()?;
         if !defaults.java_helper.is_empty() && !Path::new(&defaults.java_helper).is_absolute() {
             return Err("Choose the Java helper with its full path.".into());
+        }
+        if !defaults.user_python_lib.is_empty()
+            && !Path::new(&defaults.user_python_lib).is_absolute()
+        {
+            return Err("Enter the full path to the Python library folder.".into());
         }
         let mut defaults = defaults.clone();
         // A value edited on disk must not block saving the other settings.

@@ -677,3 +677,97 @@ fn malformed_settings_stay_private_on_load_and_blocked_apply(cx: &mut TestAppCon
     });
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+#[gpui::test]
+fn user_python_library_is_saved_on_apply_and_captured_without_granting_java(
+    cx: &mut TestAppContext,
+) {
+    use crate::project::{Grant, ProjectEditor};
+    use blue_data::project::ScriptKind;
+
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-scripts");
+    assert!(view.debug_bounds("settings-user-python-lib").is_some());
+    let enter = |text: &str, view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            let field = settings.read(cx).user_python_lib.clone();
+            field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+        });
+        view.run_until_parked();
+    };
+    enter("relative", &mut view);
+    click(&mut view, "settings-apply");
+    cx.read(|cx| {
+        assert!(
+            settings
+                .read(cx)
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("full path")
+        );
+        assert!(current(cx).user_python_lib.is_empty());
+    });
+    let folder = dir.path().join("Python 音");
+    enter(folder.to_str().unwrap(), &mut view);
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let mut first = ProjectEditor::untitled();
+    cx.read(|cx| {
+        assert_eq!(current(cx).user_python_lib, folder.to_str().unwrap());
+        crate::script_permission::restore(&mut first, cx);
+        assert!(first.java_config().is_none());
+        assert!(first.grant(ScriptKind::Java).is_none());
+    });
+    assert!(!folder.exists());
+    let project_path = dir.path().join("granted.blue");
+    std::fs::write(&project_path, crate::test_support::SINE).unwrap();
+    let jar = dir.path().join("fake.jar");
+    let mut launch = ProjectEditor::with_runtime(project_path, true, Some(jar.clone()), None);
+    let mut recovered = ProjectEditor::new(
+        crate::project::ProjectSession::recovered(crate::test_support::SINE.into()).unwrap(),
+    );
+    cx.read(|cx| {
+        crate::script_permission::restore(&mut launch, cx);
+        crate::script_permission::restore(&mut recovered, cx);
+    });
+    assert_eq!(launch.grant(ScriptKind::Java), Some(Grant::Launch));
+    assert_eq!(
+        launch.java_config().unwrap().user_python_lib.as_ref(),
+        Some(&folder)
+    );
+    assert!(recovered.java_config().is_none());
+    assert!(recovered.grant(ScriptKind::Java).is_none());
+    recovered.allow(ScriptKind::Java, Grant::Once);
+    recovered.use_helper(&jar);
+    assert_eq!(
+        recovered.java_config().unwrap().user_python_lib.as_ref(),
+        Some(&folder)
+    );
+    assert!(!folder.exists());
+    click(&mut view, "settings-reset");
+    click(&mut view, "settings-cancel");
+    assert_eq!(
+        cx.read(|cx| settings.read(cx).draft(cx).user_python_lib),
+        folder.to_str().unwrap()
+    );
+    click(&mut view, "settings-reset");
+    click(&mut view, "settings-apply");
+    let mut second = ProjectEditor::untitled();
+    cx.read(|cx| crate::script_permission::restore(&mut second, cx));
+    for editor in [&mut first, &mut second] {
+        editor.allow(ScriptKind::Java, Grant::Once);
+        editor.use_helper(&dir.path().join("fake.jar"));
+    }
+    assert_eq!(
+        first.java_config().unwrap().user_python_lib.as_ref(),
+        Some(&folder)
+    );
+    assert!(second.java_config().unwrap().user_python_lib.is_none());
+    first.withdraw(ScriptKind::Java);
+    assert!(first.java_config().is_none());
+}

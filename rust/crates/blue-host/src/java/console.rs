@@ -114,6 +114,41 @@ mod tests {
 
     #[test]
     #[ignore = "requires BLUE_JAVA_JAR and adjacent pythonLib"]
+    fn user_python_library_imports_are_session_local_and_packaged_modules_win() {
+        let mut config = configured();
+        let root = std::env::temp_dir().join(format!("blue-python 音 {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let user = root.join("personal modules");
+        std::fs::create_dir(&user).unwrap();
+        std::fs::write(user.join("blue_personal_probe.py"), "number = 417").unwrap();
+        std::fs::write(
+            user.join("ScriptingUtils.py"),
+            "raise ImportError('shadowed')",
+        )
+        .unwrap();
+        config.project_dir = root.clone();
+        config.user_python_lib = Some(user);
+        let mut python =
+            JavaConsole::start(ConsoleLanguage::Python, &config, Arc::default()).unwrap();
+        let result = python.evaluate("import blue_personal_probe, ScriptingUtils\nScriptingUtils.alert(blue_personal_probe.number)", None).unwrap();
+        result.result.unwrap();
+        assert_eq!(result.stdout.trim(), "Alert: 417");
+        config.user_python_lib = None;
+        let mut other =
+            JavaConsole::start(ConsoleLanguage::Python, &config, Arc::default()).unwrap();
+        let error = other
+            .evaluate("import blue_personal_probe", None)
+            .unwrap()
+            .result
+            .unwrap_err();
+        assert!(error.contains("blue_personal_probe"), "{error}");
+        drop(other);
+        drop(python);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_JAVA_JAR and adjacent pythonLib"]
     fn console_preserves_definitions_and_output_but_isolates_restart_and_other_languages() {
         let config = configured();
         let mut python =

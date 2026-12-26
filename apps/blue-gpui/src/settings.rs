@@ -232,6 +232,7 @@ struct Settings {
     midi: MidiFields,
     midi_import_sound_object: bool,
     java_helper: Entity<InputState>,
+    user_python_lib: Entity<InputState>,
     allowed: Vec<crate::script_permission::store::Entry>,
     controls: ControlFields,
     error: Option<String>,
@@ -255,7 +256,8 @@ impl Settings {
         let runtime = RuntimeFields::new(&saved.runtime, window, cx);
         let midi = MidiFields::new(&saved.midi);
         let java_helper = input(&saved.java_helper, window, cx);
-        let mut inputs: Vec<_> = [&author, &java_helper, &manual_url]
+        let user_python_lib = input(&saved.user_python_lib, window, cx);
+        let mut inputs: Vec<_> = [&author, &java_helper, &user_python_lib, &manual_url]
             .into_iter()
             .chain(realtime.inputs())
             .chain(disk.inputs())
@@ -317,6 +319,7 @@ impl Settings {
         Self {
             section,
             java_helper,
+            user_python_lib,
             allowed: crate::script_permission::store::entries(cx),
             focus,
             mixer: saved.mixer,
@@ -354,6 +357,7 @@ impl Settings {
             midi: self.midi.value(),
             midi_import_sound_object: self.midi_import_sound_object,
             java_helper: self.java_helper.read(cx).value().to_string(),
+            user_python_lib: self.user_python_lib.read(cx).value().to_string(),
             // Control services apply at once, outside this draft.
             osc: self.saved.osc,
             mcp: self.saved.mcp,
@@ -387,13 +391,18 @@ impl Settings {
     }
 
     fn composing(&self, cx: &App) -> bool {
-        [&self.author, &self.java_helper, &self.manual_url]
-            .into_iter()
-            .chain(self.realtime.inputs())
-            .chain(self.disk.inputs())
-            .chain(self.output.inputs())
-            .chain(self.runtime.inputs())
-            .any(|input| input.read(cx).is_composing())
+        [
+            &self.author,
+            &self.java_helper,
+            &self.user_python_lib,
+            &self.manual_url,
+        ]
+        .into_iter()
+        .chain(self.realtime.inputs())
+        .chain(self.disk.inputs())
+        .chain(self.output.inputs())
+        .chain(self.runtime.inputs())
+        .any(|input| input.read(cx).is_composing())
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -431,6 +440,7 @@ impl Settings {
             }
             Section::Scripts => {
                 reset_input(&self.java_helper, &defaults.java_helper, window, cx);
+                reset_input(&self.user_python_lib, &defaults.user_python_lib, window, cx);
             }
             Section::Osc | Section::Mcp => return,
         }
@@ -450,6 +460,12 @@ impl Settings {
         self.midi.reset(&self.saved.midi);
         self.midi_import_sound_object = self.saved.midi_import_sound_object;
         reset_input(&self.java_helper, &self.saved.java_helper, window, cx);
+        reset_input(
+            &self.user_python_lib,
+            &self.saved.user_python_lib,
+            window,
+            cx,
+        );
         reset_input(&self.manual_url, &self.saved.manual_url, window, cx);
         self.read_opcode_help_from_manual = self.saved.read_opcode_help_from_manual;
         self.changed(cx);

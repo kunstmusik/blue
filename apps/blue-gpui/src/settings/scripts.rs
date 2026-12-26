@@ -47,6 +47,18 @@ impl Settings {
         input: &Entity<InputState>,
         cx: &Context<Self>,
     ) -> Div {
+        let path_input = |field: &Entity<InputState>, label: &'static str| {
+            Input::new(field)
+                .aria_label(label)
+                .h(unit(30.))
+                .px(unit(10.))
+                .w_full()
+                .blue_text(TextRole::Body)
+                .rounded(unit(6.))
+                .bg(rgb(palette::CANVAS))
+                .border_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+        };
         // Label, explanation, then the field with its button, as in Electron.
         panel
             .child(heading("Java Helper"))
@@ -71,16 +83,7 @@ impl Settings {
                             .min_w_0()
                             .debug_selector(|| "settings-java-helper".into())
                             .child(
-                                Input::new(input)
-                                    .aria_label("Path to blue-java.jar")
-                                    .h(unit(30.))
-                                    .px(unit(10.))
-                                    .w_full()
-                                    .blue_text(TextRole::Body)
-                                    .rounded(unit(6.))
-                                    .bg(rgb(palette::CANVAS))
-                                    .border_1()
-                                    .border_color(rgb(palette::SURFACE_EDGE)),
+                                path_input(input, "Path to blue-java.jar"),
                             ),
                     )
                     .child(
@@ -91,6 +94,14 @@ impl Settings {
                             })),
                     ),
             )
+            .child(heading("Python Library"))
+            .child(div().flex().flex_col()
+                .child("User folder (optional)")
+                .child(div().text_color(rgb(palette::MUTED)).child(
+                    "Enter the full path to a trusted folder of Python modules. Reopen projects to use this setting. Packaged top-level modules take priority.",
+                )))
+            .child(div().debug_selector(|| "settings-user-python-lib".into())
+                .child(path_input(&self.user_python_lib, "Python library folder")))
             .child(heading("Allowed Projects"))
             .children(self.allowed.is_empty().then(|| {
                 div()

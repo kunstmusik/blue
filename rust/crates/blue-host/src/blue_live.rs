@@ -35,7 +35,7 @@ struct Identity {
     javascript: bool,
     external: bool,
     project_dir: Option<PathBuf>,
-    java: Option<(PathBuf, PathBuf, Vec<blue_data::project::ClojureDependency>)>,
+    java: Option<java::JavaConfig>,
     on_load: Arc<[BlueLiveOnLoad]>,
 }
 
@@ -107,13 +107,7 @@ impl Scripts {
                 javascript: runtimes.javascript,
                 external: runtimes.external,
                 project_dir: options.project_dir.clone(),
-                java: options.java.as_ref().map(|java| {
-                    (
-                        java.jar.clone(),
-                        java.project_dir.clone(),
-                        java.clojure_dependencies.clone(),
-                    )
-                }),
+                java: options.java.clone(),
                 on_load: on_load.clone(),
             };
             if self.session.identity != identity {
@@ -312,40 +306,26 @@ mod tests {
             coordinates: c.into(),
             version: v.into(),
         };
-        let jar = PathBuf::from("helper.jar");
-        let dir = PathBuf::from("proj");
-        let a = Identity {
+        let config = java::JavaConfig::new("helper.jar", "proj");
+        let identity = |config| Identity {
             document: "doc".into(),
-            javascript: false,
-            external: false,
-            project_dir: None,
-            java: Some((
-                jar.clone(),
-                dir.clone(),
-                vec![dep("org.clojure/data.json", "2.5.1")],
-            )),
-            on_load: Arc::from([]),
+            java: Some(config),
+            ..Identity::default()
         };
-        let b = Identity {
-            document: "doc".into(),
-            javascript: false,
-            external: false,
-            project_dir: None,
-            java: Some((
-                jar.clone(),
-                dir.clone(),
-                vec![dep("org.clojure/data.json", "2.5.0")],
-            )),
-            on_load: Arc::from([]),
-        };
-        let empty = Identity {
-            document: "doc".into(),
-            javascript: false,
-            external: false,
-            project_dir: None,
-            java: Some((jar, dir, vec![])),
-            on_load: Arc::from([]),
-        };
+        let a = identity(
+            config
+                .clone()
+                .with_clojure_dependencies(vec![dep("org.clojure/data.json", "2.5.1")]),
+        );
+        let b = identity(
+            config
+                .clone()
+                .with_clojure_dependencies(vec![dep("org.clojure/data.json", "2.5.0")]),
+        );
+        let empty = identity(config.clone());
+        let mut personal = config;
+        personal.user_python_lib = Some(std::env::temp_dir());
+        assert!(empty != identity(personal));
         assert!(a != b);
         assert!(a != empty);
         assert!(b != empty);

@@ -32,6 +32,8 @@ pub struct JavaConfig {
     /// The rebuilt Blue Java JAR. Its companion pythonLib is used for Jython.
     pub jar: PathBuf,
     pub project_dir: PathBuf,
+    /// Optional absolute directory of trusted modules, searched after pythonLib/blue.
+    pub user_python_lib: Option<PathBuf>,
     /// Maximum time for an individual round trip, including initialization.
     pub timeout: Duration,
     /// Explicitly allowed Clojure dependencies for this session. Empty by default.
@@ -43,6 +45,7 @@ impl JavaConfig {
         Self {
             jar: jar.into(),
             project_dir: project_dir.into(),
+            user_python_lib: None,
             timeout: Duration::from_secs(30),
             clojure_dependencies: Vec::new(),
         }

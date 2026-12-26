@@ -272,6 +272,7 @@ fn a_lasting_java_helper_ignores_an_earlier_batch_cancelled_late() {
             .expect("Set BLUE_JAVA_JAR to the standalone helper JAR")
             .into(),
         project_dir: directory,
+        user_python_lib: None,
         timeout: Duration::from_secs(60),
         clojure_dependencies: Vec::new(),
     };

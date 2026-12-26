@@ -390,6 +390,10 @@ impl ProjectEditor {
         self.session.allow(kind, grant);
     }
 
+    pub(crate) fn set_user_python_lib(&mut self, folder: Option<PathBuf>) {
+        self.session.set_user_python_lib(folder);
+    }
+
     pub(crate) fn use_helper(&mut self, jar: &Path) {
         self.session.use_helper(jar);
     }
