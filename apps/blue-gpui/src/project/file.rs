@@ -9,6 +9,10 @@ use std::{
 pub(super) struct ProjectFile {
     path: Option<PathBuf>,
     published_xml: Option<String>,
+    // One owner, one save. Tests run a competing writer after the sibling
+    // is durable and before the last comparison, without timing sleeps.
+    #[cfg(test)]
+    pub(super) after_stage: Option<fn(&Path, &Path)>,
 }
 
 impl ProjectFile {
@@ -25,6 +29,8 @@ impl ProjectFile {
         let file = Self {
             path: Some(path),
             published_xml: xml.as_ref().ok().cloned(),
+            #[cfg(test)]
+            after_stage: None,
         };
         (file, xml)
     }
@@ -42,6 +48,8 @@ impl ProjectFile {
     }
 
     pub(super) fn save(&mut self, xml: String) -> io::Result<()> {
+        #[cfg(test)]
+        let after_stage = self.after_stage.take();
         let path = self
             .path()
             .ok_or_else(|| io::Error::other("Choose a filename first."))?;
@@ -53,6 +61,10 @@ impl ProjectFile {
             }
             file.set_permissions(metadata.permissions())
         })?;
+        #[cfg(test)]
+        if let Some(writer) = after_stage {
+            writer(path, stage.path());
+        }
         // Protect competing changes observed before replacement. This check is
         // separate from rename and cannot exclude a writer between the two.
         if Some(fs::read(path)?.as_slice()) != self.published_xml.as_deref().map(str::as_bytes) {

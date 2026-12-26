@@ -1524,6 +1524,99 @@ mod tests {
     }
 
     #[test]
+    fn save_recovery_after_another_writer_replaces_the_staged_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shared.blue");
+        let recovered = dir.path().join("recovered.blue");
+        fs::write(&file, SINE).unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
+        let initial = base(&session);
+        let before = xml(&session);
+        session.file.after_stage = Some(|path, staged| {
+            assert_eq!(staged.parent(), path.parent());
+            assert_ne!(path, staged);
+            assert_eq!(fs::read_to_string(path).unwrap(), SINE);
+            assert!(fs::read_to_string(staged).unwrap().contains("Local title"));
+            fs::write(
+                path,
+                SINE.replace("<author>Blue</author>", "<author>Other</author>"),
+            )
+            .unwrap();
+        });
+        let outcome = session
+            .execute(text(&initial, "Local title"), Some(Save::Existing), || {})
+            .unwrap();
+        assert_eq!(
+            outcome.publication.unwrap_err().kind(),
+            io::ErrorKind::ResourceBusy
+        );
+        let competing = SINE.replace("<author>Blue</author>", "<author>Other</author>");
+        assert_ne!(competing, SINE);
+        assert_eq!(fs::read_to_string(&file).unwrap(), competing);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(session.path(), Some(file.as_path()));
+        let committed = xml(&session);
+        let history = session.history().unwrap();
+        assert!(history.dirty());
+        assert_eq!(history.document().revision(), initial.revision + 1);
+        let state = history.state();
+        session.execute(Edit::Undo, None, || {}).unwrap();
+        assert_eq!(xml(&session), before);
+        assert!(!session.history().unwrap().dirty());
+        session.execute(Edit::Redo, None, || {}).unwrap();
+        assert_eq!(xml(&session), committed);
+        assert!(session.history().unwrap().dirty());
+        let after_redo = base(&session);
+        let recovery = session
+            .execute(
+                text(&after_redo, "Local title"),
+                Some(Save::New(&recovered)),
+                || {},
+            )
+            .unwrap();
+        assert_eq!(recovery.publication.unwrap(), Publication::Retargeted);
+        assert_eq!(session.path(), Some(recovered.as_path()));
+        assert_eq!(fs::read_to_string(&recovered).unwrap(), committed);
+        assert_eq!(fs::read_to_string(&file).unwrap(), competing);
+        assert_eq!(session.history().unwrap().state(), state);
+        assert!(!session.history().unwrap().dirty());
+    }
+
+    #[test]
+    fn save_recovery_after_failed_staging_retries_the_committed_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("project");
+        let moved = dir.path().join("moved");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("song.blue");
+        fs::write(&file, SINE).unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
+        let original = base(&session);
+        // The parent disappears before the sibling can be created. This
+        // fails deterministically even with elevated write permissions.
+        fs::rename(&folder, &moved).unwrap();
+        let outcome = session
+            .execute(text(&original, "Retry title"), Some(Save::Existing), || {})
+            .unwrap();
+        assert!(outcome.publication.is_err());
+        assert!(!folder.exists());
+        assert_eq!(fs::read_to_string(moved.join("song.blue")).unwrap(), SINE);
+        assert!(session.history().unwrap().dirty());
+        let committed = base(&session);
+        assert_eq!(current_title(&committed), "Retry title");
+        fs::rename(&moved, &folder).unwrap();
+        let retry = session
+            .execute(text(&committed, "Retry title"), Some(Save::Existing), || {})
+            .unwrap();
+        assert!(retry.change.is_none());
+        assert_eq!(retry.publication.unwrap(), Publication::Saved);
+        assert_eq!(base(&session).revision, committed.revision);
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), xml(&session));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
     fn conflicting_save_commits_once_and_stops_before_publication() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("one.blue");

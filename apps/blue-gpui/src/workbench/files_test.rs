@@ -1469,3 +1469,140 @@ fn open_example_update_prompt_update_keep_current_and_cancel(cx: &mut TestAppCon
         fs::read(bundled.join("features/mixer.blue")).unwrap()
     );
 }
+
+#[gpui::test]
+fn save_recovery_after_quit_with_a_detached_draft_and_a_competing_window(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shared.blue");
+    let copy = dir.path().join("recovered.blue");
+    fs::write(&file, START).unwrap();
+    let (shell, mut main) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let (other, mut second) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let local = project(cx, &shell);
+    let peer = project(cx, &other);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
+    let id: gpui::component::dock::PanelId = cx.read(|cx| {
+        shell
+            .read(cx)
+            .pane_for(super::registry::PanelKey::ScoreEditor, cx)
+            .unwrap()
+            .entity_id()
+            .into()
+    });
+    main.update(|w, cx| shell.update(cx, |s, cx| s.float_panels(id, false, w, cx)));
+    main.run_until_parked();
+    let handle = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+    let mut child = VisualTestContext::from_window(handle, cx);
+    edit(&mut child, &local, "i1 0 1 660");
+    edit(&mut second, &peer, "i1 0 1 440");
+
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    // One prompt per project, independent of root order or floating frames.
+    for _ in 0..2 {
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            "Discard unsaved project changes?"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    }
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(fs::read_to_string(&file).unwrap(), START);
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 3);
+        for editor in [&local, &peer] {
+            assert!(editor.read(cx).pending(cx));
+            assert!(!editor.read(cx).history().unwrap().dirty());
+        }
+    });
+    second.dispatch_action(crate::SaveProject);
+    second.run_until_parked();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("i1 0 1 440"));
+    child.dispatch_action(crate::SaveProject);
+    child.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Project changed on disk")
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    let committed = cx.read(|cx| {
+        let p = local.read(cx);
+        assert!(!p.pending(cx));
+        assert!(p.history().unwrap().dirty());
+        assert!(!peer.read(cx).history().unwrap().dirty());
+        p.history().unwrap().state()
+    });
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    main.dispatch_action(crate::SaveAsProject);
+    main.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    main.run_until_parked();
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    assert!(fs::read_to_string(&copy).unwrap().contains("i1 0 1 660"));
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 3);
+        assert_eq!(peer.read(cx).path(), Some(file.as_path()));
+        let p = local.read(cx);
+        assert_eq!(p.path(), Some(copy.as_path()));
+        assert_eq!(p.history().unwrap().state(), committed);
+        assert!(!p.history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn save_recovery_ignores_a_late_picker_reply_after_owner_removal(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("owner.blue");
+    let second = dir.path().join("survivor.blue");
+    let late = dir.path().join("late.blue");
+    fs::write(&first, START).unwrap();
+    fs::write(&second, START).unwrap();
+    let (shell, mut main) = open(cx, Input::from(ProjectEditor::open(first.clone(), true)));
+    let (other, mut view) = open(cx, Input::from(ProjectEditor::open(second.clone(), true)));
+    let owner = project(cx, &shell);
+    let survivor = project(cx, &other);
+    edit(&mut view, &survivor, "i1 0 1 440");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let disk = fs::read_to_string(&second).unwrap();
+    assert!(disk.contains("i1 0 1 440"));
+    let saved = cx.read(|cx| survivor.read(cx).history().unwrap().state());
+    edit(&mut view, &survivor, "i1 0 1 330");
+    edit(&mut main, &owner, "i1 0 1 660");
+    main.dispatch_action(crate::SaveAsProject);
+    main.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    // Force removal while retaining both entities. The window token must
+    // prevent publication even if the weak entity can still upgrade.
+    main.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    cx.simulate_new_path_selection(|_| Some(late.clone()));
+    cx.run_until_parked();
+    assert!(!late.exists());
+    assert_eq!(fs::read_to_string(&first).unwrap(), START);
+    assert_eq!(fs::read_to_string(&second).unwrap(), disk);
+    cx.read(|cx| {
+        assert!(!shell.read(cx).picking);
+        assert!(!owner.read(cx).prompt_active());
+        assert_eq!(owner.read(cx).path(), Some(first.as_path()));
+        let p = survivor.read(cx);
+        assert_eq!(p.path(), Some(second.as_path()));
+        assert_eq!(p.history().unwrap().state(), saved);
+        assert!(!p.history().unwrap().dirty());
+        assert!(p.pending(cx));
+        assert_eq!(
+            p.draft.as_ref().unwrap().score.read(cx).value().as_ref(),
+            "i1 0 1 330"
+        );
+    });
+}
