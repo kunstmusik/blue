@@ -20,7 +20,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Includes the real-time Orchestra, mixer and shared playback suites,
     # plus the legacy sidecar build on Linux.
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.target-id == 'win32-x64' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -302,6 +302,52 @@ jobs:
           NODE
           pnpm --filter @blue/app test src/main/live-routing-workflow.integration.test.ts src/main/live-routing-controls.integration.test.ts src/main/live-routing-parity.integration.test.ts --maxWorkers=1
 
+      - name: Prepare the Windows Rust client for authenticated loopback
+        id: loopback_client
+        if: ${{ !cancelled() && matrix.target-id == 'win32-x64' && steps.build_audio.outcome == 'success' }}
+        shell: bash
+        run: bash apps/blue-gpui/packaging/zmq.sh windows-x64
+      - name: Probe the Windows Csound engine for Rust loopback
+        id: loopback_probe
+        if: ${{ !cancelled() && steps.loopback_client.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          # The packaging step checks the standalone DLL and exports BLUE_ZMQ_LIBRARY.
+          if (!(Test-Path -LiteralPath $env:BLUE_ZMQ_LIBRARY -PathType Leaf)) { throw 'Missing client DLL' }
+          $engine = (Resolve-Path native/blue-engine/dist/win32-x64/blue-engine.exe).Path
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          $probe = & $engine --probe-csound --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$probe.ready -or $probe.csound.major -ne 7) { throw 'Expected a ready Csound 7 engine' }
+          Write-Host "Engine $engine, Csound $($probe.csound.major).$($probe.csound.minor).$($probe.csound.patch), client $env:BLUE_ZMQ_LIBRARY"
+          "engine=$engine" >> $env:GITHUB_OUTPUT
+      - name: Require both Windows Rust loopback cases with Csound 7 and CURVE
+        if: ${{ !cancelled() && steps.loopback_probe.outcome == 'success' }}
+        env:
+          BLUE_ENGINE_PATH: ${{ steps.loopback_probe.outputs.engine }}
+        shell: bash
+        working-directory: rust
+        run: |
+          set -o pipefail
+          # blue-host checks zmq_version == 4.3.5 and requires CURVE for TCP.
+          cases=(
+            loopback_tcp_playback_controls_meters_and_clean_teardown
+            loopback_tcp_clips_launch_revision_and_forced_drop_teardown
+          )
+          log="$RUNNER_TEMP/rust-loopback.log"
+          cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1 "${cases[@]}" | tr -d '\r' | tee "$log"
+          for name in "${cases[@]}"; do
+            grep -Fx "test $name ... ok" "$log"
+          done
+          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check for a surviving Windows loopback engine
+        if: ${{ !cancelled() && steps.loopback_probe.outcome == 'success' }}
+        env:
+          BLUE_ENGINE_PATH: ${{ steps.loopback_probe.outputs.engine }}
+        shell: pwsh
+        run: |
+          # The Unix test uses pgrep, which is unavailable on Windows.
+          $left = Get-Process | Where-Object { $_.ProcessName -eq 'blue-engine' -and $_.Path -eq $env:BLUE_ENGINE_PATH }
+          if ($left) { throw "Loopback left engine process IDs $($left.Id)" }
       # Pin a Blue revision that predates shared Score and Clips negotiation.
       - name: Check out the legacy engine for compatibility testing
         if: matrix.target-id == 'linux-x64'

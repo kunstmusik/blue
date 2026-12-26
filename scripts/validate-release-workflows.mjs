@@ -152,6 +152,11 @@ const triggers = {
   pr: { pull_request: { branches } },
   develop: { push: { branches }, workflow_dispatch: null },
   'desktop-checks': { workflow_call: null },
+  'audio-clip-correctness': {
+    pull_request: { branches: ['develop', 'main'] },
+    push: { branches: ['develop'] },
+    workflow_dispatch: null,
+  },
   'desktop-packages': { workflow_call: null },
 };
 
@@ -208,6 +213,71 @@ export function checkDesktopWorkflow(name, workflow) {
         'Call ' + lane + ' once per run without depending on other jobs',
       );
     }
+  } else if (name === 'audio-clip-correctness') {
+    const job = workflow.jobs?.acoustic;
+    const steps = job?.steps ?? [];
+    const build = steps.findIndex((step) => step.id === 'build_audio');
+    const client = steps.findIndex((step) => step.id === 'loopback_client');
+    const probe = steps.findIndex((step) => step.id === 'loopback_probe');
+    const run = steps.findIndex((step) => step.run?.includes('--test loopback_tcp'));
+    const cleanup = steps.findIndex((step) => step.run?.includes('Get-Process'));
+    const ready = "${{ !cancelled() && steps.loopback_probe.outcome == 'success' }}";
+    const engine = '${{ steps.loopback_probe.outputs.engine }}';
+    check(
+      'WINDOWS_LOOPBACK',
+      required(job) &&
+        job['runs-on'] === '${{ matrix.runner }}' &&
+        job.strategy?.matrix?.include?.some(
+          (row) => row['target-id'] === 'win32-x64' && row.runner === 'windows-2022',
+        ) &&
+        build >= 0 &&
+        build < client &&
+        client < probe &&
+        probe < run &&
+        run < cleanup &&
+        required(steps[build]),
+      'Run the Windows acoustic steps in order after building the engine',
+    );
+    check(
+      'WINDOWS_LOOPBACK',
+      required(
+        steps[client],
+        "${{ !cancelled() && matrix.target-id == 'win32-x64' && steps.build_audio.outcome == 'success' }}",
+      ) &&
+        steps[client].shell === 'bash' &&
+        !steps[client]['working-directory'] &&
+        !job.defaults?.run?.['working-directory'] &&
+        steps[client].run === 'bash apps/blue-gpui/packaging/zmq.sh windows-x64' &&
+        required(
+          steps[probe],
+          "${{ !cancelled() && steps.loopback_client.outcome == 'success' }}",
+        ) &&
+        steps[probe].shell === 'pwsh' &&
+        !steps[probe]['working-directory'] &&
+        steps[probe].run?.includes('$env:BLUE_ZMQ_LIBRARY') &&
+        steps[probe].run.includes('--probe-csound --json') &&
+        steps[probe].run.includes('"engine=$engine" >> $env:GITHUB_OUTPUT'),
+      'Build the reviewed client and probe Csound',
+    );
+    check(
+      'WINDOWS_LOOPBACK',
+      required(steps[run], ready) &&
+        steps[run].shell === 'bash' &&
+        steps[run]['working-directory'] === 'rust' &&
+        steps[run].run.includes(
+          'cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1',
+        ) &&
+        required(steps[cleanup], ready) &&
+        steps[cleanup].shell === 'pwsh' &&
+        !steps[cleanup]['working-directory'] &&
+        steps[cleanup].run.includes('if ($left) { throw') &&
+        [run, cleanup].every(
+          (idx) =>
+            steps[idx].env?.BLUE_ENGINE_PATH === engine &&
+            !Object.hasOwn(steps[idx].env, 'BLUE_ZMQ_LIBRARY'),
+        ),
+      'Run serial Windows loopback and check for leftover children',
+    );
   } else if (name === 'desktop-checks') {
     function requireChecks(id, platforms, commands, jobCondition) {
       const job = workflow.jobs?.[id];
@@ -286,6 +356,25 @@ export function checkDesktopWorkflow(name, workflow) {
         [/^node \.\.\/\.\.\/rust\/dev\.mjs ui-verify$/m],
       ],
     );
+    const windowsBuilt =
+      "${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}";
+    const desktop = workflow.jobs?.['gpui-cross-platform'];
+    check(
+      'DESKTOP_CHECKS',
+      desktop?.defaults?.run?.['working-directory'] === 'apps/blue-gpui' &&
+        desktop.defaults.run.shell === 'bash' &&
+        desktop.steps?.every(
+          (step, index, steps) =>
+            step.if !== windowsBuilt || index > steps.findIndex((s) => s.id === 'desktop_build'),
+        ) &&
+        desktop.steps?.some(
+          (step) =>
+            step.id === 'desktop_build' &&
+            required(step) &&
+            step.run === 'cargo build --locked --bin Blue',
+        ),
+      'Build the Windows desktop in its own workspace before running Windows checks',
+    );
     requireChecks(
       'gpui-cross-platform',
       ['ubuntu', 'windows'],
@@ -294,6 +383,12 @@ export function checkDesktopWorkflow(name, workflow) {
         [/^cargo clippy --locked --all-targets -- -D warnings$/m, linux],
         [/^cargo clippy --locked --all-targets --features zoom-probe -- -D warnings$/m, linux],
         [/^cargo test --locked --bin Blue$/m, linux],
+        [/^cargo clippy --locked --all-targets -- -D warnings$/m, windowsBuilt],
+        [
+          /^cargo clippy --locked --all-targets --features zoom-probe -- -D warnings$/m,
+          windowsBuilt,
+        ],
+        [/^cargo test --locked --bin Blue \| tee "\$log" \|\| result=\$\?$/m, windowsBuilt],
         [
           /^cargo test --locked --bin Blue --features gpui-kit\/test-support -- --exact \\$/m,
           windows,

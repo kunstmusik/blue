@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 import { checkDesktopWorkflow } from './validate-release-workflows.mjs';
@@ -27,7 +30,8 @@ function rejected(name, code, mutate) {
 
 const packages = 'desktop-packages';
 const checks = 'desktop-checks';
-const lanes = ['pr', 'develop', checks, packages];
+const audio = 'audio-clip-correctness';
+const lanes = ['pr', 'develop', checks, packages, audio];
 
 test('the committed branch workflows and both desktop lanes satisfy the tester contract', () => {
   for (const name of lanes) {
@@ -137,6 +141,116 @@ test('required checks cannot be dropped or made optional while keeping setup ste
   ]) {
     requireCommand(checks, 'DESKTOP_CHECKS', (draft) => draft.jobs[id], command);
   }
+});
+
+test('Windows lint and headless steps cannot be dropped or made optional', () => {
+  const windows = (draft) =>
+    draft.jobs['gpui-cross-platform'].steps.filter((step) =>
+      step.if?.includes('steps.desktop_build.outcome'),
+    );
+  assert.equal(windows(workflow(checks)).length, 3);
+  rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+    const steps = draft.jobs['gpui-cross-platform'].steps;
+    steps.unshift(...steps.splice(steps.indexOf(windows(draft)[0]), 1));
+  });
+  for (const index of [0, 1, 2]) {
+    for (const change of [{ run: 'echo skipped' }, { 'continue-on-error': true }, { if: false }]) {
+      rejected(checks, 'DESKTOP_CHECKS', (draft) => Object.assign(windows(draft)[index], change));
+    }
+  }
+});
+
+test('Windows loopback keeps the reviewed client, probe, test and cleanup linked', () => {
+  const job = (draft) => draft.jobs.acoustic;
+  for (const fragment of [
+    'bash apps/blue-gpui/packaging/zmq.sh windows-x64',
+    '--probe-csound --json',
+    '--test loopback_tcp',
+    'Get-Process',
+  ]) {
+    requireCommand(audio, 'WINDOWS_LOOPBACK', job, fragment);
+  }
+  for (const id of ['build_audio', 'loopback_client', 'loopback_probe']) {
+    rejected(audio, 'WINDOWS_LOOPBACK', (draft) => {
+      job(draft).steps.find((step) => step.id === id).id = 'renamed';
+    });
+  }
+  for (const change of [{ 'working-directory': '.' }, { env: {} }]) {
+    rejected(audio, 'WINDOWS_LOOPBACK', (draft) => {
+      Object.assign(
+        job(draft).steps.find((step) => step.run?.includes('--test loopback_tcp')),
+        change,
+      );
+    });
+  }
+});
+
+// Exercise the actual GitHub Bash steps with synthetic libtest output and no build.
+function cargoResult(step, output, status = 0) {
+  const cwd = mkdtempSync(join(tmpdir(), 'blue-workflow-'));
+  try {
+    const stub = 'cargo() { printf "%s\\n" "$RESULT"; return "$STATUS"; }\n';
+    const run = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + step.run], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        RUNNER_TEMP: '.',
+        GITHUB_STEP_SUMMARY: 'summary',
+        RESULT: output,
+        STATUS: String(status),
+      },
+    });
+    assert.ifError(run.error);
+    if (run.status === 0) {
+      const summary = readFileSync(join(cwd, 'summary'), 'utf8');
+      assert.ok(summary.includes(output.split('\n').at(-1)));
+      for (const line of output.split('\n').filter((line) => line.includes('... ignored'))) {
+        assert.ok(summary.includes(line));
+      }
+    }
+    return run.status;
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test('Windows headless results require an unfiltered run and report the counts', () => {
+  const { steps } = workflow(checks).jobs['gpui-cross-platform'];
+  const full = steps.find((step) => step.run?.includes('cargo test --locked --bin Blue |'));
+  assert.match(full.if, /runner\.os == 'Windows'/);
+  const summary = 'test result: ok. 10 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out;';
+  assert.equal(
+    cargoResult(
+      full,
+      'test device ... ignored, requires speakers\ntest manual ... ignored, requires SDK\n' +
+        summary,
+    ),
+    0,
+  );
+  assert.notEqual(cargoResult(full, summary, 1), 0);
+  assert.notEqual(cargoResult(full, summary.replace('10 passed', '0 passed')), 0);
+  assert.notEqual(cargoResult(full, summary.replace('0 filtered', '7 filtered')), 0);
+});
+
+test('Windows loopback requires both named ignored cases to run serially and pass', () => {
+  const { steps } = workflow('audio-clip-correctness').jobs.acoustic;
+  const loop = steps.find((step) => step.run?.includes('--test loopback_tcp'));
+  assert.match(loop.run, /--ignored --exact --test-threads=1/);
+  const source = readFileSync(
+    new URL('../rust/crates/blue-host/tests/loopback_tcp.rs', import.meta.url),
+    'utf8',
+  );
+  const names = Array.from(source.matchAll(/^fn (loopback_tcp_\w+)\(\)/gm), ([, name]) => name);
+  assert.equal(names.length, 2);
+  const output = names.map((name) => 'test ' + name + ' ... ok');
+  output.push('test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;');
+  const passed = output.join('\r\n');
+  assert.equal(cargoResult(loop, passed), 0);
+  assert.notEqual(cargoResult(loop, passed, 1), 0);
+  assert.notEqual(cargoResult(loop, passed.replace('2 passed', '0 passed')), 0);
+  for (const name of names) assert.notEqual(cargoResult(loop, passed.replace(name, 'other')), 0);
+  assert.notEqual(cargoResult(loop, passed.replace('... ok', '... ignored')), 0);
 });
 
 function packageJob(draft) {

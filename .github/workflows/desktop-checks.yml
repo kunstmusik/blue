@@ -179,7 +179,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
     defaults:
       run:
         working-directory: apps/blue-gpui
@@ -221,6 +221,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
       # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
       - name: Build the desktop binary
+        id: desktop_build
         run: cargo build --locked --bin Blue
       - name: Check Linux desktop including test and zoom code
         if: runner.os == 'Linux'
@@ -244,6 +245,37 @@ jobs:
             workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
             | tee "$RUNNER_TEMP/desktop-tests.log"
           grep -F "test result: ok. 7 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"
+      # Keep all three results available if a smoke test or a lint fails.
+      - name: Check Windows desktop including test code
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check Windows desktop with the zoom probe
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets --features zoom-probe -- -D warnings
+      - name: Run the full Windows headless suite
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/desktop-full.log"
+          result=0
+          cargo test --locked --bin Blue | tee "$log" || result=$?
+          {
+            echo "### Windows headless tests at $GITHUB_SHA"
+            grep '^test result:' "$log" || echo 'No test summary produced.'
+            echo
+            echo 'No workflow filters. Rust target gates exclude the following groups.'
+            echo '- Unix shell children, pipes and signals require Unix process semantics. Run on Linux and exercise Windows teardown with the real loopback job.'
+            echo '- Unix permissions, symlinks and byte paths require POSIX fixtures. Run on Linux and verify Windows ACLs, junctions and file replacement separately.'
+            echo '- Apple font metrics, AppKit, CoreMIDI and SD2 resource forks require macOS. Run the macOS suite and check native Windows fonts and MIDI on hardware.'
+            echo
+            echo '### Ignored cases and prerequisites'
+            echo 'Run each by exact name on a provisioned host. Keep speaker tests and timing probes opt-in.'
+            echo '```text'
+            awk '/^test .* \.\.\. ignored/ { print }' "$log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( result != 0 )); then exit "$result"; fi
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; [0-9]+ ignored; 0 measured; 0 filtered out;' "$log"
 
   reference:
     name: Reference workspace (${{ matrix.os }})
