@@ -772,14 +772,7 @@ impl Workbench {
     pub(super) fn update_edited(&self, window: &mut Window, cx: &mut App) {
         if let Playback::Project(project) = &self.playback {
             let editor = project.read(cx);
-            let edited = self.arrangement_dirty(cx)
-                || self.effect_dirty(cx)
-                || self.opcode_draft(cx)
-                || self.mixer_editing(cx)
-                || self.score_editor_draft(cx)
-                || self.property_draft(cx)
-                || self.performance_dirty(cx)
-                || self.auxiliary_draft(cx)
+            let edited = self.competing_project_draft(cx)
                 || editor.pending(cx)
                 || editor.history().is_some_and(|h| h.dirty());
             let title = (!cfg!(target_os = "macos")).then(|| editor.window_title(edited));

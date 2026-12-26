@@ -148,6 +148,55 @@ fn track_apply_retries_the_committed_body_without_duplicate_history(cx: &mut Tes
 }
 
 #[gpui::test]
+fn closing_apply_preserves_other_composition_and_waits_for_explicit_audio_apply(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::ProjectCodeField::GlobalScore;
+    let (study, mut main, mut child, _player) = scheduled(cx);
+    let before = xml(&study, cx);
+    type_body(&mut child, "outs 0, 0");
+    click(&mut child, "orchestra-tab-comments");
+    click(&mut child, "instrument-comments");
+    child.simulate_input("same history step");
+    child.run_until_parked();
+    let input = main.update(|window, cx| {
+        let input = study
+            .project
+            .read(cx)
+            .project_code_editor(GlobalScore)
+            .unwrap()
+            .clone();
+        input.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "; 五", None, window, cx)
+        });
+        input
+    });
+    main.run_until_parked();
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    child.simulate_prompt_answer("Apply");
+    child.run_until_parked();
+    assert!(editor(&study, cx).is_none());
+    let applied = xml(&study, cx);
+    assert!(applied.contains("outs 0, 0") && applied.contains("same history step"));
+    assert!(!applied.contains("; 五"));
+    assert_eq!(status(&study, cx), Status::Pending);
+    main.update(|window, cx| {
+        assert_eq!(
+            study.project.read(cx).project_code_editor(GlobalScore),
+            Some(&input)
+        );
+        assert!(input.read(cx).is_composing());
+        input.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "", window, cx)
+        });
+    });
+    main.run_until_parked();
+    undo(&mut main);
+    assert_eq!(xml(&study, cx), before);
+}
+
+#[gpui::test]
 fn track_apply_after_save_and_close_does_not_report_to_reopened_frame(cx: &mut TestAppContext) {
     let (study, mut main, mut child, player) = scheduled(cx);
     type_body(&mut child, "outs 0, 0");

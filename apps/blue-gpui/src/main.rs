@@ -612,8 +612,7 @@ fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mu
         // Revert can replace the content from inside an update of the old Workbench.
         cx.defer(move |cx| {
             retired.update(cx, |retired, cx| {
-                retired.cancel_pending_score_test();
-                retired.cancel_script_prompt(cx);
+                retired.retire_project(cx.entity_id(), cx);
             });
         });
     }

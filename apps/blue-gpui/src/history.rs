@@ -75,7 +75,7 @@ impl ScoreSelection {
     }
 }
 
-fn instrument_label(
+pub(crate) fn instrument_label(
     old: &InstrumentEdit,
     next: &InstrumentEdit,
     instrument_kind: Option<&str>,

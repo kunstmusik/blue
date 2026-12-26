@@ -422,6 +422,10 @@ impl ProjectEditor {
         if let Some(draft) = &mut self.draft
             && draft.tracks.remove(target).is_some()
         {
+            let pending = self.pending(cx);
+            if let Some(draft) = &mut self.draft {
+                draft.announced_pending = pending;
+            }
             self.revision += 1;
             cx.notify();
         }

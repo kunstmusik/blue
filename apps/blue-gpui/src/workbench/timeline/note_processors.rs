@@ -285,9 +285,7 @@ impl Timeline {
                         })
                         .accessibility_label(label)
                         .on_click(move |_, window, cx| {
-                            _ = timeline.update(cx, |timeline, cx| {
-                                timeline.show_note_processors(scope.clone(), window, cx)
-                            });
+                            Timeline::press_processors(&timeline, scope.clone(), window, cx);
                         }),
                     )
                 })
@@ -327,7 +325,7 @@ impl Timeline {
                 format!("layer-note-processors-{id}"),
                 NoteProcessorTarget::Layer { target: id },
                 layer.name.clone(),
-                editable,
+                editable || self.project.read(cx).can_prepare_edit(),
                 cx,
             ))
     }
@@ -349,6 +347,7 @@ impl Timeline {
         let icon = if count == 0 { "N" } else { "N•" };
         let document = project.transport()?.patch.clone();
         let path = self.path.clone();
+        let source = cx.weak_entity();
         Some(
             view::button(SharedString::from(id.clone()), icon)
                 .debug_selector(move || id.clone())
@@ -359,7 +358,11 @@ impl Timeline {
                 .h(unit(16.))
                 .p_0()
                 .disabled(!editable)
-                .on_click(cx.listener(move |timeline, _, window, cx| {
+                .on_click(move |_, window, cx| {
+                    let Some(entity) = source.upgrade() else {
+                        return;
+                    };
+                    let timeline = entity.read(cx);
                     if timeline.path == path
                         && timeline
                             .project
@@ -372,11 +375,41 @@ impl Timeline {
                         && let Some(scope) =
                             timeline.note_processor_scope(target.clone(), &name, window, cx)
                     {
-                        timeline.show_note_processors(scope, window, cx);
+                        Timeline::press_processors(&source, scope, window, cx);
                     }
-                }))
+                })
                 .into_any_element(),
         )
+    }
+
+    fn press_processors(
+        source: &WeakEntity<Self>,
+        mut scope: Scope,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !source
+            .upgrade()
+            .is_some_and(|entity| scope.current(entity.read(cx), window, cx))
+        {
+            return;
+        }
+        let Some(revision) = Self::prepare_press(
+            source,
+            PressTarget::SharedTextOnly,
+            &scope.document,
+            scope.revision,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        // Preserve target identity, selection, frame and prompt guards. Only
+        // shared text can have moved this document's revision since the click.
+        scope.revision = revision;
+        _ = source.update(cx, |timeline, cx| {
+            timeline.show_note_processors(scope, window, cx)
+        });
     }
 
     pub(super) fn show_note_processors(
@@ -398,6 +431,11 @@ impl Timeline {
             || self.layer_renaming()
             || self.manager_rename_pending(cx)
         {
+            crate::workbench::files::alert(
+                "Finish the pending edit or press Escape in its field before opening Note Processors.",
+                window,
+                cx,
+            );
             return;
         }
         let Some(doc) = project.history().map(|history| history.document()) else {

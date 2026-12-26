@@ -481,12 +481,7 @@ impl Workbench {
                 match project.read(cx).reload_from_disk() {
                     Err(error) => alert(&error, window, cx),
                     Ok(replacement) => {
-                        shell.stop_playback(cx);
-                        shell.cancel_missing_audio_discovery();
-                        shell.cancel_media_observation(cx);
-                        shell.effects.reset(cx);
-                        shell.track_editors.reset(cx);
-                        shell.reset_frames(cx);
+                        shell.retire_project(cx.entity_id(), cx);
                         project.update(cx, |editor, cx| editor.recovery.retire(cx));
                         crate::replace_project(replacement, window, cx);
                     }

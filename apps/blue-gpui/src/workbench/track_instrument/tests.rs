@@ -304,6 +304,14 @@ fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
     let mut second = VisualTestContext::from_window(handle, cx);
     second.run_until_parked();
     type_body(&mut second, "outs 1, 1");
+    let retained = cx.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .editor_of(&other, InstrumentTab::Body)
+            .unwrap()
+            .clone()
+    });
     let created = xml(&study, cx);
     let before = windows(cx);
     for (answer, applied) in [("Cancel", false), ("Discard", false), ("Apply", true)] {
@@ -313,10 +321,7 @@ fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
             None => open(&study, &mut view),
         };
         if text(&study, cx, InstrumentTab::Body) != "outs 0, 0" {
-            click(&mut child, "instrument-body");
-            child.simulate_keystrokes("cmd-a");
-            child.simulate_input("outs 0, 0");
-            child.run_until_parked();
+            type_body(&mut child, "outs 0, 0");
         }
         child.dispatch_action(crate::CloseWindow);
         child.run_until_parked();
@@ -330,7 +335,7 @@ fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
         assert_eq!(xml(&study, cx) != created, applied, "{answer}");
         cx.read(|cx| {
             let project = study.project.read(cx);
-            assert_eq!(project.pending(cx), !applied);
+            assert!(project.pending(cx));
             assert_eq!(
                 project.track_instrument_pending(&study.track, cx),
                 answer == "Cancel"
@@ -341,15 +346,54 @@ fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
                     .unwrap();
                 assert_eq!(first.read(cx).text().to_string(), "outs 0, 0");
             }
-            assert_eq!(project.track_instrument_pending(&other, cx), !applied);
+            assert!(project.track_instrument_pending(&other, cx));
             let second = project.editor_of(&other, InstrumentTab::Body).unwrap();
+            assert_eq!(second, &retained);
             assert_eq!(second.read(cx).text().to_string(), "outs 1, 1");
         });
     }
     let applied = xml(&study, cx);
-    assert!(applied.contains("outs 0, 0") && applied.contains("outs 1, 1"));
+    assert!(applied.contains("outs 0, 0") && !applied.contains("outs 1, 1"));
+    second.update(|window, cx| {
+        assert!(gpui_kit::Focusable::focus_handle(retained.read(cx), cx).is_focused(window));
+        assert_eq!(
+            study.project.read(cx).history().unwrap().undo_label(),
+            Some("Edit GenericInstrument body")
+        );
+    });
+    let (local_undo, local_redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    second.simulate_keystrokes(local_undo);
+    second.run_until_parked();
+    assert_ne!(
+        cx.read(|cx| retained.read(cx).text().to_string()),
+        "outs 1, 1"
+    );
+    assert_eq!(xml(&study, cx), applied);
+    second.simulate_keystrokes(local_redo);
+    second.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| retained.read(cx).text().to_string()),
+        "outs 1, 1"
+    );
+    // Save still publishes remaining text against the advanced document.
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = xml(&study, cx);
+    assert!(saved.contains("outs 0, 0") && saved.contains("outs 1, 1"));
+    undo(&mut view);
+    assert_eq!(xml(&study, cx), applied);
     undo(&mut view);
     assert_eq!(xml(&study, cx), created);
+    for expected in [&applied, &saved] {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        assert_eq!(&xml(&study, cx), expected);
+    }
+    assert!(!cx.read(|cx| study.project.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
@@ -645,7 +689,8 @@ fn the_close_question_says_what_apply_takes(cx: &mut TestAppContext) {
     child.dispatch_action(crate::CloseWindow);
     child.run_until_parked();
     let (_, detail) = child.pending_prompt().unwrap();
-    assert!(detail.contains("all unapplied project text"), "{detail}");
+    assert!(detail.contains("only this Track instrument"), "{detail}");
+    assert!(detail.contains("Other drafts stay open"), "{detail}");
 }
 
 #[gpui::test]
@@ -906,6 +951,38 @@ fn sysex_choice_cannot_cross_same_name_replacement_and_undo(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn invalid_track_close_keeps_the_window_draft_and_redo(cx: &mut TestAppContext) {
+    let (study, mut view) = study(cx);
+    create(&study, &mut view, TrackInstrumentKind::Generic);
+    create(&study, &mut view, TrackInstrumentKind::Python);
+    undo(&mut view);
+    let before = xml(&study, cx);
+    let mut child = open(&study, &mut view);
+    child.update(|window, cx| {
+        let body = study
+            .project
+            .read(cx)
+            .editor_of(&study.track, InstrumentTab::Body)
+            .unwrap()
+            .clone();
+        body.update(cx, |editor, cx| editor.set_value("bad\0text", window, cx));
+    });
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    child.simulate_prompt_answer("Apply");
+    child.run_until_parked();
+    assert!(view.has_pending_prompt());
+    assert!(editor(&study, cx).is_some());
+    assert_eq!(xml(&study, cx), before);
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "bad\0text");
+    cx.read(|cx| {
+        let project = study.project.read(cx);
+        assert!(!project.prompt_active());
+        assert!(project.history().unwrap().redo_label().is_some());
+    });
+}
+
+#[gpui::test]
 fn obsolete_close_cannot_discard_a_restored_track_draft(cx: &mut TestAppContext) {
     use crate::project::Command;
     let (study, mut view) = study(cx);
@@ -961,3 +1038,77 @@ fn an_old_close_reply_releases_the_prompt_without_closing_the_reopened_editor(
 }
 
 mod apply;
+
+#[gpui::test]
+fn track_close_preserves_a_dirty_processors_dialog_and_its_epoch(cx: &mut TestAppContext) {
+    let (study, mut view) = study(cx);
+    create(&study, &mut view, TrackInstrumentKind::Generic);
+    let mut child = open(&study, &mut view);
+    click(&mut view, "score-root-processors");
+    click(&mut view, "score-edit-note-processors");
+    click(&mut view, "processors-add");
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    assert!(view.debug_bounds("processor-row-0").is_some());
+    type_body(&mut child, "outs 0, 0");
+    let before = xml(&study, cx);
+    let epoch = cx.read(|cx| study.project.read(cx).prompt_epoch());
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("open project dialog")
+    );
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| study.project.read(cx).prompt_epoch()), epoch);
+    assert!(view.debug_bounds("processor-row-0").is_some());
+    assert!(editor(&study, cx).is_some());
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
+    assert_eq!(xml(&study, cx), before);
+}
+
+#[gpui::test]
+fn track_close_preserves_a_pending_project_property(cx: &mut TestAppContext) {
+    use crate::workbench::PanelKey;
+    let (study, mut view) = study(cx);
+    create(&study, &mut view, TrackInstrumentKind::Generic);
+    let mut child = open(&study, &mut view);
+    view.simulate_keystrokes(PanelKey::ProjectProperties.shortcut().unwrap());
+    view.run_until_parked();
+    click(&mut view, "project-property-section-Realtime");
+    click(&mut view, "project-properties-sample-rate");
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("48000");
+    view.run_until_parked();
+    let pane = cx.read(|cx| study.shell.read(cx).project_properties.clone().unwrap());
+    let draft = cx.read(|cx| pane.read(cx).draft_id().unwrap());
+    let epoch = cx.read(|cx| study.project.read(cx).prompt_epoch());
+    type_body(&mut child, "outs 0, 0");
+    let before = xml(&study, cx);
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Project Properties")
+    );
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(study.project.read(cx).prompt_epoch(), epoch);
+        assert_eq!(pane.read(cx).draft_id(), Some(draft));
+        let patch = pane.read(cx).prepare(cx).unwrap();
+        assert!(patch.is_some());
+    });
+    assert!(editor(&study, cx).is_some());
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
+    assert_eq!(xml(&study, cx), before);
+}

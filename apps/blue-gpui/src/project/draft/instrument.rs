@@ -1,9 +1,11 @@
 use super::{Draft, code_editor};
 use crate::{
     csound::completion::{self, Cache, Definition, Scope, Source},
-    project::{DraftReplaced, ProjectEditor},
+    project::{DraftReplaced, Edit, ProjectEditor},
 };
-use blue_data::project::{InstrumentEdit, InstrumentTarget};
+use blue_data::project::{
+    InstrumentEdit, InstrumentTarget, ProjectEdit, ProjectOperation, ProjectPatch,
+};
 use gpui_kit::{
     component::input::{EditorState, TabSize},
     *,
@@ -328,6 +330,35 @@ impl Draft {
             global_sco: value(InstrumentTab::GlobalSco),
             comment: value(InstrumentTab::Comments),
         })
+    }
+
+    pub(in crate::project) fn closing_track(
+        &self,
+        target: &str,
+        cx: &App,
+    ) -> Result<Edit<'_>, &'static str> {
+        const STALE: &str = "The Track instrument changed. Review its text before closing.";
+        let track = self.tracks.get(target).ok_or(STALE)?;
+        if track
+            .editors
+            .iter()
+            .flatten()
+            .any(|editor| editor.read(cx).is_composing())
+        {
+            return Err("Finish composing text in this Track instrument first.");
+        }
+        let (before, next) = track.change(cx).ok_or(STALE)?;
+        let label = crate::history::instrument_label(&before, &next, Some(track.row.kind));
+        let patch = ProjectPatch {
+            document: self.base.document.clone(),
+            revision: self.base.revision,
+            target: None,
+            edit: ProjectEdit {
+                instrument: Some(next),
+                ..Default::default()
+            },
+        };
+        Ok(Edit::Operation(ProjectOperation::Text(patch), label, None))
     }
 
     pub(in crate::project) fn track_changes(

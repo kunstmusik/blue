@@ -474,6 +474,66 @@ impl Timeline {
     }
 
     pub(super) fn press_curve(
+        source: &WeakEntity<Self>,
+        mut frame: PressFrame,
+        point: Option<usize>,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(entity) = source.upgrade() else {
+            return;
+        };
+        let view = entity.read(cx);
+        if view.curves.editor.active()
+            || view.curves.mode != ScoreMode::SingleLine
+            || frame.host != window.window_handle()
+            || view.scroll.bounds() != frame.viewport
+            || view.scroll.offset() != frame.scroll
+            || frame.row.curve.rem != window.rem_size()
+        {
+            return;
+        }
+        let Some(revision) = Self::prepare_press(
+            source,
+            PressTarget::SharedTextOnly,
+            &frame.document,
+            frame.revision,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        if revision != frame.revision {
+            let view = entity.read(cx);
+            if !view.matching_press_axis(frame.row.axis, window, cx)
+                || !view.project.read(cx).history().is_some_and(|history| {
+                    let snapshot = history.document().automation_snapshot();
+                    Catalog::new(snapshot, &view.groups)
+                        .curve_rows()
+                        .any(|(id, lines)| {
+                            id == frame.layer
+                                && lines
+                                    .iter()
+                                    .any(|line| line.selected && line.parameter == frame.line)
+                        })
+                })
+            {
+                crate::workbench::files::alert(
+                    "The automation curve changed. Click it again.",
+                    window,
+                    cx,
+                );
+                return;
+            }
+            frame.revision = revision;
+        }
+        entity.update(cx, |view, cx| {
+            view.start_curve(frame, point, event, window, cx)
+        });
+    }
+
+    fn start_curve(
         &mut self,
         frame: PressFrame,
         point: Option<usize>,

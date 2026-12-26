@@ -156,6 +156,9 @@ impl Timeline {
         if !self.marker_renaming() {
             return false;
         }
+        if !self.marker_draft_valid(cx) {
+            return true;
+        }
         if let Some(patch) = self.marker_rename_patch(cx) {
             cx.emit(ProjectOperation::Marker(patch));
         }
@@ -167,6 +170,59 @@ impl Timeline {
         if self.marker_activity.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub(super) fn marker_rename_input(&self) -> Option<&Entity<InputState>> {
+        match &self.marker_activity.as_ref()?.mode {
+            MarkerMode::Rename { input, .. } => Some(input),
+            MarkerMode::Drag { .. } => None,
+        }
+    }
+
+    pub(in crate::workbench) fn marker_draft_valid(&self, cx: &App) -> bool {
+        self.marker_rename_input().is_none_or(|input| {
+            let input = input.read(cx);
+            !input.is_composing() && !input.value().trim().is_empty()
+        })
+    }
+
+    fn press_marker(
+        source: &WeakEntity<Self>,
+        axis: Axis,
+        marker: Option<&MarkerSnapshot>,
+        painted: &MarkerRevision,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(revision) = Self::prepare_press(
+            source,
+            PressTarget::SharedTextOnly,
+            &painted.document,
+            painted.revision,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        _ = source.update(cx, |view, cx| {
+            let Some(state) = view.project.read(cx).marker_state() else {
+                return;
+            };
+            if revision != painted.revision
+                && (!view.matching_press_axis(axis, window, cx)
+                    || marker.is_some_and(|target| !state.markers.contains(target)))
+            {
+                crate::workbench::files::alert(
+                    "The Score changed. Click the marker row again.",
+                    window,
+                    cx,
+                );
+                return;
+            }
+            let current = MarkerRevision::new(state);
+            view.start_marker(axis, marker, &current, event, window, cx);
+        });
     }
 
     fn start_marker(
@@ -421,6 +477,7 @@ impl Timeline {
         }
         if editable {
             let revision = MarkerRevision::new(state);
+            let source = cx.weak_entity();
             row = row
                 .track_focus(&self.marker_focus)
                 .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
@@ -433,12 +490,9 @@ impl Timeline {
                         cx.stop_propagation();
                     }
                 }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, e, w, cx| {
-                        s.start_marker(axis, None, &revision, e, w, cx);
-                    }),
-                )
+                .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                    Self::press_marker(&source, axis, None, &revision, e, w, cx)
+                })
                 .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                     if !s.marker_dragging() {
                         return;
@@ -524,22 +578,29 @@ impl Timeline {
         if editable && input.is_none() {
             let revision = MarkerRevision::new(state);
             let target = revision.clone();
+            let source = cx.weak_entity();
             let timeline = cx.weak_entity();
             let marker = marker.clone();
             Some(
                 outer.child(
                     flag.id(("marker-flag", index))
                         .cursor_move()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, e, w, cx| {
-                                cx.stop_propagation();
-                                s.start_marker(axis, Some(&marker), &target, e, w, cx);
-                            }),
-                        )
+                        .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                            cx.stop_propagation();
+                            Self::press_marker(&source, axis, Some(&marker), &target, e, w, cx);
+                        })
                         .context_menu(move |menu, _, _| {
                             let (timeline, revision) = (timeline.clone(), revision.clone());
-                            menu.item(PopupMenuItem::new("Remove").on_click(move |_, _, cx| {
+                            menu.item(PopupMenuItem::new("Remove").on_click(move |_, window, cx| {
+                                // A menu may outlive its opening press. Only remove
+                                // from the exact marker list the user inspected.
+                                let Some(current) = Self::prepare_press(&timeline, PressTarget::SharedTextOnly, &revision.document, revision.revision, window, cx) else {
+                                    return;
+                                };
+                                if current != revision.revision {
+                                    crate::workbench::files::alert("Project text applied. Open the marker menu again to remove it.", window, cx);
+                                    return;
+                                }
                                 _ = timeline.update(cx, |s, cx| {
                                     s.commit_marker(
                                         &revision,

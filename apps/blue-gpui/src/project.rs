@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 pub enum Command<'a> {
     Apply,
+    ApplyTrack(&'a str),
     Operation(Box<ProjectOperation>, &'static str),
     Undo,
     Redo,
@@ -631,7 +632,8 @@ impl ProjectEditor {
         };
         cx.notify();
         self.message.clear();
-        if self.project_code_composing(cx) {
+        let closing_track = matches!(cmd, Command::ApplyTrack(_));
+        if !closing_track && self.project_code_composing(cx) {
             self.message = "Finish composing text in the project code editor first.".into();
             return false;
         }
@@ -692,6 +694,13 @@ impl ProjectEditor {
             Command::Operation(operation, label) => {
                 Edit::Operation(*operation, label, draft.base.target.as_deref())
             }
+            Command::ApplyTrack(target) => match draft.closing_track(target, cx) {
+                Ok(edit) => edit,
+                Err(message) => {
+                    self.message = message.into();
+                    return false;
+                }
+            },
             Command::Undo => Edit::Undo,
             Command::Redo => Edit::Redo,
             Command::Tool(edit) => Edit::Tool(edit),
@@ -929,6 +938,16 @@ impl ProjectEditor {
                     if change.action == ArrangementActionKind::Replace =>
                 {
                     self.reset_replaced_instrument(&change.target, window, cx);
+                }
+                // Only this Track's text changed. The caller drops its
+                // buffers on success. Keep all other inputs, local undo,
+                // selection and composition in their original entities.
+                _ if closing_track => {
+                    if let (Some(draft), Some(document)) =
+                        (&mut self.draft, self.session.document())
+                    {
+                        draft.base.revision = document.revision();
+                    }
                 }
                 _ => self.reset_draft(window, cx),
             }

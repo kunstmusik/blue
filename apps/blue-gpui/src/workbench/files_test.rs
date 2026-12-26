@@ -1027,6 +1027,12 @@ fn actual_window_removal_stops_a_retained_player(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(first.load(std::sync::atomic::Ordering::Acquire));
     assert!(!second.load(std::sync::atomic::Ordering::Acquire));
+    cx.update(|cx| {
+        workbench.update(cx, |w, cx| {
+            assert!(w.retired);
+            w.retire_project(cx.entity_id(), cx);
+        })
+    });
     other_view.update(|window, _| window.remove_window());
     cx.run_until_parked();
     assert!(second.load(std::sync::atomic::Ordering::Acquire));
@@ -1722,4 +1728,18 @@ fn recovery_undo_to_clean_and_save_do_not_leave_a_restart_offer(cx: &mut TestApp
     assert!(fs::read_to_string(&path).unwrap().contains("i1 0 1 550"));
     assert!(!backup.exists());
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn replacing_a_document_retires_the_old_owner_before_window_close(cx: &mut TestAppContext) {
+    init(cx);
+    let (old, mut view) = open(cx, Input::from(ProjectEditor::untitled()));
+    let pending = cx.update(|cx| old.read(cx).player.clone().update(cx, |p, _| p.prepare()));
+    view.update(|window, cx| crate::replace_project(ProjectEditor::untitled(), window, cx));
+    view.run_until_parked();
+    assert!(pending.load(std::sync::atomic::Ordering::Acquire));
+    assert!(cx.read(|cx| old.read(cx).retired));
+    view.update(|window, cx| {
+        assert_ne!(crate::window_content_id(window, cx), Some(old.entity_id()))
+    });
 }

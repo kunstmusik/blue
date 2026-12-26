@@ -260,6 +260,7 @@ struct ProjectPanels {
 #[derive(Clone, Copy)]
 enum EditOwner<'a> {
     Project,
+    TrackText,
     ProjectProperties,
     Markers,
     ScratchPad,
@@ -275,6 +276,7 @@ enum EditOwner<'a> {
 const UNSHARED: &str = "Project Audio was turned off because this Score cannot share it.";
 
 pub struct Workbench {
+    retired: bool,
     main_window: AnyWindowHandle,
     media_tools: Option<media_tools::MediaTools>,
     consoles: Vec<(PanelKey, Entity<console::Console>)>,
@@ -395,28 +397,16 @@ impl Workbench {
         let closing_player = player.downgrade();
         let owner = cx.weak_entity();
         let control_id = cx.entity_id();
-        subscriptions.push(cx.on_release(move |this, cx| {
-            crate::controls::retire(control_id, cx);
-            this.player.update(cx, |player, _| player.stop());
-            this.cancel_offline();
-            this.cancel_missing_audio_discovery();
-            this.cancel_media_observation(cx);
-            this.effects.reset(cx);
-            this.track_editors.reset(cx);
-            this.reset_frames(cx)
-        }));
+        subscriptions.push(cx.on_release(move |this, cx| this.retire_project(control_id, cx)));
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
-            if closed == window_id {
+            if closed == window_id
+                && owner
+                    .update(cx, |this, cx| this.retire_project(control_id, cx))
+                    .is_err()
+            {
+                // A player can outlive its owning view.
                 crate::controls::retire(control_id, cx);
                 let _ = closing_player.update(cx, |player, _| player.stop());
-                let _ = owner.update(cx, |this, cx| {
-                    this.cancel_offline();
-                    this.cancel_missing_audio_discovery();
-                    this.cancel_media_observation(cx);
-                    this.effects.reset(cx);
-                    this.track_editors.reset(cx);
-                    this.reset_frames(cx)
-                });
             }
         }));
         let mut timeline = None;
@@ -898,6 +888,7 @@ impl Workbench {
             },
         ));
         let mut this = Self {
+            retired: false,
             main_window: window.window_handle(),
             media_tools,
             consoles,
@@ -966,23 +957,41 @@ impl Workbench {
                 }
                 this._subscriptions
                     .push(cx.observe_release(&root, move |this, _, cx| {
-                        crate::controls::retire(control_id, cx);
-                        this.player.update(cx, |player, _| player.stop());
-                        this.cancel_offline();
-                        this.cancel_missing_audio_discovery();
-                        this.cancel_media_observation(cx);
-                        if let Some(orchestra) = &this.orchestra {
-                            orchestra
-                                .update(cx, |view, cx| view.python_test_host_changed(None, cx));
-                        }
-                        this.effects.reset(cx);
-                        this.track_editors.reset(cx);
-                        this.reset_frames(cx);
+                        this.retire_project(control_id, cx);
                     }));
             }
-            this.discover_missing_audio(window, cx);
+            if !this.retired && Self::owns_window(window, cx) {
+                this.discover_missing_audio(window, cx);
+            }
         });
         this
+    }
+
+    // A root, the native window and the content entity can retire in any
+    // order. Release live state once, including on in-place replacement.
+    pub(crate) fn retire_project(&mut self, owner: EntityId, cx: &mut App) {
+        if std::mem::replace(&mut self.retired, true) {
+            return;
+        }
+        crate::controls::retire(owner, cx);
+        self.player.update(cx, |player, _| player.stop());
+        self.cancel_pending_score_test();
+        self.cancel_script_prompt(cx);
+        self.cancel_offline();
+        self.cancel_missing_audio_discovery();
+        if let Some(token) = self.audio_browse.take() {
+            token.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.cancel_media_observation(cx);
+        if let Some(orchestra) = &self.orchestra {
+            orchestra.update(cx, |view, cx| view.python_test_host_changed(None, cx));
+        }
+        if let Some(panels) = self.library_panels() {
+            panels.user.update(cx, |view, cx| view.retire(cx));
+        }
+        self.effects.reset(cx);
+        self.track_editors.reset(cx);
+        self.reset_frames(cx);
     }
 
     fn cancel_missing_audio_discovery(&mut self) {
@@ -1272,10 +1281,15 @@ impl Workbench {
         {
             return false;
         }
+        // A Track close keeps every other text buffer. Separate panel
+        // fields with their own revision guards must finish independently.
+        if matches!(cmd, Command::ApplyTrack(_)) && !self.allow_publication(owner, window, cx) {
+            return false;
+        }
         // The roll form owns validation feedback. Stale transport gestures
         // are ignored silently, as before.
         let alert_on_error = match &cmd {
-            Command::Apply | Command::Save | Command::SaveAs(_) => true,
+            Command::Apply | Command::ApplyTrack(_) | Command::Save | Command::SaveAs(_) => true,
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::PianoRoll(_) => !self.piano_property_draft(cx),
                 ProjectOperation::Transport(_)

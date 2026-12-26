@@ -235,15 +235,14 @@ impl CurveDisplay {
                                             let point = input
                                                 .hit(event.position, frame.row.clip)
                                                 .map(|hit| hit.index);
-                                            let _ = view.update(cx, |view, cx| {
-                                                view.press_curve(
-                                                    frame.clone(),
-                                                    point,
-                                                    event,
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
+                                            Timeline::press_curve(
+                                                &view,
+                                                frame.clone(),
+                                                point,
+                                                event,
+                                                window,
+                                                cx,
+                                            );
                                         }
                                         window.prevent_default();
                                         cx.stop_propagation();

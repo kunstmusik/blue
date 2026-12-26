@@ -272,6 +272,27 @@ fn automation_curve_save_and_undo_never_settle_a_pointer_preview(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn score_press_inserts_on_the_current_curve_after_shared_text(cx: &mut TestAppContext) {
+    let xml = automation_xml("LINEAR", "-1");
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    click(&mut view, "score-mode-single-line");
+    let original = cx.read(|cx| points(&project, cx));
+    let before = cx.read(|cx| revision(&project, cx));
+    crate::workbench::timeline::tests::edit(&mut view, &project, "i1 0 2 660 0.2");
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    let press = cx.read(|cx| point(&timeline, (1., 0.42), cx));
+    view.simulate_mouse_move(press, None, Modifiers::default());
+    view.simulate_click(press, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| revision(&project, cx)), before + 2);
+    assert_eq!(cx.read(|cx| points(&project, cx)).len(), original.len() + 1);
+    history(&shell, &mut view, Command::Undo);
+    assert_eq!(cx.read(|cx| points(&project, cx)), original);
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
 fn automation_curve_leaves_an_invalid_competing_draft_and_redo_recoverable(
     cx: &mut TestAppContext,
 ) {
@@ -310,6 +331,8 @@ fn automation_curve_leaves_an_invalid_competing_draft_and_redo_recoverable(
     view.simulate_click(press, mods);
     view.run_until_parked();
     assert!(!cx.read(|cx| timeline.read(cx).curves.editor.active()));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
     for command in [Command::Save, Command::Undo] {
         view.update(|window, cx| {
             shell.update(cx, |shell, cx| {

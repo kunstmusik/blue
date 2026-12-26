@@ -99,7 +99,7 @@ fn release(view: &Entity<Orchestra>, cx: &mut App) {
 
 const FINISH_FIELD: &str = "Finish the pending edit or press Escape in its field first.";
 
-const PENDING_CLOSE: &str = "Apply saves all unapplied project text, including that of other panels. Discard drops only this Track instrument's text.";
+const PENDING_CLOSE: &str = "Apply adds only this Track instrument’s text to the project. Discard drops only this instrument’s edits. Other drafts stay open.";
 
 fn window_title(name: &str) -> String {
     let name = if name.is_empty() {
@@ -422,6 +422,20 @@ impl Workbench {
             .map(|(track, slot)| (track.clone(), slot.view.clone()))
     }
 
+    // Starting a prompt advances the project epoch even on Cancel. Leave
+    // revision-bound drafts in other frames with their original owner.
+    fn allow_track_close(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.project_has_modal(window, cx) {
+            super::files::alert(
+                "Finish or cancel the open project dialog before closing the Track editor.",
+                window,
+                cx,
+            );
+            return false;
+        }
+        self.allow_publication(super::EditOwner::TrackText, window, cx)
+    }
+
     /// The window's own close button or shortcut, once its fields are
     /// settled. Text not yet applied is kept until the user decides about it.
     pub(super) fn close_track_window(
@@ -442,6 +456,9 @@ impl Workbench {
             self.update_edited(window, cx);
             return;
         }
+        if !self.allow_track_close(window, cx) {
+            return;
+        }
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
             return;
         };
@@ -452,7 +469,8 @@ impl Workbench {
                 PromptLevel::Warning,
                 "Close with pending instrument edits?",
                 Some(PENDING_CLOSE),
-                &["Cancel", "Apply", "Discard"],
+                // AppKit initially focuses the last non-cancel choice for Space.
+                &["Cancel", "Discard", "Apply"],
                 cx,
             )
         }) else {
@@ -477,11 +495,17 @@ impl Workbench {
                         || !handle
                             .update(cx, |_, win, cx| this.owns_track_instrument(&track, win, cx))
                             .unwrap_or(false)
+                        || !this.allow_track_close(window, cx)
                     {
                         return;
                     }
-                    if matches!(answer, Ok(1))
-                        && !this.apply_project_command(Command::Apply, window, cx)
+                    if matches!(answer, Ok(2))
+                        && !this.run_prepared_project_command(
+                            Command::ApplyTrack(&track),
+                            super::EditOwner::TrackText,
+                            window,
+                            cx,
+                        )
                     {
                         return;
                     }

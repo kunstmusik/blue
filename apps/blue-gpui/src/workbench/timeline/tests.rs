@@ -8,6 +8,7 @@ mod object_properties;
 mod pattern_grid;
 pub(super) mod pattern_layers;
 mod piano_roll;
+mod press;
 mod redraw;
 use super::{Axis, MAX_ZOOM, ProjectEditor};
 use crate::{
@@ -113,7 +114,7 @@ fn ruler_point(view: &mut VisualTestContext, x: f32) -> gpui::Point<gpui::Pixels
     point(ruler.left() + px(x), ruler.center().y)
 }
 
-fn edit(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &'static str) {
+pub(super) fn edit(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &'static str) {
     view.update(|window, cx| {
         let score = p.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |e, cx| {

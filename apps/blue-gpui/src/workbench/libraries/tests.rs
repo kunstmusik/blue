@@ -892,3 +892,32 @@ fn retired_search_drains_once_and_releases_its_native_client(cx: &mut TestAppCon
     assert_eq!(last.strong_count(), 0);
     super::check_recovery_lease(&profile, false);
 }
+
+#[gpui::test]
+fn removed_window_retires_the_library_even_with_retained_panel_and_shell(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let legacy = tempfile::tempdir().unwrap();
+    let profile = Profile::at(data.path(), legacy.path()).unwrap();
+    let (_dir, shell, mut view) =
+        crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    let panel = view.update(|window, cx| {
+        let panel = shell.read(cx).library_panels().unwrap().user.clone();
+        panel.update(cx, |this, cx| {
+            this.use_disposable(profile.clone());
+            this.activate(window, cx);
+        });
+        panel
+    });
+    view.run_until_parked();
+    super::check_recovery_lease(&profile, true);
+    let (worker, cancelled) = view.update(|window, cx| {
+        let observer = panel.read(cx).worker.as_ref().unwrap().observe();
+        window.remove_window();
+        observer
+    });
+    cx.run_until_parked();
+    assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(worker.strong_count(), 0);
+    assert!(cx.read(|cx| shell.read(cx).retired && panel.read(cx).worker.is_none()));
+    super::check_recovery_lease(&profile, false);
+}

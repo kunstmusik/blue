@@ -119,6 +119,18 @@ impl Workbench {
         {
             return false;
         }
+        if self
+            .timeline
+            .as_ref()
+            .is_some_and(|timeline| !timeline.read(cx).marker_draft_valid(cx))
+        {
+            files::alert(
+                "Finish entering a marker name or press Escape in the field first.",
+                window,
+                cx,
+            );
+            return false;
+        }
         if !self.settle_editor_drafts(window, cx) {
             return false;
         }

@@ -29,6 +29,7 @@ mod pattern_transfer;
 pub(super) use pattern_transfer::CellEdit;
 mod placement;
 mod playhead;
+mod press;
 mod ruler;
 mod selection;
 mod split;
@@ -429,6 +430,7 @@ fn score_follow_change(
 
 enum PressTarget {
     Geometry,
+    SharedTextOnly,
     LayerControl,
 }
 
@@ -483,6 +485,11 @@ impl Timeline {
         }
         let owner = entity.read(cx).owner.upgrade()?;
         if owner.read(cx).timeline_host(cx) != Some(window.window_handle()) {
+            return None;
+        }
+        if matches!(target, PressTarget::SharedTextOnly)
+            && !Self::allow_score_press(&entity, &owner, window, cx)
+        {
             return None;
         }
         if project.read(cx).pending(cx)
@@ -1546,8 +1553,8 @@ impl Render for Timeline {
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| !nested);
-        let processors_editable = project.transport().is_some() && project.can_set_range(cx);
-        let editable = !nested && processors_editable;
+        let processors_editable = project.transport().is_some() && project.can_prepare_edit();
+        let editable = transport.is_some() && project.can_set_range(cx);
         let marker_state = project.marker_state().filter(|_| !nested);
         let markers_visible = marker_state.is_some_and(|state| state.markers_visible);
         let viewport_rem = self.scroll.bounds().size.width / window.rem_size();
@@ -1703,7 +1710,7 @@ impl Render for Timeline {
                 el.child(self.score_timing_tracks(axis, transport, editable, cx))
             })
             .when_some(marker_state.filter(|_| markers_visible), |el, state| {
-                el.child(self.marker_row(axis, state, editable, cx))
+                el.child(self.marker_row(axis, state, processors_editable, cx))
             })
             .child(self.time_row_track(
                 axis,
@@ -1813,8 +1820,13 @@ impl Render for Timeline {
                 right_group = right_group.child(right_row);
             }
             if !nested || section.placement_enabled {
-                let (header, canvas) =
-                    self.group_spacers(g, section.layers.len(), editable, &paint, cx);
+                let (header, canvas) = self.group_spacers(
+                    g,
+                    section.layers.len(),
+                    !nested && processors_editable,
+                    &paint,
+                    cx,
+                );
                 left_group = left_group.child(header);
                 right_group = right_group.child(canvas);
             }
