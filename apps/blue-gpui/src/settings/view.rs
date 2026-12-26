@@ -63,6 +63,7 @@ impl Render for Settings {
         let rail_width = unit(180.)
             .to_pixels(window.rem_size())
             .min(content_size(window).width * 0.34);
+        let focus_width = unit(2.).to_pixels(window.rem_size());
         let warning = store::warning(cx);
         let body = div()
             .id("settings")
@@ -87,7 +88,9 @@ impl Render for Settings {
                     .border_r_1()
                     .border_color(rgb(palette::BORDER))
                     .py(unit(12.))
-                    .children(Section::ALL.map(|section| self.section_link(section, cx)))
+                    .children(
+                        Section::ALL.map(|section| self.section_link(section, focus_width, cx)),
+                    )
                     .overflow_y_scrollbar()
                     .id("settings-navigation"),
             )
@@ -142,7 +145,12 @@ impl Render for Settings {
 }
 
 impl Settings {
-    fn section_link(&self, section: Section, cx: &Context<Self>) -> Stateful<Div> {
+    fn section_link(
+        &self,
+        section: Section,
+        focus_width: Pixels,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let selected = self.section == section;
         div()
             .id(section.id())
@@ -168,7 +176,13 @@ impl Settings {
             }))
             .when(selected, |link| link.bg(rgba(palette::PROPERTY_SELECTED)))
             .hover(|style| style.bg(rgba(palette::PROPERTY_SELECTED)))
-            .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
+            .focus_visible(move |style| {
+                style.bg(rgba(palette::SELECTION)).shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), rgb(palette::FOCUS).into())
+                        .spread_radius(focus_width)
+                        .inset(),
+                ])
+            })
             .child(section.label())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = section;
@@ -420,7 +434,7 @@ pub(super) fn text_field(
                     .rounded(unit(6.))
                     .bg(rgb(palette::FIELD_BACKGROUND))
                     .border_1()
-                    .border_color(rgb(palette::SURFACE_EDGE)),
+                    .border_color(rgb(palette::CONTROL_EDGE)),
             ),
         )
 }

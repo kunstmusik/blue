@@ -2,6 +2,8 @@
 //! Authored score colors are computed separately by the score bar renderer.
 mod button;
 pub(crate) use button::BlueButton;
+#[cfg(test)]
+mod contrast;
 mod typography;
 #[cfg(test)]
 mod typography_audit;
@@ -120,7 +122,12 @@ pub(crate) mod palette {
     pub(crate) const BUTTON: u32 = 0x172b49;
     pub(crate) const HOVER: u32 = 0x1d2c45;
     pub(crate) const BUTTON_HOVER: u32 = 0x29466d;
-    pub(crate) const BUTTON_ACTIVE: u32 = 0x345481;
+    pub(crate) const BUTTON_ACTIVE: u32 = 0x233c60;
+    // Kit derives its dark field fill from the edge. Keep placeholders readable on it.
+    pub(crate) const CONTROL_MUTED: u32 = 0xb3bfd6;
+    pub(crate) const CONTROL_EDGE: u32 = 0x6498d4;
+    // Kit paints the outer keyboard focus band at half opacity.
+    pub(crate) const CONTROL_FOCUS: u32 = 0x99d5ff;
     pub(crate) const FOCUS: u32 = 0x60a5fa;
     pub(crate) const DANGER: u32 = 0xf87171;
     pub(crate) const WARNING: u32 = 0xfac875;
@@ -132,7 +139,7 @@ pub(crate) mod palette {
     pub(crate) const PIANO_OCTAVE_EDGE: u32 = 0x6496ff40;
     pub(crate) const PIANO_DEGREE_EDGE: u32 = 0xffffff0f;
     pub(crate) const PIANO_OCTAVE_NUMBER: u32 = 0xc6e2ffe6;
-    pub(crate) const PIANO_DEGREE_NUMBER: u32 = 0xc6e2ff73;
+    pub(crate) const PIANO_DEGREE_NUMBER: u32 = 0xc6e2ff8c;
     pub(crate) const PIANO_SELECTED_PITCH: u32 = 0x22c55e;
     pub(crate) const PIANO_OCTAVE_EVEN: u32 = 0x1e233266;
     pub(crate) const PIANO_OCTAVE_ODD: u32 = 0x14192866;
@@ -147,6 +154,8 @@ pub(crate) mod palette {
     pub(crate) const LAYER_TEXT: u32 = 0xdce4f0;
     pub(crate) const LAYER_DETAIL: u32 = 0x9daac2;
     pub(crate) const LAYER_EDGE: u32 = 0x2a2a2a;
+    pub(crate) const LAYER_TOGGLE_HOVER: u32 = 0xffffff24;
+    pub(crate) const LAYER_TOGGLE_PRESSED: u32 = 0xffffff47;
     pub(crate) const LAYER_MUTE: u32 = 0xf59e0b;
     pub(crate) const LAYER_MUTE_TEXT: u32 = 0x261600;
     pub(crate) const LAYER_SOLO: u32 = 0x22c55e;
@@ -198,11 +207,11 @@ pub(crate) fn apply_theme(cx: &mut App) {
         // Electron uses bg-black/50 behind mixer, score and insert dialogs.
         t.overlay = rgb(palette::DIALOG_SCRIM).opacity(0.5).into();
         t.foreground = rgb(palette::FOREGROUND).into();
-        t.muted_foreground = rgb(palette::MUTED).into();
+        t.muted_foreground = rgb(palette::CONTROL_MUTED).into();
         t.border = rgb(palette::BORDER).into();
-        t.ring = rgb(palette::FOCUS).into();
+        t.ring = rgb(palette::CONTROL_FOCUS).into();
         // Kit uses input as a border color, including on default buttons.
-        t.input = rgb(palette::SURFACE_EDGE).into();
+        t.input = rgb(palette::CONTROL_EDGE).into();
         t.primary = rgb(palette::PRIMARY).into();
         t.primary_foreground = rgb(palette::ON_PRIMARY).into();
         t.primary_hover = rgb(palette::PRIMARY_HOVER).into();
@@ -232,7 +241,8 @@ pub(crate) fn apply_theme(cx: &mut App) {
         t.button = rgb(palette::BUTTON).into();
         t.button_hover = rgb(palette::BUTTON_HOVER).into();
         t.button_active = rgb(palette::BUTTON_ACTIVE).into();
-        t.button_foreground = t.foreground;
+        // Outlined buttons also use this label over a 70% input tint when pressed.
+        t.button_foreground = rgb(palette::BRIGHT).into();
         t.button_primary = t.primary;
         t.button_primary_hover = t.primary_hover;
         t.button_primary_active = t.primary_active;
@@ -254,8 +264,8 @@ mod tests {
         crate::test_support::init(cx);
         cx.read(|cx| {
             let theme = Theme::global(cx);
-            assert_eq!(theme.ring, Hsla::from(rgb(palette::FOCUS)));
-            assert_eq!(theme.input, Hsla::from(rgb(palette::SURFACE_EDGE)));
+            assert_eq!(theme.ring, Hsla::from(rgb(palette::CONTROL_FOCUS)));
+            assert_eq!(theme.input, Hsla::from(rgb(palette::CONTROL_EDGE)));
             for (token, color) in [
                 (theme.tokens.button, palette::BUTTON),
                 (theme.tokens.button_hover, palette::BUTTON_HOVER),

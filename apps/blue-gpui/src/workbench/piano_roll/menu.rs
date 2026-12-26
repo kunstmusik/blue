@@ -261,6 +261,11 @@ impl PianoRollEditor {
                     .when(menu.highlight == Some(i), |row| {
                         row.bg(rgba(palette::ACCENT))
                             .text_color(rgb(palette::BRIGHT))
+                            .shadow(vec![
+                                BoxShadow::new(px(0.), px(0.), rgb(palette::FOCUS).into())
+                                    .spread_radius(unit(2.).to_pixels(rem))
+                                    .inset(),
+                            ])
                     })
                     .on_mouse_move(cx.listener(move |editor, _, window, cx| {
                         if hover.is_focused(window)

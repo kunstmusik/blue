@@ -231,11 +231,14 @@ jobs:
       - name: Run the full Linux headless suite
         if: runner.os == 'Linux'
         run: cargo test --locked --bin Blue
-      - name: Test Windows project files, authoring and layout using simulated windows
+      - name: Test Windows contrast, project files, authoring and layout using simulated windows
         if: runner.os == 'Windows'
         run: |
           set -o pipefail
           cargo test --locked --bin Blue --features gpui-kit/test-support -- --exact \
+            style::contrast::contrast_composites_before_linearizing_and_never_rounds_up \
+            style::contrast::applied_theme_controls_and_focus \
+            style::contrast::custom_labels_selection_and_indicators \
             file_dialog::tests::starting_folder_resolution_canonicalizes_and_omits_missing \
             engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
             workbench::timeline::tests::placement_tests::nested_move_previews_locally_while_click_picks_and_undo_restores \
@@ -244,7 +247,7 @@ jobs:
             workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \
             workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
             | tee "$RUNNER_TEMP/desktop-tests.log"
-          grep -F "test result: ok. 7 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"
+          grep -F "test result: ok. 10 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"
       # Keep all three results available if a smoke test or a lint fails.
       - name: Check Windows desktop including test code
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}

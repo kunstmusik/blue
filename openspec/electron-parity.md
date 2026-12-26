@@ -38,6 +38,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 | 4. Persist | Save, edit, undo to clean, close and reopen. Inspect the same score, assignments, maps and generated events.                                         | [Project files](specs/desktop-workbench/evidence.md#phase-11-project-files). Phase 109 checks undo to clean, XML, generated text and timing after reload.                                                                                                               |
 | 5. Hear    | Play, stop, replay, render and cancel a second render.                                                                                               | [Cumulative run](specs/desktop-workbench/evidence.md#phase-109-disk-export-and-cumulative-authoring) checked channels, timing, pitches, silence and cancellation. Physical listening remains open.                                                                      |
 
+[GPUI contrast checks](specs/desktop-workbench/evidence.md#phase-242-desktop-accessibility) cover selected desktop controls and focus states. Full accessibility verification remains open.
+
 [Populated panel comparisons](specs/desktop-workbench/visual-audit.md#phase-212a-populated-panel-commands) cover 26 command IDs at two sizes. Selecting a tab and focusing its contents are separate checks.
 
 [Floating command ownership](specs/desktop-workbench/evidence.md#phase-212b-floating-command-ownership) covers picker replies after a child refresh, replacement or close. Native dialog focus remains unverified.

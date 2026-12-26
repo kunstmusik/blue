@@ -658,7 +658,7 @@ fn control(focused: bool, rem: Pixels) -> Div {
         .border_color(rgb(if focused {
             palette::FOCUS
         } else {
-            palette::SURFACE_EDGE
+            palette::CONTROL_EDGE
         }))
         // Extend the existing hairline outwards without changing the caret or field bounds.
         .when(focused, |field| {

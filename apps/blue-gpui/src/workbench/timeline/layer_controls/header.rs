@@ -403,6 +403,16 @@ impl Timeline {
             .h(unit(16.))
             .child(
                 header_button(id, if active { width } else { width - 2. })
+                    // Kit's ghost press would cover the active fill under its dark glyph.
+                    .custom(if active {
+                        ButtonCustomVariant::new(cx)
+                            .hover(rgba(palette::LAYER_TOGGLE_HOVER).into())
+                            .active(rgba(palette::LAYER_TOGGLE_PRESSED).into())
+                    } else {
+                        ButtonCustomVariant::new(cx)
+                            .hover(rgb(palette::HOVER).into())
+                            .active(rgb(palette::BUTTON_ACTIVE).into())
+                    })
                     .h(unit(if active { 16. } else { 14. }))
                     .disabled(!enabled)
                     .toggled(active)
