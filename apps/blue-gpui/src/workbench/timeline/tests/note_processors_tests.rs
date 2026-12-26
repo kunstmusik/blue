@@ -662,3 +662,100 @@ fn layer_and_group_buttons_edit_independent_chains(cx: &mut TestAppContext) {
     let reopened = crate::project::ProjectEditor::open(dir.path().join("score.blue"), true);
     assert_eq!(chains(reopened.history().unwrap().document()), both);
 }
+
+#[gpui::test]
+fn imported_signed_sublist_survives_neighbor_edits_but_requires_a_valid_new_range(
+    cx: &mut TestAppContext,
+) {
+    let legacy = r#"<score><noteProcessorChain>
+        <noteProcessor type="blue.noteProcessor.SubListProcessor"><start>-2</start><end>1</end></noteProcessor>
+    </noteProcessorChain>"#;
+    let input = TARGETS.replacen("<score>", legacy, 1);
+    let (_dir, _, project, mut view) = setup(cx, &input);
+    let state = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .note_processor_chain(&NoteProcessorTarget::Score)
+            .unwrap()
+    };
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::Add);
+    click(&mut view, "processors-save");
+    let saved = cx.read(state);
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0], NoteProcessor::SubList { start: -2, end: 1 });
+    open_root(&mut view);
+    click(&mut view, "processor-row-0");
+    replace_field(&mut view, "processor-end", "2");
+    click(&mut view, "processors-save");
+    assert!(view.debug_bounds("processors-error").is_some());
+    assert_eq!(cx.read(state), saved);
+    replace_field(&mut view, "processor-start", "1");
+    click(&mut view, "processors-save");
+    assert_eq!(
+        cx.read(state)[0],
+        NoteProcessor::SubList { start: 1, end: 2 }
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), saved);
+}
+
+#[gpui::test]
+fn correcting_literal_equals_then_undoing_restores_the_exact_import(cx: &mut TestAppContext) {
+    let legacy = r#"<score><noteProcessorChain>
+        <noteProcessor type="blue.noteProcessor.SubListProcessor"><start>-2</start><end>1</end></noteProcessor>
+        <noteProcessor type="blue.noteProcessor.EqualsProcessor">
+            <pfield>5</pfield><value>&quot;Flute&quot;&#13;&#10;second line</value>
+        </noteProcessor>
+    </noteProcessorChain>"#;
+    let input = TARGETS.replacen("<score>", legacy, 1);
+    let (_dir, _, project, mut view) = setup(cx, &input);
+    let state = |cx: &App| {
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        (
+            doc.note_processor_chain(&NoteProcessorTarget::Score)
+                .unwrap(),
+            doc.project().unwrap().save_xml(),
+            history.dirty(),
+            doc.to_csd().is_ok(),
+        )
+    };
+    let before = cx.read(state);
+    assert!(!before.2 && !before.3);
+    assert_eq!(
+        before.0,
+        [
+            NoteProcessor::SubList { start: -2, end: 1 },
+            NoteProcessor::Equals {
+                field: 5,
+                value: "\"Flute\"\r\nsecond line".into()
+            },
+        ]
+    );
+    open_root(&mut view);
+    click(&mut view, "processor-row-1");
+    paste(&mut view, "processor-value", "\t0.5\r\n");
+    click(&mut view, "processors-save");
+    assert!(view.debug_bounds("score-note-processor-dialog").is_none());
+    let corrected = cx.read(state);
+    assert!(corrected.2 && corrected.3);
+    assert_eq!(corrected.0[0], before.0[0]);
+    assert_eq!(
+        corrected.0[1],
+        NoteProcessor::Equals {
+            field: 5,
+            value: "\t0.5\r\n".into()
+        }
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), before);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), corrected);
+}

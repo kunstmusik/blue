@@ -331,3 +331,17 @@ The typed loaders SHALL normalize documented processor aliases, named chains and
 
 - **WHEN** a SoundObject contains a direct BeatTime, TimeValue or FrameValue through startTimeUnit, subjectiveDurationUnit or durationUnit
 - **THEN** preserve its authored coordinate in the canonical position or duration. Refuse unsupported types, nested wrappers and unequal aliases.
+
+### Requirement: Historical Equals and SubList values
+
+The XML reader SHALL retain Equals text and signed 32-bit SubList starts. The editor MUST preserve imported rows on unrelated edits while applying current validation to newly authored values.
+
+#### Scenario: Signed slice
+
+- **WHEN** an imported start precedes the first note
+- **THEN** store the signed value unchanged and slice safely from the first note.
+
+#### Scenario: Literal replacement
+
+- **WHEN** an imported Equals value is nonnumeric
+- **THEN** keep the exact XML text on save and refuse unsafe numeric generation without executing it.

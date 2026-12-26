@@ -2,6 +2,7 @@ import { bankResources, widgetResources } from './widgets7.mjs';
 import { jmaskResources } from './jmask.mjs';
 import { objectResources } from './objects7.mjs';
 import { unitResources } from './unit.mjs';
+import { payloadResources } from './payload.mjs';
 import { polyResources } from './poly.mjs';
 import { historicalResources } from './historical.mjs';
 import { selectResources } from './selection.mjs';
@@ -114,6 +115,7 @@ const inputs = [
   ['preset', preset.replace('name="z"', 'name="a"'), true],
   ['preset', '<udo/>', true],
   ...historicalResources,
+  ...payloadResources,
   ...polyResources,
   ...unitResources,
   ...objectResources,

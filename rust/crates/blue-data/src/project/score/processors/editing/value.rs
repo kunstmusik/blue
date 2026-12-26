@@ -1,4 +1,4 @@
-//! Typed editor values preserve the decimal spelling of Equals and both
+//! Typed editor values preserve the exact text of Equals and both
 //! historical tuning representations.
 use super::super::{Mapping, Op, Processor, Tuning};
 use crate::project::{MidiInputScale, operation::named, valid_text};
@@ -69,7 +69,9 @@ pub enum NoteProcessor {
         index: i32,
     },
     SubList {
-        start: u32,
+        /// Old projects can select from before the first note. New edits
+        /// require a positive one-based index.
+        start: i32,
         end: u32,
     },
     Python {
@@ -363,9 +365,17 @@ impl NoteProcessor {
                 index: *index as i32,
             },
             Processor::SubList(start, end) => Self::SubList {
-                start: *start as u32,
+                start: *start,
                 end: *end as u32,
             },
+        }
+    }
+
+    pub(super) fn requires_retention(&self) -> bool {
+        match self {
+            Self::SubList { start, end } => *start < 1 || i64::from(*start) > i64::from(*end),
+            Self::Equals { value, .. } => !value.trim().parse::<f64>().is_ok_and(f64::is_finite),
+            _ => false,
         }
     }
 
@@ -386,8 +396,9 @@ impl NoteProcessor {
         match self {
             Self::Add { field, value } => field_op(*field, Op::Add(number(*value)?)),
             Self::Multiply { field, value } => field_op(*field, Op::Multiply(number(*value)?)),
-            Self::Equals { field, value } if valid_text(value) => {
-                number(value.trim().parse().ok()?)?;
+            Self::Equals { field, value }
+                if valid_text(value) && (retained || !self.requires_retention()) =>
+            {
                 field_op(*field, Op::Equals(value.clone()))
             }
             Self::Inversion { field, value } => field_op(*field, Op::Invert(number(*value)?)),
@@ -427,8 +438,8 @@ impl NoteProcessor {
             }
             Self::Retrograde => Some(Processor::Retrograde),
             Self::Rotate { index } => Some(Processor::Rotate(i64::from(*index))),
-            Self::SubList { start, end } if start <= end || retained => {
-                Some(Processor::SubList(index(*start, 1)?, index(*end, 1)?))
+            Self::SubList { start, end } if retained || !self.requires_retention() => {
+                Some(Processor::SubList(*start, index(*end, 1)?))
             }
             Self::Python { code } if valid_text(code) => Some(Processor::Python(code.clone())),
             Self::RandomAdd {

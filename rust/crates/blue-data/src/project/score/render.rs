@@ -410,7 +410,10 @@ impl Chain {
                 }
                 Processor::SubList(start, end) => {
                     notes.truncate(*end);
-                    notes.drain(..(start - 1).min(notes.len()));
+                    // A signed historical start selects from the first note
+                    // when nonpositive. Clamp before subtracting, even at MIN.
+                    let skip = (*start).max(1) as usize - 1;
+                    notes.drain(..skip.min(notes.len()));
                     normalize(notes)?;
                     continue;
                 }
@@ -511,7 +514,9 @@ impl Chain {
                     }
                     Op::Equals(v) => {
                         generation.fields.charge(1, v.len())?;
-                        v.clone()
+                        // Preserve the authored XML, but emit only the validated
+                        // numeric token, never a surrounding score delimiter.
+                        v.trim().to_owned()
                     }
                 };
                 let value = numeric(&text)

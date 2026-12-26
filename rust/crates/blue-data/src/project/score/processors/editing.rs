@@ -234,19 +234,26 @@ impl ProjectDocument {
                     None
                 };
                 let mut retained = Vec::new();
-                // Import can transfer an existing legacy SubList unchanged. No
-                // new reversed ranges are permitted.
+                // Preserve exact imported rows without permitting a new
+                // out-of-range SubList or a new nonnumeric replacement.
                 if processors.iter().any(|processor| {
-                    matches!(processor, NoteProcessor::SubList { start, end } if start > end)
-                        && !original.contains(processor)
+                    processor.requires_retention() && !original.contains(processor)
                 }) {
                     retained.extend(score.presets.iter().flat_map(|(_, chain)| snapshot(chain)));
                 }
-                let authored = Chain(processors.iter().enumerate().map(|(index, processor)| {
-                    let preserved = matches!(processor, NoteProcessor::SubList { start, end } if start > end)
-                        && (original.contains(processor) || retained.contains(processor));
-                    processor.prepare(preserved).ok_or(EditError::InvalidNoteProcessor { index })
-                }).collect::<Result<_, _>>()?);
+                let authored = Chain(
+                    processors
+                        .iter()
+                        .enumerate()
+                        .map(|(index, processor)| {
+                            let preserved = processor.requires_retention()
+                                && (original.contains(processor) || retained.contains(processor));
+                            processor
+                                .prepare(preserved)
+                                .ok_or(EditError::InvalidNoteProcessor { index })
+                        })
+                        .collect::<Result<_, _>>()?,
+                );
                 // Different spellings of a signed seed can represent the same
                 // stored value. A no-op must leave the redo branch available.
                 let normalized = snapshot(&authored);

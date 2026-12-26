@@ -13,6 +13,7 @@ import { processorCases7 } from './processors7.mjs';
 import { panningCases } from './panning.mjs';
 import { processorAliasCases } from './processor-aliases.mjs';
 import { unitCases } from './unit.mjs';
+import { payloadCases } from './payload.mjs';
 import { polyCases } from './poly.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
@@ -1094,6 +1095,7 @@ add('historical live object without ID', canonical.replace('<null/>', '<liveObje
 historicalCases({ add, sparse });
 panningCases({ add, sparse, canonical });
 processorAliasCases({ add, canonical, replace });
+payloadCases({ add, canonical, replace });
 polyCases({ add, sparse, replace });
 unitCases({ add, sparse });
 family = 'score';

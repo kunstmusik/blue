@@ -100,3 +100,87 @@ test(
     assert.equal(await project.compile(), csd);
   },
 );
+
+test(
+  'retains imported processor payloads across edits and presets until numeric correction',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const project = new BlueProject(
+      createRequire(import.meta.url)('../target/node/blue_data_wasm.js'),
+    );
+    t.after(() => project.close());
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8').replace(
+      '<score>',
+      `<score><noteProcessorChain>
+        <noteProcessor type="blue.noteProcessor.SubListProcessor"><start>-2</start><end>1</end></noteProcessor>
+        <noteProcessor type="blue.noteProcessor.EqualsProcessor"><pfield>5</pfield><value>&quot;Flute&quot;&#13;&#10;second line</value></noteProcessor>
+      </noteProcessorChain>`,
+    );
+    assert.ok(project.load(xml, 'historical.blue', 'historical').ok);
+    const target = { kind: 'score' };
+    const apply = (op) => {
+      const { document, revision } = project.patch(null, {});
+      return project.applyNoteProcessors({ document, revision, target, op });
+    };
+    const replace = (processors) => apply({ type: 'replace', processors });
+    const range = { kind: 'subList', start: -2, end: 1 };
+    const literal = { kind: 'equals', field: 5, value: '"Flute"\r\nsecond line' };
+    const add = { kind: 'add', field: 4, value: 10 };
+    const imported = [range, literal];
+    assert.deepEqual(project.noteProcessorChain(target), imported);
+    const rows = [...imported, add];
+    assert.equal(replace(rows), true);
+    const preset = { name: 'Historical', processors: rows };
+    assert.equal(apply({ type: 'savePreset', ...preset }), true);
+    assert.equal(apply({ type: 'savePreset', ...preset }), false);
+    const saved = project.saveXml();
+    assert.ok(project.load(saved, 'reopened.blue', 'reopened').ok);
+    assert.deepEqual(project.noteProcessorChain(target), rows);
+    assert.deepEqual(project.noteProcessorPresets(), [preset]);
+    assert.equal(project.saveXml(), saved);
+    const revision = project.revision();
+    for (const invalid of [
+      [{ ...range, start: 0 }, literal],
+      [{ ...range, end: 2 }, literal],
+      [range, { ...literal, field: 4 }],
+      [range, { ...literal, value: 'N/A' }],
+      [range, { ...literal, value: '2\n3' }],
+    ]) {
+      assert.throws(
+        () => apply({ type: 'replace', processors: invalid, savePreset: preset.name }),
+        /invalid fields/i,
+      );
+      assert.equal(project.revision(), revision);
+      assert.equal(project.saveXml(), saved);
+      assert.deepEqual(project.noteProcessorPresets(), [preset]);
+    }
+    for (const disk of [false, true]) {
+      await assert.rejects(project.compile({ disk }), /processor|equals/i);
+    }
+    assert.equal(project.revision(), revision);
+    assert.equal(project.saveXml(), saved);
+
+    const corrected = [range, { ...literal, value: '\t0.5\r\n' }, add];
+    assert.equal(replace(corrected), true);
+    assert.equal(project.revision(), revision + 1);
+    const fixed = project.saveXml();
+    assert.ok(project.load(fixed, 'fixed.blue', 'fixed').ok);
+    assert.deepEqual(project.noteProcessorChain(target), corrected);
+    assert.deepEqual(project.noteProcessorPresets(), [preset]);
+    // The imported preset is dormant. Only the corrected chain sounds.
+    for (const disk of [false, true]) {
+      const csd = await project.compile({ disk });
+      assert.match(csd, /^i1\t0\.0\t2\t450\t0\.5$/m);
+      assert.doesNotMatch(csd, /Flute|second line/);
+    }
+    assert.equal(project.saveXml(), fixed);
+    assert.equal(replace(project.noteProcessorPresets()[0].processors), true);
+    assert.deepEqual(project.noteProcessorChain(target), rows);
+    await assert.rejects(project.compile(), /processor|equals/i);
+  },
+);

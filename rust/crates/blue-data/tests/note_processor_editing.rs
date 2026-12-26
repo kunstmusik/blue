@@ -404,3 +404,190 @@ fn equivalent_seed_text_keeps_chain_preset_and_redo_intact() {
     );
     assert_eq!(doc.note_processor_presets()[0].processors, random("42"));
 }
+
+#[test]
+fn historical_equals_text_survives_sibling_edits_and_presets_without_relaxing_authoring() {
+    let payload = r#"<score><noteProcessorChain>
+        <noteProcessor type="blue.noteProcessor.EqualsProcessor">
+            <pfield>5</pfield><value>&quot;Flute&quot;</value>
+        </noteProcessor>
+    </noteProcessorChain>"#;
+    let source = include_str!("../../../fixtures/sine.blue").replacen("<score>", payload, 1);
+    let mut doc = load(&source);
+    let baseline = xml(&doc);
+    let literal = Processor::Equals {
+        field: 5,
+        value: r#""Flute""#.into(),
+    };
+    assert_eq!(
+        doc.note_processor_chain(&Target::Score).unwrap(),
+        std::slice::from_ref(&literal)
+    );
+    assert!(doc.to_csd().is_err());
+    assert!(doc.to_disk_csd().is_err());
+    let rows = vec![literal.clone(), add(1.)];
+    let op = patch(&doc, Target::Score, rows.clone(), Some("Legacy"));
+    let changed = doc
+        .submit(ProjectOperation::NoteProcessors(op))
+        .unwrap()
+        .unwrap();
+    let reopened = load(&xml(&doc));
+    assert_eq!(reopened.note_processor_chain(&Target::Score).unwrap(), rows);
+    assert_eq!(reopened.note_processor_presets()[0].processors, rows);
+    let undo = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(xml(&doc), baseline);
+    for (field, value) in [(4, r#""Flute""#), (5, "N/A"), (5, "2\n3")] {
+        let op = patch(
+            &doc,
+            Target::Score,
+            vec![Processor::Equals {
+                field,
+                value: value.into(),
+            }],
+            None,
+        );
+        assert_eq!(
+            doc.submit(ProjectOperation::NoteProcessors(op))
+                .unwrap_err(),
+            EditError::InvalidNoteProcessor { index: 0 }
+        );
+        assert_eq!(xml(&doc), baseline);
+    }
+    doc.replay(&undo.inverse).unwrap();
+    let fix = patch(&doc, Target::Score, vec![add(2.)], None);
+    doc.submit(ProjectOperation::NoteProcessors(fix))
+        .unwrap()
+        .unwrap();
+    assert!(doc.to_csd().is_ok());
+    let import = patch(&doc, Target::Score, vec![literal], None);
+    doc.submit(ProjectOperation::NoteProcessors(import))
+        .unwrap()
+        .unwrap();
+    assert!(doc.to_csd().is_err());
+}
+
+fn sublist_source(start: &str, end: &str) -> String {
+    let chain = format!(
+        r#"<score><noteProcessorChain>
+      <noteProcessor type="blue.noteProcessor.SubListProcessor">
+        <start>{start}</start><end>{end}</end>
+      </noteProcessor>
+    </noteProcessorChain>"#
+    );
+    include_str!("../../../fixtures/sine.blue")
+        .replacen("<score>", &chain, 1)
+        .replace("i1 0 2 440 0.2", "i1 0.5 0.25 440 0.2\ni1 1 1 220 0.4")
+}
+
+#[test]
+fn signed_sublist_xml_preserves_the_authored_start_and_normalizes_execution_only() {
+    let first = load(&sublist_source("1", "1"));
+    for start in [0, -1, i32::MIN] {
+        let mut doc = load(&sublist_source(&start.to_string(), "1"));
+        let saved = xml(&doc);
+        assert!(saved.contains(&format!("<start>{start}</start>")));
+        assert_eq!(xml(&load(&saved)), saved);
+        assert_eq!(doc.to_csd().unwrap(), first.to_csd().unwrap());
+        assert_eq!(doc.to_disk_csd().unwrap(), first.to_disk_csd().unwrap());
+        let row = Processor::SubList { start, end: 1 };
+        assert_eq!(
+            doc.note_processor_chain(&Target::Score).unwrap(),
+            std::slice::from_ref(&row)
+        );
+        let wire = serde_json::to_value(&row).unwrap();
+        assert_eq!(wire, json!({"kind":"subList","start":start,"end":1}));
+        assert_eq!(serde_json::from_value::<Processor>(wire).unwrap(), row);
+        let rows = vec![row, add(10.)];
+        let op = patch(&doc, Target::Score, rows.clone(), Some("Legacy"));
+        let changed = doc
+            .submit(ProjectOperation::NoteProcessors(op))
+            .unwrap()
+            .unwrap();
+        let after = xml(&doc);
+        let reopened = load(&after);
+        assert_eq!(reopened.note_processor_chain(&Target::Score).unwrap(), rows);
+        assert_eq!(reopened.note_processor_presets()[0].processors, rows);
+        let undo = doc.replay(&changed.inverse).unwrap();
+        assert_eq!(xml(&doc), saved);
+        let bad = patch(
+            &doc,
+            Target::Score,
+            vec![Processor::SubList { start, end: 2 }],
+            None,
+        );
+        assert!(doc.submit(ProjectOperation::NoteProcessors(bad)).is_err());
+        assert_eq!(xml(&doc), saved);
+        doc.replay(&undo.inverse).unwrap();
+        assert_eq!(xml(&doc), after);
+    }
+}
+
+#[test]
+fn signed_sublist_still_rejects_bad_bounds_and_new_nonpositive_edits() {
+    let mut doc = load(&sublist_source("2147483647", "2147483647"));
+    let saved = xml(&doc);
+    assert_eq!(
+        doc.note_processor_chain(&Target::Score).unwrap(),
+        [Processor::SubList {
+            start: i32::MAX,
+            end: i32::MAX as u32
+        }]
+    );
+    assert!(
+        doc.to_csd()
+            .unwrap()
+            .lines()
+            .all(|line| !line.starts_with("i1\t"))
+    );
+    for start in [0, -1, i32::MIN] {
+        let op = patch(
+            &doc,
+            Target::Score,
+            vec![Processor::SubList { start, end: 2 }],
+            None,
+        );
+        assert_eq!(
+            doc.submit(ProjectOperation::NoteProcessors(op))
+                .unwrap_err(),
+            EditError::InvalidNoteProcessor { index: 0 }
+        );
+        assert_eq!(xml(&doc), saved);
+    }
+    for (start, end) in [
+        ("-2147483649", "1"),
+        ("2147483648", "1"),
+        ("1", "0"),
+        ("1", "-1"),
+        ("1", "2147483648"),
+        ("1.5", "1"),
+    ] {
+        assert!(
+            !doc.load_xml(&sublist_source(start, end), "invalid", "invalid")
+                .ok
+        );
+        assert_eq!(xml(&doc), saved);
+    }
+}
+
+#[test]
+fn historical_equals_keeps_whitespace_in_xml_only() {
+    let source = include_str!("../../../fixtures/sine.blue").replacen(
+        "<score>",
+        r#"<score><noteProcessorChain><noteProcessor type="blue.noteProcessor.EqualsProcessor"><pfield>5</pfield><value>&#9;2.50&#13;&#10;</value></noteProcessor></noteProcessorChain>"#,
+        1,
+    );
+    let doc = load(&source);
+    let saved = xml(&doc);
+    let reopened = load(&saved);
+    assert_eq!(xml(&reopened), saved);
+    assert_eq!(
+        reopened.note_processor_chain(&Target::Score).unwrap(),
+        [Processor::Equals {
+            field: 5,
+            value: "\t2.50\r\n".into()
+        }]
+    );
+    for csd in [reopened.to_csd().unwrap(), reopened.to_disk_csd().unwrap()] {
+        assert!(csd.contains("i1\t0.0\t2\t440\t2.50\n"));
+    }
+}

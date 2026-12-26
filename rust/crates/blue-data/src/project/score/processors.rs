@@ -17,7 +17,7 @@ pub(super) enum Processor {
     Tune(usize, Tuning),
     Retrograde,
     Rotate(i64),
-    SubList(usize, usize),
+    SubList(i32, usize),
     TimeWarp(Mapping),
 }
 #[derive(Debug, Clone)]
@@ -114,7 +114,7 @@ impl Chain {
                 "SubListProcessor" => {
                     p.shape(&["type"], &["start", "end"], &[])?;
                     processors.push(Processor::SubList(
-                        index("start", 1, 1)? as usize,
+                        index("start", i32::MIN.into(), 1)? as i32,
                         index("end", 1, 2)? as usize,
                     ));
                     continue;
@@ -212,10 +212,9 @@ impl Chain {
                 "PchAddProcessor" => Op::PitchAdd(index("value", i32::MIN.into(), 0)?),
                 "PchInversionProcessor" => Op::PitchInvert(value()?.unwrap_or(8.)),
                 "InversionProcessor" => Op::Invert(value()?.unwrap_or(10.)),
-                "EqualsProcessor" => {
-                    value()?;
-                    Op::Equals(p.string_or("value", "2.0")?)
-                }
+                // XML stores literal replacement text. Numeric validation
+                // belongs to new edits and generation, not preservation.
+                "EqualsProcessor" => Op::Equals(p.string_or("value", "2.0")?),
                 _ => {
                     return Err(p.issue(
                         "type",

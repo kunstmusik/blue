@@ -139,7 +139,7 @@ impl Field {
             (Self::First, Switch { first, .. }) => *first = index(1)?,
             (Self::Second, Switch { second, .. }) => *second = index(1)?,
             (Self::Index, Rotate { index }) => *index = signed()?,
-            (Self::Start, SubList { start, .. }) => *start = index(1)?,
+            (Self::Start, SubList { start, .. }) => *start = index(1)? as i32,
             (Self::End, SubList { end, .. }) => *end = index(1)?,
             (
                 Self::Filename,
@@ -358,10 +358,14 @@ impl Row {
             *seed_used = self.use_seed.unwrap_or(*seed_used);
         }
         if let (NoteProcessor::SubList { start, end }, original) = (&note, &self.original)
-            && start > end
             && &note != original
         {
-            return Err("Start must be less than or equal to End.".into());
+            if *start < 1 {
+                return Err("Start must be at least 1 to change this range.".into());
+            }
+            if i64::from(*start) > i64::from(*end) {
+                return Err("Start must be less than or equal to End.".into());
+            }
         }
         Ok(note)
     }
