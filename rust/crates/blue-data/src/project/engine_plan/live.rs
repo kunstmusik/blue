@@ -12,7 +12,7 @@ use crate::project::{
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::{Arc, PoisonError},
+    sync::Arc,
 };
 
 /// The parameter kind that marks a private Machine channel.
@@ -133,6 +133,8 @@ type CurveSound = (Vec<(f64, f64)>, &'static str, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveControlError {
+    /// The run must retire. No fallback can reconstruct its last gates.
+    StateUnavailable,
     StaleDocument,
     ClockChanged,
     BindingChanged,
@@ -149,6 +151,9 @@ pub enum LiveControlError {
 impl fmt::Display for LiveControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::StateUnavailable => {
+                "Live mixer state is unavailable. Stop playback and play again."
+            }
             Self::StaleDocument => "The project revision is outside the active performance.",
             Self::ClockChanged => "The project playback clock or render range has changed.",
             Self::BindingChanged => "The active engine binding has changed.",
@@ -178,17 +183,7 @@ impl EnginePlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        self.live_state_with_gate_mixer(document, None)
-    }
-
-    // The qualified routing profile can restore its startup outputs for
-    // gate binding comparison while keeping authored controls and revision.
-    pub(in crate::project) fn live_state_with_gate_mixer(
-        &self,
-        document: &ProjectDocument,
-        gate_mixer: Option<&Mixer>,
-    ) -> Result<EngineLiveState, LiveControlError> {
-        self.project_controls(document, gate_mixer, false)
+        self.project_controls(document, false)
     }
 
     /// Project a later revision onto a running pass. Owners and gate layouts
@@ -198,13 +193,35 @@ impl EnginePlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        self.project_controls(document, None, true)
+        self.project_controls(document, true)
     }
 
-    pub(in crate::project) fn project_controls(
+    fn project_controls(
         &self,
         document: &ProjectDocument,
-        gate_mixer: Option<&Mixer>,
+        running: bool,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        // Serialize through the routing owner before taking strip, rack, then
+        // gate memory. Nothing below invokes a host or an engine callback.
+        let owner = self
+            .routed
+            .lock()
+            .map_err(|_| LiveControlError::StateUnavailable)?;
+        let staged = owner
+            .as_ref()
+            .map(|strips| strips.stage(document))
+            .transpose()?;
+        let state = self.validate_controls(document, None, running)?;
+        if let Some(staged) = staged {
+            staged.publish();
+        }
+        Ok(state)
+    }
+
+    pub(in crate::project) fn validate_controls(
+        &self,
+        document: &ProjectDocument,
+        startup_sends: Option<&HashMap<String, bool>>,
         running: bool,
     ) -> Result<EngineLiveState, LiveControlError> {
         let project = document
@@ -212,10 +229,6 @@ impl EnginePlan {
             .filter(|_| !document.load_failed)
             .filter(|_| document.document == self.document && document.revision >= self.revision)
             .ok_or(LiveControlError::StaleDocument)?;
-        // Before an edit can remove a strip that the pass still plays.
-        if let Some(strips) = &*self.routed.lock().unwrap_or_else(PoisonError::into_inner) {
-            strips.remember(document);
-        }
         // A running pass keeps its own clock, so a changed range or tempo is
         // only heard at the next Play and never takes its controls away.
         if !running
@@ -227,7 +240,7 @@ impl EnginePlan {
         {
             return Err(LiveControlError::ClockChanged);
         }
-        let mixer = gate_mixer.unwrap_or(&project.mixer);
+        let mixer = &project.mixer;
         let mut parameters = document.automation_parameters();
         if running {
             // A Track keeps its identity when its instrument is replaced. The
@@ -249,13 +262,25 @@ impl EnginePlan {
         // A running pass keeps the Mixer switch it started with, so mutes
         // and solos still apply after the Mixer is turned off.
         let sounding = self.playback.mixer_gate_bindings.as_ref();
+        let mut memory = sounding.map(|s| s.memory()).transpose()?;
+        let mut last_on = memory
+            .as_ref()
+            .map(|m| m.values.clone())
+            .unwrap_or_default();
         let heard = sounding
             .map(|sounding| {
                 let keys = super::entry_keys(document);
-                running_gates(mixer, sounding, &|id| held.contains(id), &keys, running)
+                running_gates(
+                    mixer,
+                    sounding,
+                    &|id| held.contains(id),
+                    &keys,
+                    running,
+                    &mut last_on,
+                    startup_sends,
+                )
             })
-            .transpose()
-            .map_err(|_| LiveControlError::BindingChanged)?;
+            .transpose()?;
         let switches = heard.as_ref().map_or_else(HashMap::new, |heard| {
             mixer
                 .channels()
@@ -334,6 +359,13 @@ impl EnginePlan {
         drop(by_id);
         let machines =
             self.machine_state(document, &mut parameters, &mut writable, &mut automation);
+        if running
+            && let Some(memory) = memory.as_mut()
+            && document.revision >= memory.revision
+        {
+            memory.values = last_on;
+            memory.revision = document.revision;
+        }
         Ok(EngineLiveState {
             machines: Arc::new(machines),
             generation: self.binding_generation.clone(),

@@ -23,7 +23,7 @@ pub use playback::{
     RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent,
     ScheduledTempoPoint, StringChannelBinding,
 };
-pub(super) use playback::{authored_tempo, running_gates};
+pub(super) use playback::{authored_tempo, gates::GateHistory, running_gates};
 
 /// What the pass prints when an effect that was off fails to start.
 pub const EFFECT_FAILED: &str =

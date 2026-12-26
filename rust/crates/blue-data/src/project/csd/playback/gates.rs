@@ -4,7 +4,7 @@
 //! TypeScript process-local Channel counter. Neither is written back into XML.
 use super::{CompileError, PlaybackParameter};
 use crate::project::{
-    Mixer,
+    LiveControlError, Mixer,
     editing::identity::NodeId,
     mixer::{
         Automation, Channel, Entry,
@@ -14,7 +14,7 @@ use crate::project::{
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -33,7 +33,7 @@ pub struct MixerGateBindings {
     /// Whether each effect and Send was on, and each channel muted, when the
     /// pass last had it.
     #[serde(skip)]
-    last_on: Arc<Mutex<HashMap<String, bool>>>,
+    pub(in crate::project) last_on: GateHistory,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,7 +121,23 @@ pub(in crate::project) struct Running {
 /// position.
 pub(in crate::project) type EntryKeys<'a> = dyn Fn(&str, usize, usize) -> Option<NodeId> + 'a;
 
+pub(in crate::project) type GateHistory = Arc<Mutex<GateMemory>>;
+
+#[derive(Debug, Default)]
+pub(in crate::project) struct GateMemory {
+    pub revision: u32,
+    pub values: HashMap<String, bool>,
+}
+
 impl MixerGateBindings {
+    pub(in crate::project) fn memory(
+        &self,
+    ) -> Result<MutexGuard<'_, GateMemory>, LiveControlError> {
+        self.last_on
+            .lock()
+            .map_err(|_| LiveControlError::StateUnavailable)
+    }
+
     /// Note which entry each compiled effect is, before any edit moves it.
     pub(in crate::project) fn bind_entries(&mut self, keys: &EntryKeys<'_>) {
         let effects = self
@@ -151,7 +167,9 @@ pub(in crate::project) fn running(
     holds: &dyn Fn(&str) -> bool,
     keys: &EntryKeys<'_>,
     running: bool,
-) -> Result<Running, CompileError> {
+    last_on: &mut HashMap<String, bool>,
+    startup_sends: Option<&HashMap<String, bool>>,
+) -> Result<Running, LiveControlError> {
     let has: HashSet<_> = sounding
         .gates
         .iter()
@@ -199,10 +217,6 @@ pub(in crate::project) fn running(
             }
         }
     }
-    let mut last_on = sounding
-        .last_on
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let mut heard = HashSet::new();
     // Names and links of instrument channels follow Orchestra edits. The
     // pass knows them as it compiled them.
@@ -253,35 +267,63 @@ pub(in crate::project) fn running(
                         }
                         None => *enabled = *last_on.get(&identity).unwrap_or(enabled),
                     }
+                    // Native routing owns Send switches. Mask only its gate
+                    // image after remembering the authored state for ordinary
+                    // playback, including a Send later removed from the strip.
+                    if let Entry::Send(send) = entry
+                        && let Some(&startup) = startup_sends.and_then(|sends| sends.get(&send.id))
+                    {
+                        send.enabled = startup;
+                    }
                 }
             }
             (*kind, next)
         })
         .collect();
-    drop(last_on);
     let channels: Vec<_> = restored
         .iter()
         .map(|(kind, channel)| (*kind, channel))
         .collect();
     let compiled = |identity: &str, _| has.contains(identity);
-    let next = bindings(&channels, &initial(&channels, &compiled).0, &compiled)?;
-    let values = (next.signature == sounding.signature).then(|| {
-        // Effect switches are no part of the signature, so match them by owner.
-        let next: HashMap<_, _> = next
-            .gates
-            .iter()
-            .map(|gate| (gate.locator.entry_identity.as_str(), gate.initial))
-            .collect();
-        sounding
-            .gates
-            .iter()
-            .map(|gate| {
-                *next
-                    .get(gate.locator.entry_identity.as_str())
-                    .unwrap_or(&gate.initial)
-            })
-            .collect()
-    });
+    let next = bindings(&channels, &initial(&channels, &compiled).0, &compiled)
+        .map_err(|_| LiveControlError::BindingChanged)?;
+    let values = if running {
+        // Running projections restore the compiled topology. An output or
+        // effect locator could alias a sibling without changing the route
+        // signature, so check the exact gate identities and order as well.
+        fn identity(gate: &MixerGate) -> (usize, &str) {
+            (gate.ordinal, &gate.locator.entry_identity)
+        }
+        if next.signature != sounding.signature
+            || !next
+                .gates
+                .iter()
+                .map(identity)
+                .eq(sounding.gates.iter().map(identity))
+        {
+            return Err(LiveControlError::StateUnavailable);
+        }
+        Some(next.gates.iter().map(|gate| gate.initial).collect())
+    } else {
+        (next.signature == sounding.signature).then(|| {
+            // Strict projections use authored chains. Effect switches are
+            // outside the signature, so match them by owner.
+            let next: HashMap<_, _> = next
+                .gates
+                .iter()
+                .map(|gate| (gate.locator.entry_identity.as_str(), gate.initial))
+                .collect();
+            sounding
+                .gates
+                .iter()
+                .map(|gate| {
+                    *next
+                        .get(gate.locator.entry_identity.as_str())
+                        .unwrap_or(&gate.initial)
+                })
+                .collect()
+        })
+    };
     Ok(Running {
         values,
         uncompiled,

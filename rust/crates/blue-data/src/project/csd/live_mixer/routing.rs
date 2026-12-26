@@ -17,7 +17,7 @@ use crate::project::{
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 const STEREO: u16 = 2;
@@ -38,8 +38,8 @@ pub struct LiveMixerRoutingStartup {
     startup_sends: Arc<HashMap<String, bool>>,
     send_tokens: Arc<HashMap<String, u16>>,
     initial: LiveMixerCandidate,
-    /// The last Master Post chain that the insert rack could take.
-    rack: Arc<Mutex<LiveMixerCandidate>>,
+    owner: Arc<Mutex<Option<Arc<Strips>>>>,
+    gates: Option<crate::project::csd::GateHistory>,
     binding_generation: Arc<()>,
     binding: LiveMixerRoutingBinding,
 }
@@ -52,6 +52,8 @@ pub(in crate::project) struct Strips {
     /// stay as compiled, and every route names a compiled strip, so no rename
     /// can leave a stale name behind.
     shape: Mutex<(u32, Mixer)>,
+    /// The last Master Post chain that the insert rack could take.
+    rack: Mutex<LiveMixerCandidate>,
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
 }
@@ -78,6 +80,45 @@ fn routes(mixer: &mut Mixer) -> impl Iterator<Item = &mut String> {
         })
 }
 
+impl CompileError {
+    const LIVE_STATE: &'static str = "playback/live-mixer-state";
+
+    pub fn is_live_state_unavailable(&self) -> bool {
+        self.path == Self::LIVE_STATE
+    }
+
+    fn unavailable() -> Self {
+        Self::new(
+            Self::LIVE_STATE,
+            LiveControlError::StateUnavailable.to_string(),
+        )
+    }
+}
+
+/// Hold the revision fence until all fallible projection work has finished.
+pub(in crate::project) struct Staged<'a> {
+    shape: MutexGuard<'a, (u32, Mixer)>,
+    rack: MutexGuard<'a, LiveMixerCandidate>,
+    revision: u32,
+    next: Mixer,
+    chain: Option<LiveMixerCandidate>,
+    graph: LiveMixerRoutingGraph,
+    waiting: Vec<String>,
+    previewable: HashSet<String>,
+}
+
+impl Staged<'_> {
+    pub(in crate::project) fn publish(mut self) -> LiveMixerRoutingGraph {
+        if self.revision >= self.shape.0 {
+            *self.shape = (self.revision, self.next);
+            if let Some(chain) = self.chain {
+                *self.rack = chain;
+            }
+        }
+        self.graph
+    }
+}
+
 impl Strips {
     /// The authored Mixer in the graph's fixed strips, and what of it they
     /// can't express.
@@ -87,14 +128,18 @@ impl Strips {
     /// that leads to a new bus. Removing a bus sets the routes to it to
     /// Master; they stay on its strip until a route is set elsewhere. Should the result still be no valid graph, the
     /// last valid routes stay, so that Mute, Solo and amounts still apply.
-    fn mixer(&self, doc: &ProjectDocument, mixer: &Mixer) -> (Mixer, Vec<String>, HashSet<String>) {
+    fn mixer(
+        &self,
+        doc: &ProjectDocument,
+        mixer: &Mixer,
+        previous: &Mixer,
+    ) -> (Mixer, Vec<String>, HashSet<String>) {
         let slot_of: HashMap<_, _> = mixer
             .channels()
             .map(|(slot, _)| (doc.identities.mixer_channel_key(slot), slot))
             .collect();
         let channels: HashMap<_, _> = mixer.channels().collect();
-        let mut shape = self.shape.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = shape.1.clone();
+        let mut next = previous.clone();
         let sources = next.sources.len();
         // Each present bus of the graph by its current name.
         let compiled: HashMap<_, _> = (self.strip_keys[sources..].iter())
@@ -209,39 +254,50 @@ impl Strips {
                 }
             }
         }
-        if authored_graph(&next, false).is_err() {
-            let wanted: Vec<_> = routes(&mut next).map(|route| route.clone()).collect();
-            waiting.push(format!("routes:{wanted:?}"));
-            let mut last = shape.1.clone();
-            for (route, last) in routes(&mut next).zip(routes(&mut last)) {
-                route.clone_from(last);
-            }
-        }
-        if doc.revision >= shape.0 {
-            *shape = (doc.revision, next.clone());
-        }
         (next, waiting, previewable)
     }
 
-    /// The graph for a revision.
-    fn graph(
+    pub(in crate::project) fn stage(
         &self,
         doc: &ProjectDocument,
-        mixer: &Mixer,
-    ) -> Result<LiveMixerRoutingGraph, CompileError> {
+    ) -> Result<Staged<'_>, LiveControlError> {
+        let project = doc
+            .compilable()
+            .map_err(|_| LiveControlError::StaleDocument)?;
         if doc.document != self.document {
-            return Err(error("The Mixer belongs to another project."));
+            return Err(LiveControlError::StaleDocument);
         }
-        // Only the graph's own inputs matter. Values and code edited since
-        // the start don't change it.
-        authored_graph(&self.mixer(doc, mixer).0, false)
-    }
-
-    /// Note what a committed revision says, before an edit can remove it.
-    pub(in crate::project) fn remember(&self, doc: &ProjectDocument) {
-        if let Ok(project) = doc.compilable() {
-            self.mixer(doc, &project.mixer);
-        }
+        let shape = self
+            .shape
+            .lock()
+            .map_err(|_| LiveControlError::StateUnavailable)?;
+        let rack = self
+            .rack
+            .lock()
+            .map_err(|_| LiveControlError::StateUnavailable)?;
+        let (mut next, mut waiting, previewable) = self.mixer(doc, &project.mixer, &shape.1);
+        let graph = authored_graph(&next, false)
+            .or_else(|_| {
+                let wanted: Vec<_> = routes(&mut next).map(|route| route.clone()).collect();
+                waiting.push(format!("routes:{wanted:?}"));
+                let mut last = shape.1.clone();
+                for (route, last) in routes(&mut next).zip(routes(&mut last)) {
+                    route.clone_from(last);
+                }
+                authored_graph(&next, false)
+            })
+            .map_err(|_| LiveControlError::BindingChanged)?;
+        let chain = doc.master_post_chain(&project.mixer).ok();
+        Ok(Staged {
+            shape,
+            rack,
+            revision: doc.revision,
+            next,
+            chain,
+            graph,
+            waiting,
+            previewable,
+        })
     }
 }
 
@@ -265,14 +321,7 @@ impl LiveMixerRoutingStartup {
         plan: &EnginePlan,
         doc: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        let state = self.installed_controls(plan, doc)?;
-        let project = doc
-            .compilable()
-            .map_err(|_| LiveControlError::StaleDocument)?;
-        authored_graph(&project.mixer, true).map_err(|_| LiveControlError::BindingChanged)?;
-        doc.master_post_chain(&project.mixer)
-            .map_err(|_| LiveControlError::BindingChanged)?;
-        Ok(state)
+        self.controls(plan, doc, true)
     }
 
     /// Retain previously installed control owners after a rejected Master Post
@@ -281,6 +330,15 @@ impl LiveMixerRoutingStartup {
         &self,
         plan: &EnginePlan,
         doc: &ProjectDocument,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        self.controls(plan, doc, false)
+    }
+
+    fn controls(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+        strict: bool,
     ) -> Result<EngineLiveState, LiveControlError> {
         if !self.matches_plan(plan)
             || doc.load_failed
@@ -292,8 +350,18 @@ impl LiveMixerRoutingStartup {
         let project = doc
             .compilable()
             .map_err(|_| LiveControlError::StaleDocument)?;
-        let (_, mut waiting, previewable) = self.strips.mixer(doc, &project.mixer);
-        if doc.master_post_chain(&project.mixer).is_err() {
+        let _owner = self
+            .owner
+            .lock()
+            .map_err(|_| LiveControlError::StateUnavailable)?;
+        let mut staged = self.strips.stage(doc)?;
+        if strict {
+            authored_graph(&project.mixer, true).map_err(|_| LiveControlError::BindingChanged)?;
+            if staged.chain.is_none() {
+                return Err(LiveControlError::BindingChanged);
+            }
+        }
+        if staged.chain.is_none() {
             // Without names, so that renaming an effect says nothing.
             let chain: Vec<_> = (project.mixer.master.chains[MixerTap::Post.slot()].iter())
                 .filter_map(|entry| match entry {
@@ -301,26 +369,17 @@ impl LiveMixerRoutingStartup {
                     Entry::Send(_) => None,
                 })
                 .collect();
-            waiting.push(format!("rack:{chain:?}"));
+            staged.waiting.push(format!("rack:{chain:?}"));
         }
-        // The route owner switches Sends, so the pass's gate image keeps them
-        // as they started.
-        let mut mixer = project.mixer.clone();
-        let channels = (mixer.sources.iter_mut())
-            .chain(&mut mixer.subs)
-            .chain([&mut mixer.master]);
-        for entry in channels.flat_map(|channel| channel.chains.iter_mut().flatten()) {
-            if let Entry::Send(send) = entry
-                && let Some(&enabled) = self.startup_sends.get(&send.id)
-            {
-                send.enabled = enabled;
-            }
-        }
-        plan.project_controls(doc, Some(&mixer), true).map(|state| {
-            state
-                .with_waiting(waiting)
-                .with_native_routes(self.send_owners.clone(), previewable)
-        })
+        let state = plan
+            .validate_controls(doc, Some(&self.startup_sends), true)?
+            .with_waiting(std::mem::take(&mut staged.waiting))
+            .with_native_routes(
+                self.send_owners.clone(),
+                std::mem::take(&mut staged.previewable),
+            );
+        staged.publish();
+        Ok(state)
     }
 
     pub fn owns_send(&self, owner: &str) -> bool {
@@ -337,15 +396,21 @@ impl LiveMixerRoutingStartup {
         &self,
         doc: &ProjectDocument,
     ) -> Result<(LiveMixerRoutingGraph, LiveMixerCandidate), CompileError> {
-        let project = doc.compilable()?;
-        let graph = self.strips.graph(doc, &project.mixer)?;
-        // A chain that the rack can't take keeps the previous one sounding,
-        // so that routes and Mute still reach the engine.
-        let mut rack = self.rack.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(chain) = doc.master_post_chain(&project.mixer) {
-            *rack = chain;
-        }
-        Ok((graph, rack.clone()))
+        doc.compilable()?;
+        let _owner = self.owner.lock().map_err(|_| CompileError::unavailable())?;
+        let staged = self.strips.stage(doc).map_err(|reason| match reason {
+            LiveControlError::StateUnavailable => CompileError::unavailable(),
+            LiveControlError::StaleDocument => error("The Mixer belongs to another project."),
+            _ => error("The Mixer no longer matches the compiled graph."),
+        })?;
+        let _gates = self
+            .gates
+            .as_ref()
+            .map(|history| history.lock())
+            .transpose()
+            .map_err(|_| CompileError::unavailable())?;
+        let rack = staged.chain.as_ref().unwrap_or(&staged.rack).clone();
+        Ok((staged.publish(), rack))
     }
 }
 
@@ -568,15 +633,14 @@ impl ProjectDocument {
         let strips = Arc::new(Strips {
             document: self.document.clone(),
             shape: Mutex::new((self.revision, mixer.clone())),
+            rack: Mutex::new(initial.clone()),
             strip_keys: mixer
                 .channels()
                 .map(|(slot, _)| self.identities.mixer_channel_key(slot))
                 .collect(),
             send_keys,
         });
-        // The pass's other projections note each revision for these strips.
-        *plan.routed.lock().unwrap_or_else(PoisonError::into_inner) = Some(strips.clone());
-        Ok(LiveMixerRoutingStartup {
+        let startup = LiveMixerRoutingStartup {
             csd_text,
             graph,
             post_site,
@@ -589,11 +653,30 @@ impl ProjectDocument {
                     .collect(),
             ),
             send_tokens: Arc::new(send_tokens),
-            rack: Arc::new(Mutex::new(initial.clone())),
+            owner: plan.routed.clone(),
+            gates: playback
+                .mixer_gate_bindings
+                .as_ref()
+                .map(|b| b.last_on.clone()),
             initial,
             binding_generation: plan.binding_generation.clone(),
             binding: LiveMixerRoutingBinding(Arc::new(())),
-        })
+        };
+        let mut owner = plan
+            .routed
+            .lock()
+            .map_err(|_| CompileError::unavailable())?;
+        // The owner serializes all access to these locks. A second startup
+        // must not clear a failed pass by replacing its active binding.
+        if owner
+            .as_ref()
+            .is_some_and(|s| s.shape.is_poisoned() || s.rack.is_poisoned())
+            || startup.gates.as_ref().is_some_and(|g| g.is_poisoned())
+        {
+            return Err(CompileError::unavailable());
+        }
+        *owner = Some(startup.strips.clone());
+        Ok(startup)
     }
 
     /// Source and return outputs and fixed Send controls can change. Ordinary
@@ -935,3 +1018,6 @@ fn startup_csd(
     output.push_str(stock.get(complete..)?);
     Some(output)
 }
+
+#[cfg(test)]
+mod projection_tests;
