@@ -319,3 +319,34 @@ fn timing_wire_commands_use_only_named_maps_and_entries() {
     );
     assert!(!load(&save(&doc)).score_timing().unwrap().tempo_row_visible);
 }
+
+#[test]
+fn meter_visibility_replays_without_changing_the_maps_or_placements() {
+    let mut doc = load(XML);
+    let timeline = doc.keyed_score_timeline();
+    let mut expected = doc.score_timing().unwrap();
+    expected.meter_visible = !expected.meter_visible;
+    let original = save(&doc);
+    let saved = doc.history_state();
+    let change = apply(
+        &mut doc,
+        ScoreTimingEdit::SetMeterVisible {
+            visible: expected.meter_visible,
+        },
+    );
+    let edited = save(&doc);
+    let changed = doc.history_state();
+    assert_ne!(changed, saved);
+    assert_eq!(doc.score_timing().unwrap(), expected);
+    assert_eq!(load(&edited).score_timing().unwrap(), expected);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.history_state(), saved);
+    assert_eq!(save(&doc), original);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.history_state(), changed);
+    assert_eq!(save(&doc), edited);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+}

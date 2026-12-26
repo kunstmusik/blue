@@ -977,3 +977,36 @@ fn a_copied_audio_clip_pastes_once_and_rejects_anything_else() {
     );
     assert_eq!(xml(&score), before);
 }
+
+#[test]
+fn rename_preserves_clip_keys_media_and_interleaved_slots_through_replay() {
+    let mut doc = load(XML, "rename");
+    let original = xml(&doc);
+    let saved = doc.history_state();
+    let timeline = doc.keyed_score_timeline();
+    let mut expected = timeline.clone();
+    let clip = &mut expected[0].layers[0].clips[1];
+    let key = clip.key.to_opaque_id();
+    clip.name = "Room & voice".into();
+    let rename = AudioClipEdit::Rename {
+        name: clip.name.clone(),
+    };
+    let change = doc.submit(edit(&doc, &key, rename)).unwrap().unwrap();
+    let edited = xml(&doc);
+    let changed = doc.history_state();
+    assert_ne!(changed, saved);
+    assert_eq!(doc.keyed_score_timeline(), expected);
+    assert_eq!(
+        load(&edited, "reopened").keyed_score_timeline()[0].layers[0].clips[1].name,
+        "Room & voice"
+    );
+
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.history_state(), saved);
+    assert_eq!(xml(&doc), original);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.history_state(), changed);
+    assert_eq!(xml(&doc), edited);
+    assert_eq!(doc.keyed_score_timeline(), expected);
+}

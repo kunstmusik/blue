@@ -398,3 +398,59 @@ fn midi_example_recalls_legacy_relative_values_and_undo_restores_them() {
     doc.replay(&change.inverse).unwrap();
     assert_eq!(save(&doc), snapshot);
 }
+
+#[test]
+fn channel_assignment_and_pad_resize_replay_on_the_same_widgets() {
+    let mut doc = load(&XML.replacen(
+        "<score>",
+        "<mixer><subChannels><channel><name>Bus</name></channel></subChannels></mixer><score>",
+        1,
+    ));
+    let target = doc.instrument_targets()[0].id.clone();
+    let snapshot = |doc: &ProjectDocument| {
+        (
+            save(doc),
+            doc.history_state(),
+            doc.bsb_interface(&target).unwrap(),
+        )
+    };
+    for edit in [
+        BsbEdit::SetChannel {
+            widget: "out".into(),
+            channel: "Bus".into(),
+        },
+        BsbEdit::ResizeFrom {
+            widget: "pad".into(),
+            x: 24,
+            y: 22,
+            width: Some(200),
+            height: Some(154),
+        },
+    ] {
+        let before = snapshot(&doc);
+        let change = doc.submit(op(&doc, edit)).unwrap().unwrap();
+        let after = snapshot(&doc);
+        assert_ne!(before.0, after.0);
+        assert_ne!(before.1, after.1);
+        assert_eq!(state(&load(&after.0)), after.2);
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(snapshot(&doc), before);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(snapshot(&doc), after);
+    }
+
+    let interface = state(&doc);
+    let widget = |id: &str| interface.widgets.iter().find(|w| w.id == id).unwrap();
+    assert!(matches!(&widget("out").kind,
+        BsbKind::SubChannelDropdown {channel_output, ..} if channel_output == "Bus"));
+    let pad = widget("pad");
+    assert_eq!((pad.x, pad.y), (24, 22));
+    assert!(matches!(
+        pad.kind,
+        BsbKind::XyController {
+            width: 200,
+            height: 154,
+            ..
+        }
+    ));
+}

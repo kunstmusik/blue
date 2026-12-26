@@ -303,17 +303,67 @@ fn unrepresentable_split_rejects_atomically_and_empty_or_zero_edits_do_nothing()
     assert_eq!(xml(&doc), xml_before);
 }
 
+fn replay_automation_edit(doc: &mut ProjectDocument, fields: serde_json::Value) {
+    let snapshot = |doc: &ProjectDocument| {
+        let automation = doc.automation_snapshot();
+        (
+            xml(doc),
+            doc.history_state(),
+            automation.layers,
+            automation.parameters,
+        )
+    };
+    let before = snapshot(doc);
+    let op = ProjectOperation::Automation(patch(doc, 0, fields));
+    let change = doc.submit(op).unwrap().unwrap();
+    assert_eq!(change.kind, ChangeKind::Automation);
+    let after = snapshot(doc);
+    assert_ne!(before.0, after.0);
+    assert_ne!(before.1, after.1);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(snapshot(doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(snapshot(doc), after);
+}
+
 #[test]
 fn shifted_values_keep_bounds_quantization_and_outside_points() {
-    let doc = setup("LINEAR", "0.25", &[(0., 0.), (1., 1.), (2., 12.), (3., 1.)]);
-    assert_eq!(
-        preview(
-            &doc,
-            json!({"type":"shiftRangeValues","start":1,"end":2,"delta":0.19})
-        )
-        .unwrap(),
-        [(0., 0.), (1., 1.25), (2., 12.), (3., 1.)]
-    );
+    let mut doc = setup("LINEAR", "0.25", &[(0., 0.), (1., 1.), (2., 12.), (3., 1.)]);
+    let shift = json!({"type":"shiftRangeValues","start":1,"end":2,"delta":0.19});
+    let expected = [(0., 0.), (1., 1.25), (2., 12.), (3., 1.)];
+    assert_eq!(preview(&doc, shift.clone()).unwrap(), expected);
+    replay_automation_edit(&mut doc, shift);
+    assert_eq!(parameter(&doc).points, expected);
+    assert_eq!(parameter(&load(&xml(&doc))).points, expected);
+}
+
+#[test]
+fn deleting_an_interior_point_replays_without_reassigning_the_line() {
+    let mut doc = setup("LINEAR", "0.25", &[(0., 0.), (1., 1.), (2., 12.), (3., 1.)]);
+    let layers = doc.automation_snapshot().layers;
+    let mut expected = parameter(&doc);
+    expected.points.remove(1);
+    replay_automation_edit(&mut doc, json!({"type":"deletePoint","index":1}));
+    assert_eq!(parameter(&doc), expected);
+    assert_eq!(doc.automation_snapshot().layers, layers);
+    assert_eq!(parameter(&load(&xml(&doc))).points, expected.points);
+}
+
+#[test]
+fn selecting_an_assigned_line_restores_the_previous_empty_selection_on_undo() {
+    let assigned = setup("LINEAR", "0.25", &[(0., 0.), (1., 1.)]);
+    let mut doc = load(&xml(&assigned).replace(
+        r#"automationSelectedIndex="0""#,
+        r#"automationSelectedIndex="-1""#,
+    ));
+    let mut expected = doc.automation_snapshot();
+    assert_eq!(expected.layers[0].selected, -1);
+    expected.layers[0].selected = 0;
+    replay_automation_edit(&mut doc, json!({"type":"select"}));
+    let selected = doc.automation_snapshot();
+    assert_eq!(selected.layers, expected.layers);
+    assert_eq!(selected.parameters, expected.parameters);
+    assert_eq!(load(&xml(&doc)).automation_snapshot().layers[0].selected, 0);
 }
 
 #[test]
