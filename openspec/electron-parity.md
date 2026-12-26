@@ -52,7 +52,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Clip refresh failure checks](specs/desktop-workbench/evidence.md#phase-214d-clip-refresh-retirement) cover worker faults, stale edits, Undo and independent restart.
 
-[Combined legacy projects](specs/project-xml/evidence.md#phase-210g-combined-migrations) cover timing, mixed Score content, automation and failed replacements. The unmodified #770 attachment remains an opt-in XML probe.
+[Combined legacy projects](specs/project-xml/evidence.md#phase-210g-combined-migrations) cover timing, mixed Score content, automation and failed replacements. The unmodified #770 attachment remains an opt-in XML probe. [Legacy ID checks](specs/project-xml/evidence.md#phase-210k-legacy-link-identity) cover a separate case where TypeScript trimming could silently attach a mixer strip.
 
 [Channel and Send labels](specs/project-xml/evidence.md#phase-210h-mixer-parameter-labels) survive XML, editing and history. Other historical parameter shapes remain under audit.
 

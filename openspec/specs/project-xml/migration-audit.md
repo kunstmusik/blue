@@ -114,7 +114,8 @@ Additional audit case G8 covers missing Instance targets inside nested PolyObjec
 - G12 concerned synthetic channel and Send parameters with omitted, empty and authored labels on fixed ranges. See [the label preservation results](evidence.md#phase-210h-mixer-parameter-labels). Changed numeric bounds have different playback implications and require separate evidence.
 
 - G13 covered positive-resolution [Track automation](evidence.md#phase-210i-historical-track-automation), including interpolation after reload. A lossy snap or clamp remains a refusal. The earlier child precision fields from TypeScript 0ecaf5ad3 need an independent automation migration. That writer's resolutionScale and highPrecision may affect playback. Inspect the original engine-bridge use and require equivalent values before the XML owner accepts them.
-- G14 covered the [mixer switch and default unity multiplier](evidence.md#phase-210j-historical-mixer-switches). For non-unity volume in the early channel writer, the mixer owner must first establish the original runtime effect, distinguish it from dB level and test lossless representation and generation.
+- G14 covered the [mixer switch and default unity multiplier](evidence.md#phase-210j-historical-mixer-switches). At 9a56ed36af, packages/blue-data/src/blue-data.ts lines 1559, 1569 and 1577 compiled source, subchannel and Master gain from level and its parameter. The editor still retained a separate volume in packages/blue-app/src/shared/project-editor.ts lines 1502 and 4510. Keep non-unity volume refused until the mixer owner can preserve that distinct authored field across edits and verify the original runtime behavior independently of dB level.
+- G15 covered [ambiguous links after trimming](evidence.md#phase-210k-legacy-link-identity). Ambiguity requires repair of the source identifiers. A mixer association of `null` is unlinked, while Clips IDs retain that literal value.
 
 ## Remaining release checks
 

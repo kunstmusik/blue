@@ -1,6 +1,7 @@
 //! Convert historical Score Audio Layers before typed Track validation.
 //! Moving the original nodes retains source paths for later diagnostics.
 use super::super::format::is_ecmascript_whitespace;
+use super::super::mixer::UNLINKED_ASSOCIATION;
 use super::{Element, Result};
 use std::collections::HashSet;
 
@@ -33,13 +34,20 @@ impl Ids {
     }
 
     fn reserve_links(&mut self, node: &Element) {
-        for name in ["association", "groupId", "trackId"] {
-            if let Some(link) = node.attr(name) {
-                self.links.insert(link.to_owned());
-            }
-        }
-        if node.name == "association" {
-            self.links.insert(node.content.clone());
+        // The Mixer reserves "null" for an unlinked channel or list.
+        // Clips stores group and track IDs literally, including that spelling.
+        let association = node
+            .attr("association")
+            .or_else(|| (node.name == "association").then_some(node.content.as_str()));
+        for link in [
+            association.filter(|id| *id != UNLINKED_ASSOCIATION),
+            node.attr("groupId"),
+            node.attr("trackId"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.links.insert(link.to_owned());
         }
         for child in &node.children {
             self.reserve_links(child);
@@ -49,7 +57,10 @@ impl Ids {
     fn assign(&mut self, node: &mut Element) -> Result<()> {
         let raw = node.attr("uniqueId").unwrap_or("");
         let current = raw.trim_matches(is_ecmascript_whitespace);
-        if (!current.is_empty() && self.used.contains(current) && self.links.contains(current))
+        // Java keeps IDs literal. Trimming can create a link as well as break one.
+        if (!current.is_empty()
+            && (raw != current || self.used.contains(current))
+            && self.links.contains(current))
             || (raw != current && self.links.contains(raw))
         {
             return Err(node.issue(

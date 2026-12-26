@@ -286,13 +286,70 @@ async function inspectAudioLayers(page) {
     assert.equal(report.ok, false, xml);
     assert.equal(report.diagnostics.at(-1).path, reference.diagnostics.at(-1).path);
   }
+  // TypeScript trims these Java identities into existing mixer links.
+  // Rust refuses the new association at the original ID before publication.
+  for (const [id, suffix] of [
+    ['java-group-1', ''],
+    ['java-track-1', '/audioLayers[1]/audioLayer[1]'],
+  ]) {
+    const xml = initial.replace(`uniqueId="${id}"`, `uniqueId=" ${id} "`);
+    const reference = readProjectXml(xml);
+    assert.ok(reference.ok);
+    const saved = reference.value.saveToString();
+    assert.ok(saved.includes(`uniqueId="${id}"`) && saved.includes(`association="${id}"`));
+    const { report } = await rust(xml, undefined, page);
+    assert.equal(report.ok, false);
+    assert.equal(
+      report.diagnostics.at(-1).path,
+      `/blueData/score[1]/audioLayerGroup[1]${suffix}/@uniqueId`,
+    );
+    invalid.push(xml);
+  }
   for (const kind of ['AudioFile', 'PolyObject']) {
     const input = `<blueData><score><audioLayerGroup><tracks><track><soundObject type="blue.soundObject.${kind}"/></track></tracks></audioLayerGroup></score></blueData>`;
     await retainedTraversal(input, page, 'type', 'TRACK-ELECTRON-PLACEMENT', (saved) =>
       assert.ok(saved.includes('type="blue.soundObject.' + kind + '"')),
     );
   }
+  async function checkRustReload(xml) {
+    const project = new Project();
+    try {
+      assert.ok(JSON.parse(project.loadXml(xml, 'example', 'corpus')).ok);
+      const saved = project.saveXml();
+      for (const source of [xml, saved]) {
+        const { report } = await rust(source, undefined, page, false, saved);
+        assert.ok(report.ok, JSON.stringify(report));
+      }
+      return saved;
+    } finally {
+      project.free();
+    }
+  }
+  const sentinel =
+    '<blueData><score><audioLayerGroup uniqueId=" null "><audioLayer uniqueId="t"/></audioLayerGroup></score><mixer><channelListGroups><channelList association="null"/></channelListGroups></mixer></blueData>';
+  const sentinelSaved = await checkRustReload(sentinel);
+  assert.ok(sentinelSaved.includes('uniqueId="null"'));
+  // Exercise both alternative reference sources without an attribute-form
+  // mixer link that could mask a missed child association or Clips target.
+  for (const owner of [
+    '<mixer><channelListGroups><channelList association="g"><channel><association>t</association><name>Other</name></channel></channelList></channelListGroups></mixer>',
+    '<clips version="1"><scene id="s" name="S" color="#ffffff"><stop groupId="g" trackId="t"/></scene></clips>',
+  ]) {
+    const exact = `<blueData><score><audioLayerGroup uniqueId="g"><audioLayer uniqueId="t"/></audioLayerGroup></score>${owner}</blueData>`;
+    const saved = await checkRustReload(exact);
+    assert.ok(saved.includes('uniqueId="t"'));
+    assert.ok(saved.includes(owner.startsWith('<clips') ? 'trackId="t"' : 'association="t"'));
+    const padded = exact.replace('uniqueId="t"', 'uniqueId=" t "');
+    const { report } = await rust(padded, undefined, page);
+    assert.equal(report.ok, false);
+    assert.equal(
+      report.diagnostics.at(-1).path,
+      '/blueData/score[1]/audioLayerGroup[1]/audioLayer[1]/@uniqueId',
+    );
+    invalid.push(padded);
+  }
   const cases = { initial, invalid };
+  execFileSync(native, ['--replacements'], { input: JSON.stringify([initial, invalid]) });
   await assertAtomicMigration(cases, Project);
   if (page) await page.evaluate(assertAtomicMigration, cases);
   console.log('Historical Audio Layer XML:', valid.length, 'accepted,', invalid.length, 'rejected');

@@ -418,6 +418,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 - **210i. [Historical Track automation](specs/project-xml/evidence.md#phase-210i-historical-track-automation).** Preserve exact points and coarse resolution between them. Compare Java 2.10.3 Audio Layer saves independently.
 - **210j. [Historical mixer switches](specs/project-xml/evidence.md#phase-210j-historical-mixer-switches).** Recover the two early TypeScript forms including a disabled Master mixer. Keep non-unity volume unresolved.
+- **210k. [Legacy link identity](specs/project-xml/evidence.md#phase-210k-legacy-link-identity).** Refuse accidental mixer and Clips links when converting Audio Layer IDs. Preserve safe, unlinked normalization.
 
 - **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate. See [211a Two-way authored composition exchange](changes/exchange-authored-composition/proposal.md), [211b Exchanged composition audio](changes/compare-exchanged-composition-audio/proposal.md).
 

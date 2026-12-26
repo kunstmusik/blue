@@ -123,6 +123,54 @@ fn generated_ids_never_take_a_mixer_link_from_a_later_layer() {
 }
 
 #[test]
+fn trimming_a_legacy_id_must_not_capture_an_unrelated_mixer_link() {
+    let mut doc = ProjectDocument::default();
+    let initial = r#"<blueData><score trackLayerMuteSoloMode="audio">
+      <audioLayerGroup uniqueId="g"><audioLayer uniqueId="t"/></audioLayerGroup>
+    </score><mixer><enabled>true</enabled><channelListGroups><channelList association="g">
+      <channel association="t"><name>Other</name><muted>true</muted></channel>
+    </channelList></channelListGroups></mixer></blueData>"#;
+    assert!(doc.load_xml(initial, "initial", "original").ok);
+    let before = doc.project().unwrap().save_xml();
+    let id = doc.document_id().to_owned();
+    let revision = doc.revision();
+    let history = doc.history_state();
+    for (key, suffix) in [("g", ""), ("t", "/audioLayer[1]")] {
+        let xml = initial.replace(
+            &format!(r#"uniqueId="{key}""#),
+            &format!(r#"uniqueId=" {key} ""#),
+        );
+        let report = doc.load_xml(&xml, "bad", "replacement");
+        assert!(!report.ok, "{key}");
+        let issue = &report.diagnostics.last().unwrap().issue;
+        assert_eq!(issue.code, "reference");
+        assert_eq!(
+            issue.path,
+            format!("/blueData/score[1]/audioLayerGroup[1]{suffix}/@uniqueId")
+        );
+        assert_eq!(doc.document_id(), id);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.history_state(), history);
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+    }
+}
+
+#[test]
+fn null_is_a_mixer_sentinel_but_a_literal_clip_target() {
+    let input = r#"<blueData><score><audioLayerGroup uniqueId="g"><audioLayer uniqueId=" null "/></audioLayerGroup></score>
+    <mixer><channelListGroups><channelList association="g"><channel><association>null</association><name>Other</name></channel></channelList></channelListGroups></mixer></blueData>"#;
+    let xml = saved(input);
+    assert!(xml.contains(r#"uniqueId="null""#));
+    assert_eq!(saved(&xml), xml);
+    let linked = input.replace("</blueData>", r##"<clips version="1"><scene id="s" name="S" color="#ffffff"><stop groupId="g" trackId="null"/></scene></clips></blueData>"##);
+    let report = ProjectDocument::default().load_xml(&linked, "bad", "test");
+    assert!(!report.ok);
+    let issue = &report.diagnostics.last().unwrap().issue;
+    assert_eq!(issue.code, "reference");
+    assert!(issue.path.ends_with("/audioLayer[1]/@uniqueId"));
+}
+
+#[test]
 fn generating_a_track_id_must_not_bind_a_dangling_clip() {
     let xml = r##"<blueData><score><audioLayerGroup uniqueId="g"><audioLayer uniqueId="&#xFEFF;"/></audioLayerGroup></score><clips version="1"><scene id="s" name="S" color="#ffffff"><stop groupId="g" trackId="migrated-track-1"/></scene></clips></blueData>"##;
     let report = ProjectDocument::default().load_xml(xml, "bad", "test");

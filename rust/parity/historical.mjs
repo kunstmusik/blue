@@ -234,6 +234,11 @@ export function legacyAudioLayerCases(java, typescript) {
       ],
     ],
     [
+      'unlinked padded IDs',
+      project('<audioLayerGroup uniqueId=" g "><audioLayer uniqueId=" t "/></audioLayerGroup>'),
+      ['uniqueId="g"', 'uniqueId="t"'],
+    ],
+    [
       'empty',
       project(legacy('') + legacy('<audioLayers/>')),
       ['uniqueId="migrated-group-1"', 'uniqueId="migrated-group-2"'],
