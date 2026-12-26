@@ -323,6 +323,7 @@ fn render(cx: &mut TestAppContext, view: &mut VisualTestContext, output: &Path) 
 
 fn verify_wave(wave: &[u8]) {
     let (rate, samples) = stereo_pcm16(wave);
+    eprintln!("Stereo PCM16, {rate} Hz, {} frames", samples.len());
     assert_eq!(rate, 44_100);
     let frame = |seconds: f64| (seconds * f64::from(rate)).round() as usize;
     assert!(
@@ -346,6 +347,7 @@ fn verify_wave(wave: &[u8]) {
             .filter(|pair| pair[0] <= 0 && pair[1] > 0)
             .count();
         let expected = (pitch * (end - start)).round() as usize;
+        eprintln!("{start}–{end} s, {pitch:.2} Hz target, {crossings} rising crossings");
         assert!(
             crossings.abs_diff(expected) <= 1,
             "at {start}s expected {expected} crossings, got {crossings}"
@@ -356,12 +358,13 @@ fn verify_wave(wave: &[u8]) {
         );
     }
     for (start, end) in [(0., 0.23), (0.52, 0.98), (1.52, 1.98), (2.15, 2.48)] {
-        assert!(
-            samples[frame(start)..frame(end)]
-                .iter()
-                .all(|sample| sample.unsigned_abs() <= 1),
-            "expected silence from {start}s to {end}s"
-        );
+        let peak = samples[frame(start)..frame(end)]
+            .iter()
+            .map(|sample| sample.unsigned_abs())
+            .max()
+            .unwrap();
+        eprintln!("{start}–{end} s, silence peak {peak}");
+        assert!(peak <= 1, "expected silence from {start}s to {end}s");
     }
 }
 

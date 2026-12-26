@@ -1,5 +1,7 @@
 //! Ordinary desktop input. Keep the reopened window available for playback checks.
 //! Project reads are checkpoints. The only substituted answers are file pickers.
+mod performance;
+
 use super::{
     Entity, Modifiers, ProjectDocument, ProjectEditor, TestAppContext, VisualTestContext,
     Workbench, click, fs, gpui, px, read, test_support, welcome, workbench,

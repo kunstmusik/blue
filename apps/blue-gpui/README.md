@@ -1706,6 +1706,12 @@ To run the opt-in authoring, replay and WAV render check from the repository roo
 node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- --ignored compose_from_welcome_save_reopen_play_and_render --test-threads=1
 ```
 
+For the longer study, the test uses Welcome and the actual editor controls to compose, save and reopen before playing. It measures replay and two WAV renders with a cancelled render between them. It substitutes picker replies and captures audio to temporary files.
+
+```sh
+node rust/toolchain.mjs gpui test --locked --bin Blue --features gpui-kit/test-support -- perform_ui_authored_composition --ignored --test-threads=1 --nocapture
+```
+
 To verify a library instrument through Copy, Paste, Undo, Redo, Save, reopen and Render to Disk, use the same engine and point `LIBCSOUND_PATH` at the Csound 7 library. Run these commands from the repository root. The test uses temporary SQLite and project directories and writes a disposable stereo WAV.
 
 ```sh
