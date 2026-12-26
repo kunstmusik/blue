@@ -4,7 +4,7 @@ Phase 205a was scoped against 19808f0b5. A Machine can repeat itself or inherit 
 
 Trace rust/crates/blue-data/src/project/score/render.rs through the repeated flag and Both guard against packages/blue-data/src/sound-objects/{machine,poly-object}.ts. Record when Electron allocates voices, schedules each output, resets local automation time and applies clipping. Separate placement control identity from per-occurrence private voice identity. Bound expansion before allocation and preserve deterministic refusal outside the verified forms. Keep the ordinary single-placement path intact.
 
-Treat the Machine’s own Repeat (timeBehavior=1) and RepeatClassic separately from a nonrepeating Machine under a repeating parent. The former enters the repeated guard directly. The latter also loses envelope eligibility at the parent. Resolve occurrence windows before binding private envelopes on these paths only. Keep the shared repeated and envelope guards for unqualified transforms, including simultaneous parent and child repetition. Pattern rows remain outside this slice.
+Treat the Machine’s own Repeat (timeBehavior=3) and RepeatClassic (timeBehavior=1) separately from a nonrepeating Machine under a repeating parent. The former enters the repeated guard directly. The latter also loses envelope eligibility at the parent. Resolve occurrence windows before binding private envelopes on these paths only. Keep the shared repeated and envelope guards for unqualified transforms, including simultaneous parent and child repetition. Pattern rows remain outside this slice.
 
 ## Failure and recovery
 

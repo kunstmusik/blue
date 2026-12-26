@@ -2380,6 +2380,53 @@ mod tests {
     }
 
     #[test]
+    fn repeated_machine_preview_and_late_refusal_stay_with_their_pass() {
+        let xml = include_str!("../../../../rust/fixtures/repeated-machine.blue");
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "repeated.blue", "live").ok);
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let owner = plan
+            .machine_channels()
+            .into_iter()
+            .next()
+            .unwrap()
+            .placement;
+        let gain = |value| vec![(owner.clone(), "gain".into(), value)];
+        let preview = player
+            .preview(&plan.document, doc.revision(), gain(0.5))
+            .unwrap();
+        assert_eq!(player.preview_values().len(), 4);
+        let mut old = Delivery::default();
+        let mut writes = 0;
+        old.drain(&plan, &queue, |write| {
+            let Write::Controls(values) = write else {
+                panic!("expected gain controls")
+            };
+            writes += values.len();
+            // Simulate a negative reply returning after Stop and replay.
+            player.stop();
+            player.enable_preview_test(&doc);
+            Err(DeliveryError::Rejected("retired pass".into()))
+        })
+        .unwrap();
+        assert_eq!(writes, 4);
+        assert!(player.preview_values().is_empty());
+        let new = player.live.as_ref().unwrap().queue();
+        assert!(new.take_notice().is_none());
+        let current = player
+            .preview(&plan.document, doc.revision(), gain(0.3))
+            .unwrap();
+        drop(preview);
+        assert_eq!(player.preview_values().len(), 4);
+        assert!(player.preview_values().iter().all(|target| target.2 == 0.3));
+        drop(current);
+        assert!(player.preview_values().is_empty());
+    }
+
+    #[test]
     fn machine_values_preview_commit_replay_decline_and_repeat_on_their_channel() {
         use blue_data::project::{
             BsbEdit, BsbPresetEdit, MachineEdit, ScoreLinePoint, SelectionEdit,

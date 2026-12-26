@@ -486,26 +486,118 @@ fn a_preset_recall_is_heard_and_a_phase_write_is_a_control_edit() {
     assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Manual));
 }
 
-/// Electron gives every repetition its own instrument, which one private
-/// channel cannot stand for.
+const REPEATED: &str = include_str!("../../../fixtures/repeated-machine.blue");
+
 #[test]
-fn a_repeated_both_machine_with_parameters_still_needs_audio_output() {
-    let xml = layer(&machine(Voice {
+fn repeated_both_machine_owns_each_cycle_and_restarts_the_ramp() {
+    for (mode, cycles) in [(1, 3), (3, 4)] {
+        let xml = REPEATED.replace("<timeBehavior>3", &format!("<timeBehavior>{mode}"));
+        let mut doc = load(&xml);
+        let saved = doc.project().unwrap().save_xml();
+        let reloaded = load(&saved);
+        let disk = doc.to_disk_csd().unwrap();
+        assert_eq!(disk, reloaded.to_disk_csd().unwrap());
+        assert_eq!(doc.to_csd().unwrap(), reloaded.to_csd().unwrap());
+        assert_eq!(disk.matches("\t660\t0.1\n").count(), cycles);
+        assert!(disk.contains("i2\t0.25\t1\n"));
+        assert_eq!(disk.contains("i5\t3.25\t0.5\n"), mode == 3);
+        let key = machines(&doc).remove(0);
+        let preview = doc.test_score_object(&key).unwrap();
+        assert!(preview.contains("i2\t1.25\t1"));
+        assert_eq!(preview.contains("i4\t3.25\t0.5"), mode == 3);
+        let plan = plan(&doc);
+        let state = plan.running_state(&doc).unwrap();
+        assert_eq!(channels(&plan, &key).len(), cycles * 2);
+        assert_eq!(
+            state.preview_values(&key, "gain", 0.4).unwrap().len(),
+            cycles
+        );
+        let change = machine_edit(&mut doc, &key, curve(true, &[(0., 1.), (1., 0.)]));
+        let next = plan.running_state(&doc).unwrap();
+        let lanes = state.automation_updates_to(&next).unwrap();
+        assert_eq!(lanes.len(), cycles);
+        let fresh = doc.to_realtime_engine_plan().unwrap();
+        for lane in lanes {
+            let compiled = fresh
+                .controls
+                .iter()
+                .find(|c| c.channel == lane.channel)
+                .unwrap();
+            assert!(lane.owned && lane.automation.is_some());
+            assert_eq!(lane.automation, compiled.automation);
+        }
+        doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.to_disk_csd().unwrap(), disk);
+    }
+}
+
+fn repeated_parent(child: &str) -> String {
+    format!(
+        r#"<soundObject type="blue.soundObject.PolyObject">
+        <startTime>0</startTime><subjectiveDuration>5</subjectiveDuration>
+        <timeBehavior>3</timeBehavior><soundLayer>{child}</soundLayer></soundObject>"#
+    )
+}
+
+#[test]
+fn a_repeated_parent_clips_before_allocating_and_keeps_the_copy_independent() {
+    let child = machine(Voice {
         output: "BOTH",
         ..VOICE
-    }))
-    .replace(
-        "<outputMode>BOTH</outputMode>",
-        "<outputMode>BOTH</outputMode><timeBehavior>1</timeBehavior>",
-    );
-    let error = load(&xml).to_realtime_engine_plan().unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("isn't supported in a repeated placement"),
-        "{}",
-        error.message
-    );
+    })
+    .replace("<outputMode>", "<timeBehavior>2</timeBehavior><outputMode>");
+    let xml = layer(&(repeated_parent(&child) + &child.replace("<startTime>0", "<startTime>3")))
+        .replace(
+            "</blueData>",
+            "<renderStartTime>2.25</renderStartTime></blueData>",
+        );
+    let mut doc = load(&xml);
+    let keys = machines(&doc);
+    let plan = plan(&doc);
+    let state = plan.running_state(&doc).unwrap();
+    assert_eq!(channels(&plan, &keys[0]).len(), 2);
+    assert_eq!(channels(&plan, &keys[1]).len(), 1);
+    machine_edit(&mut doc, &keys[0], turn(0.5));
+    let updates = update(&plan, &state, &doc);
+    assert_eq!(updates.values.len(), 2);
+    for value in updates.values {
+        assert!(channels(&plan, &keys[0]).contains(&value.channel));
+    }
+}
+
+#[test]
+fn repeated_both_rejects_stacked_repeats_and_excess_work() {
+    let child = machine(Voice {
+        output: "BOTH",
+        ..VOICE
+    })
+    .replace("<outputMode>", "<timeBehavior>1</timeBehavior><outputMode>");
+    let mixed = child.replace("<timeBehavior>1", "<timeBehavior>2");
+    // The Audio sibling itself needs no envelope. Only the mixed
+    // placement of the controlled Both child makes this unsupported.
+    let audio = machine(VOICE);
+    let first = audio.find("<graphicInterface>").unwrap();
+    let last = audio.find("</instrument>").unwrap();
+    let audio = format!("{}<graphicInterface/>{}", &audio[..first], &audio[last..]);
+    for (body, expected) in [
+        (
+            repeated_parent(&(mixed.clone() + &audio)),
+            "untransformed audio placement",
+        ),
+        (
+            repeated_parent(&child),
+            "isn't supported in a repeated placement",
+        ),
+        (
+            child.replace("<subjectiveDuration>2", "<subjectiveDuration>20000"),
+            "8192 candidate events",
+        ),
+    ] {
+        let doc = load(&layer(&body));
+        for error in [doc.to_csd().unwrap_err(), doc.to_disk_csd().unwrap_err()] {
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+    }
 }
 
 /// Rows are generated ahead of their steps, where no curve can be placed, so

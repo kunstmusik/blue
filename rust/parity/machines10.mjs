@@ -138,6 +138,72 @@ ${legacy ? '' : '<outputMode>AUDIO</outputMode><scoreGeneration mode="CSOUND_SCO
     ).replace('<renderStartTime>0', '<renderStartTime>2'),
   );
 
+  // Both notes of a cycle share a private instrument. Preserve fractional
+  // p1 while allocating new numbers after every sibling's initial reservation.
+  const repeat = (mode, notes) =>
+    both(0, notes)
+      .replace('<csoundBeats>2', '<csoundBeats>4.5')
+      .replace('<outputMode>', `<timeBehavior>${mode}</timeBehavior><outputMode>`);
+  const dual = 'i&lt;MACHINE_ID&gt;.1 0 1\ni&lt;MACHINE_ID&gt;.2 1 1\ni1 0.25 0.5 440 0.1';
+  for (const [name, mode] of [
+    ['Repeat', 3],
+    ['Classic', 1],
+  ]) {
+    const repeated = repeat(mode, dual);
+    add(`Both Machine ${name} independent cycles`, place(repeated));
+    add(
+      `Both Machine ${name} partial and skipped cycles`,
+      place(repeated)
+        .replace('<renderStartTime>0', '<renderStartTime>2.25')
+        .replace('<renderEndTime>-1', '<renderEndTime>4.25'),
+    );
+    add(
+      `Both Machine ${name} short period with overlapping tails`,
+      place(repeated.replace('<outputMode>', '<repeatPoint>1.5</repeatPoint><outputMode>')),
+    );
+  }
+  add(
+    'Both Machine Repeat numeric target is not a private occurrence',
+    place(repeat(3, 'i&lt;MACHINE_ID&gt; 0 1\ni2.7 0.25 0.25')),
+  );
+  add(
+    'Both Machine Repeat numeric target cannot retain a clipped voice',
+    place(repeat(3, 'i&lt;MACHINE_ID&gt; 0.5 0.5\ni2.7 0 0.25')).replace(
+      '<renderEndTime>-1',
+      '<renderEndTime>0.25',
+    ),
+  );
+  add(
+    'Both Machine Repeat fractional placement and rebasing',
+    place(
+      repeat(3, 'i&lt;MACHINE_ID&gt; 0.1 0.9').replace('<csoundBeats>0', '<csoundBeats>0.2'),
+    ).replace('<renderStartTime>0', '<renderStartTime>0.15'),
+  );
+  add(
+    'Both Machine Repeat bare sibling reserves each cycle before controlled sibling',
+    place(repeat(3, dual).replace(instrument, plain) + repeat(3, dual)),
+  );
+  add(
+    'Both Machine Repeat follows a bare Audio Machine in registration order',
+    place(voice(0).replace(instrument, plain) + repeat(3, dual)),
+  );
+  const mixed = (text) =>
+    place(
+      `<soundObject type="blue.soundObject.PolyObject">
+<startTime>0</startTime><subjectiveDuration>2</subjectiveDuration><timeBehavior>3</timeBehavior>
+<soundLayer>${both(0, text).replace('<outputMode>', '<timeBehavior>2</timeBehavior><outputMode>')}${voice(0).replace(instrument, plain)}</soundLayer>
+</soundObject>`,
+    );
+  add('Both Machine Repeat ordinary score beside active audio', mixed('i1 0 2 440 0.1'));
+  add('Both Machine Repeat empty score beside active audio', mixed(''));
+  add('Both Machine Repeat empty source', place(repeat(3, '')));
+  add(
+    'Both Machine Repeat beside a copy and two linked voices',
+    place(
+      repeat(3, dual) + cut + instance + instance.replace('<csoundBeats>0', '<csoundBeats>1'),
+    ).replace('<soundObjectLibrary/>', `<soundObjectLibrary>${definition}</soundObjectLibrary>`),
+  );
+
   // A parent that sends the notes elsewhere takes them out of the voice.
   const retarget =
     '<noteProcessorChain><noteProcessor type="blue.noteProcessor.EqualsProcessor"><pfield>1</pfield><value>1</value></noteProcessor></noteProcessorChain>';

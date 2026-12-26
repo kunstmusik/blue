@@ -48,6 +48,57 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
       layer(phrase(2, 200) + phrase(0, 100)) +
       layer(phrase(0, 400), ' muted="true"'),
   );
+  const both = object(
+    'Machine',
+    `<startTime>0.25</startTime><subjectiveDuration>2</subjectiveDuration><timeBehavior>2</timeBehavior>
+<outputMode>BOTH</outputMode><scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT">
+<code/><noteText>i&lt;MACHINE_ID&gt; 0 1.75
+i1 0.5 0.5 660 0.1</noteText><commandLine/></scoreGeneration><comment/>
+<instrument type="blue.orchestra.BlueSynthBuilder"><name>Parent cycles</name>
+<instrumentText>kAmp = &lt;level&gt; * &lt;gain&gt;</instrumentText><graphicInterface/>
+<parameterList>
+<parameter uniqueId="gain" name="gain" min="0" max="1" value="0.2"/>
+<parameter uniqueId="level" name="level" min="0" max="1" value="0.25" automationEnabled="true">
+<line min="0" max="1" version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></line>
+</parameter></parameterList></instrument>`,
+  );
+  for (const [name, mode] of [
+    ['Repeat', 3],
+    ['Classic', 1],
+  ]) {
+    const parent = object(
+      'PolyObject',
+      `<startTime>1</startTime><subjectiveDuration>5</subjectiveDuration><timeBehavior>${mode}</timeBehavior>` +
+        layer(both),
+    );
+    add(`Both Machine ${name} on parent`, place(parent));
+    add(
+      `Both Machine ${name} on clipped parent`,
+      place(parent)
+        .replace('<renderStartTime>0', '<renderStartTime>3.5')
+        .replace('<renderEndTime>-1', '<renderEndTime>4.75'),
+    );
+  }
+  const withMutedAudio = object(
+    'PolyObject',
+    '<startTime>1</startTime><subjectiveDuration>5</subjectiveDuration><timeBehavior>3</timeBehavior>' +
+      layer(both + phrase(2, 200)) +
+      layer(both.replace('<outputMode>BOTH', '<outputMode>AUDIO'), ' muted="true"'),
+  );
+  add(
+    'Both Machine Repeat muted audio cannot shorten parent period',
+    place(withMutedAudio).replace('<renderStartTime>0', '<renderStartTime>4'),
+  );
+  add(
+    'Both Machine Repeat empty AudioFile cannot shorten parent period',
+    place(
+      object(
+        'PolyObject',
+        '<startTime>1</startTime><subjectiveDuration>5</subjectiveDuration><timeBehavior>3</timeBehavior>' +
+          layer(both + phrase(2, 200) + object('AudioFile', '<soundFileName/><csoundPostCode/>')),
+      ),
+    ).replace('<renderStartTime>0', '<renderStartTime>4'),
+  );
   add('nested scale and chronological placement', place(nested));
   add(
     'nested bounded render',

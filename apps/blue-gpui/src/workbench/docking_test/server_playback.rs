@@ -5,6 +5,7 @@ mod blue_x7;
 mod clips;
 mod control_edits;
 mod live_cells;
+mod machines;
 mod scheduled;
 use super::{click_transport, open_input};
 use crate::{

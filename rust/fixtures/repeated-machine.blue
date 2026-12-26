@@ -1,0 +1,72 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Both repeat study</title>
+    <author>Blue</author>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>1</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>ifreq = p4
+iamp = p5
+aenv linseg 0, 0.01, 1, p3 - 0.02, 1, 0.01, 0
+aout poscil aenv * iamp, ifreq
+outs aout * 0, aout</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS">
+        <csoundBeats>0</csoundBeats>
+      </startTime>
+      <subjectiveDuration type="BEATS">
+        <csoundBeats>4</csoundBeats>
+      </subjectiveDuration>
+      <name>SoundObject Layer Group</name>
+      <timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.Machine">
+          <startTime>0.25</startTime><subjectiveDuration>3.5</subjectiveDuration>
+          <timeBehavior>3</timeBehavior><outputMode>BOTH</outputMode>
+          <scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT">
+            <code/><noteText>i&lt;MACHINE_ID&gt; 0 1
+i1 0.125 0.25 660 0.1</noteText><commandLine/>
+          </scoreGeneration>
+          <comment/>
+          <instrument type="blue.orchestra.BlueSynthBuilder">
+            <name>Repeat</name>
+            <instrumentText>kTail linsegr 1, 0.125, 0
+aTone poscil &lt;gain&gt; * &lt;level&gt; * kTail, 330
+outs aTone, aTone * 0</instrumentText>
+            <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="gain-slider">
+                <objectName>gain</objectName><automationAllowed>true</automationAllowed><value>0.2</value>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="level-slider">
+                <objectName>level</objectName><automationAllowed>true</automationAllowed><value>0.25</value>
+              </bsbObject>
+            </bsbObject></graphicInterface>
+            <parameterList>
+              <parameter uniqueId="gain" name="gain" min="0" max="1" value="0.2"/>
+              <parameter uniqueId="level" name="level" min="0" max="1" value="0.25" automationEnabled="true">
+                <line min="0" max="1" version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></line>
+              </parameter>
+            </parameterList>
+          </instrument>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>
