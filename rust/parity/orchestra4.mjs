@@ -97,6 +97,12 @@ export function orchestraCases({ add, canonical, sparse, rejectSubset }) {
     'ordered classic and modern effect UDOs',
     chain('pre', effect('CLASSIC', 'First') + effect('MODERN', 'Last')),
   );
+  // Check activation independently of the Java UI's Arrangement listener.
+  // A missing source falls back to Master. Preserve any unrelated insert.
+  const missing = canonical
+    .replace('<enabled>false', '<enabled>true')
+    .replace('outs aout, aout', 'blueMixerOut aout, aout');
+  add('arrangement without an instrument strip', missing);
   const send =
     '<send><sendChannel>Bus</sendChannel><level>0.25</level><parameter uniqueId="send-gain" name="Send Amount" label="" min="0" max="1" value="0.25"/></send>';
   add('post send with effect', chain('post', effect('MODERN', 'Gain') + send));
@@ -179,6 +185,10 @@ export function orchestraCases({ add, canonical, sparse, rejectSubset }) {
   const gain =
     '<effect><name>Gain</name><code>aout1 = ain1 * &lt;gain&gt;&#10;aout2 = ain2 * &lt;gain&gt;</code><bsbParameterList><parameter uniqueId="fx-gain" name="gain" value="0.75"/></bsbParameterList></effect>';
   add('effect parameters and legacy container', chain('pre', gain));
+  add(
+    'unmatched strip retains its effect, parameter and route',
+    chain('pre', gain).replace('association="1"', 'association="99"'),
+  );
   add(
     'automated post effect with pre send',
     chain(

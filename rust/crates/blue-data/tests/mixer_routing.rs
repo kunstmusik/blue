@@ -556,3 +556,70 @@ fn distinct_legacy_names_that_share_a_bus_cannot_mask_dormant_send_feedback() {
     apply(&mut doc, repair);
     assert_eq!(channel(&doc, "Bus").pre[0].name, "Bus A");
 }
+
+#[test]
+fn activation_preserves_unmatched_effects_and_routes_missing_strips_to_master() {
+    let (before, rest) = STUDY
+        .split_once(r#"<channelList list="channels">"#)
+        .unwrap();
+    let (_, after) = rest.split_once("</channelList>").unwrap();
+    let gain = r#"<effect><name>Insert</name><code>aout1 = ain1 * &lt;gain&gt;
+aout2 = ain2 * &lt;gain&gt;</code><bsbParameterList><parameter uniqueId="unmatched-gain" name="gain" value="0.75"/></bsbParameterList></effect>"#;
+    let orphan = strip("Absent", "Bus", gain, "");
+    let associated = orphan.replacen("<channel>", r#"<channel association="99">"#, 1);
+    for channels in ["", &orphan, &associated] {
+        let source =
+            format!(r#"{before}<channelList list="channels">{channels}</channelList>{after}"#);
+        let doc = load(&source);
+        let saved = xml(&doc);
+        let reopened = load(&saved);
+        assert_eq!(xml(&reopened), saved);
+        for project in [&doc, &reopened] {
+            let snapshot = project.mixer_snapshot();
+            assert!(!snapshot.channels.iter().any(|c| c.name == "1"));
+            let stray = snapshot.channels.iter().find(|c| c.name == "Absent");
+            if channels.is_empty() {
+                assert!(stray.is_none());
+            } else {
+                let preserved = stray.unwrap();
+                let parameter = saved
+                    .split_once(r#"uniqueId="unmatched-gain""#)
+                    .unwrap()
+                    .1
+                    .split('>')
+                    .next()
+                    .unwrap();
+                assert!(parameter.contains(r#"value="0.75""#), "{parameter}");
+                assert_eq!(
+                    saved.contains(r#"association="99""#),
+                    channels == associated
+                );
+                assert_eq!(preserved.output, "Bus");
+                assert_eq!(preserved.pre.len(), 1);
+                assert_eq!(preserved.pre[0].name, "Insert");
+                assert!(preserved.post.is_empty());
+            }
+        }
+        for (first, second) in [
+            (doc.to_csd().unwrap(), reopened.to_csd().unwrap()),
+            (doc.to_disk_csd().unwrap(), reopened.to_disk_csd().unwrap()),
+        ] {
+            assert_eq!(first, second);
+            let writes: Vec<_> = first
+                .lines()
+                .filter(|line| line.contains("aTone") && line.contains("+="))
+                .map(|line| line.split_whitespace().collect::<Vec<_>>())
+                .collect();
+            assert_eq!(
+                writes,
+                [
+                    ["ga_bluesub_Master_0", "+=", "aTone"],
+                    ["ga_bluesub_Master_1", "+=", "aTone"]
+                ]
+            );
+            if !channels.is_empty() {
+                assert!(first.contains("ga_bluesub_Bus_0\t+=\tga_bluemix_0_0"));
+            }
+        }
+    }
+}
