@@ -288,7 +288,9 @@ impl<'p> ParameterDefault<'p> {
                 let y = point.attr_number("value")?;
                 if automation.points.last().is_some_and(|p| p.0 > x)
                     || !(self.min..=self.max).contains(&y)
-                    || automation.resolution.value > 0.0
+                    // Legacy points are absolute and unsnapped. A v2 Line
+                    // normalizes on reload, so only migrate a lossless value.
+                    || automation.resolution.normalize_line_value(y, self.min, self.max) != y
                 {
                     return Err(point.unsupported("historical point"));
                 }

@@ -172,6 +172,62 @@ async function assertAtomicMigration({ initial, invalid }, Binding) {
   }
 }
 
+async function inspectTrackResolution(kind, initial, page) {
+  const withResolution = (attributes) => initial.replace('min="-96"', `${attributes} min="-96"`);
+  const exact = withResolution('resolution="0.5"');
+  for (const [xml, resolution] of [
+    [exact, '0.5'],
+    [withResolution('resolution="2" bdresolution="0.500"'), '0.500'],
+  ]) {
+    await inspect(xml, page, false, (saved) => assertCombinedSave(kind, saved, resolution));
+  }
+
+  for (const [attr, expected, midpoint] of [
+    ['resolution', '1E+1', -100],
+    ['bdresolution', '10', -90],
+  ]) {
+    const coarse = withResolution(`${attr}="10"`)
+      .replace('value="-12"', 'value="-96"')
+      .replace('value="-3"', 'value="-86"');
+    const atOne = (xml) =>
+      readProjectXml(xml)
+        .value.getMixer()
+        .getAllSourceChannels()[0]
+        .getLevelParameter()
+        .getValue(1);
+    assert.equal(atOne(coarse), midpoint);
+    await inspect(coarse, page, false, (saved) => {
+      assert.equal(saved.split(`bdresolution="${expected}"`).length - 1, 2);
+      assert.equal(atOne(saved), midpoint);
+    });
+  }
+  // TypeScript preserves raw points once but snaps or clamps the new Line on
+  // reload. Rust rejects these replacements before changing the open project.
+  const invalid = [];
+  for (const [value, changed] of [
+    ['-3.25', '-3.5'],
+    ['-96.5', '-96.0'],
+    ['12.5', '12.0'],
+  ]) {
+    const xml = exact.replace('time="2" value="-3"', `time="2" value="${value}"`);
+    const original = readProjectXml(xml);
+    assert.ok(original.ok);
+    const saved = original.value.saveToString();
+    assert.ok(saved.includes(`<linePoint x="2.0" y="${value}"/>`));
+    const reopened = readProjectXml(saved);
+    assert.ok(reopened.ok);
+    assert.ok(reopened.value.saveToString().includes(`<linePoint x="2.0" y="${changed}"/>`));
+    const { report } = await rust(xml, undefined, page);
+    assert.equal(report.ok, false);
+    assert.equal(
+      report.diagnostics.at(-1).path,
+      '/blueData/mixer[1]/channelListGroups[1]/channelList[1]/channel[1]/parameter[1]/points[1]/point[2]',
+    );
+    invalid.push(xml);
+  }
+  return invalid;
+}
+
 async function inspectAudioLayers(page) {
   const fixture = (kind) =>
     readFileSync(
@@ -192,7 +248,7 @@ async function inspectAudioLayers(page) {
         first = saved;
       });
       assert.ok(original.ok && canonical.ok);
-      const invalid = [];
+      const invalid = await inspectTrackResolution(kind, initial, page);
       for (const [xml, path, tsPath] of combinedFailures(initial)) {
         const reference = readProjectXml(xml);
         assert.equal(reference.ok, false);

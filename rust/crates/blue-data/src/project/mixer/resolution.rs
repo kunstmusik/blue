@@ -31,17 +31,32 @@ impl Resolution {
         }
     }
     pub fn read(node: &Element) -> Result<Self> {
-        let mut text = String::from("-1");
-        if node.attr("resolution").is_some() {
-            let value = node.attr_number("resolution")?;
-            let rounded = scaled(value, 5, false)
-                .ok_or_else(|| node.unsupported("legacy control resolution"))?;
-            text = super::super::xml::number(rounded as f64 / 100000.0);
-        }
+        let legacy = if node.attr("resolution").is_some() {
+            Some(
+                scaled(node.attr_number("resolution")?, 5, false)
+                    .ok_or_else(|| node.unsupported("legacy control resolution"))?,
+            )
+        } else {
+            None
+        };
         if let Some(exact) = node.attr("bdresolution") {
-            text = exact.into();
+            return Self::parse(node, exact);
         }
-        Self::parse(node, &text)
+        match legacy {
+            None => Ok(Self::default()),
+            Some(rounded) => Self::stripped_legacy(node, rounded),
+        }
+    }
+    // Java strips trailing zeros after rounding to five places. Keeping
+    // the resulting negative scale matters when interpolating coarse steps.
+    fn stripped_legacy(node: &Element, rounded: i128) -> Result<Self> {
+        if rounded == 0 {
+            return Self::parse(node, "0");
+        }
+        let digits = rounded.to_string();
+        let significant = digits.trim_end_matches('0');
+        let exponent = (digits.len() - significant.len()) as i32 - 5;
+        Self::parse(node, &format!("{significant}e{exponent}"))
     }
     pub fn for_slider(node: &Element) -> Result<Self> {
         if let Some(value) = node.one("bdresolution") {
@@ -72,15 +87,7 @@ impl Resolution {
         }
         match legacy {
             None => Self::parse(node, "0.1"),
-            Some(0) => Self::parse(node, "0"),
-            Some(rounded) => {
-                // Legacy banks strip trailing zeros after rounding to five places.
-                // Preserve the resulting negative scale for coarse quantization.
-                let digits = rounded.to_string();
-                let significant = digits.trim_end_matches('0');
-                let exponent = (digits.len() - significant.len()) as i32 - 5;
-                Self::parse(node, &format!("{significant}e{exponent}"))
-            }
+            Some(rounded) => Self::stripped_legacy(node, rounded),
         }
     }
     fn legacy_slider(node: &Element) -> Result<Self> {
@@ -278,6 +285,33 @@ mod tests {
         assert_eq!(scaled(1.125, 2, false), Some(113));
         assert_eq!(scaled(-1.125, 2, true), Some(-113));
         assert_eq!(scaled(-0.1, 1, true), Some(-2));
+    }
+
+    #[test]
+    fn coarse_legacy_steps_keep_their_scale_between_authored_points() {
+        for (attribute, expected, midpoint) in
+            [("resolution", "1E+1", -100.), ("bdresolution", "10", -90.)]
+        {
+            let input = format!(
+                r#"<parameter uniqueId="gain" name="Volume" label="dB"
+                min="-96" max="12" enabled="true" {attribute}="10">
+                <points><point time="0" value="-96"/><point time="2" value="-86"/></points>
+                </parameter>"#
+            );
+            let parameter = Parameter::read(&Element::parse(&input).unwrap(), "").unwrap();
+            assert_eq!(parameter.automation.value_at(1.), midpoint);
+            let mut writer = Writer::default();
+            parameter.write(&mut writer);
+            let saved = writer.finish();
+            assert_eq!(
+                saved
+                    .matches(&format!(r#"bdresolution="{expected}""#))
+                    .count(),
+                2
+            );
+            let reloaded = Parameter::read(&Element::parse(&saved).unwrap(), "").unwrap();
+            assert_eq!(reloaded.automation.value_at(1.), midpoint);
+        }
     }
 
     #[test]

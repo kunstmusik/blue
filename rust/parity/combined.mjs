@@ -42,7 +42,7 @@ export function combinedCases(kind, fixture) {
 }
 
 // Pin input facts independent of the two writers agreeing with each other.
-export function assertCombinedSave(kind, saved) {
+export function assertCombinedSave(kind, saved, resolution) {
   const java = kind === 'java';
   const id = java ? 'java-param-1' : 'ts-param-2';
   const prefix = java ? 'java' : 'ts';
@@ -88,6 +88,11 @@ export function assertCombinedSave(kind, saved) {
     .split('</channel>')[0];
   const volume = channel.split(`<parameter uniqueId="${id}"`)[1].split('</parameter>')[0];
   assert.match(volume, /name="Volume".*automationEnabled="true"/);
+  if (resolution !== undefined) {
+    assert.match(volume, /<line [^>]*version="2"/);
+    const attribute = `bdresolution="${resolution}"`;
+    assert.deepEqual(volume.match(/bdresolution="[^"]+"/g), [attribute, attribute]);
+  }
   assert.deepEqual(volume.match(/<linePoint [^>]+>/g), [
     '<linePoint x="0.0" y="-12.0"/>',
     '<linePoint x="2.0" y="-3.0"/>',

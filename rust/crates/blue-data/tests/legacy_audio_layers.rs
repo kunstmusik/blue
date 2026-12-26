@@ -189,3 +189,88 @@ fn missing_track_targets_keep_nested_paths_through_frozen_and_poly_wrappers() {
         "/blueData/score[1]/audioLayerGroup[1]/tracks[1]/track[1]/soundObject[1]/soundLayer[2]/soundObject[1]/soundObject[1]/soundObjectReference[1]/@soundObjectLibraryID"
     );
 }
+
+fn legacy_track_volume(resolution: &str, value: &str) -> String {
+    format!(
+        r#"<blueData version="2.3.0">
+  <mixer><enabled>true</enabled><channelListGroups><channelList association="g">
+    <channel association="t"><name>Track</name><outChannel>Master</outChannel>
+      <parameter name="Volume" label="dB" uniqueId="gain" min="-96" max="12"
+                 value="0" enabled="true" {resolution}>
+        <points><point time="0" value="-12"/><point time="2" value="{value}"/></points>
+      </parameter>
+    </channel>
+  </channelList></channelListGroups><channel><name>Master</name></channel></mixer>
+  <score><audioLayerGroup name="Mix" uniqueId="g"><audioLayers>
+    <audioLayer name="Track" uniqueId="t" automationSelectedIndex="0">
+      <parameterId>gain</parameterId>
+    </audioLayer>
+  </audioLayers></audioLayerGroup></score>
+</blueData>"#
+    )
+}
+
+#[test]
+fn exact_legacy_track_points_survive_absolute_line_migration() {
+    for (attributes, resolution, value) in [
+        (r#"resolution="0.5""#, "0.5", "-3"),
+        (r#"resolution="0.500004""#, "0.5", "-3.5"),
+        (r#"resolution="2" bdresolution="0.250""#, "0.250", "-3.25"),
+    ] {
+        let xml = saved(&legacy_track_volume(attributes, value));
+        assert_eq!(saved(&xml), xml);
+        assert!(xml.contains("<parameterId>gain</parameterId>"));
+        let parsed = roxmltree::Document::parse(&xml).unwrap();
+        let parameter = parsed
+            .descendants()
+            .find(|n| n.attribute("uniqueId") == Some("gain"))
+            .unwrap();
+        assert_eq!(parameter.attribute("automationEnabled"), Some("true"));
+        let line = parameter
+            .children()
+            .find(|n| n.has_tag_name("line"))
+            .unwrap();
+        assert_eq!(line.attribute("version"), Some("2"));
+        for node in [parameter, line] {
+            assert_eq!(node.attribute("bdresolution"), Some(resolution));
+        }
+        let points: Vec<_> = line
+            .children()
+            .filter(|n| n.has_tag_name("linePoint"))
+            .map(|p| {
+                (
+                    p.attribute("x").unwrap(),
+                    p.attribute("y").unwrap().parse::<f64>().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            points,
+            [("0.0", -12.), ("2.0", value.parse::<f64>().unwrap())]
+        );
+    }
+}
+
+#[test]
+fn lossy_legacy_track_points_reject_the_whole_replacement() {
+    let mut doc = ProjectDocument::default();
+    let fixture = |value| legacy_track_volume(r#"resolution="0.5""#, value);
+    assert!(doc.load_xml(&fixture("-3"), "initial", "original").ok);
+    let before = doc.project().unwrap().save_xml();
+    let id = doc.document_id().to_owned();
+    let revision = doc.revision();
+    let history = doc.history_state();
+    for value in ["-3.25", "-3.000000000000001", "-96.5", "12.5"] {
+        let report = doc.load_xml(&fixture(value), "bad", "replacement");
+        assert!(!report.ok, "{value}");
+        let issue = &report.diagnostics.last().unwrap().issue;
+        assert_eq!(
+            issue.path,
+            "/blueData/mixer[1]/channelListGroups[1]/channelList[1]/channel[1]/parameter[1]/points[1]/point[2]"
+        );
+        assert_eq!(doc.document_id(), id);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.history_state(), history);
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+    }
+}

@@ -177,6 +177,26 @@ export function legacyAudioLayerCases(java, typescript) {
       ],
     ],
     [
+      'Java 2.10.3 Audio Layer writer spelling',
+      typescript
+        .replaceAll(/ automationSelectedIndex="\d+"/g, '')
+        .replaceAll(/type="beats">(\d+)</g, 'type="BEATS"><csoundBeats>$1.0</csoundBeats><')
+        .replaceAll('>LINEAR<', '>Linear<')
+        .replace('</audioClip>', '<backgroundColor>-12566464</backgroundColor></audioClip>'),
+      [
+        'association="ts-track-1"',
+        'uniqueId="ts-track-1" automationSelectedIndex="0"',
+        '<fileStart>0.25</fileStart>',
+        '<csoundBeats>1</csoundBeats>',
+        '<csoundBeats>2</csoundBeats>',
+        '<fadeInType>Linear</fadeInType>',
+        '<backgroundColor>-12566464</backgroundColor>',
+        '<parameterId>ts-param-1</parameterId>',
+        '<parameterId>ts-param-2</parameterId>',
+        'uniqueId="ts-track-2" automationSelectedIndex="-1"',
+      ],
+    ],
+    [
       'mixed',
       project(mixed),
       [
