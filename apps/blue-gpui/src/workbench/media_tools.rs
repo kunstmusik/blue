@@ -92,6 +92,7 @@ impl MediaTools {
 
     pub(super) fn focus(&self, key: PanelKey, cx: &App) -> Option<FocusHandle> {
         match key {
+            PanelKey::AudioPlayer => Some(self.audio.focus_handle(cx)),
             PanelKey::FileManager => Some(self.files.focus_handle(cx)),
             PanelKey::SoundFontViewer => Some(self.font.focus_handle(cx)),
             _ => None,

@@ -69,12 +69,7 @@ impl Render for AudioFilePlayer {
                             .when(!ready, |button| button.opacity(0.5))
                             .child(Icon::new(glyph).size(unit(16.)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.playing {
-                                    this.stop(cx);
-                                    cx.notify();
-                                } else {
-                                    this.play(cx);
-                                }
+                                this.toggle_playback(cx);
                             })),
                     )
                     .child(
@@ -85,8 +80,7 @@ impl Render for AudioFilePlayer {
                             .when(!ready, |button| button.opacity(0.5))
                             .child(Icon::new(IconName::Repeat).size(unit(16.)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.looping = !this.looping;
-                                cx.notify();
+                                this.toggle_loop(cx);
                             })),
                     )
                     .child(
@@ -123,9 +117,61 @@ impl Render for AudioFilePlayer {
 }
 
 impl AudioFilePlayer {
+    fn preview_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || event.keystroke.modifiers != Modifiers::default() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        // Holding a key must never repeatedly launch the preview engine or picker.
+        if event.is_held {
+            return;
+        }
+        match key {
+            "o" => self.pick(window, cx),
+            "escape" if self.pending.is_some() => {
+                self.clear(cx);
+                cx.notify();
+            }
+            "escape" if self.playing || self.position > 0. => {
+                self.stop(cx);
+                self.position = 0.;
+                cx.notify();
+            }
+            _ if self.media.is_none() => return,
+            "space" => self.toggle_playback(cx),
+            "l" => self.toggle_loop(cx),
+            "left" | "right" | "home" | "end" => {
+                let Some(media) = &self.media else { return };
+                let duration = media.duration();
+                let next = match key {
+                    "home" => 0.,
+                    "end" => duration,
+                    "left" => (self.position - 1.).max(0.),
+                    _ => (self.position + 1.).min(duration),
+                };
+                if next != self.position {
+                    self.seek(next / duration, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn toggle_loop(&mut self, cx: &mut Context<Self>) {
+        self.looping = !self.looping;
+        cx.notify();
+    }
+
     fn waveform(&self, cx: &Context<Self>) -> impl IntoElement {
         let frame = div()
             .id("audio-preview-waveform")
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .role(Role::Group)
+            .aria_label("Audio preview. O to open, Space to play or pause, arrows to seek, L to loop, Escape to stop.")
+            .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+            .on_key_down(cx.listener(Self::preview_key))
             .flex()
             .flex_none()
             .items_center()
@@ -156,7 +202,11 @@ impl AudioFilePlayer {
             .on_click(cx.listener({
                 let bounds = bounds.clone();
                 move |this, event: &ClickEvent, _, cx| {
-                    if let Some(bounds) = bounds.get().filter(|b| b.size.width > px(0.)) {
+                    // GPUI also emits clicks on Enter and Space release. Only a
+                    // pointer click carries a meaningful waveform coordinate.
+                    if matches!(event, ClickEvent::Mouse(_))
+                        && let Some(bounds) = bounds.get().filter(|b| b.size.width > px(0.))
+                    {
                         this.seek(
                             f64::from((event.position().x - bounds.left()) / bounds.size.width),
                             cx,

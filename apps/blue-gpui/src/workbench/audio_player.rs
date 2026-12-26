@@ -94,6 +94,7 @@ e
 }
 
 pub(super) struct AudioFilePlayer {
+    focus: FocusHandle,
     player: Entity<Player>,
     _observe_player: Subscription,
     _release: Subscription,
@@ -108,12 +109,19 @@ pub(super) struct AudioFilePlayer {
     origin: f64,
 }
 
+impl Focusable for AudioFilePlayer {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl AudioFilePlayer {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let player = cx.new(|_| Player::default());
         let observe = cx.observe(&player, Self::player_changed);
         let release = cx.on_release(|this, cx| this.clear(cx));
         Self {
+            focus: cx.focus_handle(),
             player,
             _observe_player: observe,
             _release: release,
@@ -257,6 +265,15 @@ impl AudioFilePlayer {
             Err(error) => self.error = Some(error),
         }
         cx.notify();
+    }
+
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        if self.playing {
+            self.stop(cx);
+            cx.notify();
+        } else {
+            self.play(cx);
+        }
     }
 
     fn stop(&mut self, cx: &mut App) {

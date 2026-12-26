@@ -314,6 +314,7 @@ impl PanelKey {
             Self::ProjectSounds => "f4",
             Self::Markers => "shift-f4",
             Self::ScratchPad => "f5",
+            Self::AudioPlayer => "f6",
             Self::ScoreEditor => {
                 if mac {
                     "cmd-shift-e"
@@ -330,7 +331,6 @@ impl PanelKey {
                 }
             }
             Self::Clips
-            | Self::AudioPlayer
             | Self::SoundFontViewer
             | Self::FileManager
             | Self::JavaScriptConsole
@@ -559,7 +559,7 @@ impl Workbench {
                 .iter()
                 .find(|(k, view)| *k == key && view.read(cx).unavailable().is_none())
                 .map(|(_, view)| view.focus_handle(cx)),
-            (PanelKey::SoundFontViewer | PanelKey::FileManager, _) => self
+            (PanelKey::AudioPlayer | PanelKey::SoundFontViewer | PanelKey::FileManager, _) => self
                 .media_tools
                 .as_ref()
                 .and_then(|tools| tools.focus(key, cx)),
