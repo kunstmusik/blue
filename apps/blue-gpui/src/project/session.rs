@@ -1087,6 +1087,90 @@ mod tests {
     }
 
     #[test]
+    fn pattern_timing_changes_wait_for_replay_and_recover_from_conflict() {
+        use blue_data::project::{LayerEdit, LiveEdit, PatternCellUpdate};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pattern.blue");
+        fs::write(
+            &file,
+            include_str!("../../../../rust/fixtures/score-layer-context.blue"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
+        let original = xml(&session);
+        let group = session
+            .document()
+            .unwrap()
+            .keyed_score_timeline()
+            .into_iter()
+            .find(|g| g.pattern_beats_length.is_some())
+            .unwrap();
+        let op = |s: &ProjectSession, edit, label| {
+            let patch = s
+                .document()
+                .unwrap()
+                .layer_patch(group.key.to_opaque_id(), edit);
+            Edit::Operation(ProjectOperation::Layer(patch), label, None)
+        };
+        let calls = std::cell::Cell::new(0);
+        let reconcile = |change: Option<(&blue_data::project::ProjectDocument, LiveEdit)>| {
+            assert!(matches!(change, Some((_, LiveEdit::Compiled))));
+            calls.set(calls.get() + 1);
+        };
+        let paint = LayerEdit::SetPatternCells {
+            updates: vec![PatternCellUpdate {
+                layer: group.layers[0].key.to_opaque_id(),
+                index: 16,
+                active: true,
+            }],
+        };
+        fs::write(&file, "newer content").unwrap();
+        let edit = op(&session, paint, "Edit Pattern Cells");
+        let outcome = session
+            .execute_with_playback(edit, Some(Save::Existing), reconcile)
+            .unwrap();
+        assert!(outcome.publication.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer content");
+        let painted = xml(&session);
+        assert_ne!(painted, original);
+        session
+            .execute_with_playback(Edit::Undo, None, reconcile)
+            .unwrap();
+        assert_eq!(xml(&session), original);
+        assert!(!session.history().unwrap().dirty());
+        session
+            .execute_with_playback(Edit::Redo, None, reconcile)
+            .unwrap();
+        assert_eq!(xml(&session), painted);
+        session
+            .execute_with_playback(Edit::Undo, None, reconcile)
+            .unwrap();
+        let length = op(
+            &session,
+            LayerEdit::SetPatternBeatsLength { length: 3 },
+            "Set Pattern Step Length",
+        );
+        session
+            .execute_with_playback(length, None, reconcile)
+            .unwrap();
+        assert_eq!(session.history().unwrap().redo_label(), None);
+        let timed = xml(&session);
+        assert_ne!(timed, painted);
+        session
+            .execute_with_playback(Edit::Undo, None, reconcile)
+            .unwrap();
+        assert_eq!(xml(&session), original);
+        let copy = dir.path().join("copy.blue");
+        session
+            .execute_with_playback(Edit::Redo, Some(Save::New(&copy)), reconcile)
+            .unwrap()
+            .publication
+            .unwrap();
+        assert_eq!(xml(&ProjectSession::open(copy, true, None, None)), timed);
+        assert_eq!(calls.get(), 7);
+    }
+
+    #[test]
     fn height_batch_is_stored_only_and_survives_a_save_conflict() {
         use blue_data::project::{LayerEdit, LayerHeightUpdate, LiveEdit};
         let dir = tempfile::tempdir().unwrap();

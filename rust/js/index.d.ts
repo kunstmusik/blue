@@ -930,13 +930,16 @@ export type LayerEdit =
   | { type: 'setHeights'; updates: { target: string; height: number }[] }
   | { type: 'resetHeights'; layers: string[] }
   | { type: 'setDefaultHeight'; index: number }
+  | { type: 'setPatternCells'; updates: { layer: string; index: number; active: boolean }[] }
+  | { type: 'setPatternBeatsLength'; length: number }
   | { type: 'applyColorToAllClips' }
   | { type: 'setColor'; color: number };
 
 export interface LayerPatch {
   document: string;
   revision: number;
-  /** Member layer key for batches. SetDefaultHeight uses a group or PolyObject placement key. */
+  /** Pattern edits use the Pattern group key. Height batches use a member layer key.
+   * SetDefaultHeight uses a group or PolyObject placement key. */
   target: string;
   op: LayerEdit;
 }
@@ -1826,6 +1829,8 @@ export interface TimelineObject {
 
 export interface KeyedTimelineGroup extends Omit<TimelineGroup, 'layers'> {
   key: string;
+  /** Only present for Pattern Layer Groups. */
+  patternBeatsLength?: number;
   layers: KeyedTimelineLayer[];
 }
 
@@ -1836,6 +1841,9 @@ export interface KeyedTimelineLayer extends Omit<TimelineLayer, 'objects'> {
   height: number;
   defaultHeight: number | null;
   backgroundColor: number;
+  /** Ordered indices and exclusive end beat. Both omitted on empty and non-Pattern rows. */
+  activeSteps?: number[];
+  patternEndBeat?: number;
   objects: KeyedTimelineObject[];
   clips: KeyedTimelineClip[];
 }

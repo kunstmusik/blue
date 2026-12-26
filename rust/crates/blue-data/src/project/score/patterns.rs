@@ -1,5 +1,10 @@
 //! Pattern-layer rows place a whole object on each selected step. The XML
 //! writer keeps 16-step blocks up to and including the last selected step.
+mod editing;
+pub(in crate::project) use editing::CellSwap;
+pub(super) use editing::swap_pattern;
+pub use editing::{MAX_PATTERN_CELL_INDEX, MAX_PATTERN_CELL_WRITES, PatternCellUpdate};
+
 use super::{Chain, Element, Object, PROCESSORS, Result, Writer};
 
 #[derive(Clone, Debug)]

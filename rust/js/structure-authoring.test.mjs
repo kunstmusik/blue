@@ -120,3 +120,61 @@ test(
     assert.notEqual(project.keyedScoreTimeline()[0].layers[0].objects[0].key, poly.key);
   },
 );
+
+test(
+  'paints and clears pattern cells without changing their source',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const project = new BlueProject(bindings);
+    t.after(() => project.close());
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
+    assert.ok(project.load(xml, 'authoring.blue', 'authoring').ok);
+
+    const patch = (op) => {
+      const { document, revision } = project.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => assert.equal(project.applyStructure(patch(op)), true);
+    apply({ type: 'addGroup', groupType: 'patterns', index: 1 });
+    const patternGroup = () => project.keyedScoreTimeline()[1];
+    const {
+      key,
+      layers: [source],
+    } = patternGroup();
+    const editPattern = (op) => project.applyLayer({ ...patch(op), target: key });
+    assert.equal(patternGroup().patternBeatsLength, 4);
+    assert.equal(source.activeSteps, undefined);
+    assert.equal(source.patternEndBeat, undefined);
+    const cell = { layer: source.key, active: true, index: 16 };
+    const paint = { type: 'setPatternCells', updates: [cell] };
+    assert.equal(editPattern(paint), true);
+    assert.equal(editPattern(paint), false);
+    assert.equal(editPattern({ type: 'setPatternBeatsLength', length: 3 }), true);
+    const painted = patternGroup();
+    assert.deepEqual(painted.layers[0].activeSteps, [16]);
+    assert.equal(painted.layers[0].patternEndBeat, 51);
+    assert.deepEqual(painted.layers[0].objects, source.objects);
+    const authority = project.patch(null, {});
+    const clear = { ...cell, active: false };
+    assert.throws(() =>
+      editPattern({
+        ...paint,
+        updates: [clear, { ...cell, layer: project.keyedScoreTimeline()[0].layers[0].key }],
+      }),
+    );
+    assert.deepEqual(project.patch(null, {}), authority);
+    assert.deepEqual(patternGroup(), painted);
+    assert.equal(editPattern({ ...paint, updates: [clear] }), true);
+    assert.deepEqual(patternGroup().layers[0], source);
+    const xmlAfterClear = project.saveXml();
+    assert.ok(project.load(xmlAfterClear, 'patterns.blue', 'reopen').ok);
+    assert.equal(patternGroup().patternBeatsLength, 3);
+    assert.equal(patternGroup().layers[0].activeSteps, undefined);
+  },
+);

@@ -1,6 +1,7 @@
 //! Header menus share the canvas popup's owner, revision and dismissal checks.
 //! The selected range belongs to the press. An outside press never selects it.
 mod heights;
+mod step_length;
 use super::*;
 use blue_data::project::LayerEdit;
 use heights::Heights;
@@ -164,8 +165,11 @@ impl Menu {
             (index + 1 < s.groups.len()).then(|| shift(index + 1)),
         );
         let guard = self.clone();
-        menu.item(add)
-            .separator()
+        let mut menu = menu.item(add);
+        if let Some(length) = group.pattern_beats_length {
+            menu = menu.item(self.step_length(owner, length));
+        }
+        menu.separator()
             .submenu("Add Layer Group", window, cx, move |menu, _, _| {
                 manager::GROUP_TYPES
                     .into_iter()

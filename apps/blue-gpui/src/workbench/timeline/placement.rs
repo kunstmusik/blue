@@ -528,6 +528,7 @@ impl Timeline {
 
     pub(super) fn cancel_placement(&mut self, cx: &mut Context<Self>) {
         self.cancel_audio_gesture(cx);
+        self.cancel_stroke(cx);
         if self.placement.take().is_some() {
             cx.notify();
         }
@@ -717,12 +718,14 @@ impl Timeline {
                 let weak = timeline.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
-                        && weak
-                            .upgrade()
-                            .is_some_and(|t| t.read(cx).placement.is_some())
+                        && weak.upgrade().is_some_and(|t| {
+                            t.read(cx).placement.is_some() || t.read(cx).stroke.is_some()
+                        })
                     {
                         let _ = weak.update(cx, |s, cx| {
-                            if e.dragging() {
+                            if e.dragging() && s.stroke.is_some() {
+                                s.update_stroke(e.position, false, window, cx);
+                            } else if e.dragging() {
                                 s.update_placement(e.position, e.modifiers.shift, window, cx);
                             } else {
                                 s.cancel_placement(cx);
@@ -734,7 +737,10 @@ impl Timeline {
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
                         let _ = weak.update(cx, |s, cx| {
-                            if s.placement.is_some() {
+                            if s.stroke.is_some() {
+                                s.update_stroke(e.position, true, window, cx);
+                                cx.stop_propagation();
+                            } else if s.placement.is_some() {
                                 s.release_placement(e, window, cx);
                                 cx.stop_propagation();
                             }

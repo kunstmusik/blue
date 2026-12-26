@@ -2065,3 +2065,34 @@ The independent recheck found no further significant issues.
 The macOS desktop checks passed 1,866 tests with 110 ignored, both Clippy
 passes and build. Original GPL work. No dependency, helper, packaging or
 wire changes.
+
+## Phase 201a Pattern Layer Group painting
+
+Compared the running Electron grid and GPUI macOS capture harness in the
+dark theme at 1200×768 / 100% and 900×650 / 120% on a 2× display. Moved
+the Pattern group of score-layer-context to the top, used one-beat steps,
+two Pulse rows with distinct notes and an empty row. The first had steps
+0, 15 and 16 and the second had step 1. The simulated fill from 1 through
+3 matches the shared ruler, muted blue preview, filled cells and row
+boundaries. GPUI adds a group banner and a spacer with Set Step Length.
+The dialog tests exercise prefill, validation, focus, Enter, cancellation,
+empty groups and stale dismissal. Physical input, other desktop platforms
+and live playhead alignment during this gesture remain unverified.
+
+The stroke captures one row and previews the inclusive span. Simulated
+tests cover skipped cells, reversal, vertical drift, erase, lost focus,
+deactivation, frame replacement, zoom, draft conflicts and late release.
+The grid seeks to visible indices and groups subpixel writes. The extent
+tests add and clear a far step and a longer sibling, undo, redo, change
+length, save and reopen. Header inspection remains separate from occurrence
+selection. Both edits report a compiled change for the next Play across
+commit, undo and redo. The session test retains the edit on a file conflict
+and covers branching. No new audible playback claim.
+
+Independent review led to dedicated focus for painting, protection against
+Delete during a stroke, drawing empty grid lines at the group step and
+guarding conflicting panel drafts. macOS desktop verification passed
+1,876 tests with 110 ignored, Clippy, build and zoom checks. Workspace
+tests, portable checks, lint, OpenSpec and whitespace checks cover the
+batch. Original GPL work, no added dependencies, runtime services or
+packaging changes.

@@ -36,6 +36,8 @@ pub(crate) mod palette {
     pub(crate) const PROPERTY_SELECTED: u32 = 0x6b9ee81a;
     pub(crate) const FIELD_BACKGROUND: u32 = 0x0a0f1a;
     pub(crate) const MIXER_SCRIM: u32 = 0x00000080;
+    pub(crate) const SCORE_PATTERN_CELL: u32 = 0xa5c3eb80;
+    pub(crate) const SCORE_PATTERN_PREVIEW: u32 = 0xa5c3eb59;
     pub(crate) const PATTERN_EDGE: u32 = 0x888888;
     pub(crate) const PATTERN_LABEL: u32 = 0xe5e7eb;
     pub(crate) const PATTERN_MUTE_EDGE: u32 = 0xdc2626;

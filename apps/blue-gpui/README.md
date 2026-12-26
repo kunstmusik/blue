@@ -431,8 +431,8 @@ and **Zoom Score Out**. Scroll normally for later beats or other layers.
 Local zoom leaves the saved project and application zoom unchanged. Choose **Window → Editors → Generated CSD** for a read-only preview.
 Read-only projects open directly in that tab.
 
-The Score shows authored source material. Pattern rows display their source
-objects. Tracks show placed clips with waveform previews for
+The Score shows authored source material. Pattern rows show steps that trigger
+their source objects. Tracks show placed clips with waveform previews for
 [authorized recordings](#use-local-track-audio).
 
 Use **Project Properties → Project Information** to edit **Title** and check
@@ -940,6 +940,15 @@ layers. Hover over a bar to inspect its type, start and duration.
 Release inside the score to apply one undoable edit. **Escape** cancels the
 preview. Apply or discard a pending text draft before dragging. Pattern sources,
 including their children, do not support placement edits.
+
+### Paint a Pattern Layer Group
+
+Click an empty cell to switch it on, or a filled cell to erase it. Drag to
+paint or erase a range on the starting row. Escape cancels the preview.
+Release to record one undoable edit. Right-click the spacer under the
+group and choose **Set Step Length…** to change the number of beats per
+cell. Existing cells keep their indices. Changes sound on the next Play.
+Use the row header to edit a supported source separately from its triggers.
 
 ### Arrange several phrases
 

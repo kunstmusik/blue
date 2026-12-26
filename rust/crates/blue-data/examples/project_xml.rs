@@ -405,6 +405,19 @@ fn scripted(xml: &str) -> bool {
 
 fn layer_snapshot(doc: &ProjectDocument) -> Value {
     let xml = doc.project().unwrap().save_xml();
+    let patterns: Vec<_> = doc
+        .keyed_score_timeline()
+        .into_iter()
+        .filter_map(|group| {
+            let length = group.pattern_beats_length?;
+            let rows: Vec<_> = group
+                .layers
+                .into_iter()
+                .map(|row| (row.active_steps, row.pattern_end_beat))
+                .collect();
+            Some((length, rows))
+        })
+        .collect();
     let csd = if scripted(&xml) {
         json!({})
     } else {
@@ -412,6 +425,7 @@ fn layer_snapshot(doc: &ProjectDocument) -> Value {
     };
     json!({
         "layers": doc.score_layer_targets(),
+        "patterns": patterns,
         "xml": xml,
         "csd": csd,
         "timeline": timeline(doc),
@@ -455,9 +469,14 @@ fn exercise_layers(
                     let slots = serde_json::from_value::<Vec<usize>>(path.take()).unwrap();
                     *path = json!(row_id(&slots));
                 };
+                let field = if op["type"] == "setPatternCells" {
+                    "layer"
+                } else {
+                    "target"
+                };
                 if let Some(updates) = op.get_mut("updates") {
                     for update in updates.as_array_mut().unwrap() {
-                        resolve(&mut update["target"]);
+                        resolve(&mut update[field]);
                     }
                 }
                 if let Some(rows) = op.get_mut("layers") {
@@ -471,6 +490,8 @@ fn exercise_layers(
                     LayerEdit::SetHeights { .. }
                         | LayerEdit::ResetHeights { .. }
                         | LayerEdit::SetDefaultHeight { .. }
+                        | LayerEdit::SetPatternCells { .. }
+                        | LayerEdit::SetPatternBeatsLength { .. }
                 );
                 ProjectOperation::Layer(doc.layer_patch(id, edit))
             }

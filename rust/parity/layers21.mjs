@@ -8,10 +8,11 @@ const {
   TrackLayer,
   isValidCustomHeight,
   normalizeLayerColor,
+  readProjectXml,
   resolveGroupDefaultHeight,
 } = referenceRequire('index.js');
 
-export function layerCases({ add, canonical, replace }) {
+export function layerCases({ add, canonical, replace, rejectSubset }) {
   const object = (kind, body) =>
     '<soundObject type="blue.soundObject.' + kind + '">' + body + '</soundObject>';
   const phrase = (pitch) =>
@@ -60,6 +61,51 @@ export function layerCases({ add, canonical, replace }) {
   const patternRow = [2, 0];
   const all = [510, 520, 530, 660];
   const step = (path, op, pitches = all, rejected = false) => ({ path, op, pitches, rejected });
+  const patternStudy = pattern
+    .replace('<patternBeatsLength>2</patternBeatsLength>', '')
+    .replace(
+      '</patternLayers>',
+      '<patternLayer name="Layer 1">' +
+        phrase(570) +
+        '<patternData>0</patternData></patternLayer></patternLayers>',
+    );
+  const cell = (row, index, active = true) => ({ layer: [1, row], index, active });
+  const paint = (updates, pitches) => step([1], { type: 'setPatternCells', updates }, pitches);
+  const length = (length, pitches) => step([1], { type: 'setPatternBeatsLength', length }, pitches);
+  const full = [530, 530, 530, 570, 660];
+  add('pattern layer cells and beats across storage blocks', append(canonical, patternStudy), {
+    timeline: true,
+    layerSteps: [
+      paint([cell(0, 15), cell(0, 16), cell(1, 3)], full),
+      paint([cell(0, 15, false), cell(0, 15), cell(1, 4096, false)], full),
+      length(3, full),
+      length(3, full),
+      paint([cell(0, 16, false)], [530, 530, 570, 660]),
+      paint([cell(0, 0, false), cell(0, 15, false)], [570, 660]),
+      paint([cell(1, 4096)], [570, 570, 660]),
+      paint([cell(1, 4096, false), cell(1, 3, false)], [660]),
+      paint([cell(0, 16)], [530, 660]),
+    ],
+  });
+  add(
+    'pattern layer cells empty group length',
+    append(canonical, '<patternsLayerGroup name="Empty"><patternLayers/></patternsLayerGroup>'),
+    {
+      timeline: true,
+      layerSteps: [length(7, [660])],
+    },
+  );
+  for (const value of ['0', '-1', '1.5', 'bad', '2147483648']) {
+    const label = 'pattern layer cells invalid length ' + value;
+    const xml = append(
+      canonical,
+      pattern.replace('>2</patternBeatsLength>', '>' + value + '</patternBeatsLength>'),
+    );
+    // The reference accepts safe JS integers. Rust uses the signed 32-bit
+    // ceiling, including in its range diagnostic for the other invalid inputs.
+    assert.equal(readProjectXml(xml, { kind: 'project', label }).ok, value === '2147483648');
+    rejectSubset(label, xml);
+  }
   // Creating, editing and clearing the instrument of a Track.
   const code = (text, comment) => ({ ...step(event, undefined, [660]), code: [text, comment] });
   const create = (instrument) => step(event, { type: 'newInstrument', instrument }, [660]);
@@ -298,6 +344,21 @@ function applyReference(project, { path, op, code }) {
   for (let depth = 1; depth < path.length - 1; depth += 2) {
     group = group[path[depth]][path[depth + 1]];
   }
+  if (op?.type === 'setPatternBeatsLength') {
+    group.setPatternBeatsLength(op.length);
+    return;
+  }
+  if (op?.type === 'setPatternCells') {
+    for (const {
+      layer: [owner, slot],
+      index,
+      active,
+    } of op.updates) {
+      assert.equal(score[owner], group);
+      group[slot].getPatternData().setPattern(index, active);
+    }
+    return;
+  }
   if (op?.type === 'setDefaultHeight') {
     group.setDefaultHeightIndex(op.index);
     return;
@@ -386,6 +447,19 @@ function capture(project, timelineReference) {
   const scripted = /blue\.orchestra\.(Python|JavaScript)Instrument/.test(xml);
   return {
     layers: layerContents(project),
+    patterns: Array.from(project.getScore())
+      .filter((group) => group instanceof PatternsLayerGroup)
+      .map((group) => {
+        const length = group.getPatternBeatsLength();
+        return [
+          length,
+          Array.from(group, (row) => {
+            const data = row.getPatternData();
+            const active = data.getPatterns().flatMap((set, index) => (set ? [index] : []));
+            return [active, (data.getMaxSelected() + 1) * length];
+          }),
+        ];
+      }),
     timeline: timelineReference(project.getScore()),
     xml,
     csd: scripted ? {} : compilePair(project, () => project.saveToString()),

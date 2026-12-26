@@ -1,10 +1,11 @@
+mod step_length;
 use super::*;
 use gpui_kit::MouseButton;
 
 const TOP: &str = "timeline-layer-name-0-0";
 const SECOND_ROW: &str = "timeline-layer-name-0-1";
 
-fn menu(view: &mut VisualTestContext, id: &'static str) {
+pub(super) fn menu(view: &mut VisualTestContext, id: &'static str) {
     view.update(|w, _| w.activate_window());
     view.run_until_parked();
     let at = view.debug_bounds(id).unwrap().center();

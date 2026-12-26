@@ -6,6 +6,7 @@ mod header_context;
 mod layer_selection_tests;
 mod object_properties;
 mod pattern_grid;
+mod pattern_layers;
 mod piano_roll;
 mod redraw;
 use super::{Axis, MAX_ZOOM, ProjectEditor};

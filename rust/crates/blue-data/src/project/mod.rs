@@ -115,6 +115,7 @@ pub use score::pattern_grid::{
     PatternCell, PatternGridEdit, PatternGridPatch, PatternGridProjection, PatternGridTarget,
     PatternRowChange, PatternRowProjection,
 };
+pub use score::patterns::{MAX_PATTERN_CELL_INDEX, MAX_PATTERN_CELL_WRITES, PatternCellUpdate};
 pub use score::piano::{
     PianoAuditionField, PianoAuditionNote, PianoAuditionPitch, PianoFieldDefinition,
     PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails, PianoNoteMove,

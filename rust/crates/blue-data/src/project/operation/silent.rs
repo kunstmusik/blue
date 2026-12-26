@@ -44,7 +44,9 @@ impl UndoOperation {
                 | LayerEdit::ResetHeight
                 | LayerEdit::SetColor { .. }
                 | LayerEdit::ApplyColorToAllClips => true,
-                LayerEdit::SetMuted { .. }
+                LayerEdit::SetPatternCells { .. }
+                | LayerEdit::SetPatternBeatsLength { .. }
+                | LayerEdit::SetMuted { .. }
                 | LayerEdit::SetSolo { .. }
                 | LayerEdit::SetInstrument { .. }
                 | LayerEdit::NewInstrument { .. }

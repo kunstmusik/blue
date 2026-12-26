@@ -24,6 +24,7 @@ pub(super) use multi::RangeRequest;
 use multi::{MultiLine, RangeItem, RangeLayout};
 pub(super) mod marks;
 mod note_processors;
+mod pattern_layers;
 mod placement;
 mod ruler;
 mod selection;
@@ -101,6 +102,12 @@ impl Axis {
     ) -> Self {
         let (mut low, mut high) = (0_f64, 8_f64);
         for layer in layers {
+            // The fixed-height Pattern rows contain templates, not placements.
+            // Even an empty grid can have a source with its own start and span.
+            if layer.default_height.is_none() {
+                high = high.max(layer.pattern_end_beat as f64);
+                continue;
+            }
             let objects = layer
                 .objects
                 .iter()
@@ -354,6 +361,8 @@ pub(super) struct Timeline {
     marker_activity: Option<MarkerActivity>,
     timing_rows: timing_rows::TimingRows,
     marker_focus: FocusHandle,
+    stroke: Option<pattern_layers::Stroke>,
+    stroke_focus: FocusHandle,
     placement: Option<PlacementGesture>,
     placement_focus: FocusHandle,
     track_copy_focus: FocusHandle,
@@ -628,6 +637,8 @@ impl Timeline {
             marker_activity: None,
             timing_rows,
             marker_focus: cx.focus_handle(),
+            stroke: None,
+            stroke_focus: cx.focus_handle(),
             placement: None,
             placement_focus: cx.focus_handle(),
             track_copy_focus: cx.focus_handle(),
@@ -1109,13 +1120,17 @@ impl Timeline {
             .debug_selector(move || format!("timeline-lane-{g}-{l}"))
             .absolute()
             .inset_0();
-        let blank = self.background_input(
-            blank,
-            axis,
-            layer.accepts_new_phrase.then(|| layer_id.clone()),
-            layout,
-            cx,
-        );
+        let blank = if section.kind == "patterns" {
+            self.pattern_grid(blank, position, layer, paint, cx)
+        } else {
+            self.background_input(
+                blank,
+                axis,
+                layer.accepts_new_phrase.then(|| layer_id.clone()),
+                layout,
+                cx,
+            )
+        };
         let blank = if layer.accepts_new_phrase
             && let Some(scope) = &scope
         {
@@ -1222,16 +1237,18 @@ impl Timeline {
             .w(rems(axis.width()))
             .h_full()
             .bg(rgb(palette::CANVAS))
-            .children((0..=axis.ticks).map(|i| {
-                // Fixed one-pixel grid lines are separators only.
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(rems(i as f32 * axis.spacing))
-                    .w(px(1.))
-                    .bg(rgb(palette::GRID_LINE))
-            }))
+            .when(section.kind != "patterns", |lane| {
+                lane.children((0..=axis.ticks).map(|i| {
+                    // Fixed one-pixel grid lines are separators only.
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(rems(i as f32 * axis.spacing))
+                        .w(px(1.))
+                        .bg(rgb(palette::GRID_LINE))
+                }))
+            })
             .child(blank)
             .child(
                 layout.measure_row(
@@ -1452,6 +1469,7 @@ impl Timeline {
             || self.marker_activity.is_some()
             || self.audio_gesture.is_some()
             || self.placement.is_some()
+            || self.stroke.is_some()
             || self.layer_activity.is_some()
             || self.timing_rows.drag_axis().is_some()
             || self.curves.editor.active()
@@ -1513,6 +1531,7 @@ impl Render for Timeline {
             self.suspend_follow_for_navigation(cx);
         }
         self.invalidate_placement(window, cx);
+        self.invalidate_stroke(window, cx);
         self.invalidate_file_ghost(cx);
         self.invalidate_audio_gesture(window, cx);
         self.invalidate_layer_activity(window, cx);
@@ -1555,6 +1574,7 @@ impl Render for Timeline {
             && self.marker_activity.is_none()
             && self.timing_rows.drag_axis().is_none()
             && self.placement.is_none()
+            && self.stroke.is_none()
             && self.layer_activity.is_none()
             && !self.curves.editor.active()
             && !self.multi.active()
@@ -1582,6 +1602,7 @@ impl Render for Timeline {
                 .and_then(MarkerActivity::drag_axis))
             .or_else(|| self.audio_gesture.as_ref().map(audio::ClipGesture::axis))
             .or_else(|| self.placement_axis())
+            .or_else(|| self.stroke.as_ref().map(|stroke| stroke.space.axis))
             .or_else(|| self.multi.axis())
             .or(menu_axis)
             .unwrap_or_else(|| {
@@ -1774,6 +1795,7 @@ impl Render for Timeline {
                 let objects = layer
                     .objects
                     .iter()
+                    .filter(|_| section.kind != "patterns")
                     .filter(|item| self.placement_layer(item).is_none_or(|d| *d == layer.key))
                     .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
                     .collect();
@@ -1909,6 +1931,7 @@ impl Render for Timeline {
                     ),
             );
         div()
+            .child(div().absolute().track_focus(&self.stroke_focus))
             .track_focus(&self.placement_focus)
             .on_key_down(cx.listener(Self::score_shortcut))
             .size_full()

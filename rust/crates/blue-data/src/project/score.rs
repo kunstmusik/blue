@@ -31,7 +31,7 @@ pub(super) mod timeline;
 pub(super) mod timing_geometry;
 pub(super) mod tracker;
 use super::{bsb::Line, xml::Issue};
-mod patterns;
+pub(super) mod patterns;
 pub(super) mod piano;
 pub(super) mod placement;
 use group::Group;

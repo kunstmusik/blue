@@ -413,6 +413,12 @@ function exerciseLayers(handle, edits, reload) {
     const scripted = /blue\.orchestra\.(Python|JavaScript)Instrument/.test(xml);
     return {
       layers: read(),
+      patterns: JSON.parse(handle.keyedScoreTimeline())
+        .filter((group) => group.kind === 'patterns')
+        .map((group) => [
+          group.patternBeatsLength,
+          group.layers.map((row) => [row.activeSteps ?? [], row.patternEndBeat ?? 0]),
+        ]),
       timeline: readTimeline(handle),
       xml,
       csd: scripted ? {} : compilePair(handle, save),
@@ -434,6 +440,27 @@ function exerciseLayers(handle, edits, reload) {
   expectError(() => apply({ ...patch, history: true }));
   expectError(() => apply({ ...patch, op: { type: 'setHeight', height: 22.5 } }));
   const groups = JSON.parse(handle.keyedScoreTimeline());
+  const pattern = groups.find((group) => group.kind === 'patterns' && group.layers.length);
+  if (pattern) {
+    const layer = pattern.layers[0].key;
+    const cell = { layer, index: 4, active: true };
+    const paint = (updates) => ({ type: 'setPatternCells', updates });
+    for (const invalid of [
+      ['setPatternCells', [cell]],
+      paint([[layer, 4, true]]),
+      paint([{ ...cell, extra: true }]),
+      paint([{ ...cell, index: -1 }]),
+      paint([{ ...cell, index: 1_048_576 }]),
+      paint([{ ...cell, active: 1 }]),
+      { ...paint([cell]), extra: true },
+      { type: 'restorePatternCells', updates: [cell] },
+      { type: 'setPatternBeatsLength', length: 1.5 },
+      { type: 'setPatternBeatsLength', length: 2, extra: true },
+      { type: 'setPatternBeatsLength', length: 2_147_483_648 },
+      { type: 'setPatternBeatsLength', length: 0 },
+    ])
+      expectError(() => apply({ ...patch, target: pattern.key, op: invalid }));
+  }
   for (const update of [
     [target, 55],
     { target, height: 55, extra: true },
@@ -461,6 +488,8 @@ function exerciseLayers(handle, edits, reload) {
     const rowId = (slots) =>
       before.layers.find((layer) => layer.path.join('/') === slots.join('/')).id;
     const id = path.length === 1 ? groups[path[0]].key : rowId(path);
+    if (op?.type === 'setPatternCells')
+      op = { ...op, updates: op.updates.map((cell) => ({ ...cell, layer: rowId(cell.layer) })) };
     if (op?.type === 'setHeights')
       op = {
         ...op,

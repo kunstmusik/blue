@@ -453,7 +453,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let modifiers = event.keystroke.modifiers;
-        let active_gesture = self.placement.is_some()
+        let active_gesture = self.stroke.is_some()
+            || self.placement.is_some()
             || self.layer_activity.is_some()
             || self.marker_activity.is_some();
         if !modifiers.modified() && !active_gesture && self.placement_focus.is_focused(window) {

@@ -38,11 +38,17 @@ pub struct TimelineObject {
     pub layers: Vec<TimelineLayer>,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// Document-local view for editors. Keys survive changes to score order.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyedTimelineGroup {
     pub key: GroupKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern_beats_length: Option<u32>,
     pub name: String,
     pub kind: &'static str,
     pub layers: Vec<KeyedTimelineLayer>,
@@ -52,6 +58,10 @@ pub struct KeyedTimelineGroup {
 #[serde(rename_all = "camelCase")]
 pub struct KeyedTimelineLayer {
     pub key: LayerKey,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub active_steps: Vec<u32>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pattern_end_beat: u64,
     pub accepts_new_phrase: bool,
     #[serde(skip)]
     pub accepts_new_piano_roll: bool,
@@ -338,6 +348,10 @@ impl ProjectDocument {
         };
         KeyedTimelineGroup {
             key: GroupKey::new(document, node.key),
+            pattern_beats_length: match node.node.0 {
+                ScoreNodeKind::Group(Group::Patterns(patterns)) => Some(patterns.length as u32),
+                _ => None,
+            },
             name: name.clone(),
             kind,
             layers: node
@@ -386,7 +400,26 @@ impl ProjectDocument {
         }
         let (muted, solo) = controls.effective_flags;
         let accepts = |kind| project.score.check_new_placement(&path, kind).is_ok();
+        let mut active_steps = Vec::new();
+        let mut pattern_end_beat = 0;
+        if let ScoreNodeKind::Pattern(row) = node.node.0 {
+            let Group::Patterns(group) = &project.score.groups[path[0]] else {
+                unreachable!("pattern rows belong to pattern groups")
+            };
+            // XML offsets fit u32. A u32 cell count plus one times a
+            // validated positive i32 step length fits u64, even for old rows.
+            active_steps.extend(
+                row.steps.match_indices('1').map(|(slot, _)| {
+                    u32::try_from(slot).expect("pattern offset fits the XML input")
+                }),
+            );
+            if let Some(&last) = active_steps.last() {
+                pattern_end_beat = (u64::from(last) + 1) * group.length as u64;
+            }
+        }
         KeyedTimelineLayer {
+            active_steps,
+            pattern_end_beat,
             key: LayerKey::new(document, node.key),
             accepts_new_phrase: accepts(NewPlacement::Generic),
             accepts_new_piano_roll: accepts(NewPlacement::PianoRoll),

@@ -744,3 +744,27 @@ invalid shapes and live reference height changes. Portable verification
 passed with 744 XML and 517 generation cases per native, Node WASM and
 Chromium WASM target. The [desktop checks](../desktop-workbench/evidence.md#phase-199b-layer-heights)
 also exercise history, stored-only playback reconciliation and save conflict.
+
+## Phase 201a Pattern cells and timing
+
+The group target and every row key must still resolve together. The public
+Layer edits validate cells and step length before publishing one inverse.
+The last write to a repeated cell wins. Empty rows keep 16 zero bits.
+Loading without a length gives four beats. Rust retains its positive signed
+32-bit limit, which rejects values above 2,147,483,647 that TypeScript
+can accept. Live comparisons record this boundary separately.
+
+New writes allow indices 0–1,048,575, at most 65,536 submitted writes and
+16 MiB of affected row storage. These are domain checks after decoding.
+Existing longer rows retain their active cells. A regression reproduced
+a retained one-MiB buffer after undoing a distant step. Large contractions
+now release excess capacity. JS consumers should use the active indices
+for identity. Very long legacy rows may have an exclusive end beyond the
+exact integer range of a JavaScript number.
+
+Native, Node WASM and Chromium WASM passed 751 project XML, 519 generation,
+363 playback/Blue Live pairs, 270 standalone and 38 host generation
+comparisons per target. All 77 distinct originals across 134 paths opened
+and reopened. Coverage includes strict fields, rejected final updates,
+oversize indices, duplicate targets, no-op redo preservation, generated
+timing and restoration. See [desktop gesture and session coverage](../desktop-workbench/evidence.md#phase-201a-pattern-layer-group-painting).

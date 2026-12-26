@@ -269,7 +269,8 @@ fn nested_pattern_sources_remain_clickable_without_a_placement_preview(cx: &mut 
       </patternsLayerGroup>
     </score>"#);
     let (_dir, _, p, mut view) = setup(cx, &xml);
-    open_group(&mut view, "timeline-block-1-0-0");
+    super::header_context::menu(&mut view, "timeline-layer-name-1-0");
+    click(&mut view, "score-header-Edit Sound Object");
     let before = block(&mut view);
     let mods = Modifiers::default();
     let release = drag(&mut view, before.center(), 100., mods);

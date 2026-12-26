@@ -864,6 +864,30 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
           op: { type: 'setDefaultHeight', index: 2 },
         });
       }
+      const patternPatch = { document, revision, target: group.key };
+      if (group.patternBeatsLength !== undefined) {
+        const length: number = group.patternBeatsLength;
+        const index: number = layer.activeSteps?.[0] ?? 0;
+        const end: number = layer.patternEndBeat ?? 0;
+        project.applyLayer({ ...patternPatch, op: { type: 'setPatternBeatsLength', length } });
+        project.applyLayer({
+          ...patternPatch,
+          op: {
+            type: 'setPatternCells',
+            updates: [{ layer: layer.key, index, active: end === 0 }],
+          },
+        });
+      }
+      project.applyLayer({
+        ...patternPatch,
+        // @ts-expect-error Pattern cells require an explicit boolean state
+        op: { type: 'setPatternCells', updates: [{ layer: layer.key, index: 0 }] },
+      });
+      project.applyLayer({
+        ...patternPatch,
+        // @ts-expect-error Step length is numeric
+        op: { type: 'setPatternBeatsLength', length: '4' },
+      });
       const ops: StructureEdit[] = [
         { type: 'createPianoRoll', layer: layer.key, start: 0 },
         { type: 'createPatternObject', layer: layer.key, start: 1.25 },

@@ -60,6 +60,14 @@ pub enum LayerEdit {
     SetDefaultHeight {
         index: i64,
     },
+    /// Both Pattern commands target the owning Pattern Layer Group.
+    SetPatternCells {
+        #[serde(deserialize_with = "named_list")]
+        updates: Vec<super::patterns::PatternCellUpdate>,
+    },
+    SetPatternBeatsLength {
+        length: i64,
+    },
     SetColor {
         color: i64,
     },
@@ -113,6 +121,8 @@ impl LayerEdit {
             Self::SetHeights { .. } => "Set Layer Heights",
             Self::ResetHeights { .. } => "Reset Layer Heights",
             Self::SetDefaultHeight { .. } => "Change Default Layer Height",
+            Self::SetPatternCells { .. } => "Edit Pattern Cells",
+            Self::SetPatternBeatsLength { .. } => "Set Pattern Step Length",
             Self::SetColor { .. } => "Set Layer Color",
             Self::ApplyColorToAllClips => "Apply Layer Color to All Clips",
             Self::SetInstrument { .. } => "Assign Track Instrument",
@@ -331,6 +341,18 @@ impl ProjectDocument {
     ) -> Result<Option<ChangeKind>, EditError> {
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         match action {
+            LayerAction::Edit(
+                LayerEdit::SetPatternCells { .. } | LayerEdit::SetPatternBeatsLength { .. },
+            )
+            | LayerAction::Restore(LayerValue::PatternCells(_)) => {
+                return super::patterns::swap_pattern(
+                    &mut project.score,
+                    &self.identities,
+                    &self.document,
+                    target,
+                    action,
+                );
+            }
             LayerAction::Edit(LayerEdit::SetDefaultHeight { .. })
             | LayerAction::Restore(LayerValue::DefaultHeight(_)) => {
                 return heights::swap_default(
@@ -594,6 +616,7 @@ pub(in crate::project) enum LayerValue {
     Heights(Vec<heights::StoredHeight>),
     DefaultHeight(i64),
     Color(i64),
+    PatternCells(Vec<super::patterns::CellSwap>),
     ItemColors(Vec<(usize, i32)>),
     Instrument(Box<TrackSlot>),
 }
@@ -684,6 +707,8 @@ impl<'a> LayerFields<'a> {
             LayerEdit::SetHeights { .. }
             | LayerEdit::ResetHeights { .. }
             | LayerEdit::SetDefaultHeight { .. }
+            | LayerEdit::SetPatternCells { .. }
+            | LayerEdit::SetPatternBeatsLength { .. }
             | LayerEdit::ApplyColorToAllClips
             | LayerEdit::SetInstrument { .. }
             | LayerEdit::NewInstrument { .. }
@@ -743,6 +768,7 @@ impl<'a> LayerFields<'a> {
             }
             LayerValue::Heights(_)
             | LayerValue::DefaultHeight(_)
+            | LayerValue::PatternCells(_)
             | LayerValue::ItemColors(_)
             | LayerValue::Instrument(_) => {
                 return Err(EditError::InvalidLayerTarget);

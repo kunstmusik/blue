@@ -100,6 +100,13 @@ impl Timeline {
         self.audio_picker.host_changed(host);
         self.height_host_changed(host, cx);
         if self
+            .stroke
+            .as_ref()
+            .is_some_and(|stroke| Some(stroke.scope.host) != host)
+        {
+            self.cancel_stroke(cx);
+        }
+        if self
             .audio_gesture
             .as_ref()
             .is_some_and(|gesture| Some(gesture.host()) != host)
