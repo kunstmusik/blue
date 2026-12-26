@@ -5,10 +5,12 @@
 - [ ] 1.3 Fix confirmed gaps in independently reviewed slices with native and both WASM regressions. Prove atomic refusal and preservation of unknown or ambiguous input in the source. Track every remaining blocker by owner and next check.
 - [ ] 1.4 Recheck #770 and every reviewed failure by digest alongside the full corpus, without host execution. Publish unresolved losses and independent release disposition before recommending cutover.
 
-- [ ] 1.5 Trace unresolved references in nested PolyObjects and Frozen originals back to the exact source reference, including migrated Tracks. Verify both direct and nested paths.
-- [ ] 1.6 Verify the seven baseline gaps in the crosswalk including beta Pattern groups, old Audio Layers, panning, processors, named chains, PolyObject fields and commented 0dbfs settings. Review the signed BSB envelope exception separately.
+- [x] 1.5 Trace unresolved references in nested PolyObjects and Frozen originals back to the exact source reference, including migrated Tracks. Verify both direct and nested paths.
+- [x] 1.6 Verify the seven baseline gaps in the crosswalk including beta Pattern groups, old Audio Layers, panning, processors, named chains, PolyObject fields and commented 0dbfs settings. Review the signed BSB envelope exception separately.
 
-- [ ] 1.7 Verify Signed SubList, literal Equals and SL-H05 direct TimeUnit values, distinguishing retention, editing and generation.
+- [x] 1.7 Verify Signed SubList, literal Equals and SL-H05 direct TimeUnit values, distinguishing retention, editing and generation.
+
+- [ ] 1.8 Verify source IDs, mixed historical indexing and stale references on all three Rust targets before marking G11 resolved.
 
 ## Delivery
 
