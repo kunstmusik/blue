@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -30,9 +30,72 @@ const PLAYBACK_POLL: Duration = Duration::from_millis(25);
 type Reply = Arc<Mutex<Option<ChangeRequest>>>;
 
 fn answer(reply: &Reply, result: Result<Value, Failure>) {
-    if let Some(request) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        request.respond(result);
+    resolve(reply, result, ChangeRequest::respond);
+}
+
+// Poison allows disposal only. Never use the recovered request as authority
+// or its caller's result as confirmation. Release the guard before sending.
+fn resolve<T>(
+    slot: &Mutex<Option<T>>,
+    result: Result<Value, Failure>,
+    respond: impl FnOnce(T, Result<Value, Failure>),
+) {
+    let (request, result) = match slot.lock() {
+        Ok(mut guard) => (guard.take(), result),
+        Err(poison) => {
+            let request = poison.into_inner().take();
+            (
+                request,
+                Err(Failure::new(
+                    "CANCELLED",
+                    "The MCP reply failed. Check the action's outcome in Blue.",
+                )),
+            )
+        }
+    };
+    if let Some(request) = request {
+        respond(request, result);
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReplyState {
+    Waiting,
+    Answered,
+    Cancel,
+    Poisoned,
+}
+
+fn reply_state<T>(
+    slot: &Mutex<Option<T>>,
+    revoked: &AtomicBool,
+    cancelled: fn(&T) -> bool,
+) -> ReplyState {
+    let Ok(guard) = slot.lock() else {
+        return ReplyState::Poisoned;
+    };
+    match guard.as_ref() {
+        None => ReplyState::Answered,
+        Some(request) if !revoked.load(Ordering::Acquire) && !cancelled(request) => {
+            ReplyState::Waiting
+        }
+        Some(_) => ReplyState::Cancel,
+    }
+}
+
+// Healthy cancellation still needs the worker's publication outcome. After
+// poison there may be no worker left to report, so retire the caller here.
+fn watch_render_reply(state: ReplyState, cancel: impl FnOnce(), retire: impl FnOnce()) -> bool {
+    match state {
+        ReplyState::Waiting => return true,
+        ReplyState::Answered => (),
+        ReplyState::Cancel => cancel(),
+        ReplyState::Poisoned => {
+            cancel();
+            retire();
+        }
+    }
+    false
 }
 
 /// A join that a tool asked for.
@@ -46,14 +109,7 @@ struct Join {
 /// Whether the permission still stands and the client still waits.
 fn gate(reply: &Reply, revoked: &Arc<AtomicBool>) -> Gate {
     let (reply, revoked) = (reply.clone(), revoked.clone());
-    Arc::new(move || {
-        !revoked.load(Ordering::Acquire)
-            && reply
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|request| !request.cancelled())
-    })
+    Arc::new(move || reply_state(&reply, &revoked, ChangeRequest::cancelled) == ReplyState::Waiting)
 }
 
 /// Why an action that was on its way has been given up.
@@ -405,8 +461,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let gate = gate(&reply, &revoked);
-        self.player
-            .update(cx, |player, _| player.gate_score(gate.clone()));
+        self.player.update(cx, |player, _| {
+            // A new pass may have replaced the fallback before this poll.
+            if player.runs_score(&token) {
+                player.gate_score(gate.clone());
+            }
+        });
         let player = self.player.clone();
         cx.spawn(async move |_, cx| {
             loop {
@@ -425,12 +485,8 @@ impl Workbench {
                         }
                         return Some(Err(gave_up(&revoked)));
                     }
-                    if state.failed {
-                        return Some(Err(state
-                            .failure()
-                            .map_or_else(engine_unavailable, |reason| {
-                                Failure::new("ENGINE_UNAVAILABLE", reason)
-                            })));
+                    if let Some(reason) = state.score_failure(&token) {
+                        return Some(Err(Failure::new("ENGINE_UNAVAILABLE", reason)));
                     }
                     (!runs || !state.active()).then(|| {
                         Err(Failure::new(
@@ -458,6 +514,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let player = self.player.clone();
+        let transport = player.read(cx).transport_epoch();
         let gate = gate(&reply, &join.revoked);
         cx.spawn(async move |shell, cx| {
             loop {
@@ -467,20 +524,24 @@ impl Workbench {
                     }))
                 };
                 let outcome = cx.update(|cx| {
-                    if !gate() && join.recall.recall() {
+                    if !gate() && (join.recall.recall() || reply.is_poisoned()) {
                         return Some(Err(gave_up(&join.revoked)));
                     }
                     let state = player.read(cx);
                     // The Score could not share, so an ordinary pass plays it.
-                    if let Some(token) = state.replaced_by(join.run) {
+                    if join.recall.matches_fallback(join.run, join.request)
+                        && let Some(token) = state.replaced_by(join.run)
+                    {
                         return Some(Ok(Some(token)));
                     }
-                    if state.score_refusal_pending() {
+                    if state.score_refusal_pending_for(join.run, join.request) {
                         return None;
                     }
                     let Some(status) = state.clips_status().filter(|s| s.run == join.run) else {
                         // A session that failed, as a recompile can, says why.
-                        let why = state.failure().filter(|_| state.failed);
+                        let why = state
+                            .failure()
+                            .filter(|_| state.failed && state.transport_epoch() == transport);
                         return Some(refused(why.map(str::to_owned)));
                     };
                     let result = status.results.iter().find(|r| r.request == join.request)?;
@@ -518,23 +579,24 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reply: Reply = Arc::new(Mutex::new(Some(request)));
+        // The picker owns the request exclusively until dispatch. A late
+        // selection must pass admission again without consulting shared state.
+        let revoked = permission::revoked(Permission::Render, cx);
         let folder = match self.control_render_folder(choose, cx) {
             Ok(folder) => folder,
-            Err(failure) => return answer(&reply, Err(failure)),
+            Err(failure) => return request.respond(Err(failure)),
         };
         if let Some(folder) = folder {
-            return self.control_start_render(reply, folder.join(filename), window, cx);
+            return self.control_start_render(request, revoked, folder.join(filename), window, cx);
         }
         let Ok(project) = self.control_editor().cloned() else {
-            return answer(&reply, Err(inspect::no_project()));
+            return request.respond(Err(inspect::no_project()));
         };
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
-            return answer(&reply, Err(busy("Blue is busy. Try again.")));
+            return request.respond(Err(busy("Blue is busy. Try again.")));
         };
         self.picking = true;
         cx.notify();
-        let revoked = permission::revoked(Permission::Render, cx);
         let project_folder = project
             .read(cx)
             .directory()
@@ -558,20 +620,16 @@ impl Workbench {
                     shell.picking = false;
                     cx.notify();
                     let Some(folder) = folder else {
-                        return answer(
-                            &reply,
-                            Err(Failure::new(
-                                "CANCELLED",
-                                "Destination folder selection was cancelled.",
-                            )),
-                        );
+                        return request.respond(Err(Failure::new(
+                            "CANCELLED",
+                            "Destination folder selection was cancelled.",
+                        )));
                     };
                     // Choosing took a while, so check everything again.
                     let check = {
-                        let request = reply.lock().unwrap_or_else(PoisonError::into_inner);
-                        let Some(request) = request.as_ref().filter(|r| !r.cancelled()) else {
+                        if request.cancelled() {
                             return;
-                        };
+                        }
                         let change = request.query();
                         if revoked.load(Ordering::Acquire) {
                             Err(gave_up(&revoked))
@@ -588,9 +646,15 @@ impl Workbench {
                     };
                     match check {
                         Ok(_) => {
-                            shell.control_start_render(reply, folder.join(filename), window, cx);
+                            shell.control_start_render(
+                                request,
+                                revoked,
+                                folder.join(filename),
+                                window,
+                                cx,
+                            );
                         }
-                        Err(failure) => answer(&reply, Err(failure)),
+                        Err(failure) => request.respond(Err(failure)),
                     }
                 });
             });
@@ -640,11 +704,18 @@ impl Workbench {
 
     fn control_start_render(
         &mut self,
-        reply: Reply,
+        request: ChangeRequest,
+        revoked: Arc<AtomicBool>,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if request.cancelled() {
+            return;
+        }
+        if revoked.load(Ordering::Acquire) {
+            return request.respond(Err(gave_up(&revoked)));
+        }
         let prepared = (|| {
             let project = self.control_editor()?.clone();
             if !self.settle_timeline_edits(window, cx) || project.read(cx).pending(cx) {
@@ -675,12 +746,16 @@ impl Workbench {
         })();
         let (receipt, target) = match prepared {
             Ok(prepared) => prepared,
-            Err(failure) => return answer(&reply, Err(failure)),
+            Err(failure) => return request.respond(Err(failure)),
         };
-        let revoked = permission::revoked(Permission::Render, cx);
+        let reply: Reply = Arc::new(Mutex::new(Some(request)));
         let gate = gate(&reply, &revoked);
+        if !gate() {
+            return answer(&reply, Err(gave_up(&revoked)));
+        }
         let report: offline::Report = {
             let reply = reply.clone();
+            let revoked = revoked.clone();
             Box::new(move |result, cancelled| {
                 answer(
                     &reply,
@@ -699,10 +774,7 @@ impl Workbench {
             })
         };
         // The Program Settings command follows only the user's own renders.
-        let caller = offline::Caller {
-            report,
-            gate: gate.clone(),
-        };
+        let caller = offline::Caller { report, gate };
         self.start_offline(target, String::new(), Some(caller), window, cx);
         let Some(job) = self.offline.clone() else {
             return answer(&reply, Err(busy("Blue could not start the render.")));
@@ -710,15 +782,11 @@ impl Workbench {
         // Stop the engine as soon as the render may no longer go on.
         cx.spawn(async move |_, cx| {
             loop {
-                let waiting = reply
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some();
-                if !waiting {
-                    break;
-                }
-                if !gate() {
-                    job.cancel();
+                if !watch_render_reply(
+                    reply_state(&reply, &revoked, ChangeRequest::cancelled),
+                    || job.cancel(),
+                    || answer(&reply, Err(gave_up(&revoked))),
+                ) {
                     break;
                 }
                 cx.background_executor().timer(PLAYBACK_POLL).await;
@@ -741,7 +809,85 @@ fn render_failure(error: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{offline, render_failure};
+    use super::{ReplyState, offline, render_failure, reply_state, resolve, watch_render_reply};
+    use crate::engine::Player;
+    use std::sync::{Mutex, atomic::AtomicBool};
+
+    #[test]
+    fn poisoned_reply_cancels_work_and_only_reports_failure_once() {
+        let slot = Mutex::new(Some(17));
+        let revoked = AtomicBool::new(false);
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _guard = slot.lock().unwrap();
+                panic!("fault while holding MCP reply");
+            })
+            .is_err()
+        );
+        let mut cancelled = false;
+        let mut answers = 0;
+        assert!(!watch_render_reply(
+            reply_state(&slot, &revoked, |_| panic!("consulted poisoned request")),
+            || cancelled = true,
+            || resolve(&slot, Err(super::gave_up(&revoked)), |id, result| {
+                assert!(matches!(
+                    slot.try_lock(),
+                    Err(std::sync::TryLockError::Poisoned(_))
+                ));
+                assert_eq!(id, 17);
+                assert_eq!(result.unwrap_err().code, "CANCELLED");
+                answers += 1;
+            }),
+        ));
+        assert!(cancelled);
+        assert_eq!(answers, 1);
+        resolve(&slot, Ok(serde_json::Value::Null), |_, _| {
+            panic!("late worker answered twice")
+        });
+    }
+
+    #[test]
+    fn score_failure_belongs_only_to_the_failed_pass_even_after_refusal() {
+        let mut player = Player::default();
+        let first = player.prepare_score();
+        assert!(player.refuse_preparation(&first, "original refusal"));
+        assert!(!player.runs_score(&first));
+        assert_eq!(player.score_failure(&first), Some("original refusal"));
+        let next = player.prepare_score();
+        assert_eq!(player.score_failure(&first), None);
+        assert!(player.finish_preparation(&next, &Err::<(), _>("replacement failure".into())));
+        assert_eq!(player.score_failure(&first), None);
+        assert_eq!(player.score_failure(&next), Some("replacement failure"));
+    }
+
+    #[test]
+    fn healthy_reply_is_taken_before_delivery_and_not_cancelled_after_success() {
+        let slot = Mutex::new(Some(23));
+        let revoked = AtomicBool::new(false);
+        assert_eq!(reply_state(&slot, &revoked, |_| false), ReplyState::Waiting);
+        assert_eq!(reply_state(&slot, &revoked, |_| true), ReplyState::Cancel);
+        let mut cancelled = false;
+        assert!(!watch_render_reply(
+            reply_state(&slot, &AtomicBool::new(true), |_| false),
+            || cancelled = true,
+            || panic!("revocation preempted the worker's publication result"),
+        ));
+        assert!(cancelled);
+        let mut answered = false;
+        resolve(&slot, Ok(serde_json::json!(23)), |id, result| {
+            assert!(slot.try_lock().unwrap().is_none());
+            assert_eq!(result.unwrap(), id);
+            answered = true;
+            resolve(&slot, Ok(serde_json::Value::Null), |_, _| {
+                panic!("second answer")
+            });
+        });
+        assert!(answered);
+        assert_eq!(
+            reply_state(&slot, &revoked, |_| false),
+            ReplyState::Answered
+        );
+    }
 
     #[test]
     fn a_failed_render_has_electrons_code() {

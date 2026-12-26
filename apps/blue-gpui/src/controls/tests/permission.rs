@@ -894,10 +894,11 @@ fn a_render_never_replaces_a_file_or_leaves_its_folder(cx: &mut TestAppContext) 
     f.view.cx.simulate_path_prompt_response(|_| None);
     assert_eq!(f.code(call), "CANCELLED");
 
-    // Withdrawn while the user chooses.
+    // A fresh grant cannot revive an earlier picker.
     let call = render(&mut f, "late.wav", "choose");
     f.pump("no folder picker", |view| view.cx.did_prompt_for_paths());
     f.view.cx.update(|cx| set(Permission::Render, false, cx));
+    f.view.cx.update(|cx| set(Permission::Render, true, cx));
     let picked = outside.path().to_owned();
     f.view
         .cx
@@ -1751,7 +1752,14 @@ fn play_answers_from_the_ordinary_pass_when_the_score_is_refused(cx: &mut TestAp
 #[gpui::test]
 fn play_is_answered_when_permission_ends_before_the_ordinary_pass(cx: &mut TestAppContext) {
     let answer = play_of_a_refused_score(cx, |f| {
-        f.view.cx.update(|cx| set(Permission::Playback, false, cx));
+        let player = f.player();
+        f.view.cx.update(|cx| {
+            assert!(player.read(cx).score_allowed());
+            set(Permission::Playback, false, cx);
+            // The ordinary pass must already own the original permission
+            // without polling the pending MCP response first.
+            assert!(!player.read(cx).score_allowed());
+        });
     });
     assert!(answer.contains("ACCESS_DENIED"), "{answer}");
 }

@@ -308,6 +308,8 @@ pub struct Player {
     score: Option<ScorePass>,
     /// Why the latest run failed.
     failure: Option<String>,
+    /// Identity for delayed Score replies, even when refusal cleared the pass.
+    failed_score: Option<Arc<AtomicBool>>,
     #[cfg(test)]
     test_meter_frame: Option<MeterFrame>,
     #[cfg(test)]
@@ -527,6 +529,16 @@ impl Player {
         self.failure.as_deref()
     }
 
+    pub(crate) fn score_failure(&self, token: &Arc<AtomicBool>) -> Option<&str> {
+        self.failure().filter(|_| {
+            self.failed
+                && self
+                    .failed_score
+                    .as_ref()
+                    .is_some_and(|failed| Arc::ptr_eq(failed, token))
+        })
+    }
+
     pub fn finish_preparation<T>(
         &mut self,
         token: &Arc<AtomicBool>,
@@ -559,10 +571,12 @@ impl Player {
 
     /// End the preparation of `token` and say why.
     pub(crate) fn refuse_preparation(&mut self, token: &Arc<AtomicBool>, reason: &str) -> bool {
+        let score = self.score_token();
         if !self.cancel_preparation(token) {
             return false;
         }
         self.fail(reason.into());
+        self.failed_score = score;
         true
     }
 
@@ -859,6 +873,7 @@ impl Player {
         self.failed = true;
         self.outcome = Some("Failed".into());
         self.failure = Some(error.clone());
+        self.failed_score = self.score_token();
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

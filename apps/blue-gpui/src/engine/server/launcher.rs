@@ -29,7 +29,7 @@ use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
@@ -149,37 +149,60 @@ impl LauncherStatus {
     }
 }
 
-/// Lets a queued command be given up until the engine has it.
+// A native submission may have taken effect even if its reply never arrives.
+// A refusal before submission leaves the command available for ordinary Play.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchClaim {
+    Cancelled,
+    Launcher,
+    Fallback { run: u64, request: u64 },
+}
+
 pub(crate) struct Recall {
     gate: crate::engine::Gate,
-    sent: Mutex<bool>,
+    claim: OnceLock<DispatchClaim>,
 }
 
 impl Recall {
     pub(crate) fn new(gate: crate::engine::Gate) -> Arc<Self> {
         Arc::new(Self {
             gate,
-            sent: Mutex::new(false),
+            claim: OnceLock::new(),
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn wanted(&self) -> bool {
-        (self.gate)()
+        self.claim.get().is_none() && (self.gate)()
     }
 
-    /// The worker takes the command, unless it is no longer wanted.
+    fn claim(&self, choice: DispatchClaim) -> bool {
+        // Never call the permission gate under a lock. A competing cancellation
+        // wins even when this check started before the permission was revoked.
+        if !self.wanted() {
+            self.recall();
+            return false;
+        }
+        self.claim.set(choice).is_ok()
+    }
+
     pub(crate) fn send(&self) -> bool {
-        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        *sent |= (self.gate)();
-        *sent
+        self.claim(DispatchClaim::Launcher)
     }
 
-    /// Whether the command can still be kept from the engine. The gate must
-    /// already refuse it, and it never opens again.
+    /// Called after the gate closes. Once claimed, reconcile the result instead.
     pub(crate) fn recall(&self) -> bool {
-        !*self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.claim.get_or_init(|| DispatchClaim::Cancelled) == DispatchClaim::Cancelled
     }
+
+    pub(crate) fn matches_fallback(&self, run: u64, request: u64) -> bool {
+        self.claim.get() == Some(&DispatchClaim::Fallback { run, request })
+    }
+}
+
+struct PendingPlay {
+    run: u64,
+    request: u64,
+    recall: Arc<Recall>,
 }
 
 struct Job {
@@ -210,7 +233,7 @@ pub(super) struct Handle {
     transport_request: Option<u64>,
     park_after_request: bool,
     /// Set while this session was compiled again in order to play the Score.
-    for_play: Option<Option<Arc<Recall>>>,
+    for_play: Option<PendingPlay>,
     /// Why this session started without its clips, when scripts are why.
     left_out: Option<String>,
     /// The kinds of permission (JavaScript, Java, External, Clojure libraries) that
@@ -274,6 +297,40 @@ impl From<&str> for LauncherError {
 }
 
 impl Handle {
+    fn take_fallback(&mut self) -> Option<(u64, crate::engine::Gate)> {
+        // Session capabilities may arrive one poll before the job's receipt.
+        // Neither another request's refusal nor an empty result list suffices.
+        let play = self.for_play.as_ref()?;
+        if self.latest.run != play.run || self.latest.score_refused.is_none() {
+            return None;
+        }
+        if self.published.is_poisoned() {
+            play.recall.recall();
+            self.for_play = None;
+            return None;
+        }
+        let result = self
+            .latest
+            .results
+            .iter()
+            .find(|r| r.request == play.request)?;
+        if !finished(result.code) {
+            return None;
+        }
+        let PendingPlay {
+            run,
+            request,
+            recall,
+        } = self.for_play.take()?;
+        if result.code != ClipResultCode::Rejected || result.native_id.is_some() {
+            recall.recall();
+            return None;
+        }
+        recall
+            .claim(DispatchClaim::Fallback { run, request })
+            .then(|| (run, recall.gate.clone()))
+    }
+
     fn queue(
         &mut self,
         document: &ProjectDocument,
@@ -494,6 +551,9 @@ impl Handle {
 
     pub(super) fn refresh(&mut self) {
         if let Ok(status) = self.published.lock() {
+            if status.run != self.latest.run {
+                return;
+            }
             // Only UI-side input configuration can advance the document
             // revision independently of the immutable native schedule.
             let revision = self.latest.revision;
@@ -748,14 +808,14 @@ impl Player {
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
         let owner = (cwd, host, launch_jar);
-        self.start_session(document, owner, first, false, cx)
+        self.start_session(document, owner, (first, None), false, cx)
     }
 
     fn start_session(
         &mut self,
         document: ProjectDocument,
         (cwd, host, launch_jar): (Option<&Path>, blue_host::Options, Option<&Path>),
-        first: LauncherCommand,
+        first: (LauncherCommand, Option<Arc<Recall>>),
         for_play: bool,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
@@ -785,7 +845,7 @@ impl Player {
         );
         let document = startup.document.clone();
         let (mut run, first_id) = startup
-            .start(first, self.generation.clone())
+            .start_with_recall(first, self.generation.clone())
             .map_err(|error| error.to_string())?;
         if let Some(handle) = &mut run.launcher {
             handle.left_out = left_out;
@@ -831,16 +891,22 @@ impl Player {
         };
         let for_play = matches!(command, LauncherCommand::PlayScore);
         let owner = (cwd, host, launch_jar);
-        let mut request = self.start_session(document, owner, first, for_play, cx)?;
+        let recall = if for_play {
+            Some(recall.unwrap_or_else(|| Recall::new(Arc::new(|| true))))
+        } else {
+            recall
+        };
+        let first_recall = if powered { None } else { recall.clone() };
+        let mut request =
+            self.start_session(document, owner, (first, first_recall), for_play, cx)?;
         let handle = (self.server.as_mut())
             .and_then(|run| run.launcher.as_mut())
             .ok_or("There is no Clip performance.")?;
-        handle.for_play = for_play.then(|| recall.clone());
         if powered {
             // The worker takes it as soon as the new session is up.
             request = next_run();
             let job = Job {
-                recall,
+                recall: recall.clone(),
                 id: request,
                 command,
                 observed_run: 0,
@@ -849,16 +915,35 @@ impl Player {
                 .map_err(|_| "The Clip performance could not be restarted.")?;
             handle.transport_request = Some(request);
         }
+        if for_play && let Some(recall) = recall {
+            handle.for_play = Some(PendingPlay {
+                run: handle.latest.run,
+                request,
+                recall,
+            });
+        }
         Ok((handle.latest.run, request))
     }
 
     /// The run whose Score turned out unable to share it, once, unless Stop
     /// or the client has given the Play up.
-    pub(crate) fn take_refused_score(&mut self) -> Option<u64> {
+    pub(crate) fn take_refused_score(&mut self) -> Option<(u64, crate::engine::Gate)> {
         let handle = self.server.as_mut()?.launcher.as_mut()?;
-        handle.latest.score_refused.as_ref()?;
-        let recall = handle.for_play.take()?;
-        (recall.is_none_or(|recall| recall.send())).then_some(handle.latest.run)
+        handle.take_fallback()
+    }
+
+    pub(crate) fn score_refusal_pending_for(&self, run: u64, request: u64) -> bool {
+        self.server
+            .as_ref()
+            .and_then(|server| server.launcher.as_ref())
+            .is_some_and(|handle| {
+                handle.latest.run == run
+                    && handle.latest.score_refused.is_some()
+                    && handle
+                        .for_play
+                        .as_ref()
+                        .is_some_and(|play| play.run == run && play.request == request)
+            })
     }
 
     /// Whether that refusal still waits to be acted on.
@@ -887,8 +972,12 @@ impl Player {
     pub(crate) fn refuse_test_score(&mut self, reason: &str) {
         if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
             handle.latest.score_refused = Some(reason.into());
+            if let Some(play) = &handle.for_play {
+                handle.latest.results = vec![Report::failed(play.request, reason.into()).result];
+            }
             if let Ok(mut published) = handle.published.lock() {
                 published.score_refused = Some(reason.into());
+                published.results.clone_from(&handle.latest.results);
             }
         }
     }
@@ -1077,7 +1166,15 @@ impl Startup {
         first: LauncherCommand,
         generation: Arc<Mutex<()>>,
     ) -> std::io::Result<(Run, u64)> {
-        let (mut handle, pending, first_id) = channel(&self.document, first);
+        self.start_with_recall((first, None), generation)
+    }
+
+    fn start_with_recall(
+        self,
+        first: (LauncherCommand, Option<Arc<Recall>>),
+        generation: Arc<Mutex<()>>,
+    ) -> std::io::Result<(Run, u64)> {
+        let (mut handle, pending, first_id) = channel_with_recall(&self.document, first);
         handle.audio_revoked = self.host.audio_revoked.clone();
         let needs = crate::script_permission::restart_needs(&self.document);
         handle.runs = [
@@ -1625,7 +1722,15 @@ impl Drop for Pass {
     }
 }
 
+#[cfg(test)]
 fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Receiver<Job>, u64) {
+    channel_with_recall(document, (command, None))
+}
+
+fn channel_with_recall(
+    document: &ProjectDocument,
+    (command, recall): (LauncherCommand, Option<Arc<Recall>>),
+) -> (Handle, Receiver<Job>, u64) {
     let latest = LauncherStatus {
         input: Port::for_document(document),
         powered: matches!(command, LauncherCommand::Power),
@@ -1655,7 +1760,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
     // A fresh queue always accepts its first command.
     let first_id = next_run();
     let _ = requests.try_send(Job {
-        recall: None,
+        recall,
         id: first_id,
         observed_run: 0,
         command,
@@ -2063,12 +2168,6 @@ fn perform(
                     push_report(&mut reports, report)?;
                     continue;
                 }
-                if job.recall.as_ref().is_some_and(|recall| !recall.send()) {
-                    let mut report = Report::applied(job.id);
-                    report.result.code = ClipResultCode::Cancelled;
-                    push_report(&mut reports, report)?;
-                    continue;
-                }
                 let initial = std::mem::take(&mut first);
                 if initial && matches!(job.command, LauncherCommand::Power) {
                     continue;
@@ -2077,6 +2176,12 @@ fn perform(
                     && let Some(reason) = no_score
                 {
                     push_report(&mut reports, Report::failed(job.id, reason.into()))?;
+                    continue;
+                }
+                if job.recall.as_ref().is_some_and(|recall| !recall.send()) {
+                    let mut report = Report::applied(job.id);
+                    report.result.code = ClipResultCode::Cancelled;
+                    push_report(&mut reports, report)?;
                     continue;
                 }
                 if initial {
@@ -2263,7 +2368,7 @@ fn refuse_job(
     let report = match job.command {
         // Input is already powered.
         LauncherCommand::Power => Report::applied(job.id),
-        _ if job.recall.as_ref().is_some_and(|recall| !recall.send()) => {
+        _ if job.recall.as_ref().is_some_and(|recall| !recall.wanted()) => {
             let mut report = Report::applied(job.id);
             report.result.code = ClipResultCode::Cancelled;
             report
@@ -2623,6 +2728,128 @@ mod tests {
         let loaded = doc.load_xml(FIXTURE, "launcher.blue", "launcher-worker");
         assert!(loaded.ok, "{loaded:?}");
         doc
+    }
+
+    fn pending_play(recall: Arc<Recall>) -> (Handle, Job) {
+        let (mut handle, jobs, request) = channel_with_recall(
+            &document(),
+            (LauncherCommand::PlayScore, Some(recall.clone())),
+        );
+        handle.for_play = Some(PendingPlay {
+            run: handle.latest.run,
+            request,
+            recall,
+        });
+        (handle, jobs.try_recv().unwrap())
+    }
+
+    #[test]
+    fn only_an_unsent_matching_refusal_can_claim_fallback_once() {
+        let recall = Recall::new(Arc::new(|| true));
+        let (mut handle, job) = pending_play(recall.clone());
+        let run = handle.latest.run;
+        let request = job.id;
+        refuse_score(&handle.published, "no events").unwrap();
+        handle.refresh();
+        assert!(handle.take_fallback().is_none());
+        handle
+            .latest
+            .results
+            .push(Report::failed(next_run(), "unrelated".into()).result);
+        assert!(handle.take_fallback().is_none());
+
+        let mut reports = VecDeque::new();
+        refuse_job(&handle.published, &mut reports, job, "no events").unwrap();
+        handle.published.lock().unwrap().run = next_run();
+        handle.refresh();
+        assert_eq!(handle.latest.run, run);
+        assert!(handle.take_fallback().is_none());
+        handle.published.lock().unwrap().run = run;
+        handle.refresh();
+        let (claimed, gate) = handle.take_fallback().unwrap();
+        assert_eq!(claimed, run);
+        assert!(Arc::ptr_eq(&gate, &recall.gate));
+        assert!(recall.matches_fallback(run, request));
+        assert!(!recall.matches_fallback(run, request + 1));
+        assert!(!recall.matches_fallback(run + 1, request));
+        assert!(handle.take_fallback().is_none());
+        assert!(!recall.send());
+        assert!(!recall.recall());
+    }
+
+    #[test]
+    fn a_worker_fault_after_dispatch_cannot_reopen_the_command() {
+        let recall = Recall::new(Arc::new(|| true));
+        let (mut handle, job) = pending_play(recall.clone());
+        let request = job.id;
+        let worker = job.recall.unwrap();
+        assert!(
+            thread::spawn(move || {
+                assert!(worker.send());
+                panic!("lost launcher reply");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(!recall.recall());
+        assert!(!recall.send());
+        handle.latest.score_refused = Some("late refusal".into());
+        handle.latest.results = vec![Report::failed(request, "late refusal".into()).result];
+        assert!(handle.take_fallback().is_none());
+        assert!(!recall.matches_fallback(handle.latest.run, request));
+    }
+
+    #[test]
+    fn poisoned_permission_or_status_never_authorizes_a_dispatch() {
+        let permission = Arc::new(Mutex::new(true));
+        let guard = permission.clone();
+        let recall = Recall::new(Arc::new(move || guard.lock().is_ok_and(|p| *p)));
+        assert!(
+            thread::spawn(move || {
+                let _permission = permission.lock().unwrap();
+                panic!("permission unavailable");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(!recall.send());
+        assert!(recall.recall());
+
+        let recall = Recall::new(Arc::new(|| true));
+        let (mut handle, job) = pending_play(recall.clone());
+        refuse_score(&handle.published, "no events").unwrap();
+        refuse_job(&handle.published, &mut VecDeque::new(), job, "no events").unwrap();
+        handle.refresh();
+        let published = handle.published.clone();
+        assert!(
+            thread::spawn(move || {
+                let _status = published.lock().unwrap();
+                panic!("failed publication");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(handle.take_fallback().is_none());
+        assert!(handle.for_play.is_none());
+        assert!(!recall.send());
+        assert!(recall.recall());
+    }
+
+    #[test]
+    fn an_acknowledged_join_or_prior_cancellation_precludes_fallback() {
+        for applied in [true, false] {
+            let recall = Recall::new(Arc::new(|| true));
+            let (mut handle, job) = pending_play(recall.clone());
+            handle.latest.score_refused = Some("unrelated refusal".into());
+            handle.latest.results = if applied {
+                vec![Report::applied(job.id).result]
+            } else {
+                assert!(recall.recall());
+                vec![Report::failed(job.id, "no events".into()).result]
+            };
+            assert!(handle.take_fallback().is_none());
+            assert!(handle.for_play.is_none());
+        }
     }
 
     #[test]

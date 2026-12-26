@@ -1716,7 +1716,8 @@ impl Workbench {
         };
         let project = project.clone();
         // Stop, or a client giving up, leaves Project Audio on.
-        let Some(run) = (self.player).update(cx, |player, _| player.take_refused_score()) else {
+        let Some((run, gate)) = (self.player).update(cx, |player, _| player.take_refused_score())
+        else {
             return;
         };
         // This comes by itself, so it asks nothing.
@@ -1729,6 +1730,9 @@ impl Workbench {
         self.stop_playback(cx);
         self.play_or_join(window, cx);
         self.player.update(cx, |player, cx| {
+            // Preparation can finish before the next control poll. Transfer
+            // authority together with the token for this exact replacement.
+            player.gate_score(gate);
             player.note_replaced(run, UNSHARED);
             cx.notify();
         });
