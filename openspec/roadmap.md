@@ -386,10 +386,10 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 #### Editor depth
 
-- **202. Track and specialized instrument editors.** Extend embedded Pattern source editor coverage beyond GenericScore and PolyObject. Revisit Frozen item color eligibility without editing the stored original. Build on the [Track instrument window](specs/desktop-workbench/evidence.md#track-instrument-menu-and-editor). Verify whole Track header MIDI focus separately from row selection, buttons and held-note release. Check detached editor prompts, same-name replacements and specialized authoring across undo and reopen.
-- **203. BSB and BlueX7.** Extend nested layout and slider-bank checks to native fonts, physical hit testing and preset recall across hosts and zoom. Verify automated BlueX7 engine readback separately from existing held-note edits.
-- **204. JMask and Tracker.** Compare remaining graph presentation and document unseeded random order separately from Phase 163 controlled comparisons. Exercise Tracker note entry and shortcuts across keyboard layouts beyond Phase 136.
-- **205. Machine.** Verify remaining private automation lane presentation, repeated Both placements and pattern rows with controls. Preserve the existing Machine Test and ordinary Play behavior.
+- **202. Track and specialized editors.** Start with [202a PatternObject row sources](changes/edit-pattern-object-row-sources/proposal.md) and [202b Frozen wrapper color](changes/color-frozen-score-wrappers/proposal.md). Build on the [Track instrument window](specs/desktop-workbench/evidence.md#track-instrument-menu-and-editor) for [202c header MIDI focus](changes/scope-track-header-midi-focus/proposal.md) and [202d replacement in detached editors](changes/guard-track-instrument-replacement/proposal.md). Check held notes, button isolation, pending edits, same-name replacements, undo and reopen.
+- **203. BSB and BlueX7.** Check nested layout, native fonts, physical input, zoom and preset recall in [203a bank hit testing](changes/qualify-bsb-bank-hit-testing/proposal.md). Verify [203b automated BlueX7 readback](changes/display-automated-bluex7-values/proposal.md) from the running engine separately from held-note edits.
+- **204. JMask and Tracker.** Compare [204a JMask graph coordinates](changes/show-jmask-graph-coordinates/proposal.md) and distinguish unseeded draw order from the controlled comparisons in Phase 163. Exercise [204b Tracker note entry](changes/qualify-tracker-note-layouts/proposal.md) across keyboard layouts beyond Phase 136.
+- **205. Machine.** Review private automation lane evidence, then verify [205a Both output under repetition](changes/render-repeated-both-machines/proposal.md) and [205b controlled Pattern sources](changes/render-controlled-pattern-machines/proposal.md). Preserve Machine Test and ordinary Play behavior. Distinguish compiled occurrences from live editor ownership.
 
 #### Live playback and media
 
