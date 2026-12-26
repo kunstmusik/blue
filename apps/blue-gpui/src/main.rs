@@ -643,6 +643,9 @@ fn main() -> std::io::Result<()> {
         println!("blue-package-probe-v1");
         return Ok(());
     }
+    if project::package_verification::run_if_requested()? {
+        return Ok(());
+    }
     #[cfg(all(feature = "visual-audit", target_os = "macos"))]
     if workbench::visual_audit::run_if_requested()? {
         return Ok(());

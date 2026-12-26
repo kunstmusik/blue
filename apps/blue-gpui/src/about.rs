@@ -2,7 +2,7 @@
 mod manual;
 
 use crate::style::{BlueTypography, TextRole};
-pub(crate) use manual::manual;
+pub(crate) use manual::{manual, manual_index};
 
 use crate::style::{palette, scale, unit};
 use gpui_kit::{

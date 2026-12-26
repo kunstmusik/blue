@@ -18,6 +18,7 @@ pub(crate) use server::launcher::TestJob;
 pub(crate) use server::launcher::{
     LauncherChange, LauncherCommand, LauncherStatus, Recall, parse_csd_layout,
 };
+pub(crate) use server::library as client_library;
 
 #[cfg(test)]
 mod meter_signals;

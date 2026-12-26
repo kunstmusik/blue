@@ -33,17 +33,40 @@ jobs:
           skip-decompress: true
       - name: Verify the uploaded image and extracted launcher without FUSE
         shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          probe() {
-            local expected=blue-package-probe-v1
-            timeout 30 "$1" --blue-package-probe >diagnostic.txt
-            cat diagnostic.txt
-            [[ $(<diagnostic.txt) == "$expected" && $(wc -c <diagnostic.txt) -eq ${#expected}+1 ]]
-          }
-          images=(./blue-linux-x64-*.AppImage)
-          [[ ${#images[@]} == 1 && -s ${images[0]} ]]
+          # Keep the capture and extracted payload outside each fresh profile.
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          isolated() (
+            profile=$(mktemp -d "$work/profile.XXXXXX")
+            cd "$profile"
+            if [[ $1 == --extract ]]; then
+              cd "$work"
+              env -i PATH="$PATH" HOME="$profile" TMPDIR="$profile" \
+                timeout -k 5 60 "$2" --appimage-extract >/dev/null
+            else
+              env -i PATH="$PATH" HOME="$profile" TMPDIR="$profile" APPIMAGE_EXTRACT_AND_RUN=1 \
+                timeout -k 5 60 "$1" "--blue-package-$2" >"$work/diagnostic.txt"
+              cat "$work/diagnostic.txt"
+              [[ $(<"$work/diagnostic.txt") == "$3" && $(wc -c <"$work/diagnostic.txt") -eq ${#3}+1 ]] || exit 1
+            fi
+            rmdir "$profile"
+          )
+          images=("$PWD"/blue-linux-x64-*.AppImage)
+          [[ ${#images[@]} == 1 && -s ${images[0]} ]] || exit 1
+          suffix=${GITHUB_SHA:0:12}
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then suffix="pr$PR_NUMBER-$suffix"; fi
+          [[ ${images[0]} == *-"$suffix".AppImage ]] || exit 1
           chmod +x "${images[0]}"
-          APPIMAGE_EXTRACT_AND_RUN=1 probe "${images[0]}"
-          "${images[0]}" --appimage-extract >/dev/null
-          probe ./squashfs-root/AppRun
+          isolated --extract "${images[0]}"
+          version=$(<"$work/squashfs-root/blue-test/blue-version.txt")
+          [[ -n $version && ${images[0]} == "$PWD/blue-linux-x64-$version-$suffix.AppImage" ]] || exit 1
+          for launcher in "${images[0]}" "$work/squashfs-root/AppRun"; do
+            isolated "$launcher" probe blue-package-probe-v1
+            for check in metadata project mismatch; do
+              isolated "$launcher" "verify-$check" "blue-package-$check-v1 $version"
+            done
+          done

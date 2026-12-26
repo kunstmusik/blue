@@ -8,6 +8,7 @@ mod media;
 pub(crate) use media::WaveformPreview;
 #[cfg(test)]
 mod keeps_playing_tests;
+pub(crate) mod package_verification;
 mod playback;
 mod session;
 pub(crate) use playback::{

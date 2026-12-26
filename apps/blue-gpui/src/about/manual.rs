@@ -22,7 +22,7 @@ fn open(cx: &mut App, locate: impl FnOnce() -> Result<PathBuf, String> + Send + 
     .detach();
 }
 
-fn manual_index() -> Result<PathBuf, String> {
+pub(crate) fn manual_index() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("Could not locate the Blue installation. {error}"))?;
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manual/_build/html");

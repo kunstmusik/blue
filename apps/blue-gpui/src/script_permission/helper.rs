@@ -34,7 +34,11 @@ pub(crate) struct TestRuntime(pub Result<PathBuf, &'static str>);
 #[cfg(test)]
 impl gpui_kit::Global for TestRuntime {}
 
-fn candidates(launch: Option<&Path>, chosen: &str, executable: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn candidates(
+    launch: Option<&Path>,
+    chosen: &str,
+    executable: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = launch.map(Path::to_path_buf).into_iter().collect();
     if Path::new(chosen).is_absolute() {
         paths.push(chosen.into());

@@ -74,6 +74,7 @@ macos() {
     [[ $(readlink "$mounted/Applications") == /Applications ]] || fail "missing Applications link"
     codesign --verify --deep --strict "$mounted/Blue.app"
     diff -qr "$payload/Blue.app" "$mounted/Blue.app"
+    python3 "$here/verify-installed.py" "$mounted/Blue.app/Contents/MacOS/Blue" "$version"
     hdiutil detach "$mounted"
     mounted=
     mv "$work/test.dmg" "$out/$name.dmg"
@@ -124,6 +125,7 @@ if ($shortcut.TargetPath -ne (Join-Path $destination 'Blue.exe')) { throw 'Wrong
 POWERSHELL
             pwsh -NoProfile -NonInteractive -File verify.ps1 "$build"
             diff -qr payload "$(cygpath -u "$LOCALAPPDATA")/Programs/Blue Test/$build"
+            python "$here/verify-installed.py" "$(cygpath -u "$LOCALAPPDATA")/Programs/Blue Test/$build/Blue.exe" "$version"
         fi
     )
     mv "$work/installer.exe" "$out/$name.exe"
@@ -164,6 +166,7 @@ CONTROL
     dpkg-deb --build --root-owner-group "$deb" "$work/test.deb"
     dpkg-deb --extract "$work/test.deb" "$work/extracted"
     diff -qr "$payload" "$work/extracted/opt/blue-test"
+    python3 "$here/verify-installed.py" "$work/extracted/opt/blue-test/Blue" "$version"
 
     mkdir "$app"
     cp -a "$payload" "$app/blue-test"
@@ -179,6 +182,8 @@ RUN
     (cd "$work" && ./test.AppImage --appimage-extract >/dev/null)
     diff -qr "$payload" "$work/squashfs-root/blue-test"
     test -x "$work/squashfs-root/AppRun"
+    python3 "$here/verify-installed.py" "$work/test.AppImage" "$version"
+    python3 "$here/verify-installed.py" "$work/squashfs-root/AppRun" "$version"
     mv "$work/test.deb" "$out/$name.deb"
     mv "$work/test.AppImage" "$out/$name.AppImage"
 }

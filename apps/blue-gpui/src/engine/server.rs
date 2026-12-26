@@ -304,7 +304,7 @@ fn packaged_zmq(exe: &Path, os: &str) -> Option<PathBuf> {
     sibling.is_file().then_some(sibling)
 }
 
-fn library(engine: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn library(engine: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("BLUE_ZMQ_LIBRARY") {
         let path = PathBuf::from(path);
         return path

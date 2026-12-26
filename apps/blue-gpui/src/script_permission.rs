@@ -1,6 +1,7 @@
 //! Whether a project's scripts may run, and asking the user when an action of
 //! theirs needs one. Every such action goes through `permit`.
 mod helper;
+pub(crate) use helper::candidates as java_candidates;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;

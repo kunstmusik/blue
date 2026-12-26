@@ -2,6 +2,13 @@
 
 Choose a [Develop run](https://github.com/kunstmusik/blue/actions/workflows/develop.yml?query=branch%3Acodex%2Frust-gpui) or a PR run for the revision you want. Sign in to GitHub and download a file under Artifacts. The [package workflow](../../../.github/workflows/desktop-packages.yml) uploads individual files for 14 days. A green installer job verifies the payload for that target. Check the other jobs separately.
 
+The installer job runs four checks in fresh temporary profiles. The delivered
+app must start in probe mode, locate its metadata and resources, save and
+reopen a test project, and remain able to do that after rejecting an
+incompatible engine report. The AppImage compatibility job checks the
+downloaded image and extracted launcher. These checks use no audio or MIDI
+devices. They do not establish interactive playback or signing approval.
+
 These are unsigned or ad hoc signed test builds. They may trigger OS warnings. Use a test account, back up projects and the shared library database and keep your regular installation. Desktop builds can read the same user data as earlier Blue versions. Install Csound 7 with its plugins for audio and Java 17 for optional, explicitly authorized Java-backed scripts. No Node installation is needed to run Blue.
 
 | Platform              | File     | Test installation                                                                                                                                                                                             |

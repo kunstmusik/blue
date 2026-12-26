@@ -148,6 +148,7 @@ required = {"runtime-score-shared-v1", "runtime-score-shared-stock-v1", "live-mi
 require(required <= features, "Missing engine features: " + ", ".join(sorted(required - features)))
 PY
 
+printf '%s\n' "$version" > "$resources/blue-version.txt"
 sh "$desktop/examples-bundle.sh" examples "$resources"
 if [[ ${BLUE_PACKAGE_SKIP_JAVA:-0} != 1 ]]; then
     for item in blue-java.jar NOTICE-BLUE-JAVA.txt THIRD_PARTY_NOTICES.md source/pom.xml \

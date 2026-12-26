@@ -3,6 +3,7 @@ use super::{Command, Input, Playback, ProjectEditor, Workbench};
 
 mod close;
 mod examples;
+pub(crate) use examples::{bundled_root, catalog_entries};
 mod navigation;
 pub(super) use navigation::Startup;
 pub(crate) use navigation::{open_prepared, open_projects, project_target};
