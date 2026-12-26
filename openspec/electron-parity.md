@@ -56,6 +56,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Channel and Send labels](specs/project-xml/evidence.md#phase-210h-mixer-parameter-labels) survive XML, editing and history. Other historical parameter shapes remain under audit.
 
+[Legacy Track points](specs/project-xml/evidence.md#phase-210i-historical-track-automation) and [early mixer switches](specs/project-xml/evidence.md#phase-210j-historical-mixer-switches) have focused coverage. Java re-save covers two adapted Audio Layer cases. General class-loader, real library import and Blue Share compatibility remain open.
+
 [Live mixer projection](specs/csd-generation/evidence.md#phase-214e1-live-mixer-projection) checks rejected projections and disabled Sends across ordinary and routed writers.
 
 [Playback retirement](specs/desktop-workbench/evidence.md#phase-214e2-playback-retirement) covers isolated queues and stale transport replies with separate silent engine checks.

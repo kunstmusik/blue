@@ -9,6 +9,7 @@ import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
 import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mjs';
 import { combinedCases, combinedFailures, assertCombinedSave } from './combined.mjs';
+import { inspectMixerEnabled } from './mixer-enabled.mjs';
 import { visitExamples } from './examples.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
 import { checkManifest, makeManifest } from './generation-policy.mjs';
@@ -418,6 +419,7 @@ async function inventory(page) {
     return;
   }
   await inspectAudioLayers(page);
+  await inspectMixerEnabled({ page, rust, readProjectXml, Project, assertAtomicMigration });
   await inspectHistoricalReferences(page);
   await inspectJavaEnvelope(page);
   // A historical TypeScript writer emitted two PianoRoll scales. Keep this

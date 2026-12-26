@@ -16,6 +16,10 @@
 
 - [x] 1.10 Preserve omitted, empty and custom channel and Send labels separately from missing parameter defaults. Check projected labels, identity, copy, edits, history, compilation and fixed bounds.
 
+- [x] 1.11 Verify historical Track automation points that already satisfy positive resolution. Reject and diagnose a conversion that would change a point on canonical reload.
+- [x] 1.13 Exercise the previous TypeScript mixer enabled attribute and conflicting forms with linked Tracks.
+- [x] 1.12 Compare the two synthetic legacy Audio Layer families through the Java Audio Layer provider, recording fixture adaptations, authored data and independent canonical reopens.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run focused tests, `pnpm rust:verify`, `pnpm spec:check` and `git diff --check`. Separate native, Node WASM and Chromium results and note any unrun platform checks.

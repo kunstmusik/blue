@@ -640,7 +640,7 @@ impl Mixer {
         };
         if let Some(mixer) = node {
             mixer.shape(
-                &["panningEnabled", "panLawDb", "panOffCenterBoost"],
+                &["enabled", "panningEnabled", "panLawDb", "panOffCenterBoost"],
                 &[
                     "enabled",
                     "enableMeters",
@@ -654,7 +654,7 @@ impl Mixer {
                 ],
                 &["channelList"],
             )?;
-            result.enabled = mixer.bool_or("enabled", true)?;
+            result.enabled = read_enabled(mixer, warnings)?;
             result.panning =
                 mixer.attr("panningEnabled").is_some() && mixer.attr_bool("panningEnabled")?;
             result.boost = mixer.attr("panOffCenterBoost").is_some()
@@ -685,6 +685,7 @@ impl Mixer {
                         result.sources.push(read_channel(
                             item,
                             ChannelRole::GroupedTrack,
+                            false,
                             warnings,
                         )?);
                     }
@@ -704,7 +705,12 @@ impl Mixer {
             }
             read_lists(mixer, &mut result, warnings)?;
             if let Some(master) = mixer.one("channel") {
-                result.master = read_channel(master, ChannelRole::Master, warnings)?;
+                result.master = read_channel(
+                    master,
+                    ChannelRole::Master,
+                    mixer.attr("enabled").is_some(),
+                    warnings,
+                )?;
             }
         }
         let mut unique = std::collections::BTreeSet::new();
@@ -853,6 +859,46 @@ fn write_list(
     }
 }
 
+fn read_enabled(mixer: &Element, warnings: &mut Vec<Issue>) -> Result<bool> {
+    let current = mixer.one("enabled").map(Element::boolean).transpose()?;
+    let Some(raw) = mixer.attr("enabled") else {
+        return Ok(current.unwrap_or(true));
+    };
+    // The old TypeScript writer emitted Boolean.toString(). Its reader
+    // treated everything except literal "false" as true, so normalizing
+    // spelling or whitespace here could change what the author heard.
+    let legacy = raw.parse::<bool>().map_err(|_| {
+        mixer.issue(
+            "value",
+            Some("@enabled"),
+            Some(raw),
+            "Invalid historical Mixer enabled attribute.",
+            "Use exactly true or false.",
+        )
+    })?;
+    if current.is_some_and(|enabled| enabled != legacy) {
+        return Err(mixer.issue(
+            "conflict",
+            Some("@enabled"),
+            Some(raw),
+            "The historical Mixer enabled attribute disagrees with the enabled element.",
+            "Keep one enabled value for the Mixer.",
+        ));
+    }
+    warnings.push(
+        mixer
+            .issue(
+                "P-MIXER-ENABLED",
+                Some("@enabled"),
+                Some(raw),
+                "Loaded the historical TypeScript Mixer enabled attribute.",
+                "Saving writes the enabled element.",
+            )
+            .warning(),
+    );
+    Ok(legacy)
+}
+
 fn read_lists(mixer: &Element, result: &mut Mixer, warnings: &mut Vec<Issue>) -> Result<()> {
     let mut seen = [false; 2];
     let lists = mixer
@@ -897,7 +943,12 @@ fn read_lists(mixer: &Element, result: &mut Mixer, warnings: &mut Vec<Issue>) ->
             (&mut result.subs, ChannelRole::Submix)
         };
         for item in list.many("channel") {
-            channels.push(read_channel(item, channel_role, warnings)?);
+            channels.push(read_channel(
+                item,
+                channel_role,
+                mixer.attr("enabled").is_some(),
+                warnings,
+            )?);
         }
         if let Some(value) = list.attr("list") {
             fixed_attr(
@@ -918,7 +969,12 @@ enum ChannelRole {
     Master,
 }
 
-fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) -> Result<Channel> {
+fn read_channel(
+    master: &Element,
+    role: ChannelRole,
+    historical_mixer: bool,
+    warnings: &mut Vec<Issue>,
+) -> Result<Channel> {
     master.shape(
         &["association"],
         &[
@@ -926,6 +982,7 @@ fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) 
             "outChannel",
             "association",
             "level",
+            "volume",
             "pan",
             "stereoPanMode",
             "panWidth",
@@ -939,6 +996,24 @@ fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) 
         ],
         &["effectsChain", "parameter", "send"],
     )?;
+    if let Some(volume) = master.one("volume") {
+        // The 9a56ed36af writer stored a separate unity scalar alongside
+        // the dB level. It is never a substitute for level or automation.
+        if !historical_mixer || master.one("level").is_none() || volume.text()? != "1" {
+            return Err(volume.unsupported("historical channel volume"));
+        }
+        warnings.push(
+            volume
+                .issue(
+                    "P-MIXER-UNITY",
+                    None,
+                    Some("1"),
+                    "Loaded a historical unity volume alongside the channel level.",
+                    "Saving keeps the dB level and omits the redundant unity multiplier.",
+                )
+                .warning(),
+        );
+    }
     let mut channel = Channel::default();
     let name = master.required("name")?;
     channel.name = Channel::canonical_name(name.text()?).into();

@@ -538,3 +538,76 @@ fn looped_readers_stay_in_the_playback_graph_when_linked_mixer_gates_close() {
         assert_eq!(compile(&doc).1, [1, 1, 1]);
     }
 }
+
+#[test]
+fn historical_mixer_enabled_survives_linked_tracks_history_and_reopen() {
+    for enabled in [false, true] {
+        let lists = format!(
+            r#"<blueData><mixer enabled="{enabled}"><channels/><subChannels/></mixer></blueData>"#
+        );
+        let linked = XML
+            .replace("<mixer ", &format!(r#"<mixer enabled="{enabled}" "#))
+            .replace("<enabled>true</enabled>", "");
+        for source in [lists, linked] {
+            let mut doc = ProjectDocument::default();
+            let report = doc.load_xml(&source, "old.blue", "old");
+            assert!(report.ok, "{:?}", report.diagnostics);
+            let warning = report
+                .diagnostics
+                .iter()
+                .find(|d| d.issue.code == "P-MIXER-ENABLED")
+                .unwrap();
+            assert_eq!(warning.issue.severity, "warning");
+            assert!(warning.issue.path.ends_with("/mixer[1]/@enabled"));
+            assert_eq!(doc.mixer_snapshot().enabled, enabled);
+            let saved = doc.project().unwrap().save_xml();
+            if source.contains("mono-track") {
+                assert!(saved.contains(r#"association="mono-track""#));
+                assert!(saved.contains(r#"association="stereo-track""#));
+            }
+            let patch = doc.mixer_patch(MixerEdit::SetEnabled { enabled: !enabled });
+            let edit = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            assert_ne!(doc.mixer_snapshot().enabled, enabled);
+            doc.replay(&edit.inverse).unwrap();
+            assert_eq!(doc.project().unwrap().save_xml(), saved);
+            let reopened = doc.load_xml(&saved, "saved.blue", "saved");
+            assert!(reopened.ok);
+            assert!(
+                !reopened
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.issue.code == "P-MIXER-ENABLED")
+            );
+            assert_eq!(doc.mixer_snapshot().enabled, enabled);
+            assert_eq!(doc.project().unwrap().save_xml(), saved);
+        }
+    }
+}
+
+#[test]
+fn historical_mixer_enabled_refuses_invalid_or_competing_values_atomically() {
+    let mut doc = load(XML);
+    let saved = doc.project().unwrap().save_xml();
+    let revision = doc.revision();
+    let id = doc.document_id().to_owned();
+    for (raw, child, code, path) in [
+        ("FALSE", "false", "value", "@enabled"),
+        (" false ", "false", "value", "@enabled"),
+        ("1", "true", "value", "@enabled"),
+        ("false", "true", "conflict", "@enabled"),
+        ("true", "false", "conflict", "@enabled"),
+        ("true", "invalid", "value", "enabled[1]"),
+    ] {
+        let bad = format!(
+            r#"<blueData><mixer enabled="{raw}"><enabled>{child}</enabled></mixer></blueData>"#
+        );
+        let report = doc.load_xml(&bad, "bad.blue", "bad");
+        assert!(!report.ok);
+        let error = report.diagnostics.last().unwrap();
+        assert_eq!(error.issue.code, code);
+        assert!(error.issue.path.ends_with(path));
+        assert_eq!(doc.document_id(), id);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    }
+}
