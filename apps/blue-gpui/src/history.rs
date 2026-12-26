@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
 use blue_data::project::{
-    ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectDocument, ProjectEdit,
-    ProjectOperation, ProjectPatch, SelectionChange, UndoRecord,
+    ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectCodePatch, ProjectDocument,
+    ProjectEdit, ProjectOperation, ProjectPatch, SelectionChange, UndoRecord,
 };
 
 /// Rejections before publication. File errors are a separate outcome because
@@ -133,9 +133,58 @@ fn instrument_label(
     }
 }
 
+fn change_label(kind: &ChangeKind, label: &'static str) -> &'static str {
+    match kind {
+        ChangeKind::Text {
+            title,
+            score,
+            instrument,
+        } => match (*title, *score, *instrument) {
+            (false, false, true) if label == "Edit project" => "Edit GenericInstrument body",
+            (false, false, true) => label,
+            (false, true, true) => "Edit score and instrument",
+            (true, false, true) => "Edit project title and instrument",
+            (true, true, true) => "Edit project title, score and instrument",
+            (true, true, false) => "Edit project title and score",
+            (true, false, false) => "Rename project",
+            (false, true, false) => "Edit GenericScore text",
+            (false, false, false) => unreachable!("no-op edits have no inverse"),
+        },
+        ChangeKind::ProjectCode(_)
+        | ChangeKind::BlueLive
+        | ChangeKind::ScratchPad
+        | ChangeKind::MidiInput
+        | ChangeKind::ProjectProperties
+        | ChangeKind::Clips
+        | ChangeKind::ScoreTiming
+        | ChangeKind::Transport
+        | ChangeKind::Arrangement(_)
+        | ChangeKind::ObjectProperties
+        | ChangeKind::AudioClip
+        | ChangeKind::AudioClipMedia { .. }
+        | ChangeKind::AudioAssetsRelinked
+        | ChangeKind::Freeze { .. }
+        | ChangeKind::PatternGrid
+        | ChangeKind::PianoRoll
+        | ChangeKind::SoundObject
+        | ChangeKind::NoteProcessors
+        | ChangeKind::PatternRows { .. }
+        | ChangeKind::Layer
+        | ChangeKind::Marker
+        | ChangeKind::ProjectOpcode
+        | ChangeKind::Mixer
+        | ChangeKind::Automation
+        | ChangeKind::AutomationRange { .. }
+        | ChangeKind::MixerAndScore
+        | ChangeKind::Placement
+        | ChangeKind::Selection(_)
+        | ChangeKind::Structure(_) => label,
+    }
+}
+
 struct Step {
     selection: Option<Box<ScoreSelection>>,
-    /// Usually one. A tool's edit holds several, in the order applied.
+    /// Usually one. Compound drafts and tool edits keep records in application order.
     inverse: Vec<UndoRecord>,
     label: &'static str,
     committed_at: SystemTime,
@@ -161,6 +210,33 @@ pub(crate) struct HistoryEntry {
 
 /// The change whose views also cover those of the other changes in one step.
 fn widest_change(kinds: Vec<ChangeKind>) -> Option<ChangeKind> {
+    // A text batch can touch both editor lists. Project code has no
+    // extra projection. Merge these flags in either replay direction.
+    if kinds
+        .iter()
+        .all(|kind| matches!(kind, ChangeKind::Text { .. } | ChangeKind::ProjectCode(_)))
+    {
+        let (mut title, mut score, mut instrument) = (false, false, false);
+        for kind in &kinds {
+            if let ChangeKind::Text {
+                title: t,
+                score: s,
+                instrument: i,
+            } = kind
+            {
+                title |= t;
+                score |= s;
+                instrument |= i;
+            }
+        }
+        if title || score || instrument {
+            return Some(ChangeKind::Text {
+                title,
+                score,
+                instrument,
+            });
+        }
+    }
     kinds.into_iter().max_by_key(|kind| match kind {
         ChangeKind::ObjectProperties => 3,
         ChangeKind::AudioClip => 2,
@@ -264,15 +340,15 @@ impl ProjectHistory {
         })
     }
 
-    pub fn commit(
+    pub(crate) fn commit_drafts(
         &mut self,
         base: &ProjectPatch,
-        title: String,
-        score: String,
-        instrument: Option<InstrumentEdit>,
+        edit: ProjectEdit,
         instrument_kind: Option<&str>,
+        code: Vec<ProjectCodePatch>,
+        tracks: Vec<(InstrumentEdit, InstrumentEdit)>,
     ) -> Result<Option<ChangeKind>, CommandError> {
-        let label = match (&base.edit.instrument, &instrument) {
+        let label = match (&base.edit.instrument, &edit.instrument) {
             (Some(old), Some(next)) if old.target == next.target => {
                 instrument_label(old, next, instrument_kind)
             }
@@ -283,13 +359,59 @@ impl ProjectHistory {
             document: base.document.clone(),
             revision: base.revision,
             target: base.target.clone(),
-            edit: ProjectEdit {
-                title: Some(title),
-                score_text: (base.target.is_some() || !score.is_empty()).then_some(score),
-                instrument,
-            },
+            edit,
         };
-        self.perform(ProjectOperation::Text(patch), label, &[], None)
+        if code.is_empty() && tracks.is_empty() {
+            return self.perform(ProjectOperation::Text(patch), label, &[], None);
+        }
+
+        // The editors share a base revision. Validate incoming code against
+        // that base before assigning any private intermediate revisions.
+        for field in &code {
+            self.document.validate_project_code(field)?;
+        }
+        let mut copy = self.document.clone();
+        let mut inverse = Vec::new();
+        let mut kinds = Vec::new();
+        let mut single_label = label;
+        let mut record = |change: Option<blue_data::project::ProjectChange>, label| {
+            if let Some(change) = change {
+                single_label = change_label(&change.kind, label);
+                inverse.push(change.inverse);
+                kinds.push(change.kind);
+            }
+        };
+        record(copy.submit(ProjectOperation::Text(patch))?, label);
+        for mut patch in code {
+            patch.revision = copy.revision();
+            let label = patch.field.label();
+            record(copy.submit(ProjectOperation::ProjectCode(patch))?, label);
+        }
+        for (before, next) in tracks {
+            if before.target != next.target {
+                return Err(CommandError::InstrumentDraftMismatch);
+            }
+            let row = self
+                .document
+                .track_instrument_target(&before.target)
+                .ok_or(EditError::MissingInstrumentTarget)?;
+            let label = instrument_label(&before, &next, Some(row.kind));
+            let patch = copy.patch(
+                None,
+                ProjectEdit {
+                    instrument: Some(next),
+                    ..Default::default()
+                },
+            );
+            record(copy.submit(ProjectOperation::Text(patch))?, label);
+        }
+        let label = if inverse.len() > 1 {
+            "Edit project drafts"
+        } else {
+            single_label
+        };
+        copy.publish_as_one(self.document.revision());
+        Ok(self.adopt(copy, inverse, kinds, label))
     }
 
     pub(crate) fn perform(
@@ -324,52 +446,7 @@ impl ProjectHistory {
         ) {
             self.highest_freeze = self.highest_freeze.max(referenced_freeze(&self.document));
         }
-        let label = match change.kind {
-            ChangeKind::Text {
-                title,
-                score,
-                instrument,
-            } => match (title, score, instrument) {
-                (false, false, true) if label == "Edit project" => "Edit GenericInstrument body",
-                (false, false, true) => label,
-                (false, true, true) => "Edit score and instrument",
-                (true, false, true) => "Edit project title and instrument",
-                (true, true, true) => "Edit project title, score and instrument",
-                (true, true, false) => "Edit project title and score",
-                (true, false, false) => "Rename project",
-                (false, true, false) => "Edit GenericScore text",
-                (false, false, false) => unreachable!("no-op edits have no inverse"),
-            },
-            ChangeKind::ProjectCode(_)
-            | ChangeKind::BlueLive
-            | ChangeKind::ScratchPad
-            | ChangeKind::MidiInput
-            | ChangeKind::ProjectProperties
-            | ChangeKind::Clips
-            | ChangeKind::ScoreTiming
-            | ChangeKind::Transport
-            | ChangeKind::Arrangement(_)
-            | ChangeKind::ObjectProperties
-            | ChangeKind::AudioClip
-            | ChangeKind::AudioClipMedia { .. }
-            | ChangeKind::AudioAssetsRelinked
-            | ChangeKind::Freeze { .. }
-            | ChangeKind::PatternGrid
-            | ChangeKind::PianoRoll
-            | ChangeKind::SoundObject
-            | ChangeKind::NoteProcessors
-            | ChangeKind::PatternRows { .. }
-            | ChangeKind::Layer
-            | ChangeKind::Marker
-            | ChangeKind::ProjectOpcode
-            | ChangeKind::Mixer
-            | ChangeKind::Automation
-            | ChangeKind::AutomationRange { .. }
-            | ChangeKind::MixerAndScore
-            | ChangeKind::Placement
-            | ChangeKind::Selection(_)
-            | ChangeKind::Structure(_) => label,
-        };
+        let label = change_label(&change.kind, label);
         let selection = match &change.kind {
             ChangeKind::Selection(SelectionChange::SharedDefinition { .. }) => None,
             ChangeKind::Selection(change) => {
@@ -460,7 +537,7 @@ impl ProjectHistory {
         Ok(widest_change(kinds))
     }
 
-    /// Publish a tool's edit, made on a copy of the current document, as one
+    /// Publish a batch prepared on a copy of the current document as one
     /// step. Nothing changed when it holds no record.
     pub(crate) fn adopt(
         &mut self,
@@ -485,22 +562,8 @@ impl ProjectHistory {
         widest_change(kinds)
     }
 
-    #[cfg(test)]
     pub(crate) fn live_change(&self, undo: bool) -> Option<blue_data::project::LiveEdit> {
-        self.live_change_over(undo, 1)
-    }
-
-    /// The rule for the newest `steps` steps taken together, as when one
-    /// Apply commits several drafts.
-    pub(crate) fn live_change_over(
-        &self,
-        undo: bool,
-        steps: usize,
-    ) -> Option<blue_data::project::LiveEdit> {
-        let done = if undo { &self.redo } else { &self.undo };
-        if done.is_empty() {
-            return None;
-        }
+        let step = if undo { &self.redo } else { &self.undo }.last()?;
         // Records of different kinds have no one live rule, except that a
         // stored setting adds nothing to hear, and control and Mixer edits
         // can be taken together.
@@ -527,10 +590,8 @@ impl ProjectHistory {
                 effects: a.2 || b.2,
             })
         };
-        done.iter()
-            .rev()
-            .take(steps)
-            .flat_map(|step| &step.inverse)
+        step.inverse
+            .iter()
             .map(|record| record.live_edit())
             .try_fold(Stored, |whole, kind| match (whole, kind?) {
                 (whole, Stored) => Some(whole),
@@ -563,6 +624,28 @@ impl ProjectHistory {
 mod tests {
     use super::*;
     use crate::test_support::SINE;
+    impl ProjectHistory {
+        fn commit(
+            &mut self,
+            base: &ProjectPatch,
+            title: String,
+            score: String,
+            instrument: Option<InstrumentEdit>,
+            instrument_kind: Option<&str>,
+        ) -> Result<Option<ChangeKind>, CommandError> {
+            self.commit_drafts(
+                base,
+                ProjectEdit {
+                    title: Some(title),
+                    score_text: (base.target.is_some() || !score.is_empty()).then_some(score),
+                    instrument,
+                },
+                instrument_kind,
+                vec![],
+                vec![],
+            )
+        }
+    }
     fn opened() -> ProjectHistory {
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml(SINE, "test", "test").ok);

@@ -4,9 +4,9 @@ use super::{
 };
 use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
-    ChangeKind, ClojureDependency, EditError, InstrumentEdit, InstrumentTarget, MarkerState,
-    ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectOperation, ProjectPatch, ScoreTarget,
-    ScriptKind, Transport,
+    ChangeKind, ClojureDependency, InstrumentEdit, InstrumentTarget, MarkerState, ProjectCodePatch,
+    ProjectDocument, ProjectEdit, ProjectOperation, ProjectPatch, ScoreTarget, ScriptKind,
+    Transport,
 };
 use std::{
     io,
@@ -600,8 +600,6 @@ impl ProjectSession {
             Edit::Tool(applied) => Some(applied.silent),
             _ => None,
         };
-        // One Apply can commit several steps.
-        let mut steps = 0;
         let change = match edit {
             Edit::Text {
                 base,
@@ -617,68 +615,17 @@ impl ProjectSession {
                         .find(|row| row.id == edit.target)
                         .map(|row| row.kind)
                 });
-                // All code buffers were captured at the same project revision.
-                // Validate them before the ordinary text commit can consume redo.
-                if !code.is_empty() || !tracks.is_empty() {
-                    let ordinary_changed = base.edit.title.as_deref() != Some(title.as_str())
-                        || base.edit.score_text.as_deref() != Some(score.as_str())
-                        || base.edit.instrument != instrument;
-                    let needed = (code.len() + tracks.len()) as u32 + u32::from(ordinary_changed);
-                    history
-                        .document()
-                        .revision()
-                        .checked_add(needed)
-                        .ok_or(EditError::RevisionExhausted)?;
-                }
-                for patch in &code {
-                    history.document().validate_project_code(patch)?;
-                }
-                let mut change = history.commit(base, title, score, instrument, kind)?;
-                steps += usize::from(change.is_some());
-                for mut patch in code {
-                    // The ordinary text operation and earlier code operations
-                    // cannot change the backing text of this distinct field.
-                    patch.revision = history.document().revision();
-                    let label = patch.field.label();
-                    let field_change = history.perform(
-                        ProjectOperation::ProjectCode(patch),
-                        label,
-                        &self.selected,
-                        None,
-                    )?;
-                    steps += usize::from(field_change.is_some());
-                    change = change.or(field_change);
-                }
-                for (before, next) in tracks {
-                    let document = history.document();
-                    let Some(row) = document.track_instrument_target(&before.target) else {
-                        return Err(EditError::MissingInstrumentTarget.into());
-                    };
-                    let title = document.project().unwrap().view().title.to_owned();
-                    let base = document.patch(
-                        None,
-                        ProjectEdit {
-                            title: Some(title.clone()),
-                            score_text: None,
-                            instrument: Some(before),
-                        },
-                    );
-                    let track_change =
-                        history.commit(&base, title, String::new(), Some(next), Some(row.kind))?;
-                    steps += usize::from(track_change.is_some());
-                    // Either one asks for the Orchestra list to be read again.
-                    change = match (change, track_change) {
-                        (Some(ChangeKind::Text { title, score, .. }), Some(_)) => {
-                            Some(ChangeKind::Text {
-                                title,
-                                score,
-                                instrument: true,
-                            })
-                        }
-                        (change, track_change) => change.or(track_change),
-                    };
-                }
-                Ok(change)
+                history.commit_drafts(
+                    base,
+                    ProjectEdit {
+                        title: Some(title),
+                        score_text: (base.target.is_some() || !score.is_empty()).then_some(score),
+                        instrument,
+                    },
+                    kind,
+                    code,
+                    tracks,
+                )
             }
             Edit::Operation(operation, label, editor) => {
                 history.perform(operation, label, &self.selected, editor)
@@ -722,7 +669,7 @@ impl ProjectSession {
             }
             // No edit stops playback. What no live rule covers waits for
             // the next Play.
-            let live = history.live_change_over(undo, steps.max(1)).or(match tool {
+            let live = history.live_change(undo).or(match tool {
                 Some(true) => Some(blue_data::project::LiveEdit::Stored),
                 _ => Some(blue_data::project::LiveEdit::Compiled),
             });
@@ -851,11 +798,8 @@ mod tests {
         session.document().unwrap().project().unwrap().save_xml()
     }
 
-    /// One Apply of two Track drafts, the compiled one committed first and a
-    /// comment last, keeps the pass and still says it waits, saved or not.
-    #[test]
-    fn one_apply_of_several_drafts_takes_every_step_saved_or_not() {
-        use blue_data::project::{InstrumentEdit, LayerEdit, LiveEdit, TrackInstrumentKind};
+    fn two_tracks(path: &Path) -> ProjectSession {
+        use blue_data::project::{LayerEdit, TrackInstrumentKind};
         let start = SINE.find("<score").unwrap();
         let end = SINE.rfind("</score>").unwrap() + "</score>".len();
         let xml = format!(
@@ -865,70 +809,189 @@ mod tests {
             &SINE[..start],
             &SINE[end..]
         );
+        fs::write(path, xml).unwrap();
+        let mut session = ProjectSession::open(path.to_owned(), true, None, None);
+        let layers = session.document().unwrap().score_layer_targets();
+        for layer in &layers {
+            let document = session.document().unwrap();
+            let instrument = TrackInstrumentKind::Generic;
+            let patch =
+                document.layer_patch(layer.id.clone(), LayerEdit::NewInstrument { instrument });
+            let operation = ProjectOperation::Layer(patch);
+            let edit = Edit::Operation(operation, "New Track Instrument", None);
+            session.execute(edit, Some(Save::Existing), || {}).unwrap();
+        }
+        session
+    }
+
+    fn track_edits(session: &ProjectSession) -> Vec<(InstrumentEdit, InstrumentEdit)> {
+        let layers = session.document().unwrap().score_layer_targets();
+        let draft = |row: usize, text: &str, comment: &str| {
+            let document = session.document().unwrap();
+            let now = document.track_instrument_target(&layers[row].id).unwrap();
+            let before = InstrumentEdit {
+                target: layers[row].id.clone(),
+                text: now.text.unwrap(),
+                comment: now.comment,
+                global_orc: now.global_orc,
+                global_sco: now.global_sco,
+                ..Default::default()
+            };
+            let mut next = before.clone();
+            (next.text, next.comment) = (text.into(), Some(comment.into()));
+            (before, next)
+        };
+        vec![draft(0, "outs 0, 0", ""), draft(1, "", "a note")]
+    }
+
+    fn track_base(session: &ProjectSession) -> ProjectPatch {
+        let document = session.document().unwrap();
+        document.patch(
+            None,
+            ProjectEdit {
+                title: Some(document.project().unwrap().view().title.to_owned()),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn rejected_or_unchanged_drafts_preserve_redo_and_skip_playback() {
+        use blue_data::project::{EditError, ProjectCodeField};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracks.blue");
+        let mut session = two_tracks(&path);
+        let first = track_base(&session);
+        let edit = |base, title, code, tracks| Edit::Text {
+            base,
+            title,
+            score: String::new(),
+            instrument: None,
+            code,
+            tracks,
+        };
+        session
+            .execute(edit(&first, "seed".into(), vec![], vec![]), None, || {})
+            .unwrap();
+        session.execute(Edit::Undo, None, || {}).unwrap();
+        let base = track_base(&session);
+        let original = xml(&session);
+        let disk = fs::read(&path).unwrap();
+        let position = session.history().unwrap().position();
+        let state = session.history().unwrap().state();
+        let code = session
+            .document()
+            .unwrap()
+            .project_code_patch(ProjectCodeField::Tables, "f 21 0 1024 10 1".into());
+        for invalid in 0..4 {
+            let mut title = "new title".to_owned();
+            let mut code = code.clone();
+            let mut tracks = track_edits(&session);
+            match invalid {
+                0 => title.push('\0'),
+                1 => code.text.push('\0'),
+                i => tracks[i - 2].1.text.push('\u{1}'),
+            }
+            let attempt = edit(&base, title, vec![code], tracks);
+            assert!(matches!(
+                session.execute_with_playback(attempt, Some(Save::Existing), |_| panic!(
+                    "reconciled a rejected edit"
+                )),
+                Err(CommandError::Edit(EditError::InvalidProjectText))
+            ));
+            assert!(session.history().unwrap().position() == position);
+            assert!(session.history().unwrap().state() == state);
+            assert_eq!(xml(&session), original);
+            assert_eq!(fs::read(&path).unwrap(), disk);
+        }
+        let mut tracks = track_edits(&session);
+        for (before, next) in &mut tracks {
+            *next = before.clone();
+        }
+        let unchanged = edit(&base, current_title(&base).into(), vec![], tracks);
+        let result = session
+            .execute(unchanged, None, || panic!("reconciled a no-op"))
+            .unwrap();
+        assert!(result.change.is_none());
+        let history = session.history().unwrap();
+        assert!(history.position() == position);
+        assert!(!history.dirty());
+        assert_eq!(history.redo_label(), Some("Rename project"));
+        session.execute(Edit::Redo, None, || {}).unwrap();
+        assert_eq!(current_title(&track_base(&session)), "seed");
+    }
+
+    /// Compiled Track code followed by a comment still waits for next Play.
+    #[test]
+    fn one_apply_of_several_drafts_takes_every_step_saved_or_not() {
+        use blue_data::project::LiveEdit;
         let dir = tempfile::tempdir().unwrap();
         for saved in [false, true] {
             let path = dir.path().join(format!("tracks-{saved}.blue"));
-            fs::write(&path, &xml).unwrap();
-            let mut session = ProjectSession::open(path, true, None, None);
-            let layers = session.document().unwrap().score_layer_targets();
-            for layer in &layers {
-                let document = session.document().unwrap();
-                let instrument = TrackInstrumentKind::Generic;
-                let patch =
-                    document.layer_patch(layer.id.clone(), LayerEdit::NewInstrument { instrument });
-                let operation = ProjectOperation::Layer(patch);
-                let edit = Edit::Operation(operation, "New Track Instrument", None);
-                session.execute(edit, None, || {}).unwrap();
-            }
-            let draft = |row: usize, text: &str, comment: &str| {
-                let document = session.document().unwrap();
-                let now = document.track_instrument_target(&layers[row].id).unwrap();
-                let before = InstrumentEdit {
-                    target: layers[row].id.clone(),
-                    text: now.text.unwrap(),
-                    comment: now.comment,
-                    global_orc: now.global_orc,
-                    global_sco: now.global_sco,
-                    ..Default::default()
-                };
-                let mut next = before.clone();
-                (next.text, next.comment) = (text.into(), Some(comment.into()));
-                (before, next)
-            };
-            // Track "one" sorts first, so the comment is the last step.
-            let tracks = vec![draft(0, "outs 0, 0", ""), draft(1, "", "a note")];
-            let document = session.document().unwrap();
-            let title = document.project().unwrap().view().title.to_owned();
-            let base = document.patch(
-                None,
-                ProjectEdit {
-                    title: Some(title.clone()),
-                    ..Default::default()
-                },
-            );
+            let mut session = two_tracks(&path);
+            let original = xml(&session);
+            let base = track_base(&session);
             let edit = Edit::Text {
                 base: &base,
-                title,
+                title: current_title(&base).into(),
                 score: String::new(),
                 instrument: None,
                 code: Vec::new(),
-                tracks,
+                tracks: track_edits(&session),
             };
             let mut taken = Vec::new();
-            session
-                .execute_with_playback(edit, saved.then_some(Save::Existing), |live| {
-                    taken.push(live.map(|(_, kind)| kind));
-                })
-                .unwrap();
-            let compiled = LiveEdit::Mixed {
-                structural: true,
-                routes: false,
-                effects: false,
-            };
-            assert!(
-                matches!(taken[..], [Some(LiveEdit::Compiled)]) || taken == [Some(compiled)],
-                "saved {saved}: {taken:?}"
-            );
+            for (index, command) in [edit, Edit::Undo, Edit::Redo].into_iter().enumerate() {
+                let save = (saved && index == 0).then_some(Save::Existing);
+                let result = session
+                    .execute_with_playback(command, save, |live| {
+                        taken.push(live.map(|(_, kind)| kind));
+                    })
+                    .unwrap();
+                assert!(result.publication.is_ok());
+                assert!(matches!(
+                    result.change,
+                    Some(ChangeKind::Text {
+                        instrument: true,
+                        ..
+                    })
+                ));
+                let history = session.history().unwrap();
+                assert_eq!(
+                    history.document().revision(),
+                    base.revision + index as u32 + 1
+                );
+                let undone = index == 1;
+                assert_eq!(history.dirty(), saved == undone);
+                assert_eq!(xml(&session) == original, undone);
+                assert_eq!(
+                    if undone {
+                        history.redo_label()
+                    } else {
+                        history.undo_label()
+                    },
+                    Some("Edit project drafts")
+                );
+                if saved && !undone {
+                    assert_eq!(fs::read_to_string(&path).unwrap(), xml(&session));
+                }
+            }
+            assert_eq!(taken.len(), 3);
+            for kind in taken {
+                assert!(
+                    matches!(
+                        kind,
+                        Some(
+                            LiveEdit::Compiled
+                                | LiveEdit::Mixed {
+                                    structural: true,
+                                    routes: false,
+                                    effects: false
+                                }
+                        )
+                    ),
+                    "{kind:?}"
+                );
+            }
         }
     }
 
@@ -1254,16 +1317,37 @@ mod tests {
         fs::write(&file, SINE).unwrap();
         let mut session = ProjectSession::open(file.clone(), true, None, None);
         let original = base(&session);
+        let initial_xml = xml(&session);
+        session.selected = vec![original.target.clone().unwrap()];
+        let selected = session.selected.clone();
+        let draft = Edit::Text {
+            base: &original,
+            title: "New".into(),
+            score: "i1 0 2 660 0.25".into(),
+            instrument: None,
+            code: vec![session.document().unwrap().project_code_patch(
+                blue_data::project::ProjectCodeField::Tables,
+                "f 21 0 1024 10 1".into(),
+            )],
+            tracks: vec![],
+        };
         let mut stops = 0;
         // A replacement observed before publication must survive, even when
         // it arrives after the draft was opened and the edit was accepted.
         let outcome = session
-            .execute(text(&original, "New"), Some(Save::Existing), || {
+            .execute(draft, Some(Save::Existing), || {
                 stops += 1;
                 fs::write(&file, "external").unwrap();
             })
             .unwrap();
-        assert!(outcome.change.is_some());
+        assert!(matches!(
+            outcome.change,
+            Some(ChangeKind::Text {
+                title: true,
+                score: true,
+                ..
+            })
+        ));
         assert_eq!(
             outcome.publication.unwrap_err().kind(),
             io::ErrorKind::ResourceBusy
@@ -1274,9 +1358,13 @@ mod tests {
         assert_eq!(session.path(), Some(file.as_path()));
         let after_commit = base(&session);
         assert_eq!(current_title(&after_commit), "New");
+        let committed_xml = xml(&session);
+        assert_eq!(session.selected, selected);
+        assert_eq!(after_commit.revision, original.revision + 1);
+        assert_eq!(session.targets[0].text, "i1 0 2 660 0.25");
         let history = session.history().unwrap();
         assert!(history.dirty());
-        assert_eq!(history.undo_label(), Some("Rename project"));
+        assert_eq!(history.undo_label(), Some("Edit project drafts"));
 
         fs::write(&file, SINE).unwrap();
         let outcome = session
@@ -1298,6 +1386,12 @@ mod tests {
                 .is_some()
         );
         assert_eq!(current_title(&base(&session)), current_title(&original));
+        assert_eq!(xml(&session), initial_xml);
+        assert_eq!(session.selected, selected);
+        assert_eq!(
+            session.targets[0].text,
+            original.edit.score_text.as_deref().unwrap()
+        );
         assert!(session.history().unwrap().dirty());
         assert!(
             session
@@ -1308,6 +1402,9 @@ mod tests {
         );
         assert!(!session.history().unwrap().dirty());
         assert_eq!(base(&session).target, original.target);
+        assert_eq!(xml(&session), committed_xml);
+        assert_eq!(session.selected, selected);
+        assert_eq!(session.targets[0].text, "i1 0 2 660 0.25");
     }
 
     #[test]

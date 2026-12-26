@@ -127,27 +127,30 @@ fn project_code_shortcuts_edit_three_fields_and_restore_the_savepoint(cx: &mut T
         assert_eq!(project.csd(), reloaded.csd());
     });
 
-    for ((_, field, _, _), text) in FIELDS.iter().zip(&initial).rev() {
-        cx.read(|cx| {
-            assert_eq!(
-                project.read(cx).history().unwrap().undo_label(),
-                Some(field.label())
-            )
-        });
-        view.dispatch_action(crate::UndoProject);
-        view.run_until_parked();
-        cx.read(|cx| {
-            let project = project.read(cx);
+    cx.read(|cx| {
+        assert_eq!(
+            project.read(cx).history().unwrap().undo_label(),
+            Some("Edit project drafts")
+        );
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        for ((_, field, _, _), text) in FIELDS.iter().zip(&initial) {
             assert_eq!(canonical(project, *field), text);
-            assert!(project.history().unwrap().dirty());
-        });
-    }
-    for (_, field, _, text) in FIELDS {
-        view.dispatch_action(crate::RedoProject);
-        view.run_until_parked();
-        cx.read(|cx| assert_eq!(canonical(project.read(cx), field), text));
-    }
-    cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+        }
+        assert!(project.history().unwrap().dirty());
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        for (_, field, _, text) in FIELDS {
+            assert_eq!(canonical(project, field), text);
+        }
+        assert!(!project.history().unwrap().dirty());
+    });
 }
 
 #[gpui::test]
