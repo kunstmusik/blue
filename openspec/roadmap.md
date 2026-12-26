@@ -447,7 +447,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **218. [Rust cutover plan](specs/rust-development/migration-readiness.md#phase-218-cutover-and-archival-plan).** Identify default build, install, update, packaging and release entry points. Inventory dependencies on Electron, TypeScript, fixtures, database migrations, toolchains and notices. Rehearse compatibility and rollback in isolation. Propose a staged switch to Rust and criteria for archiving Electron while preserving the reference. Keep release defaults, tags and archival unchanged pending a separate decision.
 - **219a. [Ordered XML upgrades](specs/project-xml/evidence.md#phase-219a-ordered-xml-upgrades).** Pin the project file version independently of generator metadata and exercise release boundaries against the live Electron reader.
 - **219b. [Historical classes and widgets](specs/project-xml/evidence.md#phase-219b-historical-script-classes-and-widgets).** Recover the two Java Rhino aliases and verify reusable BSB fields and stable slider reloads.
-- **219c. Embedded CSD SoundObjects.** Preserve Electron payloads with their timing and references and diagnose unsupported compilation.
+- **219c. [Embedded CSD SoundObjects](specs/project-xml/evidence.md#phase-219c-embedded-csd-soundobjects).** Preserve Electron payloads with their timing and references and diagnose unsupported compilation.
 - **219d. Migration audit disposition.** Close the 210b crosswalk with library, Blue Share, project and standalone evidence. Keep incompatible or unverified files visible in the release decision.
 
 ### Parallel platform work

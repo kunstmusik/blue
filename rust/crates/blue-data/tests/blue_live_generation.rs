@@ -240,6 +240,7 @@ fn granted_scripts_join_the_batch_in_order_or_reject_all_of_it() {
 #[test]
 fn objects_without_a_live_runtime_are_refused_by_name_without_a_host_call() {
     let external = object("External", "<text>x</text><commandLine>sh</commandLine>");
+    let embedded = object("CSDSoundObject", "<csdText>inert</csdText>");
     let audio = object("AudioFile", "<soundFileName>a.wav</soundFileName>");
     let machine = {
         use blue_data::project::{BlueLiveEdit, BlueLiveSlot, BlueLiveSoundType, ProjectOperation};
@@ -255,6 +256,7 @@ fn objects_without_a_live_runtime_are_refused_by_name_without_a_host_call() {
     };
     for (cell, reason) in [
         (audio, "audio files"),
+        (poly(&embedded), "CSDSoundObject"),
         (machine.clone(), "Machine"),
         (poly(&machine), "Machine"),
     ] {
@@ -286,7 +288,7 @@ fn objects_without_a_live_runtime_are_refused_by_name_without_a_host_call() {
     let muted = object(
         "PolyObject",
         &format!(
-            r#"<soundLayer muted="true">{external}{}</soundLayer><soundLayer>{}</soundLayer>"#,
+            r#"<soundLayer muted="true">{external}{embedded}{}</soundLayer><soundLayer>{}</soundLayer>"#,
             javascript("muted"),
             score("i1 0 1")
         ),

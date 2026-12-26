@@ -1,4 +1,4 @@
-import { retainedObjects } from './retained-objects.mjs';
+import { embeddedCsd, retainedObjects } from './retained-objects.mjs';
 
 // Exercise only XML, edits and reload. Never invoke authored score generators.
 export function objectCases({ add, canonical, replace }) {
@@ -8,6 +8,25 @@ export function objectCases({ add, canonical, replace }) {
       reject,
     });
   }
+  const definition = embeddedCsd.replace('<soundObject ', '<soundObject objRefId="doc" ');
+  const shared = replace(
+    canonical,
+    '<soundObjectLibrary/>',
+    '<soundObjectLibrary>' + definition + '</soundObjectLibrary>',
+  );
+  const instance =
+    '<soundObject type="Instance"><soundObjectReference soundObjectLibraryID="doc"/></soundObject>';
+  add(
+    'retained CSD shared references',
+    replace(shared, '</soundLayer>', instance.repeat(2) + '</soundLayer>'),
+    {
+      compile: null,
+    },
+  );
+  add('retained CSD malformed definition', replace(shared, '</csdText>', '</csdText><csdText/>'), {
+    compile: null,
+    reject: true,
+  });
   const target = '<soundObject type="ZakLineObject"><zakSpace>2</zakSpace></soundObject>';
   const frozenInstance =
     '<soundObject type="FrozenSoundObject"><soundObject type="Instance"><soundObjectReference soundObjectLibraryID="0"/></soundObject></soundObject>';

@@ -10,6 +10,7 @@ import { withChromium } from './chromium.mjs';
 import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mjs';
 import { combinedCases, combinedFailures, assertCombinedSave } from './combined.mjs';
 import { checkWidgetStability } from './widget-stability.mjs';
+import { checkEmbeddedCsdTiming } from './retained-objects.mjs';
 import { checkRhinoClasses } from './legacy-scripts.mjs';
 import { checkProjectVersions } from './project-versions.mjs';
 import { inspectMixerEnabled } from './mixer-enabled.mjs';
@@ -478,7 +479,12 @@ async function inventory(page) {
     );
     return;
   }
-  for (const check of [checkProjectVersions, checkRhinoClasses, checkWidgetStability]) {
+  for (const check of [
+    checkProjectVersions,
+    checkRhinoClasses,
+    checkWidgetStability,
+    checkEmbeddedCsdTiming,
+  ]) {
     const cases = await check({ page, inspect, rust, readProjectXml });
     execFileSync(native, ['--replacements'], {
       input: JSON.stringify([cases.initial, cases.invalid]),

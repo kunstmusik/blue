@@ -313,6 +313,7 @@ fn group_placement(object: &Object) -> bool {
 fn eligible_placement(object: &Object) -> bool {
     match &object.content {
         Content::Comment(_)
+        | Content::EmbeddedCsd(_)
         | Content::Audio { .. }
         | Content::Frozen { .. }
         | Content::Lines(_)

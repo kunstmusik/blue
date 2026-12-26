@@ -1,4 +1,4 @@
-//! Zak lines and hidden frozen sources retain their authored XML.
+//! Embedded CSD, Zak lines and hidden frozen sources retain their authored XML.
 use blue_data::project::{ProjectDocument, ProjectEdit, ProjectOperation};
 
 const SINE: &str = include_str!("../../../fixtures/sine.blue");
@@ -245,4 +245,139 @@ fn active_wrappers_block_rendering_instead_of_playing_the_hidden_source() {
         assert!(error.message.contains("FrozenSoundObject"), "{error:?}");
     }
     assert_eq!(save(&doc), before);
+}
+
+const EMBEDDED: &str = r#"<soundObject type="blue.soundObject.CSDSoundObject"><name>Document</name>
+    <startTime>1</startTime><subjectiveDuration>2</subjectiveDuration>
+    <csdText>  &lt;CsoundSynthesizer&gt;
+    ; stored &amp; inert
+&lt;/CsoundSynthesizer&gt;  </csdText></soundObject>"#;
+
+#[test]
+fn embedded_csd_is_inert_until_an_active_placement_requests_generation() {
+    let definition = EMBEDDED.replace("<soundObject ", r#"<soundObject objRefId="doc" "#);
+    let library = SINE.replacen(
+        "<score>",
+        &format!("<soundObjectLibrary>{definition}</soundObjectLibrary><score>"),
+        1,
+    );
+    let inactive = load(&library);
+    let original = load(SINE);
+    assert_eq!(inactive.to_csd().unwrap(), original.to_csd().unwrap());
+    assert_eq!(
+        inactive.to_disk_csd().unwrap(),
+        original.to_disk_csd().unwrap()
+    );
+    let instance = r#"<soundObject type="Instance"><soundObjectReference soundObjectLibraryID="doc"/></soundObject>"#;
+    let linked = library.replace(
+        "</soundLayer>",
+        &format!("{instance}{instance}</soundLayer>"),
+    );
+    let doc = load(&linked);
+    let objects = doc.project_sound_objects();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].id, "doc");
+    assert_eq!(objects[0].kind, "CSDSoundObject");
+    assert_eq!(objects[0].linked_instance_count, 2);
+    let saved = save(&doc);
+    assert!(saved.contains(r#"<soundObject type="CSDSoundObject" objRefId="doc">"#));
+    assert!(saved.contains("<csdText>  &lt;CsoundSynthesizer&gt;\n    ; stored &amp; inert\n&lt;/CsoundSynthesizer&gt;  </csdText>"));
+    let reopened = load(&saved);
+    assert_eq!(reopened.project_sound_objects(), objects);
+    assert_eq!(save(&reopened), saved);
+    for active in [reopened, load(&placed(EMBEDDED))] {
+        assert_eq!(active.score_targets().len(), 1);
+        for result in [active.to_csd(), active.to_disk_csd()] {
+            let error = result.unwrap_err();
+            assert!(error.path.ends_with("/csdText"));
+            assert!(error.message.contains("CSDSoundObject"), "{error:?}");
+            assert!(!error.message.contains("CsoundSynthesizer"));
+        }
+    }
+}
+
+#[test]
+fn embedded_csd_retains_its_chain_without_offering_processor_edits() {
+    use blue_data::project::{EditError, NoteProcessorTarget};
+
+    let object = EMBEDDED.replace(
+        "<csdText>",
+        r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.EqualsProcessor"><pfield>5</pfield><value>  2.00  </value></noteProcessor></noteProcessorChain><csdText>"#,
+    );
+    let saved = save(&load(&placed(&object)));
+    assert!(saved.contains("<value>  2.00  </value>"));
+    let reopened = load(&saved);
+    let target = NoteProcessorTarget::Placement {
+        target: reopened.keyed_score_timeline()[0].layers[0].objects[1]
+            .key
+            .to_opaque_id(),
+    };
+    assert_eq!(
+        reopened.note_processor_count(&target).unwrap_err(),
+        EditError::UnsupportedNoteProcessorTarget
+    );
+    assert_eq!(save(&reopened), saved);
+}
+
+#[test]
+fn clipped_repeat_cannot_skip_a_reachable_embedded_csd() {
+    let selected = |object: &str| {
+        placed(object).replace(
+            "</blueData>",
+            "<renderStartTime>4</renderStartTime><renderEndTime>6</renderEndTime></blueData>",
+        )
+    };
+    let early = r#"<soundObject type="CSDSoundObject"><startTime>0</startTime>
+        <subjectiveDuration>1</subjectiveDuration><csdText>; inert</csdText></soundObject>"#;
+    let group = format!(
+        r#"<soundObject type="PolyObject"><subjectiveDuration>8</subjectiveDuration>
+        <timeBehavior>3</timeBehavior><repeatPoint>2</repeatPoint>
+        <soundLayer>{early}</soundLayer></soundObject>"#
+    );
+    let reference = load(&selected("")).to_csd().unwrap();
+    assert_eq!(load(&selected(early)).to_csd().unwrap(), reference);
+    let muted = group.replace("<soundLayer>", r#"<soundLayer muted="true">"#);
+    assert_eq!(load(&selected(&muted)).to_csd().unwrap(), reference);
+    let doc = load(&selected(&group));
+    for result in [doc.to_csd(), doc.to_disk_csd()] {
+        assert!(matches!(result, Err(error) if error.path.ends_with("/csdText")));
+    }
+}
+
+#[test]
+fn malformed_embedded_csd_reports_the_original_path_without_replacing_the_document() {
+    let mut doc = load(&placed(EMBEDDED));
+    let before = save(&doc);
+    let state = doc.history_state();
+    let revision = doc.revision();
+    let timeline = doc.keyed_score_timeline();
+    for (bad, suffix) in [
+        (
+            "<timeBehavior>-1</timeBehavior><repeatPoint>1</repeatPoint>",
+            "timeBehavior[1]",
+        ),
+        (
+            "<timeBehavior>NOT_SUPPORTED</timeBehavior><repeatPoint>1</repeatPoint>",
+            "timeBehavior[1]",
+        ),
+        ("<csdText/><csdText/>", "csdText[2]"),
+        ("<csdText><nested/></csdText>", "csdText[1]/nested[1]"),
+        ("<score/>", "score[1]"),
+    ] {
+        let object = format!(r#"<soundObject type="CSDSoundObject">{bad}</soundObject>"#);
+        let report = doc.load_xml(&placed(&frozen(&object)), "broken.blue", "broken");
+        assert!(!report.ok);
+        let error = report.diagnostics.last().unwrap();
+        assert_eq!(error.source.label, "broken.blue");
+        assert_eq!(
+            error.issue.path,
+            format!(
+                "/blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[2]/soundObject[1]/{suffix}"
+            )
+        );
+        assert_eq!(doc.history_state(), state);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.keyed_score_timeline(), timeline);
+        assert_eq!(save(&doc), before);
+    }
 }

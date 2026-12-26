@@ -56,6 +56,7 @@ impl Score {
             runtimes.insert("python");
         }
         match &object.content {
+            Content::EmbeddedCsd(_) => return refuse("cannot trigger CSDSoundObject."),
             Content::Machine(_) => return refuse("does not run Machine objects yet."),
             Content::External { text, command, .. }
                 if !text.trim().is_empty() || !command.trim().is_empty() =>

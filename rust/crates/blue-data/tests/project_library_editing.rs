@@ -179,6 +179,81 @@ fn shared_edits_propagate_only_to_links_and_history_preserves_identity() {
 }
 
 #[test]
+fn detached_embedded_csd_can_be_copied_and_removed_after_reopen() {
+    let payload = "<csdText>  &lt;CsoundSynthesizer&gt;  </csdText>";
+    let xml = format!(r#"<soundObject type="CSDSoundObject">{payload}</soundObject>"#);
+    for shared in [false, true] {
+        let mut document = load(SINE);
+        let layer = document.editable_score_layers()[0].id.clone();
+        let edit = if shared {
+            let added = apply(&mut document, SelectionEdit::AddShared { xml: xml.clone() })
+                .unwrap()
+                .unwrap();
+            SelectionEdit::InsertShared {
+                id: definition_id(&added),
+                layer,
+                start: 1.,
+                linked: false,
+            }
+        } else {
+            SelectionEdit::InsertSoundObject {
+                xml: xml.clone(),
+                layer,
+                start: 1.,
+            }
+        };
+        let before = save(&document);
+        let inserted = apply(&mut document, edit).unwrap().unwrap();
+        assert!(
+            document
+                .structure_placement_key(&target(&inserted))
+                .is_some()
+        );
+        let saved = save(&document);
+        let mut reopened = load(&saved);
+        let timeline = reopened.keyed_score_timeline();
+        let object = &timeline[0].layers[0].objects[1];
+        assert!(object.can_remove_object);
+        assert!(object.target.is_none());
+        let id = object.key.to_opaque_id();
+        assert_eq!(
+            reopened.structure_placement_key(&id).as_ref(),
+            Some(&object.key)
+        );
+        assert_eq!(
+            reopened.sound_object_content(&id).unwrap_err(),
+            EditError::UnsupportedSoundObjectContent
+        );
+        let copy = reopened
+            .copy_score_selection(std::slice::from_ref(&id))
+            .unwrap();
+        assert!(copy.linked_document.is_none());
+        assert!(copy.entries[0].xml.contains(payload));
+        assert!(
+            reopened
+                .to_csd()
+                .unwrap_err()
+                .message
+                .contains("CSDSoundObject")
+        );
+
+        let delete = reopened.structure_patch(StructureEdit::Delete { target: id });
+        let removed = reopened
+            .submit(ProjectOperation::Structure(delete))
+            .unwrap()
+            .unwrap();
+        assert_eq!(save(&reopened), before);
+        assert!(reopened.to_csd().is_ok());
+        let restored = reopened.replay(&removed.inverse).unwrap();
+        assert_eq!(reopened.keyed_score_timeline(), timeline);
+        assert_eq!(save(&reopened), saved);
+        reopened.replay(&restored.inverse).unwrap();
+        assert_eq!(save(&reopened), before);
+        assert!(reopened.to_disk_csd().is_ok());
+    }
+}
+
+#[test]
 fn undoing_a_nested_copy_restores_the_exact_placement_and_child_keys() {
     let mut document = load(SINE);
     let group = document.editable_score_layers()[0].id.clone();

@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 // One set of XML inputs exercises both project and standalone class readers.
 const object = (kind, fields = '') => `<soundObject type="${kind}">${fields}</soundObject>`;
 const zak = (body) => object('blue.soundObject.ZakLineObject', body);
@@ -14,6 +16,19 @@ const source = object(
 const media =
   '<numChannels>2</numChannels><frozenWaveFileName>  mixes/A &amp; B.wav  </frozenWaveFileName>';
 const numbered = zak('<zakSpace>12</zakSpace>' + line + current);
+
+const csd = (body) => object('CSDSoundObject', body);
+const payload =
+  '<csdText>  &lt;CsoundSynthesizer&gt;\n\t; A &amp; B\n\n&lt;/CsoundSynthesizer&gt;  </csdText>';
+export const embeddedCsd = object(
+  'blue.soundObject.CSDSoundObject',
+  '<name>  Document  </name><backgroundColor>4294967295</backgroundColor>' +
+    '<startTime type="FRAME"><frameNumber>480</frameNumber></startTime>' +
+    '<subjectiveDuration type="FRAME"><frameCount>960</frameCount></subjectiveDuration>' +
+    '<timeBehavior>REPEAT</timeBehavior><repeatPoint type="FRAME"><frameCount>240</frameCount></repeatPoint>' +
+    '<noteProcessorChain><noteProcessor type="blue.noteProcessor.SwitchProcessor"><pfield1>4</pfield1><pfield2>5</pfield2></noteProcessor></noteProcessorChain>' +
+    payload,
+);
 
 export const retainedObjects = [
   ['Zak defaults', object('ZakLineObject')],
@@ -72,4 +87,42 @@ export const retainedObjects = [
   ['Frozen nested failure', frozen(zak(line + line)), true],
   ['Frozen filename markup', frozen('<frozenWaveFileName><unsafe/></frozenWaveFileName>'), true],
   ['Frozen invalid extra', frozen('<unknown/>'), true],
+  ['CSD defaults', csd('')],
+  ['CSD typed fields', embeddedCsd],
+  [
+    'CSD plain timing',
+    csd('<startTime>1</startTime><subjectiveDuration>2</subjectiveDuration>' + payload),
+  ],
+  ['CSD nested', object('PolyObject', '<soundLayer>' + embeddedCsd + '</soundLayer>')],
+  ['CSD duplicate payload', csd(payload + payload), true],
+  ['CSD markup', csd('<csdText><CsoundSynthesizer/></csdText>'), true],
+  ['CSD payload attribute', csd('<csdText source="file"/>'), true],
+  ['CSD unknown field', csd(payload + '<score/>'), true],
+  ['CSD conflicting start', embeddedCsd.replace('<name>', '<startTime>3</startTime><name>'), true],
+  ['CSD foreign type', object('other.CSDSoundObject', payload), true],
 ];
+
+// In Electron the unsupported sentinel drops both fields, then returns
+// with different timing on the next save. Do not publish this lossy form.
+export async function checkEmbeddedCsdTiming({ page, rust, readProjectXml }) {
+  const project = (behavior) =>
+    '<blueData version="2.10.1"><soundObjectLibrary><soundObject type="CSDSoundObject" objRefId="doc"><timeBehavior>' +
+    behavior +
+    '</timeBehavior><repeatPoint>1</repeatPoint><csdText>; inert</csdText></soundObject></soundObjectLibrary></blueData>';
+  const invalid = ['-1', 'NOT_SUPPORTED'].map(project);
+  const library = (xml) => xml.match(/<soundObjectLibrary>[\s\S]*?<\/soundObjectLibrary>/)[0];
+  for (const xml of invalid) {
+    const first = readProjectXml(xml).value.saveToString();
+    const second = readProjectXml(first).value.saveToString();
+    assert.doesNotMatch(library(first), /<timeBehavior>|<repeatPoint>/);
+    assert.match(library(second), /<timeBehavior>0<\/timeBehavior>/);
+    assert.match(library(second), /<repeatPoint>-1\.0<\/repeatPoint>/);
+    const { report } = await rust(xml, undefined, page);
+    assert.equal(report.ok, false);
+    assert.equal(
+      report.diagnostics.at(-1).path,
+      '/blueData/soundObjectLibrary[1]/soundObject[1]/timeBehavior[1]',
+    );
+  }
+  return { initial: project('0'), invalid };
+}

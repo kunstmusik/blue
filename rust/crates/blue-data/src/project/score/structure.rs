@@ -396,6 +396,7 @@ impl Object {
                 | Content::Poly(_)
                 | Content::Instance(_)
                 | Content::Comment(_)
+                | Content::EmbeddedCsd(_)
                 | Content::Audio { .. }
                 | Content::External { .. }
                 | Content::Machine(_)

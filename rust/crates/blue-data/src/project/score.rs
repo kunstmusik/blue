@@ -811,6 +811,7 @@ enum Content {
     Generic(String),
     Instance(String),
     Comment(String),
+    EmbeddedCsd(String),
     Audio {
         file: String,
         post: String,
@@ -1087,6 +1088,7 @@ impl Object {
             "GenericScore" => (kind, TimeBehavior::Scale, &["score", "scoreText"]),
             "Instance" => ("Instance: ", TimeBehavior::Scale, &["soundObjectReference"]),
             "Comment" => (kind, TimeBehavior::None, &["commentText"]),
+            "CSDSoundObject" => ("", TimeBehavior::Scale, &["csdText"]),
             "AudioFile" => (
                 "Audio File",
                 TimeBehavior::None,
@@ -1224,6 +1226,7 @@ impl Object {
                 Content::Instance(r.require_attr("soundObjectLibraryID")?.into())
             }
             "Comment" => Content::Comment(node.string_or("commentText", "")?),
+            "CSDSoundObject" => Content::EmbeddedCsd(node.string_or("csdText", "")?),
             "AudioFile" => Content::Audio {
                 file: node.string_or("soundFileName", "")?,
                 post: node.string_or("csoundPostCode", DEFAULT_AUDIO_FILE_POST_CODE)?,
@@ -1419,6 +1422,7 @@ impl Object {
             Content::Instance(_) => "blue.soundObject.Instance",
             Content::Audio { .. } => "blue.soundObject.AudioFile",
             Content::Comment(_) => "blue.soundObject.Comment",
+            Content::EmbeddedCsd(_) => "CSDSoundObject",
             Content::JMask(_) => "blue.soundObject.JMask",
             Content::Lines(_) => "blue.soundObject.LineObject",
             Content::Zak { .. } => "blue.soundObject.ZakLineObject",
@@ -1472,6 +1476,7 @@ impl Object {
                 w.leaf("csoundPostCode", post);
             }
             Content::Comment(t) => w.leaf("commentText", t),
+            Content::EmbeddedCsd(text) => w.leaf("csdText", text),
             Content::JMask(m) => m.write(w),
             Content::Lines(lines) => {
                 for (index, line) in lines.iter().enumerate() {

@@ -158,6 +158,9 @@ impl Score {
             .checked_sub(1)
             .ok_or_else(|| CompileError::new(PATH, "Too many nested score objects."))?;
         match &source.content {
+            // Filtering in the parent clock could discard a source whose
+            // later repetition falls inside the requested render window.
+            Content::EmbeddedCsd(_) => return Err(super::embedded_csd_unsupported()),
             Content::Machine(m)
                 if check == NestedResources::All
                     && m.output == "AUDIO"

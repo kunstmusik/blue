@@ -822,6 +822,13 @@ impl Occurrences {
     }
 }
 
+fn embedded_csd_unsupported() -> CompileError {
+    CompileError::new(
+        "/blueData/score/soundObject/csdText",
+        "CSDSoundObject generation is unsupported. The embedded CSD is stored as text.",
+    )
+}
+
 fn untransformed_audio() -> CompileError {
     CompileError::new(
         PATH,
@@ -1809,6 +1816,7 @@ impl Score {
                 &object.content,
                 Content::Audio { .. }
                     | Content::Comment(_)
+                    | Content::EmbeddedCsd(_)
                     | Content::Lines(_)
                     | Content::Zak { .. }
                     | Content::Frozen { .. }
@@ -1987,6 +1995,7 @@ impl Score {
                 events
             }
             Content::Comment(_) => return Ok(vec![]),
+            Content::EmbeddedCsd(_) => return Err(embedded_csd_unsupported()),
             Content::Audio { file, post } => {
                 let Some((from, until)) = media_window(timing.duration.beats, start, end) else {
                     return Ok(vec![]);
