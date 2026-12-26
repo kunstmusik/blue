@@ -556,7 +556,7 @@ fn multi_line_navigation_revokes_an_already_prepared_request_at_the_same_revisio
                 serial: drag.serial,
             };
             assert!(timeline.range_request_current(&request, window, cx));
-            timeline.navigate(None, cx);
+            timeline.navigate(&super::super::Navigate::Ancestor(0), cx);
             assert!(!timeline.range_request_current(&request, window, cx));
         });
     });

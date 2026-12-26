@@ -857,8 +857,6 @@ fn score_layout_and_transport_reflow_at_matched_viewports(cx: &mut TestAppContex
             "score-mode-single-line",
             "score-mode-multi-line",
             "score-root-processors",
-            "timeline-out",
-            "timeline-in",
             "timeline-snap-toggle",
             "timeline-snap-menu",
             "timeline-ruler-menu",
@@ -954,12 +952,12 @@ fn score_layout_and_transport_reflow_at_matched_viewports(cx: &mut TestAppContex
                 .width
         };
         let before = roll_width(&mut view);
-        click(&mut view, "timeline-in");
+        super::timeline::zoom_score(&mut view, true);
         assert!(
             (roll_width(&mut view) - before * 2.).abs() <= px(2.),
             "{ctx}"
         );
-        click(&mut view, "timeline-out");
+        super::timeline::zoom_score(&mut view, false);
         assert_eq!(roll_width(&mut view), before, "{ctx}");
     }
 }

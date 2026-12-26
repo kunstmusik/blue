@@ -460,7 +460,7 @@ fn place_at_pointer(cx: &mut TestAppContext, snap: bool) {
             }
             "zoom" => {
                 let before = scale(&mut view);
-                click(&mut view, "timeline-in");
+                zoom_score(&mut view, true);
                 assert!(scale(&mut view) > before);
             }
             _ => {}

@@ -356,7 +356,7 @@ impl Timeline {
                     // keep the release-bound gesture.
                     if hit.target.starts_with("placement:") && !e.modifiers.shift {
                         if hit.nested && e.click_count == 2 {
-                            cx.emit(Navigate(Some(hit.key.clone())));
+                            cx.emit(Navigate::Enter(hit.key.clone()));
                             return;
                         }
                         let project = s.project.read(cx);
@@ -600,7 +600,7 @@ impl Timeline {
                             let selected = toggle(self.visible_selection(cx), hit.target.clone());
                             cx.emit(SelectScores(selected));
                         } else if hit.nested && *click_count == 2 {
-                            cx.emit(Navigate(Some(hit.key.clone())));
+                            cx.emit(Navigate::Enter(hit.key.clone()));
                         } else if g.selection.len() < 2 || !g.selection.contains(&hit.target) {
                             if !hit.target.starts_with("placement:") {
                                 cx.emit(PickScore(hit.target.clone()));

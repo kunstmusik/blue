@@ -1,4 +1,5 @@
 mod audio_gestures;
+mod breadcrumbs;
 mod file_drops;
 mod object_properties;
 mod pattern_grid;
@@ -81,6 +82,20 @@ fn double_click(view: &mut VisualTestContext, id: &'static str) {
         position,
         modifiers,
         click_count: 2,
+    });
+    view.run_until_parked();
+}
+
+pub(in crate::workbench) fn zoom_score(view: &mut VisualTestContext, increase: bool) {
+    let header = view.debug_bounds("timeline-header-scroll").unwrap();
+    view.simulate_event(gpui::ScrollEvent {
+        position: point(header.left(), header.center().y),
+        modifiers: Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+        delta: gpui::ScrollDelta::Lines(point(0., if increase { 1. } else { -1. })),
+        ..Default::default()
     });
     view.run_until_parked();
 }
@@ -201,15 +216,17 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
     });
     let width = |v: &mut VisualTestContext| v.debug_bounds(FIRST).unwrap().size.width;
     let initial = width(&mut view);
+    assert!(view.debug_bounds("timeline-in").is_none());
+    assert!(view.debug_bounds("timeline-out").is_none());
     assert_eq!(initial, px(200.));
     assert!(view.debug_bounds("timeline-secondary-row").is_none());
-    click(&mut view, "timeline-in");
+    zoom_score(&mut view, true);
     assert_eq!(width(&mut view), initial * 2.);
     assert_eq!(cx.read(zoom::percent), 100);
     view.dispatch_action(zoom::ZoomIn);
     view.run_until_parked();
     assert!((f32::from(width(&mut view)) - f32::from(initial) * 2.2).abs() <= 1.);
-    click(&mut view, "timeline-out");
+    zoom_score(&mut view, false);
     assert_eq!(cx.read(zoom::percent), 110);
     open_group(&mut view, SECOND);
     let area = cx.read(|cx| shell.read(cx).area.clone());
@@ -240,6 +257,36 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn alt_wheel_anchors_the_pointer_and_the_ruler_menu_can_zoom_back(cx: &mut TestAppContext) {
+    let (_dir, _, _, mut view) = setup(cx, TARGETS);
+    let before = view.debug_bounds(FIRST).unwrap();
+    let position = before.center();
+    for step in 1..=2 {
+        view.simulate_event(gpui::ScrollEvent {
+            position,
+            modifiers: Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
+            ..Default::default()
+        });
+        view.run_until_parked();
+        let block = view.debug_bounds(FIRST).unwrap();
+        assert_eq!(block.center(), position);
+        assert_eq!(block.size.width, before.size.width * step as f32);
+    }
+    click(&mut view, "timeline-ruler-menu");
+    view.simulate_keystrokes("up enter");
+    view.run_until_parked();
+    assert_eq!(
+        view.debug_bounds(FIRST).unwrap().size.width,
+        before.size.width
+    );
+    assert_eq!(cx.read(zoom::percent), 100);
+}
+
+#[gpui::test]
 fn capped_zoom_does_not_change_the_axis_twice(cx: &mut TestAppContext) {
     let xml = TARGETS.replacen("<score>", "<renderEndTime>60</renderEndTime><score>", 1);
     let (_dir, shell, _, mut view) = setup(cx, &xml);
@@ -251,17 +298,17 @@ fn capped_zoom_does_not_change_the_axis_twice(cx: &mut TestAppContext) {
     // root's lower cap. The root has to fit its explicit render end.
     open_group(&mut view, SECOND);
     for _ in 0..MAX_ZOOM {
-        click(&mut view, "timeline-in");
+        zoom_score(&mut view, true);
     }
     click(&mut view, "timeline-back");
     let last = view.debug_bounds(FIRST).unwrap();
     assert!(last.size.width > initial * 8.);
     assert!(view.debug_bounds("timeline-ruler").unwrap().size.width <= px(65_600.));
     assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 4);
-    click(&mut view, "timeline-in");
+    zoom_score(&mut view, true);
     assert_eq!(view.debug_bounds(FIRST).unwrap(), last);
     assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 4);
-    click(&mut view, "timeline-out");
+    zoom_score(&mut view, false);
     assert_eq!(view.debug_bounds(FIRST).unwrap().size.width, initial * 8.);
 }
 
@@ -397,7 +444,7 @@ fn distant_beat_stays_aligned_at_fractional_app_zoom(cx: &mut TestAppContext) {
     view.dispatch_action(zoom::ZoomIn);
     view.run_until_parked();
     for _ in 0..MAX_ZOOM {
-        click(&mut view, "timeline-in");
+        zoom_score(&mut view, true);
     }
     view.update(|_, cx| {
         let timeline = shell.read(cx).groups[0].1[0]
@@ -719,7 +766,7 @@ fn bar_snap_aligns_the_selection_with_the_authored_measure(cx: &mut TestAppConte
 
 fn magnified(shell: &Entity<Workbench>, view: &mut VisualTestContext) -> Entity<super::Timeline> {
     for _ in 0..MAX_ZOOM {
-        click(view, "timeline-in");
+        zoom_score(view, true);
     }
     view.update(|_, cx| shell.read(cx).timeline.clone().unwrap())
 }

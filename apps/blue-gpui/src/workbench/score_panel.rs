@@ -542,7 +542,7 @@ impl Workbench {
                         && let Playback::Project(project) = &this.playback
                         && project.update(cx, |p, cx| p.clear_for_navigation(window, cx))
                     {
-                        score.update(cx, |s, cx| s.navigate(event.0.clone(), cx));
+                        score.update(cx, |s, cx| s.navigate(event, cx));
                     }
                 },
             ),

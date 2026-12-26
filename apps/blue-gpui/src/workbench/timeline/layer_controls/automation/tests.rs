@@ -660,7 +660,11 @@ fn removing_two_siblings_updates_a_nested_automation_owner_path(cx: &mut TestApp
         path.clone()
     };
     assert!(cx.read(owner_path).contains("Nested (3) / Inner"));
-    view.update(|_, cx| score.update(cx, |timeline, cx| timeline.navigate(Some(nested), cx)));
+    view.update(|_, cx| {
+        score.update(cx, |timeline, cx| {
+            timeline.navigate(&crate::workbench::timeline::Navigate::Enter(nested), cx)
+        })
+    });
     view.run_until_parked();
     open_master(&mut view, ROW_ONE);
     let op = cx.read(|cx| {

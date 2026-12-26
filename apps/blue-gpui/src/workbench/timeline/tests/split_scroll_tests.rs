@@ -223,7 +223,7 @@ fn timeline_zoom_while_scrolled_preserves_left_header_position(cx: &mut TestAppC
     });
     assert!(left_before < px(0.));
 
-    click(&mut view, "timeline-in");
+    zoom_score(&mut view, true);
     view.run_until_parked();
 
     assert_eq!(

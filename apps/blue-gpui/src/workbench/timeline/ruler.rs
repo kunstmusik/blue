@@ -1,10 +1,10 @@
 //! Timeline owns a transient selection until a matching left release.
 //! Losing focus, capture, the original revision or the coordinate system cancels it.
 use super::*;
-use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::RenderRange;
+use gpui_kit::component::{Icon, IconName};
 
 pub(super) struct Gesture {
     pub(super) base: TransportPatch,
@@ -130,19 +130,26 @@ impl Timeline {
                 !secondary && self.project.read(cx).history().is_some(),
                 |label| {
                     label.child(
-                        div().debug_selector(|| "score-manager-open".into()).child(
-                            Button::new("score-manager-open")
-                                .compact()
-                                .outline()
-                                .h(unit(17.))
-                                .px(unit(7.))
-                                .py_0()
-                                .blue_label("Manage")
-                                .accessibility_label("Score Manager")
-                                .on_click(cx.listener(|timeline, _, window, cx| {
-                                    timeline.open_manager(window, cx);
-                                })),
-                        ),
+                        div()
+                            .debug_selector(|| "score-manager-open".into())
+                            .rounded(unit(4.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .hover(|el| el.border_color(rgba(palette::DIVIDER)))
+                            .child(
+                                Button::new("score-manager-open")
+                                    .compact()
+                                    .ghost()
+                                    .min_w_0()
+                                    .size(unit(16.))
+                                    .p_0()
+                                    .child(Icon::new(IconName::Settings).size(unit(14.)))
+                                    .accessibility_label("Score Manager")
+                                    .tooltip("Score Manager")
+                                    .on_click(cx.listener(|timeline, _, window, cx| {
+                                        timeline.open_manager(window, cx);
+                                    })),
+                            ),
                     )
                 },
             );

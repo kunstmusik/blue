@@ -127,7 +127,7 @@ The desktop stores paths in `Blue/recent-projects` in the same
 configuration directory as [app zoom](#app-zoom).
 
 **New Project** starts **Untitled** with one blank Track and an empty arrangement.
-Use **Orchestra** to add an instrument and **Manage** on the score ruler to
+Use **Orchestra** to add an instrument and the **Score Manager** gear on the ruler to
 organize groups and layers. Right-click a layer for **Add SoundObject**.
 The sample in `samples/Untitled.blue` has a five-note score and a quiet
 sine instrument for trying playback. The sample scales its score to four beats. Changing a single note's duration
@@ -421,13 +421,14 @@ pnpm rust:ui --edit-project "$project_dir/study.blue"
 
 For editable projects, the central **Score** tab shows sound objects by layer.
 Overlapping objects stack within their layer so each can be picked separately.
-Double-click a PolyObject to see its local beats. **Back** returns to its parent.
+Double-click a PolyObject to see its local beats. **Back** returns to its parent. Use the **Root** or ancestor dropdown to return directly to that level.
 Click a GenericScore block to focus its text in **Score Object Editor**.
 The root timeline uses the project's horizontal scale, normally 100 logical
 pixels per beat. Very long scores and negative start positions use a bounded
-scale. The **−** and **+** controls adjust local magnification. Scroll to see
-later beats or other layers. These controls leave the saved project and app
-zoom alone. Choose **Window → Editors → Generated CSD** for a read-only preview.
+scale. Hold **Alt** (Option on macOS) and scroll over the timeline to zoom
+around the pointer. At the project root, **Ruler** also offers **Zoom Score In**
+and **Zoom Score Out**. Scroll normally for later beats or other layers.
+Local zoom leaves the saved project and application zoom unchanged. Choose **Window → Editors → Generated CSD** for a read-only preview.
 Read-only projects open directly in that tab.
 
 The Score shows authored source material. Pattern rows display their source

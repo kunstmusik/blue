@@ -9,7 +9,7 @@ use blue_data::project::{
     NoteProcessor, NoteProcessorEdit, NoteProcessorKind, NoteProcessorPreset, NoteProcessorTarget,
 };
 use gpui_kit::component::{
-    WindowExt,
+    Icon, IconName, WindowExt,
     dialog::{DialogEntrance, DialogId},
     input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
@@ -112,19 +112,11 @@ impl Timeline {
 
     pub(super) fn processor_breadcrumb(
         &self,
-        name: String,
-        nested: bool,
+        path: Vec<(String, String)>,
         editable: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let secondary = if nested {
-            self.path
-                .last()
-                .map(|key| (key.to_opaque_id(), name.clone()))
-        } else {
-            None
-        };
-        let first_group = if !nested
+        let first_group = if path.is_empty()
             && self.groups.len() == 1
             && self.groups[0].kind == "poly"
             && matches!(
@@ -149,29 +141,34 @@ impl Timeline {
         div()
             .ml_1()
             .flex_1()
-            // Keep both menu triggers reachable when the toolbar scrolls.
-            .min_w(unit(if nested { 148. } else { 76. }))
+            // Keep every disclosure reachable when the toolbar scrolls.
+            .min_w(unit(76. + 84. * path.len() as f32))
             .flex()
             .items_center()
             .gap(unit(4.))
-            .child(div().truncate().child("Root"))
             .child(self.processor_menu(
-                "score-root-processors",
+                0,
+                "Root".into(),
                 (NoteProcessorTarget::Score, "Root Score".into()),
                 first_group,
                 editable,
                 cx,
             ))
-            .children(secondary.map(|(key, label)| {
+            .children(path.into_iter().enumerate().map(|(index, (key, label))| {
+                let label = if label.is_empty() {
+                    "PolyObject".into()
+                } else {
+                    label
+                };
                 div()
                     .flex()
                     .min_w_0()
                     .items_center()
                     .gap(unit(4.))
-                    .child("›")
-                    .child(div().min_w_0().truncate().child(label.clone()))
+                    .child("/")
                     .child(self.processor_menu(
-                        "score-nested-processors",
+                        index + 1,
+                        label.clone(),
                         (NoteProcessorTarget::Group { target: key }, label),
                         None,
                         editable,
@@ -182,22 +179,85 @@ impl Timeline {
 
     fn processor_menu(
         &self,
-        id: &'static str,
+        depth: usize,
+        label: String,
         target: (NoteProcessorTarget, String),
         optional_group: Option<(NoteProcessorTarget, String)>,
         editable: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let timeline = cx.weak_entity();
-        view::button(id, "⌄")
-            .debug_selector(move || id.into())
+        let ancestor = depth < self.path.len();
+        let id = if depth == 0 {
+            "score-root-processors".to_owned()
+        } else if ancestor {
+            format!("score-ancestor-processors-{depth}")
+        } else {
+            "score-nested-processors".to_owned()
+        };
+        let generation = self.structure_generation;
+        Button::new(id.clone())
+            .ghost()
+            .compact()
+            .min_w_0()
+            .h(unit(22.))
+            .px(unit(4.))
+            .py_0()
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(unit(4.))
+                    .child(
+                        div()
+                            .truncate()
+                            .blue_text(TextRole::Callout)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(unit(12.))
+                            .text_color(rgb(palette::MUTED)),
+                    ),
+            )
+            .debug_selector(move || id.clone())
             .accessibility_label(format!("Note Processors – {}", target.1))
             .tooltip(format!("Note Processors – {}", target.1))
-            .disabled(!editable)
-            .dropdown_menu(move |menu, window, cx| {
+            .disabled(!editable && !ancestor)
+            .dropdown_menu(move |mut menu, window, cx| {
                 let Some(timeline) = timeline.upgrade() else {
                     return menu;
                 };
+                if ancestor {
+                    let score = timeline.downgrade();
+                    let label = format!("Go to {}", if depth == 0 { "Root" } else { &target.1 });
+                    menu = menu.item(
+                        PopupMenuItem::element({
+                            let label = label.clone();
+                            move |_, _| {
+                                div()
+                                    .debug_selector(move || format!("score-navigate-{depth}"))
+                                    .child(label.clone())
+                            }
+                        })
+                        .accessibility_label(label)
+                        .on_click(move |_, window, cx| {
+                            let _ = score.update(cx, |score, cx| {
+                                if score.structure_generation == generation
+                                    && score.curve_host(window, cx)
+                                    && depth < score.path.len()
+                                {
+                                    cx.emit(Navigate::Ancestor(depth));
+                                }
+                            });
+                        }),
+                    );
+                }
+                if !editable {
+                    return menu;
+                }
                 std::iter::once((
                     &target,
                     "Edit Note Processors",

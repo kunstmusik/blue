@@ -289,5 +289,27 @@ fn timing_items(
             }),
         );
     }
+    menu = menu.separator();
+    for (label, increase) in [("Zoom Score In", true), ("Zoom Score Out", false)] {
+        let timeline = timeline.clone();
+        let revision = revision.clone();
+        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            if window.window_handle() != host || crate::window_content_id(window, cx) != Some(root)
+            {
+                return;
+            }
+            let _ = timeline.update(cx, |timeline, cx| {
+                if timeline.path.is_empty()
+                    && timeline
+                        .project
+                        .read(cx)
+                        .transport()
+                        .is_some_and(|view| view.patch == revision)
+                {
+                    timeline.zoom_at(increase, timeline.scroll.bounds().left(), window, cx);
+                }
+            });
+        }));
+    }
     menu
 }

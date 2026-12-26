@@ -285,7 +285,10 @@ pub(super) struct InspectTrackClip(pub String);
 impl EventEmitter<InspectTrackClip> for Timeline {}
 impl EventEmitter<InspectObject> for Timeline {}
 
-pub(super) struct Navigate(pub Option<PlacementKey>);
+pub(super) enum Navigate {
+    Enter(PlacementKey),
+    Ancestor(usize),
+}
 impl EventEmitter<Navigate> for Timeline {}
 impl EventEmitter<SelectScores> for Timeline {}
 impl EventEmitter<ClipboardCommand> for Timeline {}
@@ -339,6 +342,7 @@ pub(super) struct Timeline {
     track_addresses: crate::workbench::clips::transfer::TrackAddresses,
     path: Vec<PlacementKey>,
     zoom: u8,
+    wheel_zoom: Pixels,
     scroll: ScrollHandle,
     left_scroll: ScrollHandle,
     header_scroll: ScrollHandle,
@@ -513,7 +517,7 @@ impl Timeline {
                 );
                 this.timing_rows
                     .replace(history.document().score_timing().ok());
-                let depth = this.resolve_path().1;
+                let depth = this.resolve_path(|_| {}).1;
                 this.path.truncate(depth);
                 let revision = history.document().revision();
                 this.cancel_placement(cx);
@@ -615,6 +619,7 @@ impl Timeline {
             track_addresses,
             path: vec![],
             zoom: 0,
+            wheel_zoom: px(0.),
             scroll: ScrollHandle::new(),
             left_scroll: ScrollHandle::new(),
             header_scroll: ScrollHandle::new(),
@@ -651,7 +656,7 @@ impl Timeline {
 
     // Local view positions change when a sibling is removed. Follow the
     // container keys and fall back to the nearest surviving ancestor.
-    fn resolve_path(&self) -> (Option<Section<'_>>, usize) {
+    fn resolve_path(&self, mut visit: impl FnMut(&TimelineObject)) -> (Option<Section<'_>>, usize) {
         let mut parent: Option<Section<'_>> = None;
         for (depth, key) in self.path.iter().enumerate() {
             let found = match &parent {
@@ -672,6 +677,7 @@ impl Timeline {
             let Some((object, placement_enabled)) = found else {
                 return (parent, depth);
             };
+            visit(object);
             parent = Some(Section {
                 name: &object.name,
                 kind: "nested",
@@ -682,7 +688,11 @@ impl Timeline {
         (parent, self.path.len())
     }
     fn sections(&self) -> Vec<Section<'_>> {
-        if let (Some(section), _) = self.resolve_path() {
+        self.sections_with_path(|_| {})
+    }
+
+    fn sections_with_path(&self, visit: impl FnMut(&TimelineObject)) -> Vec<Section<'_>> {
+        if let (Some(section), _) = self.resolve_path(visit) {
             return vec![section];
         }
         self.groups
@@ -714,7 +724,7 @@ impl Timeline {
         }
     }
 
-    pub(super) fn navigate(&mut self, location: Option<PlacementKey>, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, location: &Navigate, cx: &mut Context<Self>) {
         self.gesture = None;
         self.marker_activity = None;
         self.cancel_placement(cx);
@@ -726,10 +736,9 @@ impl Timeline {
         self.structure_generation += 1;
         self.reveal_range_start = false;
         self.paste_point = None;
-        if let Some(location) = location {
-            self.path.push(location);
-        } else {
-            self.path.pop();
+        match location {
+            Navigate::Enter(key) => self.path.push(key.clone()),
+            Navigate::Ancestor(depth) => self.path.truncate(*depth),
         }
         self.scroll.set_offset(Point::default());
         self.left_scroll.set_offset(Point::default());
@@ -957,7 +966,7 @@ impl Timeline {
                             if let Some(id) = &target {
                                 cx.emit(PickScore(id.clone()));
                             } else if nested && e.click_count == 2 {
-                                cx.emit(Navigate(Some(key.clone())));
+                                cx.emit(Navigate::Enter(key.clone()));
                             } else if placement_enabled {
                                 cx.emit(InspectObject(key.clone()));
                             }
@@ -1363,77 +1372,82 @@ impl Timeline {
         (left_row, right_row)
     }
 
-    fn zoom_button(
-        &self,
-        axis: Axis,
-        increase: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let (name, label, disabled) = if increase {
-            ("Zoom timeline in", "+", self.zoom >= axis.max_zoom_step())
-        } else {
-            ("Zoom timeline out", "−", self.zoom == 0)
-        };
-        div()
-            .debug_selector(move || {
-                if increase {
-                    "timeline-in".into()
-                } else {
-                    "timeline-out".into()
-                }
-            })
-            .child(
-                Button::new(name)
-                    .ghost()
-                    .compact()
-                    .min_w_0()
-                    .size(unit(22.))
-                    .p_0()
-                    .child(div().blue_text(TextRole::Body).child(label))
-                    .accessibility_label(name)
-                    .tooltip(name)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.settle_timeline_draft_on_press(window, cx) {
-                            return;
-                        }
-                        this.gesture = None;
-                        this.marker_activity = None;
-                        this.cancel_tempo_drag(cx);
-                        this.cancel_placement(cx);
-                        this.zoom = if increase {
-                            (this.zoom + 1).min(MAX_ZOOM)
-                        } else {
-                            this.zoom.saturating_sub(1)
-                        };
-                        let rem = window.rem_size();
-                        this.cancel_curve_gesture(cx);
-                        this.cancel_multi_line(cx);
-                        let mut offset = this.scroll.offset();
-                        let left = -offset.x / rem;
-                        if left > 0. {
-                            let sections = this.sections();
-                            let transport = this
-                                .project
-                                .read(cx)
-                                .transport()
-                                .filter(|_| this.path.is_empty());
-                            let pointer =
-                                transport.and_then(|t| this.player.read(cx).score_beat(t));
-                            let next = this.axis(
-                                sections.iter().flat_map(|s| s.layers),
-                                transport,
-                                pointer,
-                                this.scroll.bounds().size.width / rem,
-                                this.header_width(window),
-                            );
-                            offset.x = -rem * next.x(axis.beat(left));
-                            this.scroll.set_offset(offset);
-                            this.sync_scrolls();
-                        }
-                        cx.notify();
-                    })),
+    fn wheel_zoom(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !event.modifiers.alt {
+            self.wheel_zoom = px(0.);
+            return;
+        }
+        let delta = event.delta.pixel_delta(px(60.)).y;
+        if delta == px(0.) {
+            return;
+        }
+        cx.stop_propagation();
+        // Accumulate precise trackpad motion so a single swipe doesn't zoom
+        // through every step. A wheel detent always moves one step.
+        if (self.wheel_zoom > px(0.)) != (delta > px(0.)) {
+            self.wheel_zoom = px(0.);
+        }
+        self.wheel_zoom += delta;
+        if event.delta.precise() && self.wheel_zoom.abs() < px(60.) {
+            return;
+        }
+        self.wheel_zoom = px(0.);
+        self.zoom_at(delta > px(0.), event.position.x, window, cx);
+    }
+
+    fn zoom_at(&mut self, increase: bool, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        // Captured previews own their coordinate system until release or cancellation.
+        if !self.curve_host(window, cx)
+            || self.gesture.is_some()
+            || self.marker_activity.is_some()
+            || self.audio_gesture.is_some()
+            || self.placement.is_some()
+            || self.layer_activity.is_some()
+            || self.timing_rows.drag_axis().is_some()
+            || self.curves.editor.active()
+            || self.multi.active()
+            || self.structure_popup.is_some()
+        {
+            return;
+        }
+        let rem = window.rem_size();
+        let bounds = self.scroll.bounds();
+        let anchor = (x - bounds.left()).clamp(px(0.), bounds.size.width);
+        let transport = self
+            .project
+            .read(cx)
+            .transport()
+            .filter(|_| self.path.is_empty());
+        let pointer = transport.and_then(|t| self.player.read(cx).score_beat(t));
+        let axis = |view: &Self| {
+            view.axis(
+                view.sections().iter().flat_map(|s| s.layers),
+                transport,
+                pointer,
+                bounds.size.width / rem,
+                view.header_width(window),
             )
+        };
+        let before = axis(self);
+        let zoom = if increase {
+            (self.zoom + 1).min(before.max_zoom_step())
+        } else {
+            self.zoom.saturating_sub(1)
+        };
+        if self.zoom == zoom {
+            return;
+        }
+        let mut offset = self.scroll.offset();
+        let beat = before.beat((anchor - offset.x) / rem);
+        self.zoom = zoom;
+        let after = axis(self);
+        offset.x = (anchor - rem * after.x(beat)).clamp(
+            (bounds.size.width - rem * after.width()).min(px(0.)),
+            px(0.),
+        );
+        self.scroll.set_offset(offset);
+        self.sync_scrolls();
+        cx.notify();
     }
 }
 
@@ -1460,7 +1474,8 @@ impl Render for Timeline {
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| !nested);
-        let editable = transport.is_some() && project.can_set_range(cx);
+        let processors_editable = project.transport().is_some() && project.can_set_range(cx);
+        let editable = !nested && processors_editable;
         let marker_state = project.marker_state().filter(|_| !nested);
         let markers_visible = marker_state.is_some_and(|state| state.markers_visible);
         let viewport_rem = self.scroll.bounds().size.width / window.rem_size();
@@ -1500,7 +1515,10 @@ impl Render for Timeline {
         if reveal.is_none() || viewport_ready {
             self.last_start = start;
         }
-        let sections = self.sections();
+        let mut breadcrumbs = Vec::with_capacity(self.path.len());
+        let sections = self.sections_with_path(|object| {
+            breadcrumbs.push((object.key.to_opaque_id(), object.name.clone()));
+        });
         let pointer = transport.and_then(|t| self.player.read(cx).score_beat(t));
         let axis = self
             .gesture
@@ -1590,6 +1608,7 @@ impl Render for Timeline {
         }
 
         let mut right_header = div()
+            .on_scroll(cx.listener(Self::wheel_zoom))
             .relative()
             .w(rems(axis.width()))
             .flex()
@@ -1623,6 +1642,7 @@ impl Render for Timeline {
 
         let mut left_body = div().w_full().min_h_full().flex().flex_col().flex_none();
         let mut body = div()
+            .on_scroll(cx.listener(Self::wheel_zoom))
             .relative()
             .w(rems(axis.width()))
             .min_h_full()
@@ -1764,11 +1784,6 @@ impl Render for Timeline {
         if invalidated || marker_invalidated {
             cx.notify();
         }
-        let score_name = if nested {
-            sections[0].name.to_owned()
-        } else {
-            "Score".into()
-        };
         let empty = sections.is_empty();
         self.zoom = self.zoom.min(axis.max_zoom_step());
         let timeline = cx.weak_entity();
@@ -1800,6 +1815,7 @@ impl Render for Timeline {
             .child(
                 div()
                     .id("timeline-header-scroll")
+                    .debug_selector(|| "timeline-header-scroll".into())
                     .flex_none()
                     .w_full()
                     .overflow_x_scroll()
@@ -1876,7 +1892,11 @@ impl Render for Timeline {
                                     .ghost()
                                     .compact()
                                     .h(unit(22.))
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(None)))),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.emit(Navigate::Ancestor(
+                                            this.path.len().saturating_sub(1),
+                                        ))
+                                    })),
                             ),
                         )
                     })
@@ -1884,22 +1904,8 @@ impl Render for Timeline {
                     // the complete toolbar so every mode remains reachable.
                     .child(self.mode_button_group(cx))
                     .child(
-                        self.processor_breadcrumb(score_name, nested, editable, cx)
+                        self.processor_breadcrumb(breadcrumbs, processors_editable, cx)
                             .pl(unit(4.)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(unit(4.))
-                            .child(self.zoom_button(axis, false, cx))
-                            .child(div().blue_text(TextRole::Callout).child(format!(
-                                "{}×",
-                                (f64::from(1 << self.zoom).min(axis.max_zoom_factor) * 100.).round()
-                                    / 100.
-                            )))
-                            .child(self.zoom_button(axis, true, cx)),
                     )
                     .children(marker_controls),
             )
@@ -1913,6 +1919,8 @@ impl Render for Timeline {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::zoom_score;
 
 #[cfg(test)]
 mod follow_tests {
