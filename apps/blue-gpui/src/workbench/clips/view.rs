@@ -207,14 +207,12 @@ impl Drag {
 struct DragLabel(String);
 
 impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::style::drag_root(cx)
             .rounded(unit(4.))
             .px(unit(8.))
             .py(unit(5.))
-            .bg(rgb(palette::SELECTED_TAB))
-            .text_color(rgb(palette::FOREGROUND))
-            .child(self.0.clone())
+            .child(crate::style::observed("drag-preview", self.0.clone()))
     }
 }
 

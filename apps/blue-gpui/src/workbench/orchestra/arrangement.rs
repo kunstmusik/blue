@@ -5,9 +5,7 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::InstrumentTarget;
 use gpui_kit::{
-    component::{
-        ActiveTheme, Icon, IconName, Sizable, Size as InputSize, input::Textarea, tooltip::Tooltip,
-    },
+    component::{ActiveTheme, Icon, IconName, Sizable, Size as InputSize, input::Textarea},
     prelude::FluentBuilder,
     *,
 };
@@ -168,7 +166,7 @@ impl Orchestra {
             )
             .child(id_column().child(self.text_cell(index, row, FieldKind::Id, cx)))
             .child(name_column().child(self.text_cell(index, row, FieldKind::Name, cx)))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| crate::style::hint(tip.clone()).build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 // Keep the current editor focused until the project accepts a switch.
                 window.prevent_default();

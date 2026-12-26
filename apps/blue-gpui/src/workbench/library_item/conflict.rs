@@ -108,7 +108,7 @@ impl Item {
             let close = close.clone();
             let cancel = cancel.clone();
             let reload = reload.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(448.)

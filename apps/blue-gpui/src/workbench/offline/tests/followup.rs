@@ -20,6 +20,7 @@ fn start(
     export: Export,
     path: &Path,
 ) -> mpsc::Sender<WorkerResult> {
+    let probe = crate::style::probe::Probe::start();
     let (complete, result) = mpsc::channel();
     let worker = thread::spawn(move || result.recv_timeout(Duration::from_secs(5)).unwrap());
     view.update(|window, cx| {
@@ -37,6 +38,7 @@ fn start(
         });
     });
     view.run_until_parked();
+    view.update(|window, _| probe.assert_dialog(window, export.title(), "export-progress"));
     complete
 }
 
@@ -67,10 +69,28 @@ fn readonly_project_keeps_export_without_missing_audio_player(cx: &mut TestAppCo
 
 #[gpui::test]
 fn completed_render_reveals_one_published_path(cx: &mut TestAppContext) {
+    use gpui::component::ActiveTheme;
     let (dir, shell, mut view) = open_score(cx, SINE, true);
+    let _observe = cx.update(|cx| {
+        cx.observe_new::<super::super::Status>(|status, _, _| {
+            status.log = Some("Csound output".into());
+        })
+    });
     let path = dir.path().join("Render with spaces.wav");
     let export = Export::WaveAndOpen;
     let complete = start(&shell, &mut view, export, &path);
+    let log_probe = crate::style::probe::Probe::start();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        log_probe.assert_font(
+            "export-log",
+            crate::style::TextRole::Body,
+            gpui::FontWeight::NORMAL,
+            gpui::rgb(crate::style::palette::FOREGROUND).into(),
+            cx.theme().mono_font_family.clone(),
+        );
+    });
+    drop(log_probe);
     cx.read(|cx| assert!(cx.global::<Workers>().revealed_paths.is_empty()));
     write_track_wave(&path, 8192, -8192);
     assert!(

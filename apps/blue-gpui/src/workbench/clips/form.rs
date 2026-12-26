@@ -131,7 +131,7 @@ impl Clips {
             let restore = restore.clone();
             let cancel = child.clone();
             let closed = child.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(if wide { 650. } else { 410. })

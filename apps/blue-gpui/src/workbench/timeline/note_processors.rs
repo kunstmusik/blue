@@ -494,7 +494,7 @@ impl Timeline {
             let accept = content.downgrade();
             let abort = content.downgrade();
             let closed = content.downgrade();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(420.)

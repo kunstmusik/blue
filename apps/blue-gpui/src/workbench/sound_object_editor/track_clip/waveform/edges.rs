@@ -2,7 +2,6 @@
 use super::super::{Action, Request, Scope, Selection, SoundObjectEditor, State};
 use crate::style::{palette, unit};
 use blue_data::project::AudioClipEdit;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use std::ops::Range;
 
@@ -686,7 +685,7 @@ pub(super) fn key_targets(
             .w(unit(8.))
             .h_full()
             .focus(|style| style.border_2().border_color(rgb(palette::FOCUS)))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| crate::style::hint(tip.clone()).build(window, cx))
             .on_key_up(cx.listener(|editor, event: &KeyUpEvent, _, _| {
                 if let Some(state) = &mut editor.track_clip {
                     match event.keystroke.key.as_str() {

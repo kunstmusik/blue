@@ -3,9 +3,8 @@ use super::{
     locations::{Slot, locate},
 };
 use crate::style::unit;
-use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Placement, dock::*, tooltip::Tooltip},
+    component::{ActiveTheme, Icon, IconName, Placement, dock::*},
     *,
 };
 
@@ -509,7 +508,7 @@ pub(super) fn drag_grip(
             .size(unit(22.))
             .child(Icon::new(IconName::Menu).size(unit(13.)))
             .tooltip(|window, cx| {
-                Tooltip::new("Drag to move tab. Hold Shift to move group.").build(window, cx)
+                crate::style::hint("Drag to move tab. Hold Shift to move group.").build(window, cx)
             })
             .on_drag(drag, move |drag, offset, window, cx| {
                 cx.stop_propagation();
@@ -526,14 +525,13 @@ struct DragLabel(&'static str);
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        crate::style::drag_root(cx)
             .px(unit(8.))
             .py(unit(4.))
-            .blue_text(TextRole::Body)
             .rounded(cx.theme().radius)
             .text_color(cx.theme().tab_active_foreground)
             .bg(cx.theme().tab_active)
-            .child(self.0)
+            .child(crate::style::observed("drag-preview", self.0))
     }
 }
 

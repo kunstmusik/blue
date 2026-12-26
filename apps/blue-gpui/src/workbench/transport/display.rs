@@ -4,11 +4,7 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{RenderRange, Transport};
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::{
-    component::{ActiveTheme, tooltip::Tooltip},
-    prelude::FluentBuilder,
-    *,
-};
+use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
 
 pub(super) fn cards(
     layout: Layout,
@@ -141,7 +137,7 @@ fn render_cards(
             } else {
                 tip
             };
-            el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            el.tooltip(move |w, cx| crate::style::hint(tip.clone()).build(w, cx))
         })
         .child(
             card(layout, recovery.unwrap_or("PLAYHEAD"), play_min, cx)

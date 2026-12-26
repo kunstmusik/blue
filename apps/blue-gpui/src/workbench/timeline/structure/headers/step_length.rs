@@ -81,7 +81,7 @@ impl StepLength {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let ok = content.downgrade();
             let cancel = ok.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(332.)
@@ -182,8 +182,8 @@ impl Render for StepLength {
             .blue_text(TextRole::Body)
             .child(
                 div()
-                    .blue_text(TextRole::Title3)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .blue_text(TextRole::Title2)
+                    .font_weight(FontWeight::BOLD)
                     .child("Set Step Length"),
             )
             .child(

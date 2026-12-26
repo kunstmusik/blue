@@ -407,7 +407,7 @@ impl Review {
                 .child(header)
                 .child(list)
                 .child(actions);
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(width)

@@ -165,7 +165,9 @@ impl Timeline {
                     .child(div().truncate().child(name.clone()))
                     .when(layer.audio_clip_count > 0, |el| {
                         let clips = format!("Audio clips: {}", layer.audio_clip_count);
-                        el.tooltip(move |window, cx| Tooltip::new(clips.clone()).build(window, cx))
+                        el.tooltip(move |window, cx| {
+                            crate::style::hint(clips.clone()).build(window, cx)
+                        })
                     })
                     .when_some(scope.clone(), |el, target| {
                         let key_target = target.clone();

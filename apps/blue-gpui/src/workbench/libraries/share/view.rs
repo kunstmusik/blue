@@ -924,7 +924,7 @@ impl ShareDialog {
             let escape = weak.clone();
             let cancel = weak.clone();
             let publish = weak.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(440.).to_pixels(window.rem_size()))
@@ -994,7 +994,7 @@ fn heading(label: impl Into<SharedString>) -> Div {
     div()
         .blue_text(TextRole::Title2)
         .text_color(rgb(palette::EMPHASIS))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::BOLD)
         .child(label.into())
 }
 

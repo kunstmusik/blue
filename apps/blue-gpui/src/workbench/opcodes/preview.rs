@@ -143,7 +143,7 @@ impl OpcodePanel {
             let viewport = window.viewport_size();
             let editor = editor.clone();
             let closed = closed.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title(TITLE)
                 .centered()
                 .entrance(DialogEntrance::None)

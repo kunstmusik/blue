@@ -363,7 +363,7 @@ impl Timeline {
                 }
             }))
             .tooltip(move |window, cx| {
-                Tooltip::new(format!("Layer height · {current}px")).build(window, cx)
+                crate::style::hint(format!("Layer height · {current}px")).build(window, cx)
             })
             .on_mouse_down(
                 MouseButton::Left,

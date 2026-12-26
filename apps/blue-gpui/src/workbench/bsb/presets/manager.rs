@@ -86,7 +86,7 @@ pub(super) fn open(surface: &mut BsbSurface, window: &mut Window, cx: &mut Conte
             px(2.),
             window,
         );
-        dialog
+        crate::style::dialog(dialog)
             .centered()
             .entrance(DialogEntrance::None)
             .w(unit(672.).to_pixels(rem))

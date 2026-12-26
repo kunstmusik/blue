@@ -136,7 +136,7 @@ fn open_with(
         let cancel = body.downgrade();
         let closed = body.downgrade();
         let viewport = window.viewport_size();
-        dialog
+        crate::style::dialog(dialog)
             .centered()
             .entrance(DialogEntrance::None)
             .w(unit(if capturing { 760. } else { 900. })
@@ -301,7 +301,7 @@ impl Editor {
             };
             let cancel = answer.clone();
             let keep = answer.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(420.)
@@ -316,14 +316,15 @@ impl Editor {
                     cancel(false, window, cx);
                     false
                 })
-                .child(if capturing {
+                .child(crate::style::measured(if capturing {
                     "Discard the unsaved changes to this snippet?"
                 } else {
                     "Discard unsaved changes to the Code Repository?"
-                })
+                }))
                 .footer(
                     div()
                         .flex()
+                        .flex_wrap()
                         .justify_end()
                         .gap(unit(8.))
                         .child(

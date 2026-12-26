@@ -76,6 +76,8 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
 
 #[gpui::test]
 fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    let probe = Probe::start();
     let (project, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
     let profile = Profile::at(project.path(), &project.path().join("codeRepository.xml")).unwrap();
     let empty = profile.load().unwrap();
@@ -114,6 +116,32 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
         });
     });
     view.run_until_parked();
+    probe.assert_weight(
+        "Code Repository Editor",
+        TextRole::Title2,
+        gpui::FontWeight::BOLD,
+        gpui::rgb(palette::EMPHASIS).into(),
+    );
+    view.update(|window, _| {
+        probe.assert_dialog(
+            window,
+            "Discard Unsaved Changes?",
+            "Discard unsaved changes to the Code Repository?",
+        )
+    });
+    for _ in 0..10 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.simulate_resize(gpui::size(gpui::px(480.), gpui::px(720.)));
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 200);
+    let keep = view.debug_bounds("code-repository-keep-editing").unwrap();
+    let discard = view.debug_bounds("code-repository-discard").unwrap();
+    assert!(keep.bottom() <= discard.origin.y);
+    for bounds in [keep, discard] {
+        assert!(bounds.origin.x >= gpui::px(0.) && bounds.right() <= gpui::px(480.));
+        assert!(bounds.origin.y >= gpui::px(0.) && bounds.bottom() <= gpui::px(720.));
+    }
     click(&mut view, "code-repository-keep-editing");
     view.update(|window, cx| {
         assert!(window.has_active_dialog(cx));

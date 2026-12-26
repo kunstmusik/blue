@@ -204,7 +204,7 @@ fn open_draft(
         let height = crate::window_frame::dialog_height(viewport.height * 0.82, px(0.), window);
         let pad = gpui_kit::component::window_paddings(window);
         let top = (viewport.height - pad.top - pad.bottom - height) * 0.5;
-        dialog
+        crate::style::dialog(dialog)
             .margin_top(top)
             .entrance(DialogEntrance::None)
             .w((viewport.width * 0.88).min(window.rem_size() * 80.))

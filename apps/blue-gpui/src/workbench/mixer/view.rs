@@ -16,7 +16,6 @@ use gpui_kit::{
         button::{Button, ButtonCustomVariant, ButtonVariants},
         checkbox::Checkbox,
         input::{AnyInputState, Input},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -95,7 +94,8 @@ impl Render for MixerPanel {
                             header
                                 .cursor_pointer()
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Double-click to rename group").build(window, cx)
+                                    crate::style::hint("Double-click to rename group")
+                                        .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,

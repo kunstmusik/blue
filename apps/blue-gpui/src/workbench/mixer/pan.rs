@@ -11,7 +11,6 @@ use gpui_kit::{
         Icon, IconName,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -530,7 +529,7 @@ impl MixerPanel {
                 .aria_description(AUTOMATION_HINT)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 .cursor_not_allowed()
-                .tooltip(|window, cx| Tooltip::new(AUTOMATION_HINT).build(window, cx));
+                .tooltip(|window, cx| crate::style::hint(AUTOMATION_HINT).build(window, cx));
         } else {
             let base = stored_pan(channel, control);
             let pressed = target.clone();
@@ -542,7 +541,7 @@ impl MixerPanel {
                 .tab_index(0)
                 .cursor_pointer()
                 .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .tooltip(move |window, cx| crate::style::hint(hint.clone()).build(window, cx))
                 .on_mouse_down(
                     MouseButton::Left,
                     Self::slider_press_handler(

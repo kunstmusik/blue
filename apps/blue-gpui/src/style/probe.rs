@@ -86,6 +86,16 @@ impl Probe {
         weight: FontWeight,
         color: Hsla,
     ) {
+        self.assert_font(name, role, weight, color, "Roboto".into());
+    }
+    pub(crate) fn assert_font(
+        &self,
+        name: &str,
+        role: TextRole,
+        weight: FontWeight,
+        color: Hsla,
+        family: SharedString,
+    ) {
         VISITS.with_borrow(|visits| {
             let mut seen = false;
             for visit in visits
@@ -104,7 +114,7 @@ impl Probe {
                         (f32::from(line) * visit.scale - 0.5).ceil() / visit.scale,
                     ),
                     weight,
-                    family: "Roboto".into(),
+                    family: family.clone(),
                     color,
                 };
                 assert_eq!(visit.metrics, expected, "{name}: {role:?}");

@@ -27,3 +27,9 @@ Probe overlay roots separately from their launchers. Use Body for ordinary messa
 ## Constitution and license review
 
 Original GPL-3.0-or-later GPUI work using existing fonts and dependencies. Electron supplies visual references only. No new runtime, build or packaging dependencies, Node services, native bindings, assets or notices. Use shared GPUI paths on macOS, Windows and Linux and report platform gaps separately.
+
+## Implementation boundary at 92d8cc222
+
+The checked Kit 1.0.0 dialog builder replaces its private accessible title on each title call. A styled element cannot carry that name. Retain the built-in accessible headings while adding the Body root. Check both roles in the accessibility tree and the appearance before closing the heading task. The pinned input controls supply their own code completion and button tooltip internals. Track those apart from Blue's own tooltip closures. This work does not change modality, permission decisions or window ownership.
+
+The extended trace used a throwaway instrumented build at two viewport sizes and four zoom levels. It exposed very short FTable fields at 300%. Address that in the rendered audit and repeat against unmodified Kit. The matrix has a controlled converter and notification sample, not every dialog or permission state.

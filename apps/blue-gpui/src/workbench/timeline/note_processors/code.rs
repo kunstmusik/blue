@@ -44,7 +44,7 @@ impl Draft {
             let closed = owner.clone();
             let rem = window.rem_size();
             let viewport = window.viewport_size();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(760.).to_pixels(rem).min(viewport.width * 0.94))

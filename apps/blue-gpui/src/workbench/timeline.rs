@@ -70,7 +70,6 @@ use gpui_kit::{
     component::{
         Disableable, WindowExt,
         button::{Button, ButtonVariants},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -998,7 +997,9 @@ impl Timeline {
                         .paste_dialog
                         .upgrade()
                         .is_none_or(|id| id.get().is_none()),
-                |el| el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                |el| {
+                    el.tooltip(move |window, cx| crate::style::hint(tip.clone()).build(window, cx))
+                },
             )
             .when_some(placement_target, |el, target| {
                 self.placement_input(
@@ -1325,7 +1326,7 @@ impl Timeline {
                     .h(bounds.size.height)
                     .overflow_hidden()
                     .when_some(self.audio_clip_tooltip(clip, cx), |el, tip| {
-                        el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        el.tooltip(move |window, cx| crate::style::hint(tip).build(window, cx))
                     })
                     .child(self.audio_clip_bar(
                         clip,

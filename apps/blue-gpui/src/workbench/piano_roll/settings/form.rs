@@ -7,7 +7,6 @@ use gpui_kit::{
         Sizable, Size as InputSize,
         button::{Button, ButtonVariants},
         input::{Input, Textarea},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
 };
@@ -238,7 +237,7 @@ impl PianoRollEditor {
             )
             .when(!disabled, |field| {
                 field
-                    .tooltip(|window, cx| Tooltip::new(RESET).build(window, cx))
+                    .tooltip(|window, cx| crate::style::hint(RESET).build(window, cx))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |editor, _, window, cx| {
@@ -273,7 +272,7 @@ impl PianoRollEditor {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgba((palette::SURFACE_EDGE << 8) | 0x4d)))
                     .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-                    .tooltip(|window, cx| Tooltip::new(LOAD).build(window, cx))
+                    .tooltip(|window, cx| crate::style::hint(LOAD).build(window, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |editor, _, window, cx| {

@@ -90,7 +90,7 @@ impl ColumnConfiguration {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let cancel = child.clone();
             let rem = window.rem_size();
-            dialog
+            crate::style::dialog(dialog)
                 .title("Column Configuration")
                 .centered()
                 .entrance(DialogEntrance::None)

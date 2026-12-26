@@ -170,7 +170,7 @@ impl Timeline {
             let cancel = view.downgrade();
             let closed = view.downgrade();
             let width = if map == TimingMap::Tempo { 456. } else { 404. };
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(width)

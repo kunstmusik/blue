@@ -3,6 +3,20 @@ use gpui_kit::{self as gpui, AppContext, TestAppContext, VisualTestContext, px, 
 use std::{cell::RefCell, fs, rc::Rc};
 
 #[gpui::test]
+fn file_drag_is_styled_without_a_document_ancestor(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    crate::test_support::init(cx);
+    let probe = Probe::start();
+    let (_, view) = cx.add_window_view(|_, _| super::FileDragPreview("Example.wav".into()));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    probe.assert_label(
+        "drag-preview",
+        TextRole::Body,
+        gpui::rgb(palette::FOREGROUND).into(),
+    );
+}
+
+#[gpui::test]
 fn lazy_navigation_preserves_prior_expansion_and_routes_selected_files(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
     let home = tempfile::tempdir().unwrap();

@@ -10,10 +10,7 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::MixerChannel;
 use gpui_kit::{
-    component::{
-        input::{AnyInputState, Input},
-        tooltip::Tooltip,
-    },
+    component::input::{AnyInputState, Input},
     *,
 };
 
@@ -90,7 +87,7 @@ impl MixerPanel {
             .child(label);
         if channel.level_automated {
             return base
-                .tooltip(|w, cx| Tooltip::new(AUTOMATION_HINT).build(w, cx))
+                .tooltip(|w, cx| crate::style::hint(AUTOMATION_HINT).build(w, cx))
                 .into_any_element();
         }
         let origin = scope.clone();
@@ -98,7 +95,7 @@ impl MixerPanel {
         let original = channel.level;
         base.cursor_pointer()
             .hover(|el| el.text_color(rgb(palette::FOREGROUND)))
-            .tooltip(|w, cx| Tooltip::new("Double-click to edit").build(w, cx))
+            .tooltip(|w, cx| crate::style::hint("Double-click to edit").build(w, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |panel, event: &MouseDownEvent, w, cx| {

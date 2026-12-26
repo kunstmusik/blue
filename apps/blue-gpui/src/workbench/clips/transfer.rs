@@ -464,7 +464,7 @@ fn show(
         let restore = restore.clone();
         let closing = child.clone();
         let child = child.clone();
-        dialog
+        crate::style::dialog(dialog)
             .centered()
             .entrance(DialogEntrance::None)
             .w(unit(448.)

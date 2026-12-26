@@ -7,6 +7,8 @@ pub(crate) use button::{BlueButton, control_text};
 mod contrast;
 #[cfg(test)]
 pub(crate) mod probe;
+mod transient;
+pub(crate) use transient::{dialog, drag_root, hint};
 mod typography;
 #[cfg(test)]
 mod typography_audit;
@@ -19,7 +21,6 @@ pub(crate) use typography::{BlueTypography, TextRole};
 
 /// Identify a label at its innermost layout boundary in rendered tests.
 /// Pass a fixed name for dynamic content. Release builds return the child unchanged.
-#[cfg(any(target_os = "linux", test))]
 pub(crate) fn observed(
     name: impl Into<SharedString>,
     content: impl IntoElement,

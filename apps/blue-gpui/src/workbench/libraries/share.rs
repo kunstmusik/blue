@@ -86,7 +86,7 @@ fn mount(
         let cancel = body.downgrade();
         let rem = window.rem_size();
         let width = (window.viewport_size().width * 0.9).min(unit(1152.).to_pixels(rem));
-        dialog
+        crate::style::dialog(dialog)
             .centered()
             .entrance(DialogEntrance::None)
             .w(width)

@@ -242,7 +242,7 @@ impl View<'_, '_> {
                                 })
                         }))
                 });
-                dialog
+                crate::style::dialog(dialog)
                     .centered()
                     .w((window.rem_size() * 56.).min(window.viewport_size().width * 0.93))
                     .h(crate::window_frame::dialog_height(
@@ -256,7 +256,7 @@ impl View<'_, '_> {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .close_button(false)
                     .on_ok(|_, _, _| false)
-                    .child(heading("Select Algorithm (1–32)"))
+                    .child(heading("Select Algorithm (1–32)").blue_text(TextRole::Title2))
                     .child(
                         div()
                             .id("dx7-algorithm-grid")

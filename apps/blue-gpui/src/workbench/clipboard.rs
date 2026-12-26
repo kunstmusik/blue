@@ -363,7 +363,7 @@ impl Workbench {
             let closed = open.clone();
             let choose_linked = choose.clone();
             let width = unit(384.).to_pixels(window.rem_size());
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(width)

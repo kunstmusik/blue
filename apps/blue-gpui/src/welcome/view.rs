@@ -7,7 +7,7 @@ use crate::{
 use gpui_kit::{
     assets::IconName,
     base::A11yDisabledExt,
-    component::{ActiveTheme, Icon, Theme, scroll::ScrollableElement, tooltip::Tooltip},
+    component::{ActiveTheme, Icon, Theme, scroll::ScrollableElement},
     prelude::FluentBuilder,
     *,
 };
@@ -230,7 +230,9 @@ fn recent_row(
         .tooltip(move |window, cx| {
             let width = crate::window_frame::content_size(window).width
                 - unit(32.).to_pixels(window.rem_size());
-            Tooltip::new(tip.clone()).max_w(width).build(window, cx)
+            crate::style::hint(tip.clone())
+                .max_w(width)
+                .build(window, cx)
         })
         .child(
             div()
@@ -290,7 +292,7 @@ fn recent_row(
         .group_hover(group.clone(), |style| style.text_color(muted))
         .hover(|style| style.text_color(rgb(palette::DANGER)).cursor_pointer())
         .focus_visible(|style| style.text_color(muted).border_color(rgb(palette::FOCUS)))
-        .tooltip(|window, cx| Tooltip::new("Remove from recent files").build(window, cx))
+        .tooltip(|window, cx| crate::style::hint("Remove from recent files").build(window, cx))
         .on_click(cx.listener({
             let forget_focus = forget_focus.clone();
             move |welcome, _, window, cx| {

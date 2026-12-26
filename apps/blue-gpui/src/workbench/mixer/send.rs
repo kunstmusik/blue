@@ -362,7 +362,7 @@ impl MixerPanel {
         let host = window.window_handle();
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let dismissed = dismissed.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title(title)
                 .centered()
                 .entrance(DialogEntrance::None)

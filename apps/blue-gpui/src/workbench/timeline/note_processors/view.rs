@@ -259,8 +259,8 @@ impl Render for Draft {
                         div()
                             .flex_1()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .blue_text(TextRole::Title3)
+                            .font_weight(FontWeight::BOLD)
+                            .blue_text(TextRole::Title2)
                             .child(self.title.clone()),
                     )
                     .child(

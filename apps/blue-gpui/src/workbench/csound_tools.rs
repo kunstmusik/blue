@@ -132,7 +132,7 @@ fn tool_host(window: &mut Window, cx: &mut App) -> Option<ToolHost> {
 
 fn shell(dialog: Dialog, title: &'static str, window: &Window) -> Dialog {
     let viewport = window.viewport_size();
-    dialog
+    crate::style::dialog(dialog)
         .title(title)
         .centered()
         .entrance(DialogEntrance::None)

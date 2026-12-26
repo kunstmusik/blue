@@ -11,7 +11,6 @@ use gpui_kit::{
         button::Button,
         input::Textarea,
         menu::{ContextMenuExt, PopupMenuItem},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -165,7 +164,7 @@ impl MixerPanel {
             .cursor_pointer()
             .hover(|style| style.bg(rgb(palette::SELECTED_TAB)))
             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-            .tooltip(|window, cx| Tooltip::new("Double-click to rename").build(window, cx))
+            .tooltip(|window, cx| crate::style::hint("Double-click to rename").build(window, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |panel, event: &MouseDownEvent, window, cx| {

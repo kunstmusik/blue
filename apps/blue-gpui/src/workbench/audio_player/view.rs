@@ -7,7 +7,6 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder as _,
     *,
@@ -278,7 +277,7 @@ impl AudioFilePlayer {
                             .text_color(rgb(palette::FOREGROUND))
                             .child(value.clone())
                             .tooltip(move |window, cx| {
-                                Tooltip::new(value.clone()).build(window, cx)
+                                crate::style::hint(value.clone()).build(window, cx)
                             }),
                     )
             }))

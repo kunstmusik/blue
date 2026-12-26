@@ -106,7 +106,7 @@ impl Timeline {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let key = view.downgrade();
             let closed = view.downgrade();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(448.)

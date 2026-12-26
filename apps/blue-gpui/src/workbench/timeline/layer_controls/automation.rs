@@ -506,7 +506,9 @@ impl Timeline {
                         .line_height(unit(15.))
                         .truncate()
                         .child(text)
-                        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+                        .tooltip(move |window, cx| {
+                            crate::style::hint(tooltip.clone()).build(window, cx)
+                        }),
                 )
                 .children(arrows),
         )

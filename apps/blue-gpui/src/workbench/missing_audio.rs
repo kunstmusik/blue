@@ -16,7 +16,6 @@ use gpui_kit::{
         Sizable, Size, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         dialog::{DialogEntrance, DialogId},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -192,7 +191,7 @@ impl Workbench {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let token = token.clone();
             let accept = content.downgrade();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(window.viewport_size().width * 0.80)
@@ -528,7 +527,7 @@ impl Render for Repair {
                 .whitespace_normal()
                 .overflow_hidden()
                 .child(value.clone())
-                .tooltip(move |window, cx| Tooltip::new(value.clone()).build(window, cx))
+                .tooltip(move |window, cx| crate::style::hint(value.clone()).build(window, cx))
         };
         let frame = || {
             div()

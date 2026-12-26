@@ -40,7 +40,7 @@ impl Render for Editor {
                 div()
                     .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
-                    .child(title_text),
+                    .child(crate::style::measured(title_text)),
             )
             .child(
                 Button::new("code-repository-close")

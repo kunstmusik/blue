@@ -507,7 +507,7 @@ fn shortcut_help(window: &mut Window, cx: &mut App) {
     };
     window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
-        dialog
+        crate::style::dialog(dialog)
             .centered()
             .title("Tracker Keyboard Shortcuts")
             .w(unit(480.)

@@ -654,7 +654,7 @@ fn show(result: Result<String, String>, state: &State, window: &mut Window, cx: 
         let width = unit(760.).to_pixels(window.rem_size());
         let height = unit(if success { 400. } else { 240. }).to_pixels(window.rem_size());
         let margin = unit(32.).to_pixels(window.rem_size());
-        dialog
+        crate::style::dialog(dialog)
             .centered()
             .entrance(DialogEntrance::None)
             .w(width.min(viewport.width - margin))
@@ -676,6 +676,7 @@ fn show(result: Result<String, String>, state: &State, window: &mut Window, cx: 
                     .py(unit(12.))
                     .border_b_1()
                     .border_color(rgb(palette::BORDER))
+                    .blue_text(TextRole::Title2)
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(palette::EMPHASIS))
                     .child(title),

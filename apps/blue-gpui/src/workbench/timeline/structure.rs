@@ -366,7 +366,7 @@ impl Timeline {
                     .cursor_pointer()
                     .aria_label("Double-click to add a layer")
                     .tooltip(|window, cx| {
-                        Tooltip::new("Double-click to add a layer").build(window, cx)
+                        crate::style::hint("Double-click to add a layer").build(window, cx)
                     })
                     .hover(|style| style.bg(rgb(palette::SURFACE)))
                     .child(

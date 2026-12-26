@@ -312,7 +312,7 @@ impl Timeline {
             let cancel = view.downgrade();
             let closed = view.downgrade();
             let rem = window.rem_size();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(760.).to_pixels(rem))

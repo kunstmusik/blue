@@ -34,8 +34,8 @@ impl Render for MapEditor {
                     .px(unit(16.))
                     .pt(unit(12.))
                     .pb(unit(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .blue_text(TextRole::Title3)
+                    .font_weight(FontWeight::BOLD)
+                    .blue_text(TextRole::Title2)
                     .child(self.map.title()),
             )
             .child(

@@ -13,7 +13,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         input::InputState,
-        notification::Notification,
+        notification::{Notification, NotificationType},
         select::{SelectEvent, SelectItem, SelectState},
     },
     *,
@@ -275,12 +275,21 @@ impl Editor {
                     Ok(saved) if fields == editor.field_text(cx) && !editor.composing(cx) => {
                         editor.baseline = Some(saved);
                         editor.close(window, cx);
+                        let message = if updating {
+                            "Snippet saved"
+                        } else {
+                            "Added to Code Repository"
+                        };
                         window.push_notification(
-                            Notification::success(if updating {
-                                "Snippet saved"
-                            } else {
-                                "Added to Code Repository"
-                            }),
+                            Notification::new()
+                                .with_type(NotificationType::Success)
+                                .content(move |_, _, _| {
+                                    use crate::style::{BlueTypography, TextRole};
+                                    div()
+                                        .blue_text(TextRole::Body)
+                                        .child(crate::style::measured(message))
+                                        .into_any_element()
+                                }),
                             cx,
                         );
                     }

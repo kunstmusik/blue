@@ -133,7 +133,7 @@ impl BsbSurface {
                 let id = window.open_dialog(cx, move |dialog, window, _| {
                     let submit = view.downgrade();
                     let cancel = submit.clone();
-                    dialog
+                    crate::style::dialog(dialog)
                         .title(if folder { "Add Folder" } else { "Add Preset" })
                         .centered()
                         .entrance(DialogEntrance::None)

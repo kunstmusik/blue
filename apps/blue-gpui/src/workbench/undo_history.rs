@@ -11,7 +11,6 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -299,7 +298,7 @@ fn history_row(entry: HistoryEntry) -> impl IntoElement {
                 .min_w_0()
                 .flex_1()
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .tooltip(move |window, cx| crate::style::hint(label).build(window, cx))
                 .child(label),
         )
         .when(entry.saved, |el| {

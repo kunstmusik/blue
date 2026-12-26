@@ -181,8 +181,16 @@ fn nothing_runs_until_the_user_allows_it(cx: &mut TestAppContext) {
     let mut f = fixture(cx, &javascript());
     // Return and Escape are the safe answer, as is the button.
     for refuse in ["enter", "escape", "click"] {
+        let probe = crate::style::probe::Probe::start();
         assert!(!f.request());
         assert!(f.asking(), "{refuse}");
+        f.view.update(|window, _| {
+            probe.assert_dialog(
+                window,
+                "Allow Scripts in This Project?",
+                "permission-message",
+            );
+        });
         if refuse == "click" {
             f.click("scripts-deny");
         } else {

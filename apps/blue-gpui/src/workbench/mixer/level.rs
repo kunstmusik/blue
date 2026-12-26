@@ -3,7 +3,7 @@
 use super::{GesturePreview, MixerPanel, Request, inserts::Scope, number::level_label};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{MixerChannel, MixerEdit};
-use gpui_kit::{component::tooltip::Tooltip, *};
+use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
 
 pub(super) const MIN_DB: f64 = -96.;
@@ -249,7 +249,7 @@ impl MixerPanel {
                 .aria_description(AUTOMATION_HINT)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 .cursor_not_allowed()
-                .tooltip(|window, cx| Tooltip::new(AUTOMATION_HINT).build(window, cx));
+                .tooltip(|window, cx| crate::style::hint(AUTOMATION_HINT).build(window, cx));
         }
 
         let key_target = target.clone();

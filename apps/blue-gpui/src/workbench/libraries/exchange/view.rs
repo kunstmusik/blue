@@ -63,7 +63,7 @@ impl Libraries {
         });
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let closed = owner.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(416.)

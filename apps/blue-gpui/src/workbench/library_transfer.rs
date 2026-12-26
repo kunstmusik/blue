@@ -1,6 +1,5 @@
 //! A workbench resource clipboard, separate from ordinary text paste. A
 //! project row resolves its detached contents only when the drag starts.
-use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::ClipMode;
 use blue_host::libraries::LibraryType;
@@ -224,8 +223,8 @@ fn preview(name: &str, cx: &mut App) -> Entity<DragPreview> {
 pub(super) struct DragPreview(SharedString);
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::style::drag_root(cx)
             .max_w(unit(240.))
             .h(unit(26.))
             .flex()
@@ -235,8 +234,10 @@ impl Render for DragPreview {
             .border_1()
             .border_color(rgb(palette::FOCUS))
             .bg(rgb(palette::SIDEBAR))
-            .text_color(rgb(palette::FOREGROUND))
-            .blue_text(TextRole::Callout)
-            .child(div().truncate().child(self.0.clone()))
+            .child(
+                div()
+                    .truncate()
+                    .child(crate::style::observed("drag-preview", self.0.clone())),
+            )
     }
 }

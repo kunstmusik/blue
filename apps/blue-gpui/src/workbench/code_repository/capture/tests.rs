@@ -110,7 +110,13 @@ fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContex
         );
         name.update(cx, |name, cx| name.set_value("  Held Echo  ", window, cx));
     });
+    let probe = crate::style::probe::Probe::start();
     click(&mut view, "code-repository-capture-add");
+    probe.assert_label(
+        "Added to Code Repository",
+        crate::style::TextRole::Body,
+        gpui::rgb(crate::style::palette::FOREGROUND).into(),
+    );
     assert!(!view.update(|window, cx| window.has_active_dialog(cx)));
 
     let saved = profile.load().unwrap();

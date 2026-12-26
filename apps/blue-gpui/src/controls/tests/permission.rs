@@ -383,8 +383,12 @@ fn nothing_happens_before_yes_and_each_choice_lasts_as_it_says(cx: &mut TestAppC
     let mut f = fixture(cx, SINE);
     let title = f.summary()["title"].clone();
 
+    let probe = crate::style::probe::Probe::start();
     let call = f.title("One");
     f.prompted();
+    f.view
+        .update(|window, _| probe.assert_dialog(window, "Allow MCP Client?", "permission-message"));
+    drop(probe);
     assert_eq!(f.summary()["title"], title);
     assert_eq!(f.undo_label(), None);
     // Escape is Don't Allow, and so is Return on the focused button.

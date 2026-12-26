@@ -5,7 +5,7 @@ use blue_host::soundfont::SoundFontInfo;
 use gpui_kit::{
     assets::IconName,
     base::{Disableable, ElementExt},
-    component::{Icon, button::Button, tooltip::Tooltip},
+    component::{Icon, button::Button},
     prelude::FluentBuilder,
     *,
 };
@@ -139,7 +139,9 @@ impl SoundFontViewer {
                     .min_w_0()
                     .when(self.path.is_some(), |el| {
                         let path = display_path.clone();
-                        el.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                        el.tooltip(move |window, cx| {
+                            crate::style::hint(path.clone()).build(window, cx)
+                        })
                     })
                     .child(
                         div()

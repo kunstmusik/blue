@@ -89,7 +89,7 @@ impl PianoRollEditor {
             let apply = editor.clone();
             let cancel = editor.clone();
             let close = editor.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title(TITLE)
                 .centered()
                 .entrance(DialogEntrance::None)

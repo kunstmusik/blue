@@ -44,8 +44,12 @@ pub(super) struct FileDrag(pub blue_host::file_manager::Entry);
 pub(super) struct FileDragPreview(SharedString);
 
 impl Render for FileDragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().child(self.0.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::style::drag_root(cx)
+            .px(crate::style::unit(8.))
+            .py(crate::style::unit(4.))
+            .rounded(crate::style::unit(4.))
+            .child(crate::style::observed("drag-preview", self.0.clone()))
     }
 }
 

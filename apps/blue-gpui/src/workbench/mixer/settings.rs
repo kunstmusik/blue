@@ -99,7 +99,7 @@ impl MixerPanel {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let panel = panel.clone();
             let quit = quit.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title(TITLE)
                 .centered()
                 .entrance(DialogEntrance::None)

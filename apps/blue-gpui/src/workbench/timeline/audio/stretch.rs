@@ -155,7 +155,7 @@ impl FitTarget {
         let dialog = window.open_dialog(cx, move |dialog, window, _| {
             let confirm = content.downgrade();
             let cancel = confirm.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title("Fit Audio Clip to Beats")
                 .centered()
                 .entrance(DialogEntrance::None)

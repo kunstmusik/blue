@@ -77,7 +77,7 @@ impl Workbench {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let cancel = content.downgrade();
             let close = origin.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(crate::style::unit(960.)

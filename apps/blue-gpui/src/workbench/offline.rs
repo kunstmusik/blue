@@ -17,7 +17,7 @@ use crate::{
 use blue_data::project::{ProjectDocument, ProjectProperties};
 use gpui_kit::{
     component::{
-        Disableable, WindowExt,
+        ActiveTheme, Disableable, WindowExt,
         button::Button,
         dialog::{DialogEntrance, DialogId},
     },
@@ -794,7 +794,8 @@ impl Workbench {
         let body = dialog.clone();
         let id = window.open_dialog(cx, move |view, window, _| {
             let escape = body.clone();
-            view.centered()
+            crate::style::dialog(view)
+                .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(490.)
                     .to_pixels(window.rem_size())
@@ -1092,7 +1093,10 @@ impl Render for Status {
             .flex()
             .flex_col()
             .gap(unit(10.))
-            .child(self.phase.clone())
+            .child(crate::style::observed(
+                "export-progress",
+                self.phase.clone(),
+            ))
             .when_some(self.note.clone(), |el, note| {
                 el.child(div().debug_selector(|| "offline-note".into()).child(note))
             })
@@ -1110,8 +1114,9 @@ impl Render for Status {
                         .overflow_y_scroll()
                         .bg(rgb(palette::CANVAS))
                         .p(unit(8.))
-                        .blue_text(TextRole::Callout)
-                        .child(log),
+                        .blue_text(TextRole::Body)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(crate::style::observed("export-log", log)),
                 )
             })
             .child(

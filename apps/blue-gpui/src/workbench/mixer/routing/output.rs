@@ -4,7 +4,7 @@ use super::{INPUT, MixerChannel, MixerEdit, MixerPanel, Scope, palette, unit};
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::{A11yDisabledExt, Popup, Select},
-    component::{Icon, IconName, tooltip::Tooltip},
+    component::{Icon, IconName},
     prelude::FluentBuilder,
     *,
 };
@@ -100,7 +100,9 @@ impl MixerPanel {
                     .bg(rgb(INPUT))
                     .blue_text(TextRole::Subheadline)
                     .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new(authored.clone()).build(window, cx))
+                    .tooltip(move |window, cx| {
+                        crate::style::hint(authored.clone()).build(window, cx)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |panel, _, window, cx| {
@@ -162,7 +164,7 @@ impl MixerPanel {
                             .flex_none()
                             .aria_label(reason.clone())
                             .tooltip(move |window, cx| {
-                                Tooltip::new(reason.clone()).build(window, cx)
+                                crate::style::hint(reason.clone()).build(window, cx)
                             })
                             .child(
                                 Icon::new(IconName::TriangleAlert)

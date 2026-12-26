@@ -52,7 +52,7 @@ impl BlueLive {
         let dialog = window.open_dialog(cx, move |dialog, window, _| {
             let confirm = content.downgrade();
             let cancel = content.downgrade();
-            dialog
+            crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(390.)

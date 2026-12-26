@@ -736,7 +736,8 @@ pub(crate) fn choice_dialog(
     let id = window.open_dialog(cx, move |view, window, _| {
         let _keeps_the_prompt_alive = &live;
         let (enter, escape, focused) = (answer.clone(), answer.clone(), focus.clone());
-        view.centered()
+        crate::style::dialog(view)
+            .centered()
             .entrance(DialogEntrance::None)
             .w(crate::style::unit(520.)
                 .to_pixels(window.rem_size())
@@ -767,7 +768,7 @@ pub(crate) fn choice_dialog(
                         div()
                             .debug_selector(move || format!("prompt-line-{index}"))
                             .pb(crate::style::unit(8.))
-                            .child(line.clone())
+                            .child(crate::style::observed("permission-message", line.clone()))
                     })),
             )
             .footer(

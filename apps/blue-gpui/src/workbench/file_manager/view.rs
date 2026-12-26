@@ -396,7 +396,7 @@ impl FileManager {
             let owner = owner.clone();
             let root = root.clone();
             let name = input.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title("Rename Root")
                 .centered()
                 .w(unit(416.)

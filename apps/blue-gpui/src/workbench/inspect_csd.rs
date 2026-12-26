@@ -21,6 +21,7 @@ use std::sync::{
 };
 
 struct Inspection {
+    errors: ScrollHandle,
     cancel: Arc<AtomicBool>,
     result: Option<Result<Entity<EditorState>, String>>,
 }
@@ -134,17 +135,28 @@ impl Workbench {
             })
             .detach();
             Inspection {
+                errors: ScrollHandle::new(),
                 cancel: cancel.clone(),
                 result: None,
             }
         });
+        self.show_inspection(panel, window, cx);
+    }
+
+    fn show_inspection(
+        &self,
+        panel: Entity<Inspection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = panel.read(cx).cancel.clone();
         let close_owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, _| {
             let size = window.viewport_size();
             let cancel = cancel.clone();
             let panel = panel.clone();
             let close_owner = close_owner.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title("Generated CSD")
                 .centered()
                 .entrance(DialogEntrance::None)
@@ -186,8 +198,18 @@ impl Render for Inspection {
             .overflow_hidden()
             .text_color(rgb(palette::FOREGROUND));
         match &self.result {
-            None => body.child("Generating CSD…"),
-            Some(Err(message)) => body.child(format!("Cannot generate CSD: {message}")),
+            None => body.child(crate::style::measured("Generating CSD…")),
+            Some(Err(message)) => body.child(
+                div()
+                    .id("csd-inspection-error")
+                    .track_scroll(&self.errors)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(crate::style::observed(
+                        "csd-error",
+                        format!("Cannot generate CSD: {message}"),
+                    )),
+            ),
             Some(Ok(editor)) => body.debug_selector(|| "csd-inspection".into()).child(
                 Editor::new(editor)
                     .aria_label("Generated CSD preview")
@@ -206,6 +228,57 @@ impl Render for Inspection {
 mod tests {
     use crate::test_support::{SINE, open_score};
     use gpui_kit::{self as gpui, TestAppContext, component::WindowExt};
+
+    #[gpui::test]
+    fn generated_csd_states_keep_the_dialog_name_and_body_metrics(cx: &mut TestAppContext) {
+        use crate::style::{TextRole, palette, probe::Probe};
+        use gpui::{AppContext as _, ScrollHandle, point, px, rgb};
+
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        let probe = Probe::start();
+        let errors = ScrollHandle::new();
+        let panel = view.update(|window, cx| {
+            let panel = cx.new(|_| super::Inspection {
+                errors: errors.clone(),
+                cancel: Default::default(),
+                result: None,
+            });
+            shell.update(cx, |shell, cx| {
+                shell.show_inspection(panel.clone(), window, cx)
+            });
+            panel
+        });
+        view.run_until_parked();
+        let color = rgb(palette::FOREGROUND).into();
+        view.update(|window, cx| {
+            probe.assert_dialog(window, "Generated CSD", "Generating CSD…");
+            panel.update(cx, |panel, cx| {
+                panel.result = Some(Err("synthetic diagnostic\n".repeat(160)));
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+        probe.assert_label("csd-error", TextRole::Body, color);
+        assert!(errors.max_offset().y > px(0.));
+        errors.set_offset(point(px(0.), -errors.max_offset().y));
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(errors.offset().y < px(0.));
+        let editor = view.update(|window, cx| {
+            let editor =
+                cx.new(|cx| super::EditorState::new(window, cx).default_value("instr 1\nendin"));
+            panel.update(cx, |panel, cx| {
+                panel.result = Some(Ok(editor.clone()));
+                cx.notify();
+            });
+            editor
+        });
+        view.run_until_parked();
+        view.update(|_, cx| assert_eq!(editor.read(cx).line_height(), Some(px(16.))));
+        assert!(view.debug_bounds("csd-inspection").is_some());
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+    }
 
     #[gpui::test]
     fn dismiss_in_dispatch_before_worker_delivery_cannot_reopen(cx: &mut TestAppContext) {

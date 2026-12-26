@@ -608,7 +608,7 @@ impl ShiftDraft {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let confirm = content.downgrade();
             let cancel = confirm.clone();
-            dialog
+            crate::style::dialog(dialog)
                 .title("Shift Selected Objects")
                 .centered()
                 .entrance(DialogEntrance::None)

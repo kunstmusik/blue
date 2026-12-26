@@ -18,7 +18,6 @@ use gpui_kit::{
     component::{
         ActiveTheme, WindowExt,
         menu::{ContextMenuExt, PopupMenuItem},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -164,7 +163,7 @@ impl MeterTarget {
                             .child(label)
                             .when_some(help.clone(), |row, text| {
                                 row.tooltip(move |window, cx| {
-                                    Tooltip::new(text.clone()).build(window, cx)
+                                    crate::style::hint(text.clone()).build(window, cx)
                                 })
                             })
                     })
@@ -276,7 +275,7 @@ impl MixerPanel {
                     })
             })
             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-            .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+            .tooltip(move |window, cx| crate::style::hint(hint).build(window, cx))
             .child(peak.to_owned());
         Some(
             MeterTarget {
@@ -347,7 +346,7 @@ impl MixerPanel {
             .flex_none()
             .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
             .tooltip(move |window, cx| {
-                Tooltip::new(format!("{} · Click to clear", profile.label)).build(window, cx)
+                crate::style::hint(format!("{} · Click to clear", profile.label)).build(window, cx)
             })
             .child(paint);
         Some(
