@@ -1,6 +1,6 @@
 //! Convert a bounded subset of Csound source into an editable Blue document.
 use super::{
-    VERSION,
+    PROJECT_XML_VERSION,
     csd::authored_tempo,
     opcode::{InactiveSpan, active_code, active_code_with_spans},
     properties,
@@ -174,7 +174,7 @@ pub fn import_orc_sco(
             .map_err(|error| error.to_string())?;
 
     let mut writer = Writer::default();
-    writer.open("blueData", &[("version", VERSION)]);
+    writer.open("blueData", &[("version", PROJECT_XML_VERSION)]);
     orchestra.write_properties(title, &mut writer);
     orchestra.write_instruments(&mut writer);
     writer.leaf("tables", tables);

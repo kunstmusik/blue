@@ -445,6 +445,9 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
   - Review production boundaries separately from inline tests. Compare extracting launcher admission, pass ownership and reporting against the cost of splitting lifecycle invariants. Classify dropped results by consequence, particularly dispatch and cleanup, obsolete weak views and platform-only unused arguments. Resolve or document nonstandard module paths in library conflict handling, BlueX7 diagram data, launcher tests and shared test fixtures.
   - Trial Clippy checks for undocumented unsafe blocks and debug macros in both pinned workspaces, including optional/platform paths. Keep hardware qualification distinct from runner builds and simulations. Review existing Windows coverage before adding targeted tests. Avoid blanket suppression, unwrap bans or size quotas.
 - **218. [Rust cutover plan](specs/rust-development/migration-readiness.md#phase-218-cutover-and-archival-plan).** Identify default build, install, update, packaging and release entry points. Inventory dependencies on Electron, TypeScript, fixtures, database migrations, toolchains and notices. Rehearse compatibility and rollback in isolation. Propose a staged switch to Rust and criteria for archiving Electron while preserving the reference. Keep release defaults, tags and archival unchanged pending a separate decision.
+- **219a. [Ordered XML upgrades](specs/project-xml/evidence.md#phase-219a-ordered-xml-upgrades).** Pin the project file version independently of generator metadata and exercise release boundaries against the live Electron reader.
+- **219b. Historical classes and widgets.** Complete the two Java Rhino aliases and the reusable BSB field checks.
+- **219c. Migration audit disposition.** Close the 210b crosswalk with library, Blue Share, project and standalone evidence. Keep incompatible or unverified files visible in the release decision.
 
 ### Parallel platform work
 

@@ -196,7 +196,7 @@ use serde::Serialize;
 pub use xml::Issue;
 use xml::{Element, Result, Writer, number, valid_text};
 
-const VERSION: &str = "2.10.1";
+const PROJECT_XML_VERSION: &str = "2.10.1";
 const MAX_SCHEDULED_PFIELDS: usize = 64;
 
 #[derive(Debug, Serialize)]
@@ -463,7 +463,7 @@ impl BlueData {
 
     fn save_xml_with_mixer(&self, mixer: &Mixer) -> String {
         let mut w = Writer::default();
-        w.open("blueData", &[("version", VERSION)]);
+        w.open("blueData", &[("version", PROJECT_XML_VERSION)]);
         self.properties.write(&mut w);
         self.assignment.write(&mut w);
         mixer.write(&mut w);

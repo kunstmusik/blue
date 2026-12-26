@@ -26,6 +26,22 @@ const SECTIONS: &[&str] = &[
     "pluginData",
 ];
 
+struct Upgrade {
+    target: [u32; 3],
+    apply: fn(&mut Element) -> Result<()>,
+}
+
+const UPGRADES: &[Upgrade] = &[
+    Upgrade {
+        target: [2, 1, 10],
+        apply: upgrade_full_scale,
+    },
+    Upgrade {
+        target: [2, 3, 0],
+        apply: upgrade_score,
+    },
+];
+
 fn version(raw: &str) -> Option<([u32; 3], bool)> {
     let (numeric, preview) = match raw.split_once('_') {
         None => (raw, false),
@@ -73,35 +89,29 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
         )
     })?;
     super::instrument::resolve_library(root)?;
-    let before = |v| parts < v || (parts == v && preview);
-    if before([2, 1, 10]) {
-        upgrade_full_scale(root)?;
+    for step in UPGRADES {
+        if parts < step.target || (parts == step.target && preview) {
+            (step.apply)(root)?;
+        }
     }
+    normalize(root, warnings)
+}
 
-    // The 2.3 upgrader wrapped a root PolyObject in Score. Older per-object
-    // timing fields belong to the new Score, independently of nested state.
+fn score_conflict(group: &Element, member: Option<&str>) -> Box<Issue> {
+    group.issue(
+        "conflict",
+        member,
+        None,
+        "Legacy root PolyObject competes with an existing Score.",
+        "Combine the score content in a compatible historical editor before loading.",
+    )
+}
+
+fn upgrade_score(root: &mut Element) -> Result<()> {
+    // Older per-object timing fields belong to the new Score, independently of nested state.
     if let Some(mut group) = root.take("soundObject") {
         if root.one("score").is_some() {
-            return Err(group.issue(
-                "conflict",
-                if before([2, 3, 0]) {
-                    None
-                } else {
-                    Some("soundObject")
-                },
-                None,
-                "Legacy root PolyObject competes with an existing Score.",
-                "Combine the score content in a compatible historical editor before loading.",
-            ));
-        }
-        if !before([2, 3, 0]) {
-            return Err(group.issue(
-                "member",
-                Some("soundObject"),
-                None,
-                "Root SoundObject was not converted by the versioned project migrations.",
-                "Save the PolyObject inside the canonical Score structure in a compatible editor.",
-            ));
+            return Err(score_conflict(&group, None));
         }
         if !matches!(
             group.attr("type"),
@@ -123,6 +133,41 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
         root.children.push(score);
     }
 
+    if let Some(score) = root.children.iter_mut().find(|c| c.name == "score") {
+        // A duplicate context takes precedence over malformed beta rows.
+        check_score_context(score)?;
+        upgrade_pattern_layers(score)?;
+    }
+    Ok(())
+}
+
+fn check_score_context(score: &Element) -> Result<()> {
+    if let Some(duplicate) = score.many("timeContext").nth(1) {
+        return Err(duplicate.issue(
+            "cardinality",
+            Some("timeContext"),
+            None,
+            "Duplicate singleton timeContext.",
+            "Keep one unambiguous value.",
+        ));
+    }
+    Ok(())
+}
+
+// These rules depend on the surviving XML shape, even for current and future versions.
+fn normalize(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<()> {
+    if let Some(group) = root.one("soundObject") {
+        if root.one("score").is_some() {
+            return Err(score_conflict(group, Some("soundObject")));
+        }
+        return Err(group.issue(
+            "member",
+            Some("soundObject"),
+            None,
+            "Root SoundObject was not converted by the versioned project migrations.",
+            "Save the PolyObject inside the canonical Score structure in a compatible editor.",
+        ));
+    }
     let mut props = root.take("projectProperties").unwrap_or_else(|| {
         Element::container("projectProperties", "/blueData/projectProperties[1]".into())
     });
@@ -138,18 +183,7 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
         timing::prepare_states(root, warnings)?;
         return root.shape(&["version"], SECTIONS, &[]);
     };
-    if let Some(duplicate) = score.many("timeContext").nth(1) {
-        return Err(duplicate.issue(
-            "cardinality",
-            Some("timeContext"),
-            None,
-            "Duplicate singleton timeContext.",
-            "Keep one unambiguous value.",
-        ));
-    }
-    if before([2, 3, 0]) {
-        upgrade_pattern_layers(&mut score)?;
-    }
+    check_score_context(&score)?;
     let mut old = root.take("timeContext");
     let mut current = score.take("timeContext");
     for context in old.iter_mut().chain(current.iter_mut()) {
@@ -434,4 +468,50 @@ fn upgrade_pattern_layers(score: &mut Element) -> Result<()> {
         group.children.push(layers);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_covers_historical_releases_in_strict_order() {
+        let targets: Vec<_> = UPGRADES.iter().map(|step| step.target).collect();
+        assert_eq!(targets, [[2, 1, 10], [2, 3, 0]]);
+        assert!(targets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(super::super::PROJECT_XML_VERSION, "2.10.1");
+        let (current, preview) = version(super::super::PROJECT_XML_VERSION).unwrap();
+        assert!(!preview && targets.iter().all(|target| *target <= current));
+    }
+
+    #[test]
+    fn dispatch_uses_the_original_version_for_both_steps() {
+        for (attr, lift, nest) in [
+            ("", true, true),
+            ("version='2.1'", true, true),
+            ("version='2.1.10_beta'", true, true),
+            ("version='2.1.10'", false, true),
+            ("version='2.3.0_dev'", false, true),
+            ("version='2.3'", false, false),
+            ("version='2.3.0'", false, false),
+            ("version='99'", false, false),
+        ] {
+            let mut root = Element::parse(&format!(
+                "<blueData {attr}><globalOrcSco><globalOrc>0dbfs = 1</globalOrc></globalOrcSco>
+                <score><patternsLayerGroup><patternLayer/></patternsLayerGroup></score></blueData>"
+            ))
+            .unwrap();
+            let original = root.attr("version").map(str::to_owned);
+            prepare(&mut root, &mut vec![]).unwrap();
+            assert_eq!(root.attr("version"), original.as_deref());
+            let props = root.required("projectProperties").unwrap();
+            let group = root
+                .required("score")
+                .unwrap()
+                .required("patternsLayerGroup")
+                .unwrap();
+            assert_eq!(props.one("zeroDbFS").is_some(), lift, "{attr}");
+            assert_eq!(group.one("patternLayers").is_some(), nest, "{attr}");
+        }
+    }
 }

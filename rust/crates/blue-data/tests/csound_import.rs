@@ -68,6 +68,9 @@ fn csd_and_paired_imports_preserve_settings_and_reopen() {
     let project = document.project().unwrap();
     assert_eq!(project.view().title, "Source & '<name>'");
     let canonical = project.checked_save_xml().unwrap();
+    for xml in [&imported.xml, &canonical] {
+        assert!(xml.starts_with(r#"<blueData version="2.10.1">"#));
+    }
     let reopened = loaded(&canonical);
     assert_eq!(reopened.project().unwrap().save_xml(), canonical);
     let code = |field| reopened.project_code(field).unwrap();
