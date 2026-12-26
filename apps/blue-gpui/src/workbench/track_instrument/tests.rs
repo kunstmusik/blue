@@ -502,6 +502,22 @@ fn a_dx7_voice_imports_into_a_track_instrument(cx: &mut TestAppContext) {
     let path = study._dir.path().join("voice.syx");
     std::fs::write(&path, dump).unwrap();
     click(&mut child, "blue-x7-import");
+    // The detached frame goes away while its file prompt is outstanding.
+    view.update(|_, cx| {
+        study
+            .shell
+            .update(cx, |shell, cx| shell.close_track_editor(&study.track, cx));
+    });
+    view.run_until_parked();
+    assert!(editor(&study, cx).is_none());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.run_until_parked();
+    assert!(!cx.read(|cx| study.project.read(cx).prompt_active()));
+    assert_eq!(voice(cx), before);
+
+    let mut child = open(&study, &mut view);
+    assert!(child.debug_bounds("confirm-sysex").is_none());
+    click(&mut child, "blue-x7-import");
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     child.run_until_parked();
     click(&mut child, "confirm-sysex");

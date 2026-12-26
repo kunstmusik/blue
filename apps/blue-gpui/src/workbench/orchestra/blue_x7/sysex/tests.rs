@@ -10,6 +10,13 @@ fn dump(bank: bool) -> Vec<u8> {
     } else {
         &[240, 67, 0, 0, 1, 0]
     });
+    if bank {
+        // Give every packed voice a distinct algorithm despite identical blank names.
+        for slot in 0..32 {
+            bytes[6 + 128 * slot + 110] = slot as u8;
+        }
+        bytes[4102] = 16; // -(0 + ... + 31) modulo 128.
+    }
     *bytes.last_mut().unwrap() = 247;
     bytes
 }
@@ -88,7 +95,56 @@ fn review_cancel_choose_and_reject_superseded_reply(cx: &mut TestAppContext) {
     click(&mut view, "cancel-sysex");
     assert_eq!(voice(cx), before);
     choose(true, &mut view, cx);
+    view.simulate_keystrokes("end");
+    view.run_until_parked();
+    let last = view.debug_bounds("sysex-slot-31").unwrap();
+    let cancel = view.debug_bounds("cancel-sysex").unwrap();
+    assert!(
+        last.bottom() <= cancel.top(),
+        "the focused row must scroll into view"
+    );
+    view.simulate_keystrokes("home down escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("sysex-slot-0").is_none());
+    assert_eq!(voice(cx), before);
+    choose(true, &mut view, cx);
+    let original = view.update(|window, _| window.viewport_size());
+    let assert_last_visible = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        let list = view.debug_bounds("sysex-list").unwrap();
+        let last = view.debug_bounds("sysex-slot-31").unwrap();
+        assert!(
+            last.top() >= list.top() && last.bottom() <= list.bottom(),
+            "slot 32 {last:?} must fit inside {list:?}"
+        );
+    };
+    view.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
+    view.run_until_parked();
+    view.simulate_keystrokes("end left shift-tab tab up down right");
+    assert_last_visible(&mut view);
+    view.simulate_resize(gpui::size(gpui::px(960.), gpui::px(420.)));
+    assert_last_visible(&mut view);
+    let list = view.debug_bounds("sysex-list").unwrap();
+    view.simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(1000.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("sysex-slot-31").unwrap().top() > list.bottom());
+    view.simulate_keystrokes("end");
+    assert_last_visible(&mut view);
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(voice(cx).controls[0].value, 32);
+    view.simulate_resize(original);
+    view.run_until_parked();
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(voice(cx), before);
+    choose(true, &mut view, cx);
     click(&mut view, "sysex-slot-1");
+    assert_eq!(voice(cx).controls[0].value, 2);
     assert_ne!(voice(cx), before);
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();

@@ -12,7 +12,7 @@ use gpui_kit::{
     component::{
         WindowExt as _,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::DialogEntrance,
+        dialog::{Confirm, DialogEntrance},
     },
     *,
 };
@@ -28,6 +28,62 @@ struct Review {
     bytes: Vec<u8>,
     preview: BlueX7SysexPreview,
     done: Cell<bool>,
+}
+
+// Keep the same tab stops when a resize or app zoom changes the row layout.
+#[derive(Default)]
+struct BankFocus {
+    slots: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    last: Cell<Option<(usize, Size<Pixels>, Pixels)>>,
+}
+
+impl BankFocus {
+    fn reveal(&self, columns: usize, window: &Window) {
+        let focus = self
+            .slots
+            .iter()
+            .position(|slot| slot.is_focused(window))
+            .map(|slot| (slot, window.viewport_size(), window.rem_size()));
+        // A manual scroll must survive unrelated renders.
+        if self.last.replace(focus) != focus
+            && let Some((slot, ..)) = focus
+        {
+            self.scroll.scroll_to_item(slot / columns);
+        }
+    }
+
+    fn navigate(&self, event: &KeyDownEvent, columns: usize, window: &mut Window, cx: &mut App) {
+        if event.keystroke.modifiers != Modifiers::default() {
+            return;
+        }
+        let Some(slot) = self
+            .slots
+            .iter()
+            .position(|handle| handle.is_focused(window))
+        else {
+            return;
+        };
+        let last = self.slots.len() - 1;
+        let next = match event.keystroke.key.as_str() {
+            "home" => 0,
+            "end" => last,
+            "left" => slot.saturating_sub(1),
+            "right" => (slot + 1).min(last),
+            "up" => slot.checked_sub(columns).unwrap_or(slot),
+            "down" if slot + columns <= last => slot + columns,
+            "down" => slot,
+            _ => return,
+        };
+        cx.stop_propagation();
+        if next == slot {
+            // Repeated End/Home can restore a focused row scrolled out by hand.
+            self.scroll.scroll_to_item(slot / columns);
+            window.refresh();
+        } else {
+            window.focus(&self.slots[next], cx);
+        }
+    }
 }
 
 fn read_voice(path: &Path) -> Result<(Vec<u8>, BlueX7SysexPreview), String> {
@@ -181,6 +237,7 @@ impl Review {
     fn bank(
         self: &Rc<Self>,
         names: &[String],
+        focus: Rc<BankFocus>,
         source: &WeakEntity<Orchestra>,
         window: &Window,
     ) -> Div {
@@ -189,11 +246,14 @@ impl Review {
         } else {
             1
         };
+        focus.reveal(columns, window);
         let rows = names.chunks(columns).enumerate().map(|(row, pair)| {
             let buttons = pair.iter().enumerate().map(|(col, name)| {
                 let slot = row * columns + col;
                 let review = self.clone();
                 let source = source.clone();
+                let confirm = review.clone();
+                let origin = source.clone();
                 let name = if name.trim().is_empty() {
                     "(Untitled)"
                 } else {
@@ -203,7 +263,12 @@ impl Review {
                     .id(("sysex-slot", slot))
                     .role(Role::Button)
                     .aria_label(format!("Import Bank Slot {}: {name}", slot + 1))
-                    .tab_index(0)
+                    .track_focus(&focus.slots[slot])
+                    // Kit routes Enter to dialog confirmation before button click.
+                    .on_action(move |_: &Confirm, window, cx| {
+                        cx.stop_propagation();
+                        confirm.accept(&origin, Some(slot as u8), window, cx);
+                    })
                     .focus_visible(|el| el.border_color(rgb(palette::FOCUS)))
                     .debug_selector(move || format!("sysex-slot-{slot}"))
                     .flex_1()
@@ -232,12 +297,27 @@ impl Review {
                         review.accept(&source, Some(slot as u8), window, cx)
                     })
             });
-            div().flex().gap(unit(8.)).children(buttons)
+            div().flex().flex_shrink_0().gap(unit(8.)).children(buttons)
         });
-        div().flex().flex_col().gap(unit(8.)).children(rows)
+        div()
+            .flex()
+            .flex_col()
+            .gap(unit(8.))
+            .children(rows)
+            .on_key_down(move |event, window, cx| focus.navigate(event, columns, window, cx))
     }
 
     fn show(self: Rc<Self>, source: WeakEntity<Orchestra>, window: &mut Window, cx: &mut App) {
+        let focus = Rc::new(BankFocus {
+            slots: match &self.preview {
+                BlueX7SysexPreview::Bank { names } => names
+                    .iter()
+                    .map(|_| cx.focus_handle().tab_stop(true))
+                    .collect(),
+                BlueX7SysexPreview::Single { .. } => Vec::new(),
+            },
+            ..Default::default()
+        });
         window.open_dialog(cx, move |dialog, window, cx| {
             let close = self.clone();
             let cancel = self.clone();
@@ -284,7 +364,7 @@ impl Review {
                 BlueX7SysexPreview::Bank { names } => (
                     672.,
                     "Select Voice from 32-Voice Bank",
-                    self.bank(names, &source, window),
+                    self.bank(names, focus.clone(), &source, window),
                 ),
             };
             let max_height = crate::window_frame::dialog_height(
@@ -313,11 +393,12 @@ impl Review {
             } else {
                 header
             };
-            let list = div()
+            let list = content
                 .id("sysex-list")
+                .debug_selector(|| "sysex-list".into())
                 .max_h(max_height)
                 .overflow_y_scroll()
-                .child(content);
+                .track_scroll(&focus.scroll);
             let body = div()
                 .flex()
                 .flex_col()
