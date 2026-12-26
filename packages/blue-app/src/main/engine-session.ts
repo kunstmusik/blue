@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   EngineClient,
+  EngineCurve,
   type EngineClientOptions,
   type EngineStateListener,
 } from '@blue/engine-client';
@@ -290,6 +291,7 @@ export function formatLifecycleDiagnosticReport(report: EngineDiagnosticReport):
   return lines.join('\n');
 }
 
+const ENGINE_STARTUP_TIMEOUT_MS = 8000;
 const MAX_STDOUT_BUFFER_CHARS = 16384;
 const MAX_STDERR_BUFFER_CHARS = 8192;
 
@@ -299,6 +301,8 @@ function appendBoundedBuffer(buffer: string, text: string, maxChars: number): st
 }
 
 export class EngineSession {
+  #curve?: EngineCurve;
+  #bootstrap?: Promise<boolean>;
   readonly sessionId: string;
   readonly generation: number;
   readonly kind: EngineSessionKind;
@@ -367,6 +371,8 @@ export class EngineSession {
       '--shm',
       this.shmName,
     ];
+
+    if (this.transport === 'tcp') spawnArgs.push('--curve-stdin-v1');
 
     if (request.ownerLivenessCapability) {
       spawnArgs.push('--owner-pid', `${this.ownerPid}`);
@@ -483,15 +489,17 @@ export class EngineSession {
 
     let child: ChildProcess;
     try {
+      const curve = this.transport === 'tcp' ? new EngineCurve() : undefined;
       child = this.spawnFn(this.enginePath, [...this.spawnArgs], {
-        // Blue Live's control input is IPC. Explicit -L stdin must see EOF
-        // instead of blocking stock Windows Csound on an undrained pipe.
-        stdio: [this.kind === 'blue-live' ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+        // TCP closes the bootstrap pipe before Csound starts, so Blue Live
+        // still sees EOF for explicit -L stdin.
+        stdio: [this.kind === 'blue-live' && !curve ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         cwd: spawnCwd,
         ...(this.csoundLibraryPath && {
           env: { ...process.env, LIBCSOUND_PATH: this.csoundLibraryPath },
         }),
       });
+      this.#curve = curve;
     } catch (error: unknown) {
       const processError = error instanceof Error ? error : new Error(String(error));
       this.handleProcessError(processError);
@@ -526,6 +534,21 @@ export class EngineSession {
       this.handleProcessError(err);
     });
 
+    if (this.#curve) {
+      const bytes = this.#curve.takeBootstrap();
+      this.#bootstrap = new Promise<boolean>((resolve) => {
+        const input = child.stdin;
+        if (!input) return resolve(false);
+        // A legacy engine may reject the flag before reading the pipe.
+        input.on('error', () => resolve(false));
+        try {
+          input.end(bytes, (error?: Error | null) => resolve(!error));
+        } catch {
+          resolve(false);
+        }
+      }).finally(() => bytes.fill(0));
+    }
+
     if (typeof child.pid === 'number') {
       const manifest: EngineProcessManifestV2 = {
         version: 2,
@@ -557,6 +580,14 @@ export class EngineSession {
     }
   }
 
+  private earlyExitMessage(): string {
+    const reason = `Engine exited before becoming ready (code: ${this.exitCode}, signal: ${this.signalCode})`;
+    return this.transport === 'tcp' &&
+      this.stderrBuffer.includes('Unknown option: --curve-stdin-v1')
+      ? `${reason}. Update Blue Engine to a version supporting authenticated TCP (CURVE).`
+      : reason;
+  }
+
   async awaitReady(): Promise<EngineSessionLifecycleResult> {
     if (this.state === 'exited' || this.state === 'failed' || this.state === 'cleanup-failed') {
       // The process died between spawn and this readiness wait (for example
@@ -565,9 +596,7 @@ export class EngineSession {
       this.failureCategory =
         this.failureCategory ??
         classifyProcessError(null, this.stderrBuffer, this.exitCode, this.signalCode);
-      this.outcomeMessage =
-        this.outcomeMessage ||
-        `Engine exited before becoming ready (code: ${this.exitCode}, signal: ${this.signalCode})`;
+      this.outcomeMessage = this.outcomeMessage || this.earlyExitMessage();
       this.actionsPerformed.push('readiness-failure:already-exited');
       return {
         status: 'failed',
@@ -584,12 +613,39 @@ export class EngineSession {
     this.actionsPerformed.push('connecting');
 
     try {
+      // A process that exits during startup (for example a legacy engine
+      // rejecting an unknown argument) must fail readiness immediately
+      // instead of waiting out the full connection timeout.
+      const earlyExit = this.exitPromise.then(() => {
+        throw new Error(this.earlyExitMessage());
+      });
+
+      if (this.transport === 'tcp') {
+        // The client timeout cannot cover a child that stalls before reading stdin.
+        let timer!: ReturnType<EngineSessionClock['setTimeout']>;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = this.clock.setTimeout(() => {
+            reject(new Error('Timed out delivering Blue Engine TCP credentials (CURVE).'));
+          }, ENGINE_STARTUP_TIMEOUT_MS);
+        });
+        try {
+          const delivered = await Promise.race([this.#bootstrap, earlyExit, timeout]);
+          if (!delivered || !this.#curve || this.state !== 'connecting') {
+            throw new Error('Could not deliver Blue Engine TCP credentials. Check CURVE support.');
+          }
+        } finally {
+          this.clock.clearTimeout(timer);
+        }
+      }
+
       const readiness = (async () => {
         const client = this.createClientFn({
+          curve: this.#curve,
           endpoint: this.endpoints.controlEndpoint,
           pubEndpoint: this.endpoints.pubEndpoint,
-          timeout: 8000,
+          timeout: ENGINE_STARTUP_TIMEOUT_MS,
         });
+        this.#curve = undefined;
         this.client = client;
 
         await client.connect();
@@ -614,15 +670,6 @@ export class EngineSession {
 
         await client.setOption('-d');
       })();
-
-      // A process that exits during startup (for example a legacy engine
-      // rejecting an unknown argument) must fail readiness immediately
-      // instead of waiting out the full connection timeout.
-      const earlyExit = this.exitPromise.then((result) => {
-        throw new Error(
-          `Engine exited before becoming ready (code: ${result.exitCode}, signal: ${result.signalCode})`,
-        );
-      });
 
       await Promise.race([readiness, earlyExit]);
 
@@ -660,6 +707,7 @@ export class EngineSession {
 
   private async performShutdown(reason: string): Promise<EngineSessionLifecycleResult> {
     this.actionsPerformed.push(`shutdown:${reason}`);
+    this.#curve = undefined;
 
     // Nothing was ever spawned: there is no process, client, or record to
     // clean up, so shutdown succeeds trivially instead of reporting a

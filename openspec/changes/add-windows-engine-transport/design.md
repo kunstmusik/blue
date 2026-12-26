@@ -39,6 +39,14 @@ Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.
 
 No visible change. Managed host engine transport runs in `blue-host` and `blue-gpui`'s engine session backend; the existing transport, meters, clips, and Output UI are unchanged.
 
+### Authenticate both loopback sockets
+
+The private stdin pipe belongs to one child. Before connecting, its parent generates two fresh key pairs using the existing ZeroMQ library. The child reads the server secret and the allowed client public key, then EOF. Both clients pin the server key and configure their own identity before connecting request, replacement and subscriber sockets. The shared C++ handler configures both endpoints before binding and checks the exact client public key through a context-local ZAP responder. Never put credentials in arguments, environment, logs, readiness replies or shared memory. Discard the session on failure or cancellation. Retries create a fresh child and fresh keys.
+
+A bearer token in a command would leave the event channel exposed. The existing cross-platform ZeroMQ bindings provide [CURVE](https://libzmq.readthedocs.io/en/latest/zmq_curve.html) and [ZAP](https://rfc.zeromq.org/spec/27/) on both channels without a new OS transport. Launch-name matching remains a separate ownership check. Refuse unsupported libraries, malformed bootstraps and older TCP launchers without downgrading. The parent bounds startup and reaps a failed child. On macOS and Linux, private IPC stays the default. On Windows, TCP requires a CURVE-capable client DLL. This protects socket traffic from unrelated local peers. It cannot protect against a compromised parent or debugger, prevent port contention, or grant permission to run project code.
+
 ## Constitution and license review
 
-Original Rust implementation within existing GPL/MIT workspace scopes following MIT Electron `engine-endpoints.ts` and `engine-session.ts`. Zero new crates, zero `Cargo.toml`/`Cargo.lock` changes, zero C++ changes, and zero `.blue` XML format changes.
+Original work in the existing Rust, MIT engine and engine-client, and GPL-3.0-or-later Electron application scopes. The initial transport changed only Rust. Authentication updates the shared engine and both clients. No new Node service, JS dependency, Rust crate, OS binding or project format change.
+
+The existing [vcpkg baseline](../../../native/blue-engine/vcpkg.json) builds [libzmq 4.3.5](https://github.com/zeromq/libzmq/tree/v4.3.5) with [libsodium 1.0.22](https://github.com/jedisct1/libsodium/tree/1.0.22-RELEASE) statically linked. Its permissive ISC terms require preserving the [copyright and permission notice](../../../LICENSES/libsodium-ISC.txt) in both distributions. Keep the existing MPL source and notice obligations. Unix builds need autoconf, autoconf-archive, automake and libtool. The GPUI host still loads a separately supplied libzmq 4.3.5.

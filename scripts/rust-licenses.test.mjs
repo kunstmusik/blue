@@ -92,6 +92,7 @@ test(
     run('check');
     const blueX7 = 'rust/crates/blue-data/resources/blue-x7-modern';
     for (const [source, name] of [
+      ['LICENSES/libsodium-ISC.txt', 'libsodium-ISC.txt'],
       ['rust/licenses/foldhash-Zlib.txt', 'foldhash-Zlib.txt'],
       ['rust/licenses/same-file-MIT.txt', 'same-file-MIT.txt'],
       ['rust/licenses/rfd-MIT.txt', 'rfd-MIT.txt'],

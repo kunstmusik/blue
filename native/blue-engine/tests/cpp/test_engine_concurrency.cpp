@@ -4,12 +4,16 @@
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
 
+#ifdef NDEBUG
+#undef NDEBUG // Assertions include live socket operations in this fixture.
+#endif
 #include <cassert>
 #include <chrono>
 #include <iostream>
 #include <string_view>
 #include <thread>
 #include <zmq.h>
+#include "curve_fixture.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -45,8 +49,11 @@ int main() {
   const int port2 = 5712;
   const int pubPort2 = 5713;
 
-  assert(handler1.bind(port1, pubPort1));
-  assert(handler2.bind(port2, pubPort2));
+  if (handler1.bind(testEndpoint(port1), testEndpoint(pubPort1))) return 1;
+  CurveFixture keys1;
+  if (!handler1.bind(testEndpoint(port1), testEndpoint(pubPort1), &keys1.credentials)) return 1;
+  CurveFixture keys2;
+  if (!handler2.bind(testEndpoint(port2), testEndpoint(pubPort2), &keys2.credentials)) return 1;
 
   // Run handler background threads to process requests
   std::atomic<bool> stopHandlers{false};
@@ -68,11 +75,14 @@ int main() {
 
   void *req1 = zmq_socket(context, ZMQ_REQ);
   assert(req1 != nullptr);
+  constexpr int timeoutMs = 4000;
+  keys1.configure(req1, timeoutMs);
   std::string addr1 = "tcp://127.0.0.1:" + std::to_string(port1);
   assert(zmq_connect(req1, addr1.c_str()) == 0);
 
   void *req2 = zmq_socket(context, ZMQ_REQ);
   assert(req2 != nullptr);
+  keys2.configure(req2, timeoutMs);
   std::string addr2 = "tcp://127.0.0.1:" + std::to_string(port2);
   assert(zmq_connect(req2, addr2.c_str()) == 0);
 

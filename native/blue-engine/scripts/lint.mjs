@@ -12,7 +12,9 @@ if (
 ) {
   throw new Error('BLUE_ENGINE_VCPKG_BASELINE_MISMATCH');
 }
-if (!manifest.dependencies?.includes('zeromq')) {
+if (
+  !manifest.dependencies?.some((dep) => dep.name === 'zeromq' && dep.features?.includes('sodium'))
+) {
   throw new Error('BLUE_ENGINE_ZEROMQ_MANIFEST_MISSING');
 }
 if (supportedTargetKeys.length !== 4) {

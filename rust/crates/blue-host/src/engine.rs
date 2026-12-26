@@ -97,6 +97,7 @@ pub enum EngineTransport {
     PlatformDefault,
     #[cfg(unix)]
     UnixIpc,
+    /// Requires CURVE support in libzmq and --curve-stdin-v1 in Blue Engine.
     LoopbackTcp,
 }
 

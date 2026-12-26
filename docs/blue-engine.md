@@ -45,6 +45,16 @@ Run the [native engine tests](../native/blue-engine/README.md#testing) and
 changes. Run actual audio-device checks separately. Shared audio and live
 updates below describe Electron.
 
+## Managed engine transport
+
+GPUI and Electron use private IPC by default on macOS and Linux. Windows
+uses [authenticated loopback TCP](../native/blue-engine/README.md#running).
+For TCP, upgrade the desktop client and sidecar together. The parent pins a
+fresh server identity and authorizes one client identity per child on both
+the command and event sockets. Keep launch-name checks for process ownership.
+The [qualification record](../openspec/specs/host-execution/evidence.md#authenticated-engine-sockets)
+separates forced loopback checks from native Windows playback.
+
 ## Electron shared playback
 
 When you change a Track's source, Blue changes which events reach the existing instruments.

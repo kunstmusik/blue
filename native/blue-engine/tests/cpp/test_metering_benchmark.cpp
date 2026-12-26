@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 #include <zmq.h>
+#include "curve_fixture.h"
 
 namespace {
 
@@ -110,7 +111,7 @@ bool runSoak(bool metered, double durationSeconds, int controlPort, int pubPort,
   // Skip ~0.5s of startup cycles so steady state dominates the summary.
   engine.setPerformanceWindow(700, 0);
   blue::ZmqHandler handler(engine, shm);
-  if (!handler.bind(controlPort, pubPort)) {
+  if (!handler.bind(testEndpoint(controlPort), testEndpoint(pubPort), &testCurve().credentials)) {
     std::cerr << "Failed to bind benchmark endpoints\n";
     return false;
   }
@@ -130,6 +131,7 @@ bool runSoak(bool metered, double durationSeconds, int controlPort, int pubPort,
 
   void *context = zmq_ctx_new();
   void *control = zmq_socket(context, ZMQ_REQ);
+  testCurve().configure(control);
   zmq_connect(control,
               ("tcp://127.0.0.1:" + std::to_string(controlPort)).c_str());
   const auto call = [control](blue::Command command,

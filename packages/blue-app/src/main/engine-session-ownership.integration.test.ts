@@ -1,4 +1,6 @@
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { curveKeyPair, Request, Subscriber } from 'zeromq';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,10 +9,11 @@ import { fileURLToPath } from 'node:url';
 import {
   CMD_CREATE_OWNED_ENGINE,
   CMD_PROJECT_INPUT_BATCH,
+  EngineClient,
+  EngineCurve,
   type ProjectPerformanceReceipt,
 } from '@blue/engine-client';
 import { expect, it, vi } from 'vite-plus/test';
-import { Request } from 'zeromq';
 import { EngineBridge } from './engine-bridge';
 import { allocateTcpEndpointPair } from './engine-endpoints';
 import { EngineRuntimeService } from './engine-runtime';
@@ -28,6 +31,15 @@ vi.mock('electron', () => ({
 const enginePath = process.env.BLUE_ENGINE_PATH;
 const required = process.env.BLUE_REQUIRE_LIVE_MIXER_TESTS === '1';
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
+
+// Deliberately invalid frames must reach the handler through the owner's
+// authenticated request queue. A separate, untrusted socket cannot do that.
+function sendInvalidFrame(client: EngineClient, frame: Buffer) {
+  const transport = client as unknown as {
+    sendRaw(command: number, payload: Buffer): Promise<{ ok: boolean; message: string }>;
+  };
+  return transport.sendRaw(frame.readUInt8(), frame);
+}
 
 it.runIf(Boolean(required || enginePath)).each([false, true])(
   'retries a collided TCP startup without changing the rightful engine (no SHM: %s)',
@@ -90,23 +102,16 @@ it.runIf(Boolean(required || enginePath)).each([false, true])(
         state: { engineCreated: true },
       });
 
-      // Model reconnecting to another launch after the read-only check. The
-      // actual receiver must reject the fenced CREATE without touching state.
-      const wrongEndpoint = new Request({ linger: 0, sendTimeout: 2000, receiveTimeout: 2000 });
-      try {
-        wrongEndpoint.connect(rightful.endpoints.controlEndpoint);
-        const token = Buffer.from(independent.shmName, 'utf8');
-        const message = Buffer.alloc(5 + 16 + token.length);
-        message.writeUInt8(CMD_CREATE_OWNED_ENGINE, 0);
-        message.writeUInt32LE(16 + token.length, 1);
-        token.copy(message, 5 + 16);
-        await wrongEndpoint.send(message);
-        const [failure] = await wrongEndpoint.receive();
-        expect(failure?.readUInt8()).toBe(1);
-        expect(failure?.subarray(5).toString()).toContain('Endpoint contention');
-      } finally {
-        wrongEndpoint.close();
-      }
+      // Authentication does not replace the fenced CREATE ownership check.
+      const token = Buffer.from(independent.shmName, 'utf8');
+      const message = Buffer.alloc(5 + 16 + token.length);
+      message.writeUInt8(CMD_CREATE_OWNED_ENGINE, 0);
+      message.writeUInt32LE(16 + token.length, 1);
+      token.copy(message, 5 + 16);
+      expect(await sendInvalidFrame(client, message)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('Endpoint contention'),
+      });
 
       expect(first.getActiveSession()).toBe(rightful);
       expect(await client.getEngineState()).toEqual(before);
@@ -114,6 +119,93 @@ it.runIf(Boolean(required || enginePath)).each([false, true])(
       await Promise.all([first.stopEngine(false), second.stopEngine(false)]);
       await rm(directory, { recursive: true, force: true });
       vi.unstubAllEnvs();
+    }
+  },
+  25_000,
+);
+
+it.runIf(Boolean(required || enginePath))(
+  'rejects plaintext and unrelated CURVE clients on both sockets while the owner remains connected',
+  async () => {
+    if (!enginePath || !existsSync(enginePath))
+      throw new Error('Set BLUE_ENGINE_PATH to a Blue Engine sidecar.');
+    const { controlEndpoint: endpoint, pubEndpoint } = await allocateTcpEndpointPair({
+      basePort: 14700,
+    });
+    const curve = new EngineCurve();
+    const name = `blue-auth-${process.pid}`;
+    const client = new EngineClient({ endpoint, pubEndpoint, curve });
+    const child = spawn(
+      enginePath,
+      [
+        '--control-endpoint',
+        endpoint,
+        '--pub-endpoint',
+        pubEndpoint,
+        '--curve-stdin-v1',
+        '--owner-pid',
+        String(process.pid),
+        '--disable-shared-memory',
+        '--shm',
+        name,
+      ],
+      { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
+    );
+    const exited = once(child, 'close');
+    child.stdin.on('error', () => {
+      /* Connection below also fails on early child exit. */
+    });
+    child.stdin.end(curve.takeBootstrap());
+    try {
+      await client.connect();
+      const owner = { name, hasLegacyReadySignal: () => false };
+      expect(await client.createEngine(owner)).toMatchObject({ ok: true });
+      for (const authenticatedProtocol of [false, true]) {
+        const request = new Request();
+        const subscriber = new Subscriber();
+        try {
+          const connected = vi.fn();
+          const denied = vi.fn();
+          const admitted = vi.fn();
+          for (const socket of [request, subscriber]) {
+            socket.linger = 0;
+            socket.reconnectInterval = -1;
+            if (authenticatedProtocol) {
+              // Pin the correct server, then present an unrelated client identity.
+              curve.configure(socket);
+              const other = curveKeyPair();
+              socket.curvePublicKey = other.publicKey;
+              socket.curveSecretKey = other.secretKey;
+            }
+            socket.events.on('handshake', admitted);
+            // A mechanism mismatch may be reported as a peer disconnect
+            // instead of a local protocol error. Require both TCP connections.
+            socket.events.on('connect', connected);
+            socket.events.on('disconnect', denied);
+          }
+          subscriber.subscribe('engine.state');
+          request.connect(endpoint);
+          subscriber.connect(pubEndpoint);
+          await vi.waitFor(() => expect(denied).toHaveBeenCalledTimes(2), { timeout: 5000 });
+          expect(connected).toHaveBeenCalledTimes(2);
+          expect(admitted).not.toHaveBeenCalled();
+          expect(await client.getEngineState()).toMatchObject({
+            ok: true,
+            state: { engineCreated: true },
+          });
+        } finally {
+          request.close();
+          subscriber.close();
+        }
+      }
+      const changed = vi.fn();
+      client.onEngineState(changed);
+      expect(await client.destroyEngine()).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    } finally {
+      await client.disconnect(false);
+      child.kill();
+      await exited;
     }
   },
   25_000,
@@ -168,18 +260,13 @@ it.skipIf(skipNative)(
       );
 
       // Invalid structured data must leave the running catalog and both voices intact.
-      const raw = new Request({ linger: 0, sendTimeout: 2000, receiveTimeout: 2000 });
-      try {
-        raw.connect(app.bridge.getActiveSession()!.endpoints.controlEndpoint);
-        const malformed = Buffer.alloc(6);
-        malformed[0] = CMD_PROJECT_INPUT_BATCH;
-        malformed.writeUInt32LE(1, 1);
-        await raw.send(malformed);
-        const [error] = await raw.receive();
-        expect(error?.readUInt8()).toBe(1);
-      } finally {
-        raw.close();
-      }
+      const malformed = Buffer.alloc(6);
+      malformed[0] = CMD_PROJECT_INPUT_BATCH;
+      malformed.writeUInt32LE(1, 1);
+      expect(await sendInvalidFrame(client, malformed)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('Invalid project input batch'),
+      });
       expect(input.isRunning()).toBe(true);
       detached.emit('render-process-gone');
       expect(detachedOwner.current()).toBe(false);

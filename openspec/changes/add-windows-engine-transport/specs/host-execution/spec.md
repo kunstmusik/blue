@@ -24,3 +24,25 @@
 - **WHEN** assessing a Windows release with managed playback
 - **THEN** the engine SHALL restrict control and events to the authorized launch in both desktop clients
 - **AND** a matching launch name alone SHALL NOT satisfy this requirement
+
+### Requirement: Managed TCP peer authentication
+
+Both desktop clients and Blue Engine SHALL authenticate each other and protect commands, replies and published events on both TCP endpoints with fresh per-launch credentials.
+
+#### Scenario: New launch and reconnection
+
+- **WHEN** starting or retrying a managed TCP session
+- **THEN** the parent SHALL bootstrap a fresh server secret and authorized client public key over a private pipe
+- **AND** all request and subscription sockets including replacements SHALL pin that launch's server and use the authorized client identity
+
+#### Scenario: Unrelated local client
+
+- **WHEN** a plaintext client or one with another key connects to either port
+- **THEN** the engine SHALL refuse the handshake before dispatching commands or delivering events
+- **AND** the owner SHALL retain access to both channels
+
+#### Scenario: Authentication unavailable
+
+- **WHEN** credentials are missing, malformed or cannot be delivered, the client library lacks CURVE, or the engine lacks the required handshake
+- **THEN** managed TCP startup SHALL fail without a plaintext retry or disclosure of key material
+- **AND** private Unix IPC and one-shot execution SHALL remain usable independently

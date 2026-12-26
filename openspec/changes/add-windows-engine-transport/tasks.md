@@ -6,11 +6,17 @@
 
 - [x] 2.1 Enable Windows managed transport discovery and `libzmq` DLL search in `apps/blue-gpui/src/engine/server.rs`, update `UnsupportedPlatform` wording, and add unit tests.
 
+## Authenticated TCP
+
+- [x] 2.2 Enable native CURVE with a per-launch allowlist on control and events. Reject plaintext and malformed bootstraps.
+- [x] 2.3 Wire the Rust and Electron clients, including replacement requests, subscribers, startup failure and cleanup.
+- [x] 2.4 Exercise authenticated ownership, rejection and frame limits on a macOS loopback host. Preserve native Windows qualification below.
+
 ## Delivery
 
-- [x] 3.1 Checks — Passed `portable fmt`, `gpui fmt`, `gpui clippy` (`default` + `zoom-probe`), `gpui build --locked`, `node scripts/rust-licenses.mjs` (portable 148, gpui 904), `pnpm test:governance` (26/26), `pnpm rust:verify`, `pnpm rust:ui:verify` (1,742 passed, 0 failed, 110 ignored), `blue-host --lib engine::` (66 passed, 0 failed, 29 ignored), peer-rejection tests `loopback_tcp_` (2/2), and live real-engine `blue-host --test loopback_tcp -- --ignored --test-threads=1` (2/2 in 1.27 s on `blue-engine` + `libzmq.5.dylib` + Csound 7).
-- [x] 3.2 Licensing — Confirmed no new dependency, `Cargo.toml`/`Cargo.lock` change, asset, or C++ source change (`rust-licenses.mjs`: portable 148, gpui 904 match).
-- [x] 3.3 Review — Completed 3-round independent adversarial review (`Gemini Neon (High)`, `c29ec3b7-92e3-4963-a8c3-28b515e20cb3`): resolved 5 Round 1 findings (1 Blocker, 4 Majors) and 3 Round 2 findings (2 Majors, 1 Minor doc sync); Round 3 returned `NO ACTIONABLE FINDINGS`.
+- [x] 3.1 Checks — Authentication passed workspace tests and lint, Rust verification, desktop verification (1,795 passed, 110 ignored), release engine verification, seven focused native checks, five Rust loopback unit cases, two Rust real-engine cases and four Electron ownership cases on macOS. Initial transport passed `portable fmt`, `gpui fmt`, `gpui clippy` (`default` + `zoom-probe`), `gpui build --locked`, `node scripts/rust-licenses.mjs` (portable 148, gpui 904), `pnpm test:governance` (26/26), `pnpm rust:verify`, `pnpm rust:ui:verify` (1,742 passed, 0 failed, 110 ignored), `blue-host --lib engine::` (66 passed, 0 failed, 29 ignored), peer-rejection tests `loopback_tcp_` (2/2), and live real-engine `blue-host --test loopback_tcp -- --ignored --test-threads=1` (2/2 in 1.27 s on `blue-engine` + `libzmq.5.dylib` + Csound 7).
+- [x] 3.2 Licensing — Authentication adds static libsodium with the ISC notice in both distributions. The initial transport confirmed no new dependency, `Cargo.toml`/`Cargo.lock` change, asset, or C++ source change (`rust-licenses.mjs`: portable 148, gpui 904 match).
+- [x] 3.3 Review — Authentication review covered both sockets, bounded bootstrap, wire frame limits, transport lifecycle and failure reporting. Initial transport completed 3-round independent adversarial review (`Gemini Neon (High)`, `c29ec3b7-92e3-4963-a8c3-28b515e20cb3`): resolved 5 Round 1 findings (1 Blocker, 4 Majors) and 3 Round 2 findings (2 Majors, 1 Minor doc sync); Round 3 returned `NO ACTIONABLE FINDINGS`.
 - [x] 3.4 Evidence — Updated `openspec/specs/host-execution/evidence.md`, `openspec/specs/desktop-workbench/evidence.md`, and the `Windows transport` row in `openspec/electron-parity.md`.
 - [ ] 3.5 Qualify on a native Windows host (CI/hardware playback, teardown, meters, controls, scheduling).
-- [ ] 3.6 Block Windows release until the engine authenticates commands and protects the event channel for both clients. Verify rejection of unrelated clients, launch isolation and stop/replay with a real engine.
+- [ ] 3.6 Keep Windows release blocked until native Windows tests verify authenticated commands and protected events for both clients, including rejection of unrelated clients, launch isolation and stop/replay with a real engine.

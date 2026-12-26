@@ -32,6 +32,7 @@ provide the Csound 7 API; Csound 6 remains unsupported. `--csound-library` and
 - Node.js and pnpm as listed in the [workspace prerequisites](../../README.md#prerequisites)
 - CMake 3.21 or newer
 - A supported C/C++ toolchain
+- On macOS and Linux, autoconf, autoconf-archive, automake and libtool for the pinned static libsodium build
 - Csound 7 plugin headers (`csdl.h` and `version.h`) for the voice host and live mixer.
   A minimal sidecar can build without them. Desktop Score and Clips use the shared
   host even for an intact Csound Score without Tracks.
@@ -127,16 +128,32 @@ Validate PCM continuity and hardware timing separately with the
 
 ## Running
 
-```bash
-./blue-engine [--port 5555] [--pub-port 5556] [--control-endpoint ipc:///tmp/blue-engine-control.ipc] [--pub-endpoint ipc:///tmp/blue-engine-pub.ipc] [--shm blue-engine]
+Use a matching Rust or Electron desktop build to launch the server. For a
+manual macOS or Linux IPC session, use a private directory and remove it
+after the client and server exit.
+
+```sh
+dir=$(mktemp -d) || exit 1
+./blue-engine --control-endpoint "ipc://$dir/control" --pub-endpoint "ipc://$dir/events" --disable-shared-memory
 ```
 
-- `--port` binds the control-plane REQ/REP socket to IPv4 loopback.
-- `--pub-port` binds the engine-state PUB socket to IPv4 loopback and defaults to `port + 1`.
-- `--control-endpoint` and `--pub-endpoint` let you bind alternate ZeroMQ transports such as `ipc://...`.
-- `ipc` transport works on macOS and Linux, but not on Windows with the current libzmq support model.
-- On POSIX, each engine creates an owner-only shared memory object. Concurrent instances
-  and standalone restarts after an unclean exit need distinct `--shm` names.
+Windows uses IPv4 loopback TCP. Both sockets require [ZeroMQ CURVE](https://libzmq.readthedocs.io/en/latest/zmq_curve.html)
+and a [ZAP](https://rfc.zeromq.org/spec/27/) allowlist of one client. The Rust
+client library must provide CURVE in libzmq 4.3.5. Rebuild the sidecar and
+clients together. Legacy plaintext TCP launches fail, including the bare
+server command. Private IPC and one-shot services need no keys.
+
+- Generate fresh server and client key pairs per launch. Pass two distinct
+  `tcp://127.0.0.1:<port>` endpoints or use `--port` and `--pub-port`.
+- With `--curve-stdin-v1`, write exactly 40 ASCII Z85 bytes of server secret
+  followed by 40 ASCII Z85 bytes of client public key to the child's private
+  stdin, then close it. Send no newline or NUL. Keep keys out of arguments,
+  environment, logs and shared memory.
+- Pin the server public key and set the client key pair on every REQ and SUB
+  socket before connect. The launch name remains a separate ownership check.
+  A client that cannot authenticate must stop and reap its child.
+- For shared memory use a unique `--shm` name per instance. POSIX shared
+  memory objects are owner-only.
 
 ### Csound runtime one-shot services
 

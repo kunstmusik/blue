@@ -1,5 +1,11 @@
 # Unit tests for CTest
 
+add_executable(test_curve_server test_curve_server.cpp)
+target_include_directories(test_curve_server PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_curve_server PRIVATE blue-curve)
+add_test(NAME CurveServerTests COMMAND test_curve_server)
+set_tests_properties(CurveServerTests PROPERTIES TIMEOUT 10)
+
 # All test targets that include the production automation evaluator must use
 # the same Java-order floating-point controls as the engine target. Applying
 # the options at directory scope is intentional: CMake may compile the same
@@ -91,7 +97,7 @@ add_executable(test_automation_protocol
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_automation_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_automation_protocol PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
+target_link_libraries(test_automation_protocol PRIVATE blue-audio-scheduling blue-curve Boost::boost)
 target_compile_definitions(test_automation_protocol PRIVATE
     BLUE_ENGINE_PARITY_FIXTURES_DIR="${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 set_target_properties(test_automation_protocol PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -249,7 +255,7 @@ add_executable(test_channel_bridge
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_channel_bridge PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_channel_bridge PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
+target_link_libraries(test_channel_bridge PRIVATE blue-audio-scheduling Boost::boost blue-curve)
 target_compile_definitions(test_channel_bridge PRIVATE BLUE_ENGINE_TESTING=1)
 set_target_properties(test_channel_bridge PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
@@ -393,7 +399,7 @@ add_executable(test_meter_sampling
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_meter_sampling PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_meter_sampling PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
+target_link_libraries(test_meter_sampling PRIVATE blue-audio-scheduling Boost::boost blue-curve)
 set_target_properties(test_meter_sampling PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_meter_sampling PRIVATE dl)
@@ -433,7 +439,7 @@ add_executable(test_metering_benchmark
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_metering_benchmark PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_metering_benchmark PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
+target_link_libraries(test_metering_benchmark PRIVATE blue-audio-scheduling Boost::boost blue-curve)
 target_compile_definitions(test_metering_benchmark PRIVATE
     BLUE_ENGINE_USE_PERFORMANCE_TRACKING=1)
 set_target_properties(test_metering_benchmark PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -466,7 +472,7 @@ add_executable(test_zmq_idle_wakeup
 target_include_directories(test_zmq_idle_wakeup PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_zmq_idle_wakeup PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_zmq_idle_wakeup PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(test_zmq_idle_wakeup PRIVATE libzmq-static)
+target_link_libraries(test_zmq_idle_wakeup PRIVATE blue-curve)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_zmq_idle_wakeup PRIVATE dl)
 endif()
@@ -501,7 +507,7 @@ add_executable(test_engine_concurrency
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_engine_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_engine_concurrency PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
+target_link_libraries(test_engine_concurrency PRIVATE blue-audio-scheduling Boost::boost blue-curve)
 set_target_properties(test_engine_concurrency PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_engine_concurrency PRIVATE dl pthread)

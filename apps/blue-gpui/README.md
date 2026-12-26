@@ -1391,6 +1391,10 @@ looks for the libzmq shared library in standard Homebrew or Linux locations.
 Set `BLUE_ZMQ_LIBRARY` to its absolute path if the app cannot find it. The
 local macOS bundle does not include these shared libraries.
 
+Windows uses [authenticated loopback TCP](../../native/blue-engine/README.md#running).
+Use a matching engine and a CURVE-capable libzmq 4.3.5 DLL. Native Windows
+playback qualification is still pending. Unix defaults to private IPC.
+
 Only play trusted files. Csound runs options and opcodes with your
 permissions. Opening a file leaves audio stopped. Choose **Play** or press
 Cmd+R on macOS or Ctrl+R elsewhere. Press the same shortcut or choose
@@ -1520,7 +1524,7 @@ The app uses the following components.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)
-  for ZeroMQ, Boost, and Csound. GPUI project playback loads a separate
+  for ZeroMQ, libsodium, Boost, and Csound. GPUI project playback loads a separate
   host-supplied libzmq 4.3.5 shared library under MPL-2.0. Csound and this
   client-side library are installed separately.
 - [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), [MIT](assets/tree-sitter-MIT.txt), copyright 2018 Max Brunsfeld.

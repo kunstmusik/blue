@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -260,10 +262,11 @@ void signalHandler(int sig) {
 void printUsage(const char *progname) {
   std::printf("Usage: %s [options]\n", progname);
   std::printf("Options:\n");
+  std::printf("  --curve-stdin-v1  Required for TCP. Read 40 Z85 server secret bytes and 40 Z85 client public bytes, then EOF.\n");
   std::printf("  --port <port>   ZMQ port to listen on (default: 5555)\n");
   std::printf("  --pub-port <port>  ZMQ PUB port for engine state events (default: port + 1)\n");
-  std::printf("  --control-endpoint <endpoint>  ZMQ control endpoint (overrides --port)\n");
-  std::printf("  --pub-endpoint <endpoint>  ZMQ PUB endpoint (overrides --pub-port)\n");
+  std::printf("  --control-endpoint <endpoint>  ZMQ control endpoint (instead of --port)\n");
+  std::printf("  --pub-endpoint <endpoint>  ZMQ PUB endpoint (instead of --pub-port)\n");
   std::printf("  --shm <name>    Shared memory name (default: blue-engine)\n");
   std::printf("  --disable-channel-mirroring  Disable shared-memory channel mirroring\n");
   std::printf("  --disable-shared-memory  Disable shared-memory subsystem entirely\n");
@@ -285,7 +288,10 @@ void printUsage(const char *progname) {
 
 int main(int argc, char *argv[]) {
   int port = 5555;
-  int pubPort = 5556;
+  int pubPort = 0;
+  bool hasPort = false;
+  bool hasPubPort = false;
+  bool curve = false;
   std::string shmName = "blue-engine";
   std::string controlEndpoint;
   std::string pubEndpoint;
@@ -320,6 +326,11 @@ int main(int argc, char *argv[]) {
     return true;
   };
 
+  const auto invalidTransport = [] {
+    std::fprintf(stderr, "Invalid or repeated server transport option.\n");
+    return 64;
+  };
+
   // Parse arguments
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--") == 0) {
@@ -331,14 +342,20 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-      port = std::atoi(argv[++i]);
-      pubPort = port + 1;
+      if (hasPort || !blue::parsePort(argv[++i], port)) return invalidTransport();
+      hasPort = true;
     } else if (std::strcmp(argv[i], "--pub-port") == 0 && i + 1 < argc) {
-      pubPort = std::atoi(argv[++i]);
+      if (hasPubPort || !blue::parsePort(argv[++i], pubPort)) return invalidTransport();
+      hasPubPort = true;
     } else if (std::strcmp(argv[i], "--control-endpoint") == 0 && i + 1 < argc) {
+      if (!controlEndpoint.empty() || !*argv[i + 1]) return invalidTransport();
       controlEndpoint = argv[++i];
     } else if (std::strcmp(argv[i], "--pub-endpoint") == 0 && i + 1 < argc) {
+      if (!pubEndpoint.empty() || !*argv[i + 1]) return invalidTransport();
       pubEndpoint = argv[++i];
+    } else if (std::strcmp(argv[i], "--curve-stdin-v1") == 0) {
+      if (curve) return invalidTransport();
+      curve = true;
     } else if (std::strcmp(argv[i], "--shm") == 0 && i + 1 < argc) {
       shmName = argv[++i];
     } else if (std::strcmp(argv[i], "--owner-pid") == 0 && i + 1 < argc) {
@@ -419,6 +436,12 @@ int main(int argc, char *argv[]) {
       printUsage(argv[0]);
       return 64;
     }
+  }
+
+  const bool explicitEndpoints = !controlEndpoint.empty() || !pubEndpoint.empty();
+  if (oneShotMode != OneShotMode::NONE && (curve || hasPort || hasPubPort || explicitEndpoints)) {
+    std::fprintf(stderr, "Server transport options cannot be used in one-shot modes.\n");
+    return 64;
   }
 
   if (listOpcodes && oneShotMode != OneShotMode::PROBE) {
@@ -541,10 +564,35 @@ int main(int argc, char *argv[]) {
     return 64;
   }
 
-  if (controlEndpoint.empty() != pubEndpoint.empty()) {
-    std::fprintf(stderr, "Both --control-endpoint and --pub-endpoint must be provided together.\n");
-    printUsage(argv[0]);
-    return 1;
+  if (!explicitEndpoints) {
+    controlEndpoint = "tcp://127.0.0.1:" + std::to_string(port);
+    pubEndpoint = "tcp://127.0.0.1:" + std::to_string(hasPubPort ? pubPort : port + 1);
+  }
+  if ((explicitEndpoints && (hasPort || hasPubPort)) ||
+      !blue::validServerEndpoints(controlEndpoint, pubEndpoint, curve)) {
+    std::fprintf(stderr, "Use paired IPC endpoints or loopback TCP with --curve-stdin-v1.\n");
+    return 64;
+  }
+
+  std::optional<blue::CurveCredentials> credentials;
+  if (curve) {
+    // A leaked copy of the pipe writer must not strand the child on owner
+    // exit. No engine, shared memory or sockets exist during this read.
+    blue::OwnerMonitor bootstrapOwner;
+    if (ownerPid > 0 && !bootstrapOwner.start(ownerPid, [] { std::_Exit(1); })) {
+      std::fprintf(stderr, "Failed to monitor owner during TCP authentication.\n");
+      return 1;
+    }
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) {
+      std::fprintf(stderr, "Cannot open TCP authentication input in binary mode.\n");
+      return 64;
+    }
+#endif
+    if (!blue::readCurveCredentials(std::cin, credentials.emplace()) || std::ferror(stdin)) {
+      std::fprintf(stderr, "Invalid TCP authentication input.\n");
+      return 64;
+    }
   }
 
   // Load Csound library
@@ -598,9 +646,8 @@ int main(int argc, char *argv[]) {
                 static_cast<long long>(ownerPid));
   }
 
-  // Bind to port
-  const auto bound = controlEndpoint.empty() ? handler.bind(port, pubPort)
-                                            : handler.bind(controlEndpoint, pubEndpoint);
+  const auto bound = handler.bind(controlEndpoint, pubEndpoint, credentials ? &*credentials : nullptr);
+  credentials.reset();
   if (!bound) {
     // Let EngineSession distinguish contention even if exit arrives before stderr.
     return handler.bindAddressInUse() ? 73 : 1;
@@ -614,6 +661,10 @@ int main(int argc, char *argv[]) {
   }
 
   ownerMonitor.stop();
+  if (!handler.isShutdownRequested()) {
+    std::fprintf(stderr, "blue-engine server loop failed.\n");
+    return 1;
+  }
 
   std::printf("blue-engine shutdown complete.\n");
   return 0;

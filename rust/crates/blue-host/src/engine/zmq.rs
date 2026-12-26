@@ -30,6 +30,32 @@ const MAXMSGSIZE: c_int = 22;
 const SNDHWM: c_int = 23;
 const RCVHWM: c_int = 24;
 const IMMEDIATE: c_int = 39;
+const CURVE_PUBLICKEY: c_int = 48;
+const CURVE_SECRETKEY: c_int = 49;
+const CURVE_SERVERKEY: c_int = 50;
+
+// zmq_curve_keypair returns two 40-character Z85 strings, each with a trailing NUL.
+// Never derive Debug for these launch-local credentials or put them on EngineConfig.
+type CurveKey = [u8; 41];
+
+struct CurveClient {
+    public: CurveKey,
+    secret: CurveKey,
+    server: CurveKey,
+}
+
+pub(super) struct CurveBootstrap {
+    server_secret: CurveKey,
+    client_public: CurveKey,
+}
+
+impl CurveBootstrap {
+    // Consume the pipe and the server credentials before waiting for readiness.
+    pub(super) fn send(self, mut pipe: impl std::io::Write) -> std::io::Result<()> {
+        pipe.write_all(&self.server_secret[..40])?;
+        pipe.write_all(&self.client_public[..40])
+    }
+}
 
 // libzmq's `zmq_errno()` returns POSIX/CRT errno values rather than Win32
 // `GetLastError()` codes, so Windows must not pass them through
@@ -271,11 +297,32 @@ impl Api {
         })
     }
 
+    fn curve_keypair(&self) -> Result<(CurveKey, CurveKey), EngineError> {
+        // Resolve only for TCP. IPC does not require a CURVE-enabled library.
+        let generate = binding!(
+            self._library,
+            c"zmq_curve_keypair",
+            unsafe extern "C" fn(*mut c_char, *mut c_char) -> c_int
+        );
+        let mut public = [0_u8; 41];
+        let mut secret = [0_u8; 41];
+        // SAFETY: the loaded library outlives the call on the worker. Each
+        // distinct writable output has the 41 bytes required by zmq.h.
+        if unsafe { generate(public.as_mut_ptr().cast(), secret.as_mut_ptr().cast()) } != 0 {
+            return Err(self.error("loopback TCP requires libzmq CURVE key generation"));
+        }
+        Ok((public, secret))
+    }
+
     pub(super) fn context(&self) -> Result<Context<'_>, EngineError> {
         // SAFETY: the loaded API is alive. The context stays on this thread.
         let raw = unsafe { (self.new_context)() };
         NonNull::new(raw)
-            .map(|raw| Context { api: self, raw })
+            .map(|raw| Context {
+                api: self,
+                raw,
+                curve: None,
+            })
             .ok_or_else(|| self.error("create context"))
     }
 
@@ -293,10 +340,25 @@ impl Api {
 
 pub(super) struct Context<'a> {
     api: &'a Api,
+    curve: Option<CurveClient>,
     raw: NonNull<c_void>,
 }
 
 impl Context<'_> {
+    pub(super) fn enable_curve(&mut self) -> Result<CurveBootstrap, EngineError> {
+        let (server, server_secret) = self.api.curve_keypair()?;
+        let (public, secret) = self.api.curve_keypair()?;
+        self.curve = Some(CurveClient {
+            public,
+            secret,
+            server,
+        });
+        Ok(CurveBootstrap {
+            server_secret,
+            client_public: public,
+        })
+    }
+
     pub(super) fn socket(
         &self,
         subscriber: bool,
@@ -309,6 +371,17 @@ impl Context<'_> {
         let raw = NonNull::new(raw).ok_or_else(|| self.api.error("open socket"))?;
         let socket = Socket { ctx: self, raw };
         socket.option(LINGER, &0_i32.to_ne_bytes())?;
+        // Includes the standby control pipe used for recovery and teardown.
+        // A TCP endpoint can never fall back to a plaintext connection.
+        if let Some(keys) = &self.curve {
+            socket.option(CURVE_SECRETKEY, &keys.secret)?;
+            socket.option(CURVE_PUBLICKEY, &keys.public)?;
+            socket.option(CURVE_SERVERKEY, &keys.server)?;
+        } else if !endpoint.to_bytes().starts_with(b"ipc://") {
+            return Err(EngineError::Transport(
+                "missing loopback CURVE credentials".into(),
+            ));
+        }
         socket.option(RECONNECT_IVL, &(-1_i32).to_ne_bytes())?;
         socket.option(SNDHWM, &1_i32.to_ne_bytes())?;
         socket.option(
@@ -322,7 +395,17 @@ impl Context<'_> {
         } else {
             protocol::MAX_REPLY
         };
-        socket.option(MAXMSGSIZE, &(max_message as i64).to_ne_bytes())?;
+        // libzmq 4.3.5 v2_decoder checks the wire size before CURVE
+        // unwrapping. MESSAGE has an 8-byte command, 8-byte nonce suffix,
+        // 16-byte authenticator and one flags byte. Keep recv limits unchanged.
+        const CURVE_OVERHEAD: usize = 8 + 8 + 16 + 1;
+        let wire_limit = max_message
+            + if self.curve.is_some() {
+                CURVE_OVERHEAD
+            } else {
+                0
+            };
+        socket.option(MAXMSGSIZE, &(wire_limit as i64).to_ne_bytes())?;
         if subscriber {
             // Subscribe for the life of the peer. PUB is advisory and the
             // endpoint is private to one engine.
@@ -472,7 +555,12 @@ impl Drop for Socket<'_> {
 
 #[cfg(all(test, unix))]
 impl Context<'_> {
-    pub(super) fn test_binder(&self, kind: c_int, endpoint: &CStr) -> Socket<'_> {
+    pub(super) fn test_binder(
+        &self,
+        kind: c_int,
+        endpoint: &CStr,
+        server_secret: Option<&CurveKey>,
+    ) -> Socket<'_> {
         let bind = binding_for_test(self.api);
         // SAFETY: test sockets are governed by the same thread and lifetime
         // rules as the client sockets. The endpoint buffer lives through bind.
@@ -482,6 +570,11 @@ impl Context<'_> {
             raw: NonNull::new(raw).unwrap(),
         };
         socket.option(LINGER, &0_i32.to_ne_bytes()).unwrap();
+        if let Some(secret) = server_secret {
+            const CURVE_SERVER: c_int = 47;
+            socket.option(CURVE_SECRETKEY, secret).unwrap();
+            socket.option(CURVE_SERVER, &1_i32.to_ne_bytes()).unwrap();
+        }
         assert_eq!(unsafe { bind(raw, endpoint.as_ptr()) }, 0);
         socket
     }
@@ -530,6 +623,132 @@ impl Socket<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curve_bootstrap_sends_only_the_two_unterminated_keys() {
+        let mut keys = CurveBootstrap {
+            server_secret: [b'a'; 41],
+            client_public: [b'b'; 41],
+        };
+        keys.server_secret[40] = 0;
+        keys.client_public[40] = 0;
+        let mut pipe = Vec::new();
+        keys.send(&mut pipe).unwrap();
+        assert_eq!(pipe, [[b'a'; 40], [b'b'; 40]].concat());
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5 with CURVE"]
+    fn loopback_tcp_requires_credentials_and_rotates_both_keys_per_launch() {
+        let library = std::env::var_os("BLUE_ZMQ_LIBRARY").unwrap();
+        let api = Api::load(Path::new(&library)).unwrap();
+        let mut first = api.context().unwrap();
+        for subscriber in [false, true] {
+            assert!(matches!(
+                first.socket(subscriber, c"tcp://127.0.0.1:1"),
+                Err(EngineError::Transport(reason)) if reason.contains("CURVE")
+            ));
+        }
+        let bootstrap = first.enable_curve().unwrap();
+        let mut second = api.context().unwrap();
+        let next = second.enable_curve().unwrap();
+        assert!(bootstrap.server_secret != next.server_secret);
+        assert!(bootstrap.client_public != next.client_public);
+        let keys = first.curve.as_ref().unwrap();
+        assert!(keys.public == bootstrap.client_public);
+        assert!(keys.secret != bootstrap.server_secret);
+        assert!(keys.server != keys.public);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5 with CURVE"]
+    fn loopback_tcp_accepts_full_size_authenticated_replies_and_meters() {
+        use std::{
+            ffi::CString,
+            net::TcpListener,
+            time::{Duration, Instant},
+        };
+        let library = std::env::var_os("BLUE_ZMQ_LIBRARY").unwrap();
+        let api = Api::load(Path::new(&library)).unwrap();
+        let mut ctx = api.context().unwrap();
+        let bootstrap = ctx.enable_curve().unwrap();
+        for subscriber in [false, true] {
+            let address = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let endpoint = CString::new(format!("tcp://{address}")).unwrap();
+            // XPUB exposes subscription arrival so this needs no slow-joiner sleep.
+            let peer = ctx.test_binder(
+                if subscriber { 9 } else { 4 },
+                &endpoint,
+                Some(&bootstrap.server_secret),
+            );
+            let client = ctx.socket(subscriber, &endpoint).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let wait = || {
+                assert!(Instant::now() < deadline, "CURVE exchange timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let mut small = [0u8; 64];
+            if subscriber {
+                loop {
+                    if let Some(n) = peer.recv(&mut small).unwrap()
+                        && n > 0
+                        && &small[1..n] == protocol::METERS_TOPIC
+                    {
+                        break;
+                    }
+                    wait();
+                }
+            } else {
+                while !client.send(b"request").unwrap() {
+                    wait();
+                }
+                while peer.recv(&mut small).unwrap().is_none() {
+                    wait();
+                }
+            }
+            let limit = if subscriber {
+                protocol::MAX_METER_FRAME
+            } else {
+                protocol::MAX_REPLY
+            };
+            let message = vec![42; limit];
+            if subscriber {
+                peer.send_parts(&[protocol::METERS_TOPIC, &message]);
+                while client.recv(&mut small).unwrap().is_none() {
+                    wait();
+                }
+                assert!(client.more().unwrap());
+            } else {
+                peer.send_parts(&[&message]);
+            }
+            let mut buffer = vec![0; limit];
+            while client.recv(&mut buffer).unwrap().is_none() {
+                wait();
+            }
+            assert_eq!(buffer, message);
+            // The application still rejects a frame one byte beyond its buffer.
+            if !subscriber {
+                while !client.send(b"second").unwrap() {
+                    wait();
+                }
+                while peer.recv(&mut small).unwrap().is_none() {
+                    wait();
+                }
+                peer.send_parts(&[&message]);
+                loop {
+                    match client.recv(&mut buffer[..limit - 1]) {
+                        Ok(None) => wait(),
+                        Err(EngineError::Protocol("oversized ZeroMQ frame")) => break,
+                        _ => panic!("unexpected oversized reply result"),
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn errno_classification_matches_platform_constants() {

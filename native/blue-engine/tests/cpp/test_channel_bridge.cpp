@@ -6,6 +6,7 @@
 #include "../../src/protocol/Protocol.h"
 
 #include <zmq.h>
+#include "curve_session.h"
 
 #include <atomic>
 #include <chrono>
@@ -114,27 +115,6 @@ BatchResponseView roundTrip(void *socket, const std::vector<uint8_t> &request) {
   return result;
 }
 
-BatchResponseView batchRoundTrip(blue::ZmqHandler& handler,
-                                 const std::string& endpoint,
-                                 const std::vector<uint8_t>& request) {
-  void* context = zmq_ctx_new();
-  void* socket = zmq_socket(context, ZMQ_REQ);
-  const int timeoutMs = 4000;
-  zmq_setsockopt(socket, ZMQ_RCVTIMEO, &timeoutMs, sizeof(timeoutMs));
-  zmq_setsockopt(socket, ZMQ_SNDTIMEO, &timeoutMs, sizeof(timeoutMs));
-  zmq_connect(socket, endpoint.c_str());
-
-  bool processed = false;
-  std::thread control([&]() { processed = handler.processOne(); });
-  auto result = roundTrip(socket, request);
-  control.join();
-  result.transportOk = result.transportOk && processed;
-
-  zmq_close(socket);
-  zmq_ctx_destroy(context);
-  return result;
-}
-
 std::string makeBatchSetPayload(
     const std::vector<std::pair<std::string, double>>& entries) {
   std::string payload;
@@ -239,11 +219,9 @@ private:
   static inline std::atomic<bool> hold_, blocked_, complete_, holdReset_, blockedInReset_;
 };
 
-void testOrderedGateWritesThroughHandler(blue::ZmqHandler& handler,
-                                        const std::string& endpoint,
-                                        blue::CsoundEngine& engine) {
+void testOrderedGateWritesThroughHandler(void* socket, blue::CsoundEngine& engine) {
   auto send = [&](blue::Command command, const std::string& payload) {
-    auto reply = batchRoundTrip(handler, endpoint, makeProtocolRequest(command, payload));
+    auto reply = roundTrip(socket, makeProtocolRequest(command, payload));
     require(reply.transportOk && reply.status == static_cast<uint8_t>(blue::Status::OK),
             "ordered gate request failed: " + reply.payload);
     return reply.payload;
@@ -327,8 +305,7 @@ endin
     // Hold the last k-cycle until the control thread commits to joining it.
     // The successful block drains exactly one of two queued writes.
     auto release = std::async(std::launch::async, [&] { performance.releaseForRecompile(); });
-    auto reply = batchRoundTrip(
-        handler, endpoint, makeProtocolRequest(blue::Command::COMPILE_ORC, orc));
+    auto reply = roundTrip(socket, makeProtocolRequest(blue::Command::COMPILE_ORC, orc));
     release.get();
     require(reply.transportOk, "live recompile did not return a reply");
     return reply.status;
@@ -411,19 +388,19 @@ void testBatchChannelCommandsThroughHandler(blue::CsoundEngine& engine) {
   blue::ZmqHandler handler(batchEngine, batchShm);
   const std::string controlEndpoint = "tcp://127.0.0.1:39183";
   const std::string pubEndpoint = "tcp://127.0.0.1:39184";
-  require(handler.bind(controlEndpoint, pubEndpoint),
+  require(handler.bind(controlEndpoint, pubEndpoint, &testCurve().credentials),
           "batch bridge test could not bind its endpoints");
 
-  auto setReply = batchRoundTrip(
-      handler, controlEndpoint,
+  CurveSession session(handler, controlEndpoint, 4000);
+  auto* socket = session.socket();
+  auto setReply = roundTrip(socket,
       makeProtocolRequest(
           blue::Command::BATCH_SET_CHANNELS,
           makeBatchSetPayload({{"bx7-a", 1.5}, {"bx7-b", -2.25}, {"bx7-c", 99.125}})));
   require(setReply.transportOk && setReply.status == static_cast<uint8_t>(blue::Status::OK),
           "batch set should apply a fully valid payload");
 
-  auto getReply = batchRoundTrip(
-      handler, controlEndpoint,
+  auto getReply = roundTrip(socket,
       makeProtocolRequest(
           blue::Command::BATCH_GET_CHANNELS,
           makeBatchGetPayload({"bx7-c", "bx7-a", "bx7-b"})));
@@ -491,8 +468,7 @@ endin
   require(batchEngine.readScore("i1 0 5"), batchEngine.getLastError());
   require(batchEngine.start(), batchEngine.getLastError());
 
-  auto liveSet = batchRoundTrip(
-      handler, controlEndpoint,
+  auto liveSet = roundTrip(socket,
       makeProtocolRequest(
           blue::Command::BATCH_SET_CHANNELS,
           makeBatchSetPayload({{"bx7-a", 6.25}})));
@@ -512,8 +488,7 @@ endin
   require(observedLiveBatch,
           "performance thread should apply the queued batch at a k-boundary");
 
-  auto missingLiveChannel = batchRoundTrip(
-      handler, controlEndpoint,
+  auto missingLiveChannel = roundTrip(socket,
       makeProtocolRequest(
           blue::Command::BATCH_SET_CHANNELS,
           makeBatchSetPayload({{"bx7-a", 9.0}, {"bx7-missing", 3.0}})));
@@ -525,8 +500,7 @@ endin
   require(approxEqual(unchangedValue, 6.25),
           "missing-channel rejection must not apply an earlier batch value");
 
-  auto automatedLateChannel = batchRoundTrip(
-      handler, controlEndpoint,
+  auto automatedLateChannel = roundTrip(socket,
       makeProtocolRequest(
           blue::Command::BATCH_SET_CHANNELS,
           makeBatchSetPayload({{"bx7-a", 8.0}, {"bx7-b", 4.0}})));
@@ -572,8 +546,7 @@ endin
           batchEngine.getLastError());
   require(batchEngine.prepareStoppedBoundChannelsForTesting(),
           "failed to prepare Csound bound channels in stopped mode");
-  auto stoppedCompiledSet = batchRoundTrip(
-      handler, controlEndpoint,
+  auto stoppedCompiledSet = roundTrip(socket,
       makeProtocolRequest(
           blue::Command::BATCH_SET_CHANNELS,
           makeBatchSetPayload({{"bx7-a", 14.25}, {"bx7-b", -7.5}, {"bx7-stopped-unbound", 3.125}})));
@@ -601,7 +574,7 @@ endin
           "stopped batch set must mirror unbound channel to SharedMemory");
 
   batchEngine.destroy();
-  testOrderedGateWritesThroughHandler(handler, controlEndpoint, batchEngine);
+  testOrderedGateWritesThroughHandler(socket, batchEngine);
 }
 
 void testOrdinaryPlaybackObservations() {
@@ -620,7 +593,7 @@ void testOrdinaryPlaybackObservations() {
       worker.join();
     }
   } control{handler, std::thread([&] {
-    const bool ready = handler.bind(endpoint, "tcp://127.0.0.1:39186");
+    const bool ready = handler.bind(endpoint, "tcp://127.0.0.1:39186", &testCurve().credentials);
     bound.set_value(ready);
     if (ready)
       while (handler.processOne()) {}
@@ -631,11 +604,7 @@ void testOrdinaryPlaybackObservations() {
   require(static_cast<bool>(context), "could not create client context");
   std::unique_ptr<void, decltype(&zmq_close)> socket(zmq_socket(context.get(), ZMQ_REQ), zmq_close);
   require(static_cast<bool>(socket), "could not create client socket");
-  const int timeoutMs = 4000;
-  zmq_setsockopt(socket.get(), ZMQ_RCVTIMEO, &timeoutMs, sizeof(timeoutMs));
-  zmq_setsockopt(socket.get(), ZMQ_SNDTIMEO, &timeoutMs, sizeof(timeoutMs));
-  const int linger = 0;
-  zmq_setsockopt(socket.get(), ZMQ_LINGER, &linger, sizeof(linger));
+  testCurve().configure(socket.get());
   require(zmq_connect(socket.get(), endpoint.c_str()) == 0, "could not connect test client");
   const auto request = [&](blue::Command command, const std::string &payload = "") {
     auto reply = roundTrip(socket.get(), makeProtocolRequest(command, payload));

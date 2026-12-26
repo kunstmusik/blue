@@ -27,10 +27,6 @@ namespace blue {
 
 namespace {
 
-std::string tcpEndpointForPort(int port) {
-    return "tcp://127.0.0.1:" + std::to_string(port);
-}
-
 bool parseNamePayload(const std::string& payload, std::string& name) {
     const size_t terminator = payload.find('\0');
     if (terminator == std::string::npos || terminator == 0 || terminator + 1 != payload.size()) {
@@ -310,22 +306,25 @@ ZmqHandler::ZmqHandler(CsoundEngine& engine, SharedMemory& shm, std::string laun
 
 ZmqHandler::~ZmqHandler() {
     engine_.setStateChangeCallback(nullptr);
+    if (curve_) zmq_ctx_shutdown(context_);
     if (controlSocket_) {
         zmq_close(controlSocket_);
     }
     if (pubSocket_) {
         zmq_close(pubSocket_);
     }
+    curve_.reset();
     if (context_) {
         zmq_ctx_destroy(context_);
     }
 }
 
-bool ZmqHandler::bind(int port, int pubPort) {
-    return bind(tcpEndpointForPort(port), tcpEndpointForPort(pubPort));
-}
-
-bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pubEndpoint) {
+bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pubEndpoint,
+                      const CurveCredentials* credentials) {
+    if (!context_ || controlSocket_ || pubSocket_) return false;
+    const bool local = !credentials && controlEndpoint.rfind("inproc://", 0) == 0 &&
+                       pubEndpoint.rfind("inproc://", 0) == 0;
+    if (!local && !validServerEndpoints(controlEndpoint, pubEndpoint, credentials != nullptr)) return false;
     controlSocket_ = zmq_socket(context_, ZMQ_REP);
     if (!controlSocket_) {
         std::fprintf(stderr, "Failed to create ZMQ control socket\n");
@@ -341,6 +340,14 @@ bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pub
     const int linger = 0;
     zmq_setsockopt(controlSocket_, ZMQ_LINGER, &linger, sizeof(linger));
     zmq_setsockopt(pubSocket_, ZMQ_LINGER, &linger, sizeof(linger));
+
+    if (credentials) {
+        curve_ = std::make_unique<CurveServer>();
+        if (!curve_->configure(context_, controlSocket_, pubSocket_, *credentials)) {
+            std::fprintf(stderr, "Failed to initialize TCP authentication\n");
+            return false;
+        }
+    }
 
     if (zmq_bind(controlSocket_, controlEndpoint.c_str()) != 0) {
         const int error = zmq_errno();
@@ -368,11 +375,10 @@ bool ZmqHandler::processOne() {
         return false;
     }
 
-    zmq_pollitem_t item;
-    item.socket = controlSocket_;
-    item.fd = 0;
-    item.events = ZMQ_POLLIN;
-    item.revents = 0;
+    zmq_pollitem_t items[] = {
+        {controlSocket_, 0, ZMQ_POLLIN, 0},
+        {curve_ ? curve_->socket() : nullptr, 0, ZMQ_POLLIN, 0},
+    };
 
     // ZeroMQ sockets are thread-affine. A bounded poll keeps requestShutdown
     // safe from signal and owner-monitor threads without sending on an
@@ -398,7 +404,7 @@ bool ZmqHandler::processOne() {
         }
     }
 
-    int rc = zmq_poll(&item, 1, pollTimeout);
+    int rc = zmq_poll(items, curve_ ? 2 : 1, pollTimeout);
     if (rc == -1) {
         if (zmq_errno() == EINTR) {
             publishPendingStateSnapshots();
@@ -408,7 +414,13 @@ bool ZmqHandler::processOne() {
         return false;
     }
 
-    if (!(item.revents & ZMQ_POLLIN)) {
+    // Service one handshake per poll without starving commands, owner exit
+    // or meters. Never continue listening after an authentication fault.
+    if (curve_ && (items[1].revents & ZMQ_POLLIN) && !curve_->answer()) {
+        std::fprintf(stderr, "TCP authentication service failed\n");
+        return false;
+    }
+    if (!(items[0].revents & ZMQ_POLLIN)) {
         publishPendingStateSnapshots();
         publishMetersIfDue();
         return !shutdownRequested_.load(std::memory_order_relaxed);

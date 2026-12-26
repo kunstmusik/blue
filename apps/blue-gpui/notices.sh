@@ -26,6 +26,7 @@ notice LICENSE GPL-3.0.txt
 notice THIRD_PARTY_NOTICES.md Blue-THIRD-PARTY-NOTICES.md
 notice LICENSES/Apache-2.0.txt Apache-2.0.txt
 notice LICENSES/MPL-2.0.txt MPL-2.0.txt
+notice LICENSES/libsodium-ISC.txt libsodium-ISC.txt
 notice LICENSES/BSL-1.0.txt BSL-1.0.txt
 notice LICENSES/LGPL-2.1-or-later.txt LGPL-2.1-or-later.txt
 notice apps/blue-gpui/assets/objc2-MIT.txt objc2-MIT.txt

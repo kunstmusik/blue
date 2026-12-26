@@ -81,8 +81,21 @@ fn scripted_peer() {
     ))
     .unwrap();
     let context = api.context().unwrap();
-    let control = context.test_binder(4, &arguments("BLUE_ENGINE_SCRIPTED_CONTROL"));
-    let events = context.test_binder(1, &arguments("BLUE_ENGINE_SCRIPTED_PUB"));
+    let endpoint = arguments("BLUE_ENGINE_SCRIPTED_CONTROL");
+    let mut secret = [0; 41];
+    let server = if endpoint.to_bytes().starts_with(b"tcp://") && mode != "plaintext" {
+        let mut pipe = std::io::stdin().lock();
+        pipe.read_exact(&mut secret[..40]).unwrap();
+        let mut client = [0; 40];
+        pipe.read_exact(&mut client).unwrap();
+        assert!(client.iter().all(u8::is_ascii_graphic));
+        assert!(pipe.read(&mut [0]).unwrap() == 0);
+        Some(&secret)
+    } else {
+        None
+    };
+    let control = context.test_binder(4, &endpoint, server);
+    let events = context.test_binder(1, &arguments("BLUE_ENGINE_SCRIPTED_PUB"), server);
     let trace_path = PathBuf::from(std::env::var_os("BLUE_ENGINE_SCRIPTED_TRACE").unwrap());
     fs::write(
         trace_path.with_extension("control"),
@@ -1690,6 +1703,26 @@ fn loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints() {
 }
 
 #[test]
+fn only_loopback_launches_request_the_curve_bootstrap() {
+    let config = EngineConfig::new("engine".into(), "zmq".into());
+    for transport in [
+        EngineTransport::PlatformDefault,
+        EngineTransport::LoopbackTcp,
+    ] {
+        let private = Private::with_transport(transport).unwrap();
+        let command = configure_engine_command(&config, &private);
+        let flags = command
+            .get_args()
+            .filter(|arg| *arg == "--curve-stdin-v1")
+            .count();
+        assert_eq!(
+            flags,
+            usize::from(cfg!(windows) || transport == EngineTransport::LoopbackTcp)
+        );
+    }
+}
+
+#[test]
 fn log_tail_bounds_output_and_drains_pending_bytes() {
     let mut log = LogTail::new();
     assert_eq!(log.take_pending(), Vec::<u8>::new());
@@ -1756,6 +1789,20 @@ fn loopback_tcp_rejects_mismatched_launch_name_with_wrong_peer() {
     let control = fs::read_to_string(trace.with_extension("control")).unwrap();
     assert!(control.starts_with("tcp://127.0.0.1:"), "{control}");
     assert_eq!(fs::read(&trace).unwrap(), [9, 0x13]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5 with CURVE"]
+fn loopback_tcp_never_sends_requests_to_a_plaintext_engine() {
+    let private = Private::new().unwrap();
+    let (mut config, trace) = scripted(&private, "plaintext");
+    config.transport = EngineTransport::LoopbackTcp;
+    config.startup_timeout = Duration::from_secs(2);
+    let error = EngineSession::start(config, pass(1), program()).unwrap_err();
+    assert!(matches!(error, EngineError::Timeout(_)), "{error}");
+    assert!(fs::read(&trace).unwrap().is_empty());
     fs::remove_dir_all(&private.dir).unwrap();
 }
 

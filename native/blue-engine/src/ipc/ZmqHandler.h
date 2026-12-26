@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "engine/CsoundEngine.h"
+#include "CurveServer.h"
 
 namespace blue {
 
@@ -23,8 +24,8 @@ public:
     ZmqHandler& operator=(const ZmqHandler&) = delete;
 
     // Initialize and bind to control and pubsub endpoints.
-    bool bind(int port, int pubPort);
-    bool bind(const std::string& controlEndpoint, const std::string& pubEndpoint);
+    bool bind(const std::string& controlEndpoint, const std::string& pubEndpoint,
+              const CurveCredentials* credentials = nullptr);
     bool bindAddressInUse() const { return bindAddressInUse_; }
 
     // Process one request, using a bounded poll so other threads can request
@@ -42,6 +43,7 @@ private:
     SharedMemory& shm_;
     const std::string launchName_;
     void* context_ = nullptr;
+    std::unique_ptr<CurveServer> curve_;
     void* controlSocket_ = nullptr;
     void* pubSocket_ = nullptr;
     bool bindAddressInUse_ = false;

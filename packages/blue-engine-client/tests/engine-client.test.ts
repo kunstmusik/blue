@@ -32,13 +32,21 @@ const mockState = vi.hoisted(() => ({
 }));
 
 vi.mock('zeromq', () => {
+  const captureKeys = function (this: {
+    curveServerKey?: string;
+    curvePublicKey?: string;
+    curveSecretKey?: string;
+  }) {
+    return [this.curveServerKey, this.curvePublicKey, this.curveSecretKey];
+  };
   class MockRequest {
     sendTimeout = 0;
     receiveTimeout = 0;
     linger = -1;
     sent: Buffer[] = [];
     responses: Array<Buffer | Error> = [];
-    connect = vi.fn();
+    securityMechanism = 'curve';
+    connect = vi.fn(captureKeys);
     close = vi.fn();
 
     constructor() {
@@ -66,7 +74,8 @@ vi.mock('zeromq', () => {
     receiveTimeout = 0;
     linger = -1;
     subscriptions: Array<string | Buffer> = [];
-    connect = vi.fn();
+    securityMechanism = 'curve';
+    connect = vi.fn(captureKeys);
     private closed = false;
     private queue: Buffer[][] = [];
     private waiters: Array<(value: IteratorResult<Buffer[]>) => void> = [];
@@ -121,12 +130,16 @@ vi.mock('zeromq', () => {
   }
 
   return {
+    capability: { curve: true },
+    curveKeyPair: vi.fn(),
     Request: MockRequest,
     Subscriber: MockSubscriber,
   };
 });
 
 import { EngineClient } from '../src/engine-client';
+import { EngineCurve } from '../src/engine-curve';
+import { curveKeyPair } from 'zeromq';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   PROJECT_INPUT_FEATURE,
@@ -635,6 +648,53 @@ describe('EngineClient', () => {
     mockState.subscriberInstances.length = 0;
     mockState.onRequestCreated = undefined;
   });
+
+  function launchCurve() {
+    vi.mocked(curveKeyPair)
+      .mockReturnValueOnce({ publicKey: 'a'.repeat(40), secretKey: 'b'.repeat(40) })
+      .mockReturnValueOnce({ publicKey: 'c'.repeat(40), secretKey: 'd'.repeat(40) });
+    return new EngineCurve();
+  }
+
+  it('pins CURVE keys before connecting both sockets and replacing a timed-out request', async () => {
+    const curve = launchCurve();
+    expect(JSON.stringify(curve)).toBe('{}');
+    expect(curve.takeBootstrap().toString('ascii')).toBe('b'.repeat(40) + 'c'.repeat(40));
+    expect(() => curve.takeBootstrap()).toThrow('already delivered');
+    const client = new EngineClient({ curve });
+    await client.connect();
+    mockState.requestInstances[0].responses.push(new Error('timeout'));
+    expect((await client.getEngineState()).ok).toBe(false);
+    expect(mockState.requestInstances).toHaveLength(2);
+    for (const socket of [...mockState.requestInstances, mockState.subscriberInstances[0]]) {
+      expect(socket.connect).toHaveReturnedWith(['a'.repeat(40), 'c'.repeat(40), 'd'.repeat(40)]);
+    }
+    await client.disconnect(false);
+  });
+
+  it('closes without connecting if CURVE options have no effect', async () => {
+    mockState.onRequestCreated = (socket) => Object.assign(socket, { securityMechanism: null });
+    const client = new EngineClient({ curve: launchCurve() });
+    await expect(client.connect()).rejects.toThrow('CURVE');
+    expect(mockState.requestInstances[0].connect).not.toHaveBeenCalled();
+    expect(mockState.requestInstances[0].close).toHaveBeenCalledOnce();
+    expect(mockState.subscriberInstances).toHaveLength(0);
+  });
+
+  it.each(['', '/own-launch'])(
+    'never downgrades a CURVE launch to legacy CREATE (%s)',
+    async (reply) => {
+      const client = new EngineClient({ curve: launchCurve() });
+      await client.connect();
+      const request = mockState.requestInstances[0];
+      request.responses.push(encodeOkResponse(reply));
+      expect(
+        await client.createEngine({ name: 'own-launch', hasLegacyReadySignal: () => true }),
+      ).toMatchObject({ ok: false, message: expect.stringContaining('launch-name-v1') });
+      expect(request.sent.map((message) => message[0])).toEqual([CMD_GET_SHM_NAME]);
+      await client.disconnect(false);
+    },
+  );
 
   it('configures request and subscriber sockets on connect', async () => {
     const client = new EngineClient({ endpoint: 'tcp://localhost:5555', timeout: 1234 });

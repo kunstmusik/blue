@@ -520,8 +520,12 @@ fn configure_engine_command(config: &EngineConfig, private: &Private) -> Process
         .arg("--disable-thread-priority-elevation")
         .arg("--owner-pid")
         .arg(std::process::id().to_string())
-        .stdin(Stdio::null())
         .env("CSOUND7RC", "");
+    if matches!(private.endpoints, EndpointKind::LoopbackTcp { .. }) {
+        command.arg("--curve-stdin-v1").stdin(Stdio::piped());
+    } else {
+        command.stdin(Stdio::null());
+    }
     super::clear_engine_profiles(&mut command);
     if let Some(directory) = &config.working_directory {
         command.current_dir(directory);
@@ -1754,11 +1758,24 @@ pub(super) fn run(
     checked_deadline(config.request_timeout)?;
     let deadline = checked_deadline(config.startup_timeout)?;
     let api = Api::load(&config.zmq_library)?;
-    let context = api.context()?;
+    let mut context = api.context()?;
     let mut private = Private::with_transport(config.transport)?;
+    let bootstrap = match private.endpoints {
+        #[cfg(unix)]
+        EndpointKind::Ipc { .. } => None,
+        EndpointKind::LoopbackTcp { .. } => Some(context.enable_curve()?),
+    };
     cancellation.check()?;
     let mut child = OwnedChild::spawn(&config, &private)?;
     private.child_reaped = false;
+    if let Some(keys) = bootstrap {
+        // OwnedChild reaps on any pipe failure, before connecting either socket.
+        let pipe = child.child.stdin.take().ok_or(EngineError::Protocol(
+            "missing Blue Engine CURVE bootstrap pipe",
+        ))?;
+        keys.send(pipe)
+            .map_err(|e| EngineError::Io("Send Blue Engine CURVE bootstrap", e))?;
+    }
     let outcome = {
         let mut peer = Peer::connect(
             &context,

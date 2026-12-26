@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <zmq.h>
+#include "curve_session.h"
 
 #include "engine/CsoundEngine.h"
 #include "ipc/SharedMemory.h"
@@ -94,32 +95,16 @@ struct ResponseView {
     std::string payload;
 };
 
-ResponseView roundTrip(
-    blue::ZmqHandler& handler,
-    const std::string& endpoint,
-    const std::vector<uint8_t>& request) {
-    void* context = zmq_ctx_new();
-    void* socket = zmq_socket(context, ZMQ_REQ);
-    const int timeoutMs = 2000;
-    zmq_setsockopt(socket, ZMQ_RCVTIMEO, &timeoutMs, sizeof(timeoutMs));
-    zmq_setsockopt(socket, ZMQ_SNDTIMEO, &timeoutMs, sizeof(timeoutMs));
-    const int immediate = 1;
-    zmq_setsockopt(socket, ZMQ_IMMEDIATE, &immediate, sizeof(immediate));
-    zmq_connect(socket, endpoint.c_str());
-
+ResponseView roundTrip(void* socket, const std::vector<uint8_t>& request) {
     const int sendResult = zmq_send(socket, request.data(), request.size(), 0);
-
-    bool processed = false;
-    std::thread control([&]() { processed = handler.processOne(); });
 
     std::vector<uint8_t> response(64 * 1024);
     const int responseSize = sendResult >= 0
         ? zmq_recv(socket, response.data(), response.size(), 0)
         : -1;
-    control.join();
 
     ResponseView result;
-    result.transportOk = sendResult >= 0 && responseSize >= 5 && processed;
+    result.transportOk = sendResult >= 0 && responseSize >= 5;
     if (result.transportOk) {
         result.status = response[0];
         const uint32_t payloadSize = readUint32LE(response.data() + 1);
@@ -131,19 +116,14 @@ ResponseView roundTrip(
         }
     }
 
-    zmq_close(socket);
-    zmq_ctx_destroy(context);
     return result;
 }
 
 void testMutationReclaimsRetiredSnapshots(
     blue::CsoundEngine& engine,
-    blue::ZmqHandler& handler,
-    const std::string& controlEndpoint) {
+    void* socket) {
     const std::string channel = "reclaim-channel";
-    const auto created = roundTrip(
-        handler,
-        controlEndpoint,
+    const auto created = roundTrip(socket,
         makeRequest(
             blue::Command::CREATE_AUTOMATION,
             makeAutomationPayload(channel, "0.1")));
@@ -164,39 +144,29 @@ void testMutationReclaimsRetiredSnapshots(
         ResponseView response;
         switch (i % 5) {
             case 0:
-                response = roundTrip(
-                    handler,
-                    controlEndpoint,
+                response = roundTrip(socket,
                     makeRequest(
                         blue::Command::ENABLE_AUTOMATION,
                         makeNamePayload(channel)));
                 break;
             case 1:
-                response = roundTrip(
-                    handler,
-                    controlEndpoint,
+                response = roundTrip(socket,
                     makeRequest(
                         blue::Command::DISABLE_AUTOMATION,
                         makeNamePayload(channel)));
                 break;
             case 2:
-                response = roundTrip(
-                    handler,
-                    controlEndpoint,
+                response = roundTrip(socket,
                     makeRequest(
                         blue::Command::DELETE_AUTOMATION,
                         makeNamePayload(channel)));
                 break;
             case 3:
-                response = roundTrip(
-                    handler,
-                    controlEndpoint,
+                response = roundTrip(socket,
                     makeRequest(blue::Command::CLEAR_AUTOMATIONS, ""));
                 break;
             default:
-                response = roundTrip(
-                    handler,
-                    controlEndpoint,
+                response = roundTrip(socket,
                     makeRequest(
                         blue::Command::CREATE_AUTOMATION,
                         makeAutomationPayload(channel, "0.1")));
@@ -246,13 +216,12 @@ std::string makeBatchGetPayload(const std::vector<std::string>& names) {
 
 void testBatchChannelCommands(
     blue::CsoundEngine& engine,
-    blue::ZmqHandler& handler,
-    const std::string& controlEndpoint) {
+    void* socket) {
     // This harness never creates a Csound instance, so a fully valid batch
     // must still fail with the explicit not-created diagnostic (the
     // destroyed/not-created engine contract case). Success and ordering are
     // covered by the real-Csound channel bridge test.
-    auto notCreatedSet = roundTrip(handler, controlEndpoint, makeRequest(
+    auto notCreatedSet = roundTrip(socket, makeRequest(
         blue::Command::BATCH_SET_CHANNELS,
         makeBatchSetPayload({{"bx7-a", 1.5}, {"bx7-b", -2.25}})));
     expect(notCreatedSet.transportOk && notCreatedSet.status == static_cast<uint8_t>(blue::Status::ERROR),
@@ -260,7 +229,7 @@ void testBatchChannelCommands(
     expect(notCreatedSet.payload.find("Engine not created") != std::string::npos,
            "batch set reports the not-created engine diagnostic");
 
-    auto notCreatedGet = roundTrip(handler, controlEndpoint, makeRequest(
+    auto notCreatedGet = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS,
         makeBatchGetPayload({"bx7-a", "bx7-b"})));
     expect(notCreatedGet.transportOk && notCreatedGet.status == static_cast<uint8_t>(blue::Status::ERROR),
@@ -268,7 +237,7 @@ void testBatchChannelCommands(
 
     // validation happens before engine access: a rejected batch never
     // reaches the engine path
-    auto rejectBeforeEngine = roundTrip(handler, controlEndpoint, makeRequest(
+    auto rejectBeforeEngine = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS,
         makeBatchGetPayload({})));
     expect(rejectBeforeEngine.payload.find("Engine not created") == std::string::npos,
@@ -278,18 +247,18 @@ void testBatchChannelCommands(
     std::string badPayload = makeBatchSetPayload({{"bx7-keep", 7.0}, {"bx7-bad", 1.0}});
     badPayload[badPayload.size() - 1] = static_cast<char>(0x7f); // NaN bit pattern
     badPayload[badPayload.size() - 2] |= static_cast<char>(0xf8);
-    auto setInvalidValue = roundTrip(handler, controlEndpoint, makeRequest(
+    auto setInvalidValue = roundTrip(socket, makeRequest(
         blue::Command::BATCH_SET_CHANNELS, badPayload));
     expect(setInvalidValue.transportOk && setInvalidValue.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch set rejects non-finite values");
 
-    auto verifyKeep = roundTrip(handler, controlEndpoint, makeRequest(
+    auto verifyKeep = roundTrip(socket, makeRequest(
         blue::Command::GET_CHANNEL, std::string("bx7-keep\0", 9)));
     expect(verifyKeep.transportOk && verifyKeep.status == static_cast<uint8_t>(blue::Status::ERROR),
            "rejected batch set applied no writes");
 
     // duplicates, NUL, empty, oversized, truncated, trailing
-    auto setDuplicate = roundTrip(handler, controlEndpoint, makeRequest(
+    auto setDuplicate = roundTrip(socket, makeRequest(
         blue::Command::BATCH_SET_CHANNELS,
         makeBatchSetPayload({{"bx7-dup", 1.0}, {"bx7-dup", 2.0}})));
     expect(setDuplicate.transportOk && setDuplicate.status == static_cast<uint8_t>(blue::Status::ERROR)
@@ -297,7 +266,7 @@ void testBatchChannelCommands(
            && setDuplicate.payload.find("Engine not created") == std::string::npos,
            "batch set rejects duplicate names with duplicate-specific diagnostic");
 
-    auto getDuplicate = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getDuplicate = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS,
         makeBatchGetPayload({"bx7-dup", "bx7-dup"})));
     expect(getDuplicate.transportOk && getDuplicate.status == static_cast<uint8_t>(blue::Status::ERROR)
@@ -317,7 +286,7 @@ void testBatchChannelCommands(
     largeSetDup.emplace_back("bx7-large-42", 999.0);
     largeGetDup.emplace_back("bx7-large-42");
 
-    auto setLargeDuplicate = roundTrip(handler, controlEndpoint, makeRequest(
+    auto setLargeDuplicate = roundTrip(socket, makeRequest(
         blue::Command::BATCH_SET_CHANNELS,
         makeBatchSetPayload(largeSetDup)));
     expect(setLargeDuplicate.transportOk && setLargeDuplicate.status == static_cast<uint8_t>(blue::Status::ERROR)
@@ -325,7 +294,7 @@ void testBatchChannelCommands(
            && setLargeDuplicate.payload.find("Engine not created") == std::string::npos,
            "256-entry batch set rejects duplicate at index 255 with duplicate-specific diagnostic");
 
-    auto getLargeDuplicate = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getLargeDuplicate = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS,
         makeBatchGetPayload(largeGetDup)));
     expect(getLargeDuplicate.transportOk && getLargeDuplicate.status == static_cast<uint8_t>(blue::Status::ERROR)
@@ -339,19 +308,19 @@ void testBatchChannelCommands(
     appendUint16LE(nulPayload, 1);
     appendUint16LE(nulPayload, 3);
     nulPayload.append(std::string("a\0b", 3));
-    auto getNul = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getNul = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS, nulPayload));
     expect(getNul.transportOk && getNul.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch names reject embedded NUL");
 
-    auto getEmpty = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getEmpty = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS,
         makeBatchGetPayload({})));
     expect(getEmpty.transportOk && getEmpty.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch rejects empty count");
 
     std::string longName(64, 'x');
-    auto getTooLong = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getTooLong = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS,
         makeBatchGetPayload({longName})));
     expect(getTooLong.transportOk && getTooLong.status == static_cast<uint8_t>(blue::Status::ERROR),
@@ -359,14 +328,14 @@ void testBatchChannelCommands(
 
     std::string truncated = makeBatchGetPayload({"bx7-a", "bx7-b"});
     truncated.resize(truncated.size() - 3);
-    auto getTruncated = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getTruncated = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS, truncated));
     expect(getTruncated.transportOk && getTruncated.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch rejects truncated payloads");
 
     std::string trailing = makeBatchGetPayload({"bx7-a"});
     trailing.push_back('\x00');
-    auto getTrailing = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getTrailing = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS, trailing));
     expect(getTrailing.transportOk && getTrailing.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch rejects trailing payload bytes");
@@ -375,7 +344,7 @@ void testBatchChannelCommands(
     appendUint16LE(badUtf8, 1);
     appendUint16LE(badUtf8, 2);
     badUtf8.append("\xc0\xaf", 2);
-    auto getBadUtf8 = roundTrip(handler, controlEndpoint, makeRequest(
+    auto getBadUtf8 = roundTrip(socket, makeRequest(
         blue::Command::BATCH_GET_CHANNELS, badUtf8));
     expect(getBadUtf8.transportOk && getBadUtf8.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch names must be valid UTF-8");
@@ -413,12 +382,14 @@ int main() {
     blue::ZmqHandler handler(engine, sharedMemory);
     const std::string controlEndpoint = "tcp://127.0.0.1:39173";
     const std::string pubEndpoint = "tcp://127.0.0.1:39174";
-    if (!handler.bind(controlEndpoint, pubEndpoint)) {
+    if (!handler.bind(controlEndpoint, pubEndpoint, &testCurve().credentials)) {
         std::printf("FAIL: protocol test could not bind its TCP endpoints\n");
         return 1;
     }
 
-    const auto caps = roundTrip(handler, controlEndpoint,
+    CurveSession session(handler, controlEndpoint, 2000);
+    auto* socket = session.socket();
+    const auto caps = roundTrip(socket,
                                 makeRequest(blue::Command::GET_CAPABILITIES, ""));
     expect(caps.transportOk && caps.payload.find("qualified-ordinary-start-v1") != std::string::npos,
            "qualified ordinary start is negotiated");
@@ -429,7 +400,7 @@ int main() {
     const std::string duplicateSeeds =
         std::string("\x02\0", 2) + validSeed.substr(2) + validSeed.substr(2);
     const auto rejectStart = [&](const std::string& payload, const std::string& why) {
-        const auto response = roundTrip(handler, controlEndpoint,
+        const auto response = roundTrip(socket,
                                         makeRequest(blue::Command::START_QUALIFIED, payload));
         expect(response.transportOk &&
                    response.status == static_cast<uint8_t>(blue::Status::ERROR) &&
@@ -445,9 +416,7 @@ int main() {
     rejectStart(writer + emptySeedList, "does not own this engine");
     rejectStart(writer + validSeed, "does not own this engine");
 
-    auto valid = roundTrip(
-        handler,
-        controlEndpoint,
+    auto valid = roundTrip(socket,
         makeRequest(
             blue::Command::CREATE_AUTOMATION,
             makeAutomationPayload("protocol-channel", "0.10")));
@@ -457,18 +426,14 @@ int main() {
     expect(definitions.size() == 1 && definitions[0].resolutionDecimal == "0.10",
            "store retains resolution scale and trailing zero");
 
-    auto updated = roundTrip(
-        handler,
-        controlEndpoint,
+    auto updated = roundTrip(socket,
         makeRequest(
             blue::Command::UPDATE_AUTOMATION,
             makeAutomationPayload("protocol-channel", "1E-7")));
     expect(updated.transportOk && updated.status == static_cast<uint8_t>(blue::Status::OK),
            "canonical exponent resolution reaches UPDATE_AUTOMATION");
 
-    auto nonCanonical = roundTrip(
-        handler,
-        controlEndpoint,
+    auto nonCanonical = roundTrip(socket,
         makeRequest(
             blue::Command::UPDATE_AUTOMATION,
             makeAutomationPayload("protocol-channel", "1e-7")));
@@ -477,9 +442,7 @@ int main() {
     expect(nonCanonical.payload.find("AUTOMATION_PAYLOAD_INVALID") != std::string::npos,
            "non-canonical decimal reports a stable payload diagnostic");
 
-    auto malformed = roundTrip(
-        handler,
-        controlEndpoint,
+    auto malformed = roundTrip(socket,
         makeRequest(
             blue::Command::UPDATE_AUTOMATION,
             makeAutomationPayload("protocol-channel", "NaN")));
@@ -488,18 +451,14 @@ int main() {
     expect(malformed.payload.find("INVALID_DECIMAL_SYNTAX") != std::string::npos,
            "malformed decimal reports its diagnostic category");
 
-    auto invalidEnabled = roundTrip(
-        handler,
-        controlEndpoint,
+    auto invalidEnabled = roundTrip(socket,
         makeRequest(
             blue::Command::UPDATE_AUTOMATION,
             makeAutomationPayload("protocol-channel", "1E-7", 2)));
     expect(invalidEnabled.transportOk && invalidEnabled.status == static_cast<uint8_t>(blue::Status::ERROR),
            "enabled field rejects values outside its one-byte domain");
 
-    auto countMismatch = roundTrip(
-        handler,
-        controlEndpoint,
+    auto countMismatch = roundTrip(socket,
         makeRequest(
             blue::Command::UPDATE_AUTOMATION,
             makeAutomationPayload("protocol-channel", "1E-7", 1, 3)));
@@ -508,24 +467,20 @@ int main() {
 
     std::string invalidUtf8Payload = makeAutomationPayload("protocol-channel", "1E-7");
     invalidUtf8Payload[0] = static_cast<char>(0xc0);
-    auto invalidUtf8 = roundTrip(
-        handler,
-        controlEndpoint,
+    auto invalidUtf8 = roundTrip(socket,
         makeRequest(blue::Command::UPDATE_AUTOMATION, invalidUtf8Payload));
     expect(invalidUtf8.transportOk && invalidUtf8.status == static_cast<uint8_t>(blue::Status::ERROR),
            "channel names must be valid UTF-8");
 
-    testMutationReclaimsRetiredSnapshots(engine, handler, controlEndpoint);
+    testMutationReclaimsRetiredSnapshots(engine, socket);
 
-    auto deleteWithTrailingBytes = roundTrip(
-        handler,
-        controlEndpoint,
+    auto deleteWithTrailingBytes = roundTrip(socket,
         makeRequest(blue::Command::DELETE_AUTOMATION, std::string("protocol-channel\0\0", 18)));
     expect(deleteWithTrailingBytes.transportOk
                && deleteWithTrailingBytes.status == static_cast<uint8_t>(blue::Status::ERROR),
            "name-only commands reject trailing bytes");
 
-    testBatchChannelCommands(engine, handler, controlEndpoint);
+    testBatchChannelCommands(engine, socket);
 
     // Batch automation commands (BATCH_CREATE_AUTOMATIONS / BATCH_UPDATE_AUTOMATIONS)
     auto buildBatchAutoPayload = [](const std::vector<std::string>& encodedEntries, uint16_t overrideCount = 0xffffu) {
@@ -540,19 +495,19 @@ int main() {
         return payload;
     };
 
-    auto batchCreateEmpty = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchCreateEmpty = roundTrip(socket, makeRequest(
         blue::Command::BATCH_CREATE_AUTOMATIONS,
         buildBatchAutoPayload({}, 0)));
     expect(batchCreateEmpty.transportOk && batchCreateEmpty.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch create automations rejects zero count");
 
-    auto batchCreateTooLarge = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchCreateTooLarge = roundTrip(socket, makeRequest(
         blue::Command::BATCH_CREATE_AUTOMATIONS,
         buildBatchAutoPayload({}, 257)));
     expect(batchCreateTooLarge.transportOk && batchCreateTooLarge.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch create automations rejects count > 256");
 
-    auto batchCreateDuplicate = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchCreateDuplicate = roundTrip(socket, makeRequest(
         blue::Command::BATCH_CREATE_AUTOMATIONS,
         buildBatchAutoPayload({
             makeAutomationPayload("batch-dup", "-1"),
@@ -564,14 +519,14 @@ int main() {
            "batch create automations rejects duplicate channel names");
 
     // Trailing byte rejection
-    auto batchTrailing = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchTrailing = roundTrip(socket, makeRequest(
         blue::Command::BATCH_CREATE_AUTOMATIONS,
         buildBatchAutoPayload({makeAutomationPayload("batch-trail", "-1")}) + std::string("\x01", 1)));
     expect(batchTrailing.transportOk && batchTrailing.status == static_cast<uint8_t>(blue::Status::ERROR),
            "batch create automations rejects trailing bytes");
 
     // Valid batch create
-    auto batchCreateValid = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchCreateValid = roundTrip(socket, makeRequest(
         blue::Command::BATCH_CREATE_AUTOMATIONS,
         buildBatchAutoPayload({
             makeAutomationPayload("batch-p1", "-1"),
@@ -586,7 +541,7 @@ int main() {
     expect(returnedCount == 2, "batch create response echoes count=2");
 
     // Batch update with missing entry is all-or-nothing and returns AUTOMATION_NOT_FOUND
-    auto batchUpdateMissing = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchUpdateMissing = roundTrip(socket, makeRequest(
         blue::Command::BATCH_UPDATE_AUTOMATIONS,
         buildBatchAutoPayload({
             makeAutomationPayload("batch-p1", "0.001"),
@@ -600,7 +555,7 @@ int main() {
            "failed batch update automations leaves earlier entries untouched");
 
     // Valid batch update
-    auto batchUpdateValid = roundTrip(handler, controlEndpoint, makeRequest(
+    auto batchUpdateValid = roundTrip(socket, makeRequest(
         blue::Command::BATCH_UPDATE_AUTOMATIONS,
         buildBatchAutoPayload({
             makeAutomationPayload("batch-p1", "0.001"),

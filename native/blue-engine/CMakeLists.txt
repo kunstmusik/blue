@@ -144,6 +144,9 @@ set(BLUE_CSOUND_RUNTIME_SERVICE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/csound/OneShotMeters.cpp
 )
 
+add_library(blue-curve STATIC src/ipc/CurveServer.cpp)
+target_link_libraries(blue-curve PUBLIC libzmq-static)
+
 # Main executable
 add_executable(blue-engine
     src/main.cpp
@@ -182,7 +185,7 @@ target_include_directories(blue-engine PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
-target_link_libraries(blue-engine PRIVATE blue-audio-scheduling libzmq-static Boost::boost Threads::Threads)
+target_link_libraries(blue-engine PRIVATE blue-audio-scheduling blue-curve Boost::boost Threads::Threads)
 if(WIN32)
     target_link_libraries(blue-engine PRIVATE advapi32)
     if(blue_csound_major)

@@ -47,6 +47,7 @@ The JAR contains some upstream license and notice resources under `META-INF/` an
 ## Native engine
 
 - libzmq 4.3.5 is statically linked from the pinned vcpkg baseline and is under MPL-2.0. Its source is [zeromq/libzmq](https://github.com/zeromq/libzmq).
+- [libsodium 1.0.22](https://github.com/jedisct1/libsodium/tree/1.0.22-RELEASE) is statically linked for ZeroMQ CURVE. See [its ISC notice](LICENSES/libsodium-ISC.txt).
 - Boost.Multiprecision 1.91.0 and its Boost header dependencies are under BSL-1.0. Its source is [Boost](https://www.boost.org/).
 - Csound is a runtime requirement loaded dynamically. Blue's native release artifacts do not bundle Csound.
 

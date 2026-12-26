@@ -64,6 +64,17 @@ runs:
         version: ${{ inputs.pnpm-version }}
         run_install: false
 
+    - name: Install native CURVE build prerequisites on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y autoconf autoconf-archive automake libtool
+    - name: Install native CURVE build prerequisites on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install autoconf autoconf-archive automake libtool
+
     - name: Limit native build parallelism
       shell: bash
       run: |

@@ -23,4 +23,5 @@ Managed Blue Engine transport in `blue-host` and `apps/blue-gpui` currently targ
 ## Impact
 
 - `rust/crates/blue-host/src/engine*`, `rust/crates/blue-host/tests/loopback_tcp.rs`, and `apps/blue-gpui/src/engine/server.rs`
-- No C++, XML format, `Cargo.toml`, `Cargo.lock`, or new dependency change.
+- **Breaking for direct TCP launchers.** The engine, Rust host and Electron client must upgrade together. Protect control and events with fresh ZeroMQ CURVE identities for each launch. Reject plaintext TCP, including a port-only launch. Private Unix IPC and one-shot modes stay independent.
+- Enable the pinned libzmq sodium feature in the native build, distribute the ISC notice and require CURVE in the host library for TCP. No XML or Cargo manifest changes.
