@@ -1,5 +1,6 @@
 // Exercise the same inherited endpoints and CLI as the desktop Player.
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -303,6 +304,70 @@ void checkProgress(const RunResult &run) {
   require(count > 5 && !run.diagnostics.empty(), "missing progress or diagnostics");
 }
 
+// Keep the progress reader alive in the grandparent. EOF must come from
+// the engine exiting, not from a failed write when the owner dies.
+void loseOwner(const std::string &engine, const fs::path &csd, const fs::path &wav) {
+  int progress[2];
+  require(pipe(progress) == 0, "progress pipe");
+  const auto owner = fork();
+  require(owner >= 0, "fork desktop owner");
+  if (owner == 0) {
+    close(progress[0]);
+    const auto pid = std::to_string(getpid());
+    const auto child = fork();
+    if (child < 0) _exit(125);
+    if (child == 0) {
+      if (dup2(progress[1], STDOUT_FILENO) < 0) _exit(126);
+      close(progress[1]);
+      setenv("BLUE_ENGINE_REPORT_PROGRESS", "1", 1);
+      unsetenv("BLUE_ENGINE_METER_REQUEST");
+      setenv("CSOUND7RC", "", 1);
+      const auto output = wav.empty() ? "-n" : "-o" + wav.string();
+      execl(engine.c_str(), engine.c_str(), "--run-csound", "--csound-owner-pid",
+            pid.c_str(), "--", "-W", "-s", output.c_str(), csd.c_str(),
+            static_cast<char *>(nullptr));
+      _exit(127);
+    }
+    close(progress[1]);
+    int status;
+    waitpid(child, &status, 0);
+    _exit(124); // The performance must still be running at owner loss.
+  }
+  close(progress[1]);
+  pollfd reader{progress[0], POLLIN, 0};
+  char buffer[4096];
+  std::string started;
+  while (started.size() < 4096 && started.find("BLUE_PROGRESS 40000\n") == std::string::npos &&
+         poll(&reader, 1, 5000) > 0) {
+    const auto count = read(reader.fd, buffer, sizeof buffer);
+    if (count <= 0) break;
+    started.append(buffer, static_cast<size_t>(count));
+  }
+  // Our unreaped child is the only process we terminate.
+  kill(owner, SIGKILL);
+  int status = 0;
+  require(waitpid(owner, &status, 0) == owner && WIFSIGNALED(status) &&
+              WTERMSIG(status) == SIGKILL, "desktop exited before simulated crash");
+  require(started.find("BLUE_PROGRESS 40000\n") != std::string::npos,
+          "no completed Csound blocks before crash");
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (std::chrono::steady_clock::now() < deadline && poll(&reader, 1, 3000) > 0) {
+    const auto count = read(reader.fd, buffer, sizeof buffer);
+    require(count >= 0, "read progress after crash");
+    if (count == 0) {
+      close(reader.fd);
+      // EOF alone also occurs on natural completion. The two-second
+      // fixture emits only 51 short lines, fitting in the pipe even if
+      // the reader is descheduled. Reject a completed playback pass.
+      require(started.find("BLUE_PROGRESS 1000000\n") == std::string::npos,
+              "engine reached the second half of the score after owner loss");
+      return;
+    }
+    started.append(buffer, static_cast<size_t>(count));
+  }
+  throw std::runtime_error("one-shot survived its owner");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -321,13 +386,39 @@ int main(int argc, char **argv) {
     const auto wav = dir / "stereo.wav";
     const std::vector<std::string> options{"--run-csound", "--", "-W", "-s",
                                            "-o", wav.string(), csd.string()};
+    const std::string owner = std::to_string(getpid());
+    auto owned = options;
+    owned.insert(owned.begin() + 1, {"--csound-owner-pid", owner});
+    std::ofstream(csd) << fixture("0dbfs = 1", 1, false);
+    auto invalid = owned;
+    invalid[2] = std::to_string(getppid()); // live, but not the engine's parent
+    const auto rejected = run(dir, engine, invalid, Endpoint::Pipe, std::nullopt);
+    require(rejected.status == 1 && !fs::exists(wav) &&
+                rejected.diagnostics.find("direct Csound owner") != std::string::npos,
+            "wrong owner must fail before rendering");
+    const auto standalone = run(dir, engine, {"--run-csound", "--csound-owner-pid",
+                                             owner, "--", "-n", csd.string()},
+                                Endpoint::Pipe, std::nullopt);
+    require(standalone.status == 0, standalone.diagnostics);
+    checkProgress(standalone);
+    // Bound output even on regression. A long control loop keeps the
+    // performance busy while the test observes the first progress record.
+    auto longScore = fixture("0dbfs = 1", 2, false);
+    longScore.insert(longScore.find("kBlock timeinstk"),
+                     "kN = 0\nwhile kN < 10000 do\nkN += 1\nod\n");
+    std::ofstream(csd) << longScore;
+    loseOwner(engine, csd, {});
+    loseOwner(engine, csd, dir / "staged.wav");
+    require(fs::exists(dir / "staged.wav") && !fs::exists(wav) &&
+                readFile(csd) == longScore, "unexpected file changes after owner loss");
+
     for (const std::string fullScale : {"0dbfs = 1", "0dbfs = 8", ""}) {
       std::ofstream(csd) << fixture(fullScale, 1, false);
       const auto baseline = run(dir, engine, options, Endpoint::Pipe, std::nullopt);
       require(baseline.status == 0 && baseline.meters.empty(), baseline.diagnostics);
       const auto audio = readFile(wav);
       require(audio.size() > 1024, "expected real WAV output");
-      const auto measured = run(dir, engine, options, Endpoint::Socket, kRequest);
+      const auto measured = run(dir, engine, owned, Endpoint::Socket, kRequest);
       require(measured.status == 0, measured.diagnostics);
       checkFrames(measured.meters);
       checkProgress(measured);

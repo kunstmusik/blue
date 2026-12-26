@@ -276,7 +276,7 @@ void printUsage(const char *progname) {
   std::printf("  --opcodes       Add the Csound opcode list to --probe-csound\n");
   std::printf("  --list-io --json  List Csound modules and selected devices\n");
   std::printf("  --run-utility <name> -- [args...]  Run a Csound utility\n");
-  std::printf("  --run-csound -- [args...]  Run an offline Csound performance\n");
+  std::printf("  --run-csound [--csound-owner-pid <pid>] -- [args...]  Run a Csound performance\n");
   std::printf("  --run-confined-render --root-dir <abs> --root-dev <u64> --root-ino <u64> --wav-dev <u64> --wav-ino <u64> -- [args...]  Run a descriptor-bound offline Csound performance\n");
   std::printf("  --publish-confined-render --root-dir <abs> --root-dev <u64> --root-ino <u64> --output-name <wav> --wav-dev <u64> --wav-ino <u64>  Publish an inherited WAV descriptor with no-replace semantics\n");
   std::printf("  --cleanup-confined-render [--root-dir <abs> --root-dev <u64> --root-ino <u64>] [--output-name <wav>] [--wav-dev <u64> --wav-ino <u64>]  Clean up an ownership-verified staging artifact or directory\n");
@@ -296,6 +296,7 @@ int main(int argc, char *argv[]) {
   std::string controlEndpoint;
   std::string pubEndpoint;
   int64_t ownerPid = 0;
+  bool csoundOwner = false;
   bool channelMirroringEnabled = true;
   bool sharedMemoryEnabled = true;
   const auto *disablePriority = std::getenv("BLUE_ENGINE_DISABLE_THREAD_PRIORITY_ELEVATION");
@@ -358,13 +359,16 @@ int main(int argc, char *argv[]) {
       curve = true;
     } else if (std::strcmp(argv[i], "--shm") == 0 && i + 1 < argc) {
       shmName = argv[++i];
-    } else if (std::strcmp(argv[i], "--owner-pid") == 0 && i + 1 < argc) {
-      char *endptr = nullptr;
-      ownerPid = std::strtoll(argv[++i], &endptr, 10);
-      if (ownerPid <= 0 || *endptr != '\0') {
-        std::fprintf(stderr, "Invalid --owner-pid value\n");
+    } else if ((std::strcmp(argv[i], "--owner-pid") == 0 ||
+                std::strcmp(argv[i], "--csound-owner-pid") == 0) && i + 1 < argc) {
+      const auto *option = argv[i];
+      csoundOwner = std::strcmp(option, "--csound-owner-pid") == 0;
+      uint64_t pid = 0;
+      if (ownerPid || !parseUnsigned64(argv[++i], pid) || !pid || pid > UINT32_MAX) {
+        std::fprintf(stderr, "Invalid or repeated %s value\n", option);
         return 64;
       }
+      ownerPid = static_cast<int64_t>(pid);
     } else if (std::strcmp(argv[i], "--disable-channel-mirroring") == 0) {
       channelMirroringEnabled = false;
     } else if (std::strcmp(argv[i], "--disable-shared-memory") == 0) {
@@ -444,6 +448,11 @@ int main(int argc, char *argv[]) {
     return 64;
   }
 
+  if (csoundOwner && oneShotMode != OneShotMode::RUN_CSOUND) {
+    std::fprintf(stderr, "--csound-owner-pid requires --run-csound\n");
+    return 64;
+  }
+
   if (listOpcodes && oneShotMode != OneShotMode::PROBE) {
     std::fprintf(stderr, "--opcodes requires --probe-csound\n");
     return 64;
@@ -494,6 +503,14 @@ int main(int argc, char *argv[]) {
          utilityName.find('\\') != std::string::npos)) {
       std::fprintf(stderr, "--run-utility name is invalid\n");
       return 64;
+    }
+    // No server loop can retire a blocked one-shot. Exit only this process
+    // on owner loss, without entering Csound or touching files on the watcher.
+    blue::OwnerMonitor owner;
+    if (oneShotMode == OneShotMode::RUN_CSOUND && ownerPid &&
+        !owner.start(ownerPid, [] { std::_Exit(1); }, blue::OwnerMonitor::Mode::OneShot)) {
+      std::fprintf(stderr, "Cannot monitor the direct Csound owner\n");
+      return 1;
     }
     return runOneShot(oneShotMode, csoundLibraryPath, utilityName, audioModule,
                       midiModule, oneShotArguments);

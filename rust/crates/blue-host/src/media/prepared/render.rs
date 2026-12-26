@@ -1,5 +1,5 @@
 use super::{CHUNK_BYTES, EngineError, PreparedTrackStretch, Recording, WAVE_HEADER_BYTES};
-use crate::{engine::clear_engine_profiles, wav_header};
+use crate::{engine::owned_csound_command, wav_header};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -42,28 +42,10 @@ pub(super) fn render(
     scratch.write(CSD, worker_csd.as_bytes().chunks(CHUNK_BYTES), check)?;
     let output = scratch.path.join(OUTPUT);
 
-    let mut command = Command::new(executable);
-    clear_engine_profiles(&mut command);
+    let mut command = stretch_command(executable, &scratch.path);
     if let Some(path) = library {
         command.env("LIBCSOUND_PATH", path);
     }
-    command
-        .current_dir(&scratch.path)
-        .env("CSOUND7RC", "")
-        .env_remove("BLUE_ENGINE_REPORT_PROGRESS")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .args([
-            "--run-csound",
-            "--",
-            "-d",
-            "-m0",
-            "--format=wav:double",
-            "-o",
-            OUTPUT,
-            CSD,
-        ]);
     check()?;
     // Own the worker after scratch so cancellation kills and reaps it before
     // the input and output names are removed.
@@ -94,6 +76,37 @@ pub(super) fn render(
         return Err(invalid_wave());
     }
     wave.read(File::open(output).map_err(io_error)?, metadata.len(), check)
+}
+
+fn stretch_command(executable: &Path, scratch: &Path) -> Command {
+    let mut command = owned_csound_command(executable);
+    command
+        .current_dir(scratch)
+        .env("CSOUND7RC", "")
+        .env_remove("BLUE_ENGINE_REPORT_PROGRESS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(["-d", "-m0", "--format=wav:double", "-o", OUTPUT, CSD]);
+    command
+}
+
+#[test]
+fn track_stretch_requires_ownership_before_worker_options() {
+    let command = stretch_command(Path::new("engine"), Path::new("scratch"));
+    let expected = [
+        "--run-csound",
+        "--csound-owner-pid",
+        &std::process::id().to_string(),
+        "--",
+        "-d",
+        "-m0",
+        "--format=wav:double",
+        "-o",
+        OUTPUT,
+        CSD,
+    ];
+    assert!(command.get_args().eq(expected));
 }
 
 struct Worker(Child);

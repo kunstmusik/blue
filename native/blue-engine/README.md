@@ -177,6 +177,12 @@ offline work. These modes do not start ZeroMQ and exit after one request:
 ./blue-engine --run-csound -- -n path/to/workload.csd
 ```
 
+The desktop passes `--run-csound --csound-owner-pid <pid> -- ...`. The engine
+verifies its direct parent before loading Csound and exits on owner loss. Launch
+directly or through a wrapper that replaces itself with the engine. Older builds
+ignore the server's `--owner-pid` during one-shot work and reject the dedicated
+option. Upgrade both binaries together. Independent CLI runs can omit ownership.
+
 `--opcodes` adds an `opcodes` array to the probe report. Each item has `name`,
 `outputs`, `inputs` (Csound type codes, empty when Csound gives none) and
 `deprecated`. There is one item per form, so a name can repeat. The list

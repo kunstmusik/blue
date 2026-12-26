@@ -2083,7 +2083,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires pre-71 Blue Engine at BLUE_ENGINE_PATH and ZeroMQ, null audio only"]
-    fn old_server_accepts_only_equivalent_standalone_fallback() {
+    fn old_server_cannot_retry_standalone_without_owner_protection() {
         let dir = tempfile::tempdir().unwrap();
         let play = |xml| {
             let mut request = playback(xml);
@@ -2093,17 +2093,32 @@ mod tests {
             (result, log)
         };
         let (result, log) = play(FIXED);
-        result.unwrap();
+        assert!(result.unwrap_err().contains("Blue Engine exited"));
         let mut player = Player::default();
         player.log = log;
         player.refresh_messages();
         assert!(
-            player.messages().contains("standalone CSD"),
+            player.messages().contains("standalone CSD")
+                && player.messages().contains("--csound-owner-pid"),
             "{}",
             player.messages()
         );
         let (result, _) = play(AUTOMATED);
         assert!(result.unwrap_err().contains("ordinary-terminal-v1"));
+    }
+
+    #[test]
+    #[ignore = "requires ownership-aware Blue Engine and ZeroMQ, null audio only"]
+    fn equivalent_fixed_score_fallback_runs_with_an_owned_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = playback(FIXED);
+        request.capture_path = Some(dir.path().join("fallback.pcm"));
+        assert!(request.compatible());
+        let cancelled = Arc::default();
+        let endpoint = Endpoint::open(&request.runtime, &cancelled, true).unwrap();
+        request
+            .fallback(&endpoint, &cancelled, Arc::default())
+            .unwrap();
     }
 
     #[test]

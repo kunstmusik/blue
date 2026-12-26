@@ -42,6 +42,19 @@ use std::{
     time::Duration,
 };
 
+/// Build the common prefix for standalone CSD, disk and Track rendering.
+/// Older engines silently ignore the server's --owner-pid in one-shot mode.
+/// Require the dedicated option and never retry without it.
+pub fn owned_csound_command(executable: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    clear_engine_profiles(&mut command);
+    command
+        .args(["--run-csound", "--csound-owner-pid"])
+        .arg(std::process::id().to_string())
+        .arg("--");
+    command
+}
+
 /// Remove inherited capture and profiling hooks for both server and
 /// standalone launches. Tests opt in explicitly after this boundary.
 pub fn clear_engine_profiles(command: &mut std::process::Command) {

@@ -131,16 +131,13 @@ struct Performance {
 impl Performance {
     fn command(engine: &Path, text: &str, cwd: Option<&Path>) -> io::Result<(Command, Snapshot)> {
         let snapshot = Snapshot::create(text)?;
-        let mut command = Command::new(engine);
+        let mut command = blue_host::engine::owned_csound_command(engine);
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
-        blue_host::engine::clear_engine_profiles(&mut command);
-        command.env("BLUE_ENGINE_REPORT_PROGRESS", "1").args([
-            "--run-csound",
-            "--",
-            "-+msg_color=0",
-        ]);
+        command
+            .env("BLUE_ENGINE_REPORT_PROGRESS", "1")
+            .arg("-+msg_color=0");
         Ok((command, snapshot))
     }
 
@@ -941,6 +938,20 @@ pub(crate) use performances::Performance as TestPerformance;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_shot_commands_require_the_desktop_owner_before_csound_arguments() {
+        let (command, _snapshot) = Performance::command(Path::new("engine"), "", None).unwrap();
+        let mut args = command.get_args();
+        for expected in [
+            "--run-csound",
+            "--csound-owner-pid",
+            &std::process::id().to_string(),
+            "--",
+        ] {
+            assert_eq!(args.next(), Some(std::ffi::OsStr::new(expected)));
+        }
+    }
 
     #[test]
     fn cancellation_disarms_late_results_and_leaves_the_new_request_active() {
