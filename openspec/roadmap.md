@@ -369,6 +369,50 @@ Continue by workflow depth in this order. Use separate changes with concrete exa
 
 Phases 192–193 address hosted desktop failures and [downloadable test installers](../apps/blue-gpui/packaging/README.md). Keep tagged release selection, signing and real-device qualification separate. Record actual runner results in [platforms](specs/rust-development/platforms.md).
 
+### Score interaction and authoring
+
+- **[194. Hover tab close](specs/desktop-workbench/evidence.md#phase-194--close-a-tab-on-hover).** Show × on hover, close on click without shifting tab labels or bypassing protected-pane policy. Physical pointer and accessibility checks remain open.
+- **[195. Compact in-window menu layout](specs/desktop-workbench/evidence.md#phase-195--constrained-in-window-menu-layout).** Preserve transport and Score targets in short windows. Track actual Linux and Windows results separately from the macOS simulation.
+- **[196. Simplify Score navigation](specs/desktop-workbench/evidence.md#phase-196-score-navigation)** (`simplify-score-toolbar`). Combine Root and its disclosure, remove the inline zoom stepper and expose Score Manager through a labeled gear. Verify pointer-anchored Alt+wheel independently of app zoom. Keep Ctrl/pinch and persistence open for 213.
+- **[197. Direct layer creation](specs/desktop-workbench/evidence.md#phase-197-group-spacers-and-processor-targeting)** (`add-score-layers-from-group-spacers`). Double-click the editable group spacer to append a layer. Keep layer and group processor targets distinct and preserve protected layouts.
+- **[198. Header selection and push](specs/desktop-workbench/evidence.md#phase-198-layer-selection-and-pushes)** (`select-and-push-score-layers`). Select and extend contiguous rows, then push one sibling position with Alt+Up/Down in a top-level group. Verify internal order, history and boundaries. Whole Track header MIDI focus and running code replacement have separate acceptance in 202 and 206.
+- **199. Layer and group commands.** First [context commands](changes/manage-score-layer-context/proposal.md) for insertion above and below, movement, empty groups, nested PolyObject layers and confirmed, reference-safe removal. Then [height changes](changes/resize-score-layer-ranges/proposal.md) for a row, selection or group, default and custom heights and cancellable resize. Exercise fixed Pattern rows, dependent Tracks and stale menus.
+- **200. [Select objects by row or beat](changes/select-score-objects-by-layer-or-beat/proposal.md).** Use the current Score container and inclusive end/start boundaries on Sound and Track canvases. Test interleaved clips, empty nested views and independent header selection.
+- **201. Pattern Layer Groups.** [Paint and erase cells](changes/paint-score-pattern-layers/proposal.md), then [transfer cells](changes/transfer-score-pattern-cells/proposal.md) with an independent pattern clipboard. Verify source identity, gesture cancellation, XML and generated timing separately from the PatternObject editor in Phases 24–26.
+
+### Provisional sequence after Score authoring
+
+Recheck the [Electron workflow inventory](electron-parity.md) and active changes before opening each slice. Split distinct capabilities into reviewable changes. Preserve earlier evidence and document remaining limits independently of implementation.
+
+#### Editor depth
+
+- **202. Track and specialized instrument editors.** Build on the [Track instrument window](specs/desktop-workbench/evidence.md#track-instrument-menu-and-editor). Verify whole Track header MIDI focus separately from row selection, buttons and held-note release. Check detached editor prompts, same-name replacements and specialized authoring across undo and reopen.
+- **203. BSB and BlueX7.** Extend nested layout and slider-bank checks to native fonts, physical hit testing and preset recall across hosts and zoom. Verify automated BlueX7 engine readback separately from existing held-note edits.
+- **204. JMask and Tracker.** Compare remaining graph presentation and document unseeded random order separately from Phase 163 controlled comparisons. Exercise Tracker note entry and shortcuts across keyboard layouts beyond Phase 136.
+- **205. Machine.** Verify remaining private automation lane presentation, repeated Both placements and pattern rows with controls. Preserve the existing Machine Test and ordinary Play behavior.
+
+#### Live playback and media
+
+- **206. Track Apply to Audio.** Compare the [detached Electron workflow](../packages/blue-app/src/renderer/browser/track-instrument-apply.browser.test.tsx). Start with one supported Track instrument on a managed run. Verify sounding changes, rejected code, stale replies after removal or replay and recovery without stopping unrelated voices. Preserve next-Play behavior for unsupported cases.
+- **207. Mixer and Orchestra.** Qualify parameterized inserts, Pre chains, pre-fader sends and additional replacement types individually with measured audio, rejection and recovery. Distinguish ordinary Balance from other pan modes and shared playback.
+- **208. Clips and live performance.** Extend existing launch and refresh-on-repeat behavior to Machine and audio clips independently. Exercise editor handoff, Stock control limits, shared transport and stop/replay under active edits.
+- **209. Audio editing and scheduling.** Verify waveform boundary handles and physical frame nudges beyond numeric trimming. Compare prepared stretching across tempo ramps and simultaneous Tracks against offline PCM. Reject stale readers after source replacement or cancellation.
+
+#### Composition compatibility
+
+- **210. Project inventory.** Refresh the 77-original, 134-path XML and generation checks. Keep host-free digests stable. Record each remaining host blocker, unrun case and next authorized check. Never execute bundled scripts through an inventory scan.
+- **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate.
+
+#### Desktop polish
+
+- **212. Focus and commands.** Compare populated menus, keyboard routing, native prompts, accessibility and dock/float restoration across the 26 panels. Carry forward the zoomed and constrained visual audit.
+- **213. Score and application zoom.** Compare [Electron wheel handling](../packages/blue-app/src/renderer/components/workbench/panels/score/useScoreWheelZoom.ts) with GPUI on real devices. Separate Ctrl/pinch from layer height modifiers and preserve the pointer beat and follow state. Electron writes `zoomIterations`. Resolve transient versus persisted Score magnification explicitly before changing saved data. If persisted, require typed history, undo and cross-app reopen. Keep the physical app zoom checks separate.
+
+#### Reliability and performance
+
+- **214. Recovery and retirement.** Exercise competing saves, draft recovery, multi-window shutdown, repeated player and worker retirement, blocked helpers and stale callbacks. Count retained resources deterministically.
+- **215. Large-project performance.** Extend Phase 179 with matched opt-in desktop startup, memory, dense timeline and editor interaction, history growth, compile-to-audio, stop/replay and render cancellation measurements. Reassess migration readiness against documented workflow and platform gaps. Release selection remains a separate decision.
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
