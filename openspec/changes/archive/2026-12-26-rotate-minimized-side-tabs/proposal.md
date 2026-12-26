@@ -19,4 +19,4 @@ None.
 
 ## Impact
 
-GPUI workbench presentation and regression tests only. No project data, saved layout format, history, engine, portable library or dependency change.
+GPUI workbench presentation and regression tests only. The app directly uses ttf-parser 0.25.1, already in the locked desktop graph, for label outlines. No additional crates or changes to project data, saved layout format, history, engine or portable libraries.

@@ -13,6 +13,37 @@ use gpui_kit::{
     *,
 };
 
+mod label;
+
+// Window-local state lasts only while this edge is mounted. Re-reveal a
+// focused tab on a geometry change, but let the user scroll away by hand.
+#[derive(Default)]
+struct Side {
+    scroll: ScrollHandle,
+    revealed: std::cell::Cell<Option<(usize, Pixels, Pixels)>>,
+}
+
+impl Side {
+    fn track(
+        &self,
+        button: Button,
+        focus: &FocusHandle,
+        index: usize,
+        height: Pixels,
+        window: &Window,
+    ) -> Button {
+        if focus.is_focused(window) {
+            let target = Some((index, window.rem_size(), height));
+            if self.revealed.replace(target) != target {
+                self.scroll.scroll_to_item(index);
+            }
+        } else if self.revealed.get().is_some_and(|last| last.0 == index) {
+            self.revealed.set(None);
+        }
+        button.track_focus(focus)
+    }
+}
+
 const SIDE: f32 = 40.;
 const BOTTOM: f32 = 36.;
 type RailItem = (PanelId, DockPlacement, &'static str);
@@ -55,7 +86,12 @@ impl RailBounds {
 }
 
 impl Workbench {
-    pub(super) fn rail_layout(&self, body: Div, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn rail_layout(
+        &self,
+        body: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let items = self.rail_items(cx);
         if items.is_empty() || self.area.read(cx).is_zoomed() {
             return body;
@@ -63,22 +99,30 @@ impl Workbench {
 
         let slideout = self.slideout(cx);
         let viewport = crate::window_frame::content_size(window);
-        let (_, rail) = dock_height_and_rail_size(
+        let (height, rail) = dock_height_and_rail_size(
             viewport,
             window.rem_size(),
             self.project_message_height(viewport.height, window.rem_size(), cx),
         );
-        let side = rail.width;
+        let side_height = if items
+            .iter()
+            .any(|(_, placement, _)| *placement == DockPlacement::Bottom)
+        {
+            height - rail.height
+        } else {
+            height
+        };
+        let side = size(rail.width, side_height);
         let active = slideout.as_ref().map(|(id, _, _, _)| *id);
         let [left, right, bottom] = [
             DockPlacement::Left,
             DockPlacement::Right,
             DockPlacement::Bottom,
         ]
-        .map(|edge| self.edge_rail(edge, &items, active, side, cx));
+        .map(|edge| self.edge_rail(edge, &items, active, side, window, cx));
         let rails = RailBounds {
-            left: if left.is_some() { side } else { px(0.) },
-            right: if right.is_some() { side } else { px(0.) },
+            left: if left.is_some() { side.width } else { px(0.) },
+            right: if right.is_some() { side.width } else { px(0.) },
             bottom: bottom.is_some(),
         };
         let center = div()
@@ -125,8 +169,9 @@ impl Workbench {
         edge: DockPlacement,
         items: &[RailItem],
         active: Option<PanelId>,
-        side: Pixels,
-        cx: &Context<Self>,
+        side: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let mut items = items
             .iter()
@@ -140,6 +185,11 @@ impl Workbench {
             DockPlacement::Bottom => "blue-rail-bottom",
             DockPlacement::Center => return None,
         };
+        let state = (!bottom).then(|| {
+            window.use_keyed_state(SharedString::from(format!("{name}-scroll")), cx, |_, _| {
+                Side::default()
+            })
+        });
         let rail = div()
             .id(name)
             .debug_selector(move || name.into())
@@ -157,11 +207,12 @@ impl Workbench {
                     .border_t_1()
                     .px(unit(8.))
             })
-            .when(!bottom, |rail| {
+            .when_some(state.as_ref(), |rail, state| {
                 rail.flex_col()
                     .flex_none()
-                    .w(side)
+                    .w(side.width)
                     .overflow_y_scroll()
+                    .track_scroll(&state.read(cx).scroll)
                     .px(unit(4.))
                     .py(unit(8.))
                     .when(edge == DockPlacement::Left, |rail| rail.border_r_1())
@@ -176,45 +227,73 @@ impl Workbench {
                 .h(unit(27.))
                 .w(unit(27.))
                 .max_w_full()
+                .when_some(state.as_ref(), |button, state| {
+                    let handle = window.use_keyed_state(
+                        SharedString::from(format!("{name}-restore")),
+                        cx,
+                        |_, cx| cx.focus_handle(),
+                    );
+                    state
+                        .read(cx)
+                        .track(button, handle.read(cx), 0, side.height, window)
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if Self::owns_window(window, cx) {
                         this.restore_edge(edge, window, cx);
                     }
                 })),
             )
-            .children(items.map(|&(id, _, title)| {
+            .children(items.enumerate().map(|(index, &(id, _, title))| {
                 let selected = active == Some(id);
-                let rail_label = self.rail_label(id, cx);
-                let label = if bottom {
-                    rail_label
-                } else {
-                    side_label(title)
-                };
-                chrome_button(("blue-rail-item", id.as_u64()), title, selected, cx)
+                let label = self.rail_label(id, cx);
+                let button = chrome_button(("blue-rail-item", id.as_u64()), title, selected, cx)
                     .debug_selector(move || format!("blue-rail-{title}"))
-                    .aria_expanded(selected)
-                    .h(unit(27.))
-                    .px(unit(2.))
-                    .when(bottom, |button| button.min_w(unit(116.)).px(unit(10.)))
-                    .when(!bottom, |button| button.w_full())
-                    .child(
-                        div()
-                            .debug_selector(move || format!("blue-rail-label-{label}"))
-                            .min_w_0()
+                    .aria_expanded(selected);
+                let child = div()
+                    .debug_selector(move || format!("blue-rail-label-{label}"))
+                    .min_w_0();
+                let button = if let Some(state) = &state {
+                    let tab = window.use_keyed_state((name, id.as_u64()), cx, |_, cx| {
+                        (
+                            cx.focus_handle(),
+                            label::Label::new(label, edge == DockPlacement::Left),
+                        )
+                    });
+                    let (focus, text) = tab.read(cx);
+                    state
+                        .read(cx)
+                        .track(button, focus, index + 1, side.height, window)
+                        .h(unit(text.height()))
+                        .w_full()
+                        .px_0()
+                        .child(
+                            child.flex().flex_none().child(
+                                svg()
+                                    .data(text.svg.as_bytes())
+                                    .w(unit(label::WIDTH))
+                                    .h(unit(text.length))
+                                    .flex_none()
+                                    .text_color(rgb(if selected {
+                                        palette::EMPHASIS
+                                    } else {
+                                        palette::FOREGROUND
+                                    })),
+                            ),
+                        )
+                } else {
+                    button.h(unit(27.)).min_w(unit(116.)).px(unit(10.)).child(
+                        child
                             .truncate()
-                            .blue_text(if bottom {
-                                TextRole::Body
-                            } else {
-                                TextRole::Subheadline
-                            })
+                            .blue_text(TextRole::Body)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(label),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if Self::owns_window(window, cx) {
-                            this.toggle_slideout(id, window, cx);
-                        }
-                    }))
+                };
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                    if Self::owns_window(window, cx) {
+                        this.toggle_slideout(id, window, cx);
+                    }
+                }))
             }));
         Some(rail)
     }
@@ -357,15 +436,6 @@ fn edge_icon(edge: DockPlacement) -> IconName {
         DockPlacement::Left => IconName::PanelLeftOpen,
         DockPlacement::Right => IconName::PanelRightOpen,
         DockPlacement::Bottom | DockPlacement::Center => IconName::PanelBottomOpen,
-    }
-}
-
-fn side_label(title: &'static str) -> &'static str {
-    match title {
-        "Score Object Properties" => "Prop",
-        "Score Object Editor" => "Edit",
-        "Output" => "Out",
-        _ => title,
     }
 }
 
@@ -536,7 +606,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn side_rail_keeps_compact_properties_label(cx: &mut TestAppContext) {
+    fn side_rail_shows_full_properties_label(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
         view.dispatch_action(crate::ShowProperties);
         view.run_until_parked();
@@ -549,12 +619,173 @@ mod tests {
             })
         });
         view.run_until_parked();
-        assert!(view.debug_bounds("blue-rail-label-Prop").is_some());
+        let label = view.debug_bounds("blue-rail-label-Properties").unwrap();
+        let button = view
+            .debug_bounds("blue-rail-Score Object Properties")
+            .unwrap();
+        assert!(button.size.height >= px(108.) && label.size.height > label.size.width);
+        assert!(button.contains(&label.origin) && button.contains(&label.bottom_right()));
         click(&mut view, "blue-rail-Score Object Properties");
         assert!(
             view.debug_bounds("blue-slideout-label-Properties")
                 .is_some()
         );
+    }
+
+    #[gpui::test]
+    fn side_focus_reveals_the_last_button_without_scrolling_the_opposite_edge(
+        cx: &mut TestAppContext,
+    ) {
+        reach_last_button(cx, "enter");
+    }
+
+    #[gpui::test]
+    fn tab_and_space_activate_a_clipped_side_button(cx: &mut TestAppContext) {
+        reach_last_button(cx, "space");
+    }
+
+    fn reach_last_button(cx: &mut TestAppContext, activate: &'static str) {
+        let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
+        test_support::open_editor_and_output(&mut view);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
+        let last = view.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let [editor, output, properties] = [
+                    PanelKey::ScoreEditor,
+                    PanelKey::Output,
+                    PanelKey::Properties,
+                ]
+                .map(|key| PanelId::from(s.pane_for(key, cx).unwrap().entity_id()));
+                s.minimize(properties, false, window, cx);
+                for id in [editor, output] {
+                    s.move_panels(id, false, DockPlacement::Left, window, cx);
+                    s.minimize(id, false, window, cx);
+                }
+                output
+            })
+        });
+        view.simulate_resize(size(px(1400.), px(340.)));
+        view.dispatch_action(zoom::ZoomIn);
+        view.run_until_parked();
+        let rail = view.debug_bounds("blue-rail-left").unwrap();
+        let right = "blue-rail-Score Object Properties";
+        let opposite = view.debug_bounds(right).unwrap();
+        let first = view.debug_bounds(EDITOR).unwrap();
+        let end = view.debug_bounds(OUTPUT).unwrap();
+        assert!(first.bottom() < end.top() && end.bottom() > rail.bottom());
+        assert!(end.size.height > px(108.));
+        assert!(opposite.size.height > opposite.size.width);
+        // Traverse the real window tab order, including the upright restore action.
+        for _ in 0..128 {
+            if activate == "space" {
+                view.simulate_keystrokes("tab");
+                view.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("tab").unwrap(),
+                });
+            } else {
+                view.update(|window, cx| window.focus_next(cx));
+            }
+            view.run_until_parked();
+            if view.debug_bounds(OUTPUT).unwrap().bottom() <= rail.bottom() {
+                break;
+            }
+        }
+        let visible = view.debug_bounds(OUTPUT).unwrap();
+        assert!(
+            visible.top() >= rail.top() && visible.bottom() <= rail.bottom(),
+            "{visible:?} {rail:?}"
+        );
+        assert_eq!(view.debug_bounds(right), Some(opposite));
+        // Wrapping the transport removes a row of available dock height
+        // without changing the window height, zoom, or focused panel.
+        view.simulate_resize(size(px(900.), px(340.)));
+        view.run_until_parked();
+        let narrow = view.debug_bounds("blue-rail-left").unwrap();
+        assert!(narrow.size.height < rail.size.height);
+        let focused = view.debug_bounds(OUTPUT).unwrap();
+        assert!(
+            focused.top() >= narrow.top() && focused.bottom() <= narrow.bottom(),
+            "{focused:?} {narrow:?}"
+        );
+        let keystroke = gpui::Keystroke::parse(activate).unwrap();
+        view.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        view.simulate_event(gpui::KeyUpEvent { keystroke });
+        view.run_until_parked();
+        assert_eq!(active(&shell, &mut view), Some(last));
+    }
+
+    #[gpui::test]
+    fn clipped_side_tabs_ignore_clicks_and_each_wheel_reaches_its_own_last_tab(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent, point};
+        let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
+        test_support::open_editor_and_output(&mut view);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
+        view.dispatch_action(crate::ShowScratchPad);
+        view.run_until_parked();
+        view.dispatch_action(crate::ShowMixer);
+        view.run_until_parked();
+        let output = view.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let [editor, output, properties, scratch, mixer] = [
+                    PanelKey::ScoreEditor,
+                    PanelKey::Output,
+                    PanelKey::Properties,
+                    PanelKey::ScratchPad,
+                    PanelKey::Mixer,
+                ]
+                .map(|key| PanelId::from(s.pane_for(key, cx).unwrap().entity_id()));
+                for id in [properties, scratch, mixer] {
+                    s.minimize(id, false, window, cx);
+                }
+                for id in [editor, output] {
+                    s.move_panels(id, false, DockPlacement::Left, window, cx);
+                    s.minimize(id, false, window, cx);
+                }
+                output
+            })
+        });
+        view.simulate_resize(size(px(900.), px(365.)));
+        view.run_until_parked();
+        let left = view.debug_bounds("blue-rail-left").unwrap();
+        let right = view.debug_bounds("blue-rail-right").unwrap();
+        let end = view.debug_bounds(OUTPUT).unwrap();
+        let scratch = "blue-rail-Scratch Pad";
+        assert!(view.debug_bounds(scratch).unwrap().bottom() > right.bottom());
+        let clipped = point(end.center().x, left.bottom() + px(4.));
+        assert!(end.contains(&clipped));
+        view.simulate_click(clipped, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(active(&shell, &mut view), None);
+        let scroll = |view: &mut VisualTestContext, position| {
+            view.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-500.))),
+                ..Default::default()
+            });
+            view.run_until_parked();
+        };
+        scroll(&mut view, right.center());
+        let scrolled = view.debug_bounds(scratch).unwrap();
+        assert!(scrolled.bottom() <= right.bottom());
+        assert_eq!(view.debug_bounds(OUTPUT), Some(end));
+        scroll(&mut view, left.center());
+        let visible = view.debug_bounds(OUTPUT).unwrap();
+        assert!(visible.bottom() <= left.bottom());
+        view.simulate_click(
+            point(visible.center().x, visible.bottom() - px(3.)),
+            Modifiers::default(),
+        );
+        view.run_until_parked();
+        assert_eq!(active(&shell, &mut view), Some(output));
+        assert_eq!(view.debug_bounds(scratch), Some(scrolled));
     }
 
     #[gpui::test]

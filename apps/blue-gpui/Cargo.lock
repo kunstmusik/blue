@@ -876,6 +876,7 @@ dependencies = [
  "tempfile",
  "tree-sitter",
  "tree-sitter-csound",
+ "ttf-parser",
 ]
 
 [[package]]
