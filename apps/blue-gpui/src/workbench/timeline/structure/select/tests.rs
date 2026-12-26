@@ -12,15 +12,6 @@ fn groups(xml: &str, prefix: &str) -> Vec<TimelineGroup> {
     doc.keyed_score_timeline()
 }
 
-fn section(group: &TimelineGroup) -> Section<'_> {
-    Section {
-        name: &group.name,
-        kind: group.kind,
-        placement_enabled: true,
-        layers: &group.layers,
-    }
-}
-
 #[test]
 fn edges_include_zero_length_exclude_crossings_and_keep_authored_order() {
     let mut sound = groups(TARGETS, "sound").remove(0);
@@ -54,12 +45,12 @@ fn edges_include_zero_length_exclude_crossings_and_keep_authored_order() {
         .map(object_selection_target)
         .collect::<Vec<_>>();
     let sections = [
-        section(&sound),
+        Section::root(&sound),
         Section {
             placement_enabled: false,
-            ..section(&tracks)
+            ..Section::root(&tracks)
         },
-        section(&tracks),
+        Section::root(&tracks),
     ];
     assert_eq!(
         Query::Layer.targets(&sections, &layer, 4.).unwrap(),
@@ -98,13 +89,13 @@ fn authored_clip_slots_survive_ties_and_unresolved_bounds() {
     ];
     assert_eq!(
         Query::After
-            .targets(&[section(&group)], &layer, 4.)
+            .targets(&[Section::root(&group)], &layer, 4.)
             .unwrap(),
         ids
     );
     assert_eq!(
         Query::Layer
-            .targets(&[section(&group)], &layer, 4.)
+            .targets(&[Section::root(&group)], &layer, 4.)
             .unwrap(),
         ids
     );
@@ -112,19 +103,19 @@ fn authored_clip_slots_survive_ties_and_unresolved_bounds() {
     group.layers[0].clips[1].start_beat = None;
     assert_eq!(
         Query::Layer
-            .targets(&[section(&group)], &layer, 4.)
+            .targets(&[Section::root(&group)], &layer, 4.)
             .unwrap(),
         ids
     );
     assert_eq!(
         Query::After
-            .targets(&[section(&group)], &layer, 4.)
+            .targets(&[Section::root(&group)], &layer, 4.)
             .unwrap(),
         [ids[0].clone(), ids[1].clone(), ids[3].clone()]
     );
     assert_eq!(
         Query::Before
-            .targets(&[section(&group)], &layer, 6.)
+            .targets(&[Section::root(&group)], &layer, 6.)
             .unwrap(),
         [ids[1].clone()]
     );

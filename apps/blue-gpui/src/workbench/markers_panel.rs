@@ -442,21 +442,30 @@ impl Workbench {
         );
     }
 
-    pub(super) fn bind_markers(
-        view: &Entity<MarkersPanel>,
-        pane: &Entity<Pane>,
+    // Subscriptions live with the project. Moving this pane never needs
+    // a new editor or another subscription to the same marker intent.
+    pub(super) fn install_markers(
+        project: &Entity<ProjectEditor>,
+        subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 2] {
+    ) -> (Entity<MarkersPanel>, Entity<Pane>) {
+        let view = cx.new(|cx| MarkersPanel::new(project.clone(), cx));
+        let pane = super::pane(
+            PanelKey::Markers,
+            view.clone(),
+            super::PaneFocus::TrackContainer,
+            cx,
+        );
         let panel = pane.entity_id().into();
         let mut dirty = false;
-        [
-            Self::subscribe_panel(view, panel, cx, move |owner, view, intent, window, cx| {
+        subscriptions.extend([
+            Self::subscribe_panel(&view, panel, cx, move |owner, view, intent, window, cx| {
                 if owner.markers.as_ref() == Some(view) && owner.active_panel(panel, cx) {
                     owner.marker_intent(view, intent, window, cx);
                 }
             }),
-            Self::observe_main(cx, view, window, move |owner, view, window, cx| {
+            Self::observe_main(cx, &view, window, move |owner, view, window, cx| {
                 let next = view.read(cx).dirty(cx);
                 if dirty != next {
                     dirty = next;
@@ -465,7 +474,8 @@ impl Workbench {
                     cx.notify();
                 }
             }),
-        ]
+        ]);
+        (view, pane)
     }
 
     pub(super) fn markers_dirty(&self, cx: &App) -> bool {

@@ -14,7 +14,7 @@ use crate::style::{palette, unit};
 use drag::{DragGuard, DragSpace};
 pub(super) use layer_controls::automation::AutomationRequest;
 use layer_controls::{
-    LayerActivity, LayerContext, LayerHeader, LayerPosition,
+    LayerActivity, LayerHeader, LayerPosition,
     automation::{AutomationUi, Catalog},
 };
 mod marker_controls;
@@ -34,7 +34,9 @@ mod ruler;
 mod selection;
 mod split;
 pub(super) use split::SplitWidthChanged;
+mod section;
 mod structure;
+use section::{Section, SectionKind, SourceKind};
 mod timing;
 mod timing_rows;
 use crate::{
@@ -400,13 +402,6 @@ pub(super) struct Timeline {
     focus: FocusHandle,
 }
 
-struct Section<'a> {
-    name: &'a str,
-    kind: &'a str,
-    placement_enabled: bool,
-    layers: &'a [TimelineLayer],
-}
-
 // A confirmed Score session can temporarily override the saved preference.
 // The same run may briefly have no clock between loop passes.
 fn score_follow_change(
@@ -749,30 +744,14 @@ impl Timeline {
         let mut parent: Option<Section<'_>> = None;
         for (depth, key) in self.path.iter().enumerate() {
             let found = match &parent {
-                None => self.groups.iter().find_map(|g| {
-                    g.layers
-                        .iter()
-                        .flat_map(|l| &l.objects)
-                        .find(|o| &o.key == key)
-                        .map(|object| (object, g.kind != "patterns"))
-                }),
-                Some(section) => section
-                    .layers
-                    .iter()
-                    .flat_map(|l| &l.objects)
-                    .find(|o| &o.key == key)
-                    .map(|object| (object, section.placement_enabled)),
+                None => self.groups.iter().find_map(|g| Section::root(g).child(key)),
+                Some(section) => section.child(key),
             };
-            let Some((object, placement_enabled)) = found else {
+            let Some((object, child)) = found else {
                 return (parent, depth);
             };
             visit(object);
-            parent = Some(Section {
-                name: &object.name,
-                kind: "nested",
-                placement_enabled,
-                layers: &object.layers,
-            });
+            parent = Some(child);
         }
         (parent, self.path.len())
     }
@@ -784,15 +763,7 @@ impl Timeline {
         if let (Some(section), _) = self.resolve_path(visit) {
             return vec![section];
         }
-        self.groups
-            .iter()
-            .map(|g| Section {
-                placement_enabled: g.kind != "patterns",
-                name: &g.name,
-                kind: g.kind,
-                layers: &g.layers,
-            })
-            .collect()
+        self.groups.iter().map(Section::root).collect()
     }
 
     pub(super) fn surface_focus(&self) -> FocusHandle {
@@ -952,7 +923,7 @@ impl Timeline {
                 .as_ref()
                 .is_some_and(|layer| self.track_addresses.contains_key(&layer.to_opaque_id()));
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
-        let nested = kind == "PolyObject";
+        let nested = SourceKind::from_class(item.kind) == SourceKind::Poly;
         let editor = match kind {
             "PianoRoll" if placement_enabled => Some("Edit piano roll"),
             "PatternObject" if placement_enabled => Some("Edit pattern"),
@@ -1080,6 +1051,7 @@ impl Timeline {
             axis, rem, layout, ..
         } = *paint;
         let placement_enabled = section.placement_enabled;
+        let track = section.kind == SectionKind::Tracks;
         let authored_clips = || {
             layer.clips.iter().filter_map(|clip| {
                 clip.start_beat
@@ -1160,7 +1132,7 @@ impl Timeline {
             .debug_selector(move || format!("timeline-lane-{g}-{l}"))
             .absolute()
             .inset_0();
-        let blank = if section.kind == "patterns" {
+        let blank = if section.kind == SectionKind::Patterns {
             self.pattern_grid(blank, position, layer, paint, cx)
         } else {
             self.background_input(
@@ -1171,7 +1143,7 @@ impl Timeline {
                 cx,
             )
         };
-        let blank = if section.kind == "patterns"
+        let blank = if section.kind == SectionKind::Patterns
             && let Some(scope) = self.structure_scope(true, paint, cx)
         {
             self.structure_menu(blank, &scope, StructureMenu::Pattern(layer.key.clone()), cx)
@@ -1186,24 +1158,22 @@ impl Timeline {
                     pattern: layer.accepts_new_pattern_object,
                     piano: layer.accepts_new_piano_roll,
                     poly: layer.accepts_new_poly_object,
-                    track: section.kind == "tracks",
+                    track,
                 },
                 cx,
             )
         } else {
             blank.into_any_element()
         };
-        let midi_target =
-            (section.kind == "tracks").then(|| FocusedTarget::Track(layer.key.clone()));
+        let midi_target = track.then(|| FocusedTarget::Track(layer.key.clone()));
         let midi_focused = midi_target.as_ref().is_some_and(|target| {
             self.project.read(cx).midi_routing.target().as_ref() == Some(target)
         });
         let file_marks = self.file_ghost_marks(section, &layer.key.to_opaque_id(), axis);
-        let hovers_files = section.kind == "tracks" && self.path.is_empty() && scope.is_some();
+        let hovers_files = track && self.path.is_empty() && scope.is_some();
         let hover_layer = layer.key.to_opaque_id();
         let row_wheel = |row: Stateful<Div>| {
             row.when_some(self.scope_for_layer(layer, cx), |row, scope| {
-                let track = section.kind == "tracks";
                 row.on_scroll(
                     cx.listener(move |s, event, w, cx| s.layer_wheel(&scope, track, event, w, cx)),
                 )
@@ -1233,7 +1203,7 @@ impl Timeline {
         .child(self.layer_header(
             LayerHeader {
                 position,
-                context: LayerContext::from_kind(section.kind),
+                context: section.kind,
                 minimum,
                 height: row_height,
                 track_press: track_press.clone(),
@@ -1247,7 +1217,7 @@ impl Timeline {
             .w(rems(axis.width()))
             .h_full()
             .bg(rgb(palette::CANVAS))
-            .when(section.kind != "patterns", |lane| {
+            .when(section.kind != SectionKind::Patterns, |lane| {
                 lane.children((0..=axis.ticks).map(|i| {
                     // Fixed one-pixel grid lines are separators only.
                     div()
@@ -1745,16 +1715,11 @@ impl Render for Timeline {
             .flex_col()
             .flex_none();
         for (g, section) in sections.iter().enumerate() {
-            let label = match section.kind {
-                "tracks" => "Tracks",
-                "patterns" => "Pattern sources",
-                "nested" => "PolyObject",
-                _ => "Sound layers",
-            };
+            let label = section.kind.label();
             let show_group = sections.len() > 1
                 || match section.kind {
-                    "nested" => false,
-                    "poly" => {
+                    SectionKind::Nested => false,
+                    SectionKind::Poly => {
                         let has_processors = !nested
                             && self.groups.get(g).is_some_and(|group| {
                                 project.history().is_some_and(|history| {
@@ -1808,11 +1773,16 @@ impl Render for Timeline {
                                 .bg(rgb(palette::SURFACE)),
                         )
                     });
+            if section.kind == SectionKind::Unsupported {
+                left_body = left_body.child(left_group);
+                body = body.child(right_group);
+                continue;
+            }
             for (l, layer) in section.layers.iter().enumerate() {
                 let objects = layer
                     .objects
                     .iter()
-                    .filter(|_| section.kind != "patterns")
+                    .filter(|_| section.kind != SectionKind::Patterns)
                     .filter(|item| self.placement_layer(item).is_none_or(|d| *d == layer.key))
                     .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
                     .collect();

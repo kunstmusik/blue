@@ -39,7 +39,7 @@ impl Heights {
                 if row.default_height.is_none() {
                     return Err("Pattern layers are fixed");
                 }
-                track &= section.kind == "tracks";
+                track &= section.kind == SectionKind::Tracks;
                 selected.push(row);
             }
         }
@@ -56,7 +56,12 @@ impl Heights {
         owner: String,
         default: u64,
     ) -> Self {
-        let mut rows = Self::batch(menu, field, section.layers.iter(), section.kind == "tracks");
+        let mut rows = Self::batch(
+            menu,
+            field,
+            section.layers.iter(),
+            section.kind == SectionKind::Tracks,
+        );
         rows.default = Some((owner, default));
         rows
     }

@@ -449,14 +449,7 @@ impl Workbench {
                 });
                 let mut timeline_pane = None;
                 let mut score_editor = None;
-                let view = cx.new(|cx| markers_panel::MarkersPanel::new(preview.clone(), cx));
-                let tab = pane(
-                    PanelKey::Markers,
-                    view.clone(),
-                    PaneFocus::TrackContainer,
-                    cx,
-                );
-                subscriptions.extend(Self::bind_markers(&view, &tab, window, cx));
+                let (view, tab) = Self::install_markers(&preview, &mut subscriptions, window, cx);
                 right.push(tab);
                 markers = Some(view);
 

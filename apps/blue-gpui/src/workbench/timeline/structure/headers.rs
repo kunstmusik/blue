@@ -116,7 +116,9 @@ impl Menu {
         let s = timeline.read(cx);
         if let Some(key) = s.path.last() {
             let Some(section) = s.sections().into_iter().next().filter(|section| {
-                key.to_opaque_id() == owner && section.kind == "nested" && section.placement_enabled
+                key.to_opaque_id() == owner
+                    && section.kind == SectionKind::Nested
+                    && section.placement_enabled
             }) else {
                 return menu;
             };
@@ -151,7 +153,7 @@ impl Menu {
                 &group.name,
                 &group.layers.iter().collect::<Vec<_>>(),
                 false,
-                group.kind,
+                SectionKind::root(group),
             ),
             false,
         );
@@ -209,23 +211,27 @@ impl Menu {
                 if let Some((key, target, kind)) = &source {
                     if let Some(target) = target {
                         cx.emit(PickScore(target.clone()));
-                    } else if kind.ends_with("PatternObject") {
-                        // A reveal of the same source can leave focus on the
-                        // outer lane. Delete must no longer target its trigger.
-                        s.cells.forget_target();
-                        cx.notify();
-                        cx.emit(InspectPatternSource(row.clone(), key.clone()));
-                    } else if kind.ends_with("PolyObject") {
-                        cx.emit(Navigate::Enter(key.clone()));
-                    } else {
-                        file_drop::refuse(
-                            &format!(
-                                "The {} editor does not support embedded Pattern sources yet.",
-                                kind.rsplit('.').next().unwrap_or(kind)
-                            ),
-                            w,
-                            cx,
-                        );
+                        return;
+                    }
+                    match SourceKind::from_class(kind) {
+                        SourceKind::Pattern => {
+                            // A reveal of the same source can leave focus on the
+                            // outer lane. Delete must no longer target its trigger.
+                            s.cells.forget_target();
+                            cx.notify();
+                            cx.emit(InspectPatternSource(row.clone(), key.clone()));
+                        }
+                        SourceKind::Poly => cx.emit(Navigate::Enter(key.clone())),
+                        SourceKind::Other => {
+                            file_drop::refuse(
+                                &format!(
+                                    "The {} editor does not support embedded Pattern sources yet.",
+                                    kind.rsplit('.').next().unwrap_or(kind)
+                                ),
+                                w,
+                                cx,
+                            );
+                        }
                     }
                 }
             },
@@ -278,9 +284,10 @@ impl Menu {
         let Some(scope) = s.scope_for_layer(layer, cx) else {
             return menu;
         };
-        if !s.placement_mode() || section.kind == "nested" && !section.placement_enabled {
+        if !s.placement_mode() || section.kind == SectionKind::Nested && !section.placement_enabled
+        {
             return if layer.default_height.is_some() {
-                Heights::single(&scope, layer.height, section.kind == "tracks")
+                Heights::single(&scope, layer.height, section.kind == SectionKind::Tracks)
                     .items(self, menu, window, cx)
             } else {
                 menu
@@ -293,7 +300,7 @@ impl Menu {
             .last()
             .map(PlacementKey::to_opaque_id)
             .unwrap_or_else(|| s.groups[g].key.to_opaque_id());
-        let pattern = section.kind == "patterns";
+        let pattern = section.kind == SectionKind::Patterns;
         if pattern {
             menu = menu
                 .item(self.source_item(layer, "Edit Sound Object"))
@@ -347,7 +354,7 @@ impl Menu {
             menu = menu.item(self.source_item(layer, "Properties")).separator();
         } else if let Some(default) = layer.default_height {
             let guard = self.clone();
-            let single = Heights::single(&scope, layer.height, section.kind == "tracks");
+            let single = Heights::single(&scope, layer.height, section.kind == SectionKind::Tracks);
             let selected = Heights::selected(self, &scope, &sections);
             let group = Heights::group(self, &scope, section, group, default);
             menu = menu.submenu("Layer Height", window, cx, move |menu, w, cx| {
@@ -378,11 +385,17 @@ fn command(label: &'static str) -> PopupMenuItem {
     .accessibility_label(label)
 }
 
-fn summary(index: usize, name: &str, rows: &[&TimelineLayer], empty: bool, kind: &str) -> String {
+fn summary(
+    index: usize,
+    name: &str,
+    rows: &[&TimelineLayer],
+    empty: bool,
+    kind: SectionKind,
+) -> String {
     let objects: usize = rows.iter().map(|row| row.objects.len()).sum();
     let clips: usize = rows.iter().map(|row| row.clips.len()).sum();
     let status = if empty { " (will be empty)" } else { "" };
-    let linked = if kind == "tracks" {
+    let linked = if kind == SectionKind::Tracks {
         ". This may remove linked Clips cells, Mixer strips and automation assignments, including assignments on surviving rows."
     } else {
         ""

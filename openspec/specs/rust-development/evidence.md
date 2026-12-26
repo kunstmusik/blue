@@ -569,3 +569,21 @@ On Apple silicon, Clippy passed with `-D clippy::undocumented_unsafe_blocks -D c
 [Audio correctness](../../../.github/workflows/audio-clip-correctness.yml) stages the pinned Windows x64 CURVE-enabled libzmq 4.3.5 DLL alongside the existing Csound 7 and release engine inputs. Two named, serial Rust loopback tests must actually execute with that DLL and engine. Missing, skipped or failed tests fail the job. The runner checks teardown. The workflow triggers and release decisions stay unchanged.
 
 Reviewed ordering and failure propagation, including mutations of names, skip handling, command ordering, runner and cleanup. The release workflow validator passed 110 checks, its Node suite passed 15 cases and governance passed 26. No new runtime dependency, license or Node service. These are checks of workflow structure and test selection on macOS. A Windows run, negative client and physical qualification remain [open](../../changes/add-windows-engine-transport/tasks.md).
+
+## Phase 236 Desktop ownership
+
+[Markers](../../../apps/blue-gpui/src/workbench/markers_panel.rs) installs its view, tab and subscriptions together. The Workbench keeps the handles. The test floats and reveals the same entity, verifies focus, deletes one marker through the detached control, undoes the change, docks it and verifies release. The [timeline section](../../../apps/blue-gpui/src/workbench/timeline/section.rs) decodes known group and source tags at the projection boundary. Unknown groups remain inert. Nested PolyObjects inside Pattern templates retain the parent placement restriction. No XML, public model, WASM or rendering contract changes.
+
+### Incremental test build sample
+
+On macOS arm64 with Rust 1.101.0 and the desktop lockfile at `458e5bbff`, a disposable checkout used `node rust/toolchain.mjs gpui test --locked --bin Blue --no-run`. The warm unchanged run took 1.005 s. Each subsequent run added a trailing space to one diagnostic in the indicated file, accumulating the edits until the samples finished. The harness measured wall time and sampled the build process group roughly every 40 ms. Compiler spans include linking. Sampling misses short events. There was one trial per file. These are local diagnostics, outside correctness gates.
+
+| Desktop source | Wall seconds | rustc span | ld span |
+| -------------- | -----------: | ---------: | ------: |
+| engine.rs      |       17.274 |     16.720 |   1.158 |
+| settings.rs    |       12.655 |     11.696 |   0.767 |
+| panels.rs      |       14.621 |     13.756 |   0.702 |
+
+The macOS linker warned that the test binary’s unwind data exceeds the compact table limit. The three edits still linked and the tests passed. The locked normal dependency tree contained 18 distinct names starting with gpui, including platform and macro crates. Of 150 files under desktop src in a tests directory or with stems ending in test or tests, 148 referenced super. This naming heuristic excludes inline tests. All three edits rebuild the test binary and the measured link share alone offers little benefit from moving these coupled tests into a new crate. Keep the workspaces separate. Revisit only with an isolated, independently buildable module and comparable measurements.
+
+The [maintainer index](../../../docs/README.md) links directly to setup, desktop checks and an example [requirement](../desktop-workbench/spec.md#requirement-local-track-publication-and-project-command-ownership) and [verification](../desktop-workbench/evidence.md#phase-233-independent-drafts-and-retirement). The [recheck](review-followups.md#delivery-and-remaining-checks) keeps the initial findings and links the results. Independent review requested an action after refocusing the floating Markers tab. The added test passed. Full isolated desktop verification passed 2,056 tests with 124 opt-in tests ignored, both Clippy passes and build. Original Rust and documentation with no dependency, licensing, Node, packaging or native service changes. No keyboard hardware or cross-platform timing claims.

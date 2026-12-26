@@ -4,6 +4,18 @@ Source recheck at `0c80846e2` of the 21 open items reported against `e2825b562`.
 
 These are provisional priorities. Split independent changes before implementation under [OpenSpec delivery](../../delivery.md). The reviewer's severity ratings add no release gates. Use the [migration decision record](migration-readiness.md#phase-215c-release-gates) and [platform inventory](platforms.md). Phase 219d completed the cited XML audit. Track remaining compatibility limits in its [disposition](../project-xml/migration-audit.md#audit-disposition).
 
+## Delivery and remaining checks
+
+The original recheck below records the issues as reported. Use the linked evidence for current results.
+
+- **RUST-1, RUST-15.** [Recovery and Examples](../desktop-workbench/evidence.md#phase-230-project-recovery) cover committed changes and conflicting installation records. Unapplied editor buffers and physical recovery prompts remain separate checks.
+- **CI-1, CI-4, RUST-10.** [Windows checks](evidence.md#phase-231-windows-verification) require the full desktop suite and real authenticated loopback. Collect passing Windows results before claiming qualification.
+- **GPUI-1, GPUI-2, RUST-5.** [Playback and generation](../desktop-workbench/evidence.md#phase-232-score-progress-and-generated-views) separate stationary progress and hidden views. Recheck scrolling, synchronous compilation and visible pane costs before further changes.
+- **UX-1, UX-10, ORG-1, RUST-3.** [Draft coordination and shutdown](../desktop-workbench/evidence.md#phase-233-independent-drafts-and-retirement) cover Track-only Apply, Score commands and retiring a project. Test additional editor owners as they change.
+- **RUST-2, ORG-5.** [Pass failures and preference reporting](../desktop-workbench/evidence.md#phase-234-engine-and-preference-failures) cover old and new peers and failed publication. Native warning presentation is unverified.
+- **UX-7, UX-8, UX-9.** [Output and Score controls](../desktop-workbench/evidence.md#phase-235-output-and-score-controls) cover log follow, whole-log selection and focus. [Populated panel checks](../../changes/audit-populated-panel-commands/tasks.md) remain open.
+- **ORG-2, RUST-4, ORG-3, ORG-4.** [Desktop ownership](evidence.md#phase-236-desktop-ownership) covers a Markers panel pilot, typed timeline decisions, incremental build measurements and [navigation](../../../docs/README.md). Keep broader extraction conditional on evidence.
+
 ## 230. Recover unsaved work and resolve missing examples
 
 - **RUST-1 — Confirmed gap.** ProjectSession and ProjectFile have no restart recovery for dirty projects. [Competing saves](../../changes/exercise-competing-save-recovery/tasks.md) cover a running app. Have the desktop file owner debounce committed snapshots, stage them privately with `atomic_file.rs` on a worker and publish only the current document and revision. Include untitled documents, original path and time. Specify pending text coverage and retention before enabling recovery. Retire only the matching recovery generation on successful save, confirmed discard or accepted normal close. Failed saves, vetoes and activity in another window must leave recoverable work intact. Offer recovery into an unsaved project without inheriting execution grants. Test forced exit after publication, two windows, damaged copies, stale writes after save or discard, close veto and unchanged originals. Separately test bounded, redacted panic diagnostics. Forced termination can bypass a panic hook.

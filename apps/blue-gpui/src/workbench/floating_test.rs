@@ -906,3 +906,59 @@ fn detached_revert_releases_the_retained_draft_after_owner_removal(cx: &mut Test
         );
     });
 }
+
+#[gpui::test]
+fn markers_keep_one_subscription_owner_across_reveal_float_and_close(cx: &mut TestAppContext) {
+    let xml = crate::test_support::SINE.replacen("<score>",r#"<markersList><marker name="First" time="2"/><marker name="Second" time="4"/></markersList><score>"#,1);
+    let (_dir, shell, mut main) = open_score(cx, &xml, true);
+    let key = PanelKey::Markers;
+    let shortcut = key.shortcut().unwrap();
+    main.simulate_keystrokes(shortcut);
+    main.run_until_parked();
+    let (id, editor, focus) = cx.read(|cx| {
+        let owner = shell.read(cx);
+        let pane = owner.pane_for(key, cx).unwrap();
+        (
+            pane.entity_id().into(),
+            owner.markers.as_ref().unwrap().downgrade(),
+            Focusable::focus_handle(&pane, cx),
+        )
+    });
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    for _ in 0..2 {
+        main.simulate_keystrokes(shortcut);
+        child.run_until_parked();
+        child.update(|win, cx| {
+            assert!(focus.contains_focused(win, cx));
+            assert_eq!(shell.read(cx).markers, editor.upgrade());
+            assert_eq!(panel(&shell, key, cx), id);
+            assert_eq!(cx.windows().len(), 2);
+        });
+    }
+    let marker_state = |cx: &App| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        project.read(cx).marker_state().unwrap().clone()
+    };
+    let before = cx.read(marker_state);
+    let button = child.debug_bounds("markers-Del-0").unwrap().center();
+    child.simulate_click(button, gpui::Modifiers::default());
+    child.run_until_parked();
+    let after = cx.read(marker_state);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(after.markers.len(), 1);
+    assert_eq!(after.markers[0].name, "Second");
+    child.dispatch_action(crate::UndoProject);
+    child.run_until_parked();
+    assert_eq!(cx.read(marker_state).markers, before.markers);
+    main.update(|window, cx| shell.update(cx, |w, cx| w.dock_floating(id, false, window, cx)));
+    main.run_until_parked();
+    assert!(main.debug_bounds("markers-panel").is_some());
+    assert!(cx.read(|cx| selected(shell.read(cx).area.read(cx), id)));
+    main.update(|window, _| window.remove_window());
+    cx.update(|_| drop(shell));
+    cx.run_until_parked();
+    assert!(editor.upgrade().is_none());
+}

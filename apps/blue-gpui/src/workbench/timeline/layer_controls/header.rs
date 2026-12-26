@@ -18,26 +18,9 @@ impl LayerPosition {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::workbench::timeline) enum LayerContext {
-    Pattern,
-    Sound,
-    Track,
-}
-
-impl LayerContext {
-    pub(in crate::workbench::timeline) fn from_kind(kind: &str) -> Self {
-        match kind {
-            "patterns" => Self::Pattern,
-            "tracks" => Self::Track,
-            _ => Self::Sound,
-        }
-    }
-}
-
 pub(in crate::workbench::timeline) struct LayerHeader {
     pub(in crate::workbench::timeline) position: LayerPosition,
-    pub(in crate::workbench::timeline) context: LayerContext,
+    pub(in crate::workbench::timeline) context: SectionKind,
     pub(in crate::workbench::timeline) minimum: u64,
     pub(in crate::workbench::timeline) height: f32,
     pub(in crate::workbench::timeline) track_press: Option<TrackPress>,
@@ -88,7 +71,7 @@ impl Timeline {
         // A minimum-height row has room for one line. Page the controls instead
         // of clipping them or stealing space from the lane below.
         let compact = axis.header < crate::style::rem_value(160.);
-        let paged = compact && !matches!(context, LayerContext::Pattern);
+        let paged = compact && context != SectionKind::Patterns;
         let more = paged && self.layer_more.as_ref() == Some(&layer.key);
         let controls = LayerControls {
             position,
@@ -264,15 +247,8 @@ impl Timeline {
                             self.layer_toggle(&controls, LayerToggle::Solo, cx),
                         ])
                     })
-                    .when(
-                        (!paged || more) && !matches!(context, LayerContext::Pattern),
-                        |el| {
-                            el.child(self.layer_processor_control(
-                                layer,
-                                scope.is_some(),
-                                compact,
-                                cx,
-                            ))
+                    .when((!paged || more) && context != SectionKind::Patterns, |el| {
+                        el.child(self.layer_processor_control(layer, scope.is_some(), compact, cx))
                             .children(self.automation_button(
                                 position,
                                 layer,
@@ -280,8 +256,7 @@ impl Timeline {
                                 compact,
                                 cx,
                             ))
-                        },
-                    )
+                    })
                     .when(paged, |el| {
                         // At 80 points the secondary page fits Track (16), color
                         // (14), processors (20), automation (16) and return (14).
@@ -309,7 +284,7 @@ impl Timeline {
                     }),
             )
             .when(
-                !matches!(context, LayerContext::Pattern) && height >= crate::style::rem_value(44.),
+                context != SectionKind::Patterns && height >= crate::style::rem_value(44.),
                 |el| {
                     el.children(
                         self.automation_line(position, layer, scope.as_ref(), cx)

@@ -5,6 +5,8 @@ and play either through Blue Engine.
 See the [desktop workbench specification](../../openspec/specs/desktop-workbench/spec.md)
 and [Rust data library](../../rust/README.md) for supported behavior.
 
+[Run](#run) · [Projects](#work-with-projects) · [Recovery](#recover-unsaved-work) · [Score](#browse-the-score) · [Audio](#play-audio) · [Script permissions](#allow-project-scripts) · [Checks](#checks) · [Verification records](../../openspec/specs/desktop-workbench/evidence.md#desktop-verification-index)
+
 ## Run
 
 Use the [pinned desktop toolchain](rust-toolchain.toml) and native GPUI build tools.

@@ -5,6 +5,8 @@ Use this index when changing Blue. Start with the repository's [agent guidance](
 
 For a fresh checkout, see [delivery](../openspec/delivery.md), [planned work](../openspec/roadmap.md) and the [Rust ownership map](modularization.md#rust-and-gpui-ownership). Electron guides describe released behavior and help establish parity. Keep new implementations in Rust and GPUI.
 
+For desktop changes, start with [running Blue](../apps/blue-gpui/README.md#run) and [local checks](../apps/blue-gpui/README.md#checks). The [desktop verification index](../openspec/specs/desktop-workbench/evidence.md#desktop-verification-index) links to recent results. For example, compare the [Track editing requirement](../openspec/specs/desktop-workbench/spec.md#requirement-local-track-publication-and-project-command-ownership) with its [draft and shutdown checks](../openspec/specs/desktop-workbench/evidence.md#phase-233-independent-drafts-and-retirement).
+
 | When changing                                                                  | Read                                                                                                             |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | Rust models, hosts, WASM and compatibility                                     | [Portable guide](../rust/README.md) and [current contracts](../openspec/specs/)                                  |

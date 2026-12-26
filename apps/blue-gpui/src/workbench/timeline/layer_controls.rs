@@ -12,7 +12,7 @@ pub(super) mod automation;
 mod header;
 mod instrument;
 mod resize;
-pub(super) use header::{LayerContext, LayerHeader, LayerPosition};
+pub(super) use header::{LayerHeader, LayerPosition};
 use resize::ResizeEdge;
 
 #[derive(Clone, PartialEq)]

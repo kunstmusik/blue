@@ -1,3 +1,11 @@
+# Desktop verification index
+
+For current behavior, see the [workbench requirements](spec.md) and the [user guide](../../../apps/blue-gpui/README.md). For remaining gaps see the [Electron inventory](../../electron-parity.md) and [platform checks](../rust-development/platforms.md). Each record describes its own tested scope.
+
+- **Files and shutdown** — [Project recovery](#phase-230-project-recovery), [temporary CSDs](#phase-230b-temporary-csd-review), [Track drafts and retirement](#phase-233-independent-drafts-and-retirement)
+- **Playback and editing** — [Progress and generated views](#phase-232-score-progress-and-generated-views), [engine and preference failures](#phase-234-engine-and-preference-failures)
+- **Presentation** — [Fonts and icon](#desktop-fonts-and-app-icon), [paired visual checks](visual-audit.md), [Output log and Score controls](#phase-235-output-and-score-controls)
+
 # Desktop fonts and app icon
 
 ## Source and ownership
