@@ -93,7 +93,7 @@ impl Render for Output {
             .id("output-log")
             .overflow_y_scroll()
             .size_full()
-            .p_3()
+            .p_2()
             .child(
                 div()
                     .debug_selector(|| "output-status".into())
@@ -134,7 +134,7 @@ impl Render for Output {
                     .blue_text(TextRole::Body)
                     .child(self.messages.clone()),
             )
-            .bg(rgb(palette::CANVAS))
+            .bg(rgb(palette::BACKGROUND))
             .font_family(cx.theme().mono_font_family.clone())
     }
 }

@@ -411,3 +411,104 @@ fn fallback_width_only_reserves_space_for_missing_faces() {
         assert!(text_size(&mixed).0 > line.width.ceil());
     }
 }
+
+#[test]
+fn fractional_zoom_preserves_half_open_edges_and_continuous_drag_positions() {
+    use super::super::gesture::canvas_point;
+    use crate::zoom::preferences::Level;
+    use gpui::{point, px};
+
+    let body = Rect::new(40., 0., 60., 20.);
+    let right = px(body.x * 1.2) + px(body.w * 1.2);
+    assert_eq!(right, px(120.));
+    let boundary = canvas_point(point(right, px(12.)), point(px(0.), px(0.)), 1.2);
+    assert!(!body.contains(boundary));
+    assert!(Rect::new(100., 0., 30., 20.).contains(boundary));
+    let body = Rect::new(60., 49.5, 60., 60.);
+    for percent in (50..=300).step_by(10) {
+        let zoom = Level::new(percent).unwrap().factor();
+        for origin in [point(px(0.), px(0.)), point(px(231.), px(-39.))] {
+            let hit = |x, y| {
+                let pointer = origin + point(px(x * zoom), px(y * zoom));
+                canvas_point(pointer, origin, zoom)
+            };
+            assert!(body.contains(hit(body.x, body.y)));
+            assert!(!body.contains(hit(body.right(), body.y)));
+            assert!(!body.contains(hit(body.x, body.bottom())));
+            assert!(!body.contains(hit(body.x - 0.01, body.y)));
+            let inside = hit(body.right() - 0.01, body.bottom() - 0.01);
+            assert!(body.contains(inside));
+            assert!((inside.0 - (body.right() - 0.01)).abs() < 0.0001);
+            assert!((inside.1 - (body.bottom() - 0.01)).abs() < 0.0001);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn nested_groups_fit_the_authored_knob_caption_at_every_zoom() {
+    use super::super::{gesture::canvas_point, numeric};
+    use crate::zoom::preferences::Level;
+    use gpui::{FontStyle, FontWeight, point, px};
+
+    let measure = native_measure();
+    let mut interface = fixture(SIGNAL);
+    interface.widgets.truncate(1);
+    let mut inner = interface.widgets[0].clone();
+    inner.x = 7;
+    inner.y = 9;
+    let BsbKind::Group {
+        children, title, ..
+    } = &mut inner.kind
+    else {
+        unreachable!()
+    };
+    *title = "Inner".into();
+    children.truncate(1);
+    let BsbKind::Knob { label, font, .. } = &mut children[0].kind else {
+        unreachable!()
+    };
+    *label = "Wide authored caption".into();
+    *font = roboto(24.);
+    font.style = 3;
+    let BsbKind::Group { children, .. } = &mut interface.widgets[0].kind else {
+        unreachable!()
+    };
+    *children = vec![inner];
+
+    let layout = Layout::measure(&interface, &measure);
+    let [outer, inner, knob] = layout.items.as_slice() else {
+        unreachable!()
+    };
+    let run = &knob.text[0].runs[0];
+    assert_eq!(run.size, 24.);
+    assert_eq!(run.font.weight, FontWeight::BOLD);
+    assert_eq!(run.font.style, FontStyle::Italic);
+    assert!(knob.outer.w > knob.body.w);
+    assert_eq!(knob.outer.w, run.width.ceil());
+    assert_eq!(knob.body.w, 60.);
+    assert_eq!(knob.body.x, knob.outer.x + (knob.outer.w - 60.) / 2.);
+    for (parent, child) in [(outer, inner), (inner, knob)] {
+        assert_eq!(parent.body.w, child.widget.x as f32 + child.outer.w + 10.);
+        assert_eq!(parent.body.h, child.widget.y as f32 + child.outer.h + 10.);
+        assert_eq!(child.outer.x, parent.body.x + 1. + child.widget.x as f32);
+        assert_eq!(child.outer.y, parent.body.y + 1. + child.widget.y as f32);
+    }
+    let origin = point(px(-43.), px(231.));
+    let regions = numeric::regions(knob);
+    assert_eq!(regions, vec![(0, knob.body)]);
+    for percent in (50..=300).step_by(10) {
+        let zoom = Level::new(percent).unwrap().factor();
+        let hit = |x, y| {
+            let pointer = origin + point(px(x * zoom), px(y * zoom));
+            canvas_point(pointer, origin, zoom)
+        };
+        let body = regions[0].1;
+        assert!(body.contains(hit(body.x, body.y)));
+        assert!(!body.contains(hit(body.x, knob.label.unwrap().y)));
+        assert!(!body.contains(hit(body.x, knob.value.unwrap().y)));
+        let padding = hit(knob.outer.right(), knob.outer.y);
+        assert!(!knob.outer.contains(padding));
+        assert!(inner.body.contains(padding));
+    }
+}

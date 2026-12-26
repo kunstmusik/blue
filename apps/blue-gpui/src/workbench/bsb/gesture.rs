@@ -51,11 +51,28 @@ impl Frame {
     }
 
     pub(super) fn point(self, p: Point<Pixels>) -> (f32, f32) {
-        let origin = self.bounds.origin;
-        let z = scale(self.rem);
-        (f32::from(p.x - origin.x) / z, f32::from(p.y - origin.y) / z)
+        canvas_point(p, self.bounds.origin, scale(self.rem))
     }
 }
+
+pub(super) fn canvas_point(p: Point<Pixels>, origin: Point<Pixels>, zoom: f32) -> (f32, f32) {
+    let axis = |position: Pixels, start: Pixels| {
+        let logical = f32::from(position - start) / zoom;
+        // Centered knobs and handles can have half-unit edges. At 120%,
+        // 72 / 1.2 falls just below 60, reversing a half-open hit test.
+        // Painting scales the origin and size separately. Permit one
+        // representable step either side of the directly scaled edge.
+        let edge = (logical * 2.).round() * 0.5;
+        let painted = f32::from(start + px(edge * zoom));
+        if (painted.next_down()..=painted.next_up()).contains(&f32::from(position)) {
+            edge
+        } else {
+            logical
+        }
+    };
+    (axis(p.x, origin.x), axis(p.y, origin.y))
+}
+
 pub(super) struct Drag {
     pub(super) frame: Frame,
     binding: Binding,

@@ -66,6 +66,7 @@ impl Render for AudioFilePlayer {
                             .size(unit(28.))
                             .px_0()
                             .disabled(!ready)
+                            .when(!ready, |button| button.opacity(0.5))
                             .child(Icon::new(glyph).size(unit(16.)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.playing {
@@ -81,6 +82,7 @@ impl Render for AudioFilePlayer {
                             .size(unit(28.))
                             .px_0()
                             .disabled(!ready)
+                            .when(!ready, |button| button.opacity(0.5))
                             .child(Icon::new(IconName::Repeat).size(unit(16.)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.looping = !this.looping;

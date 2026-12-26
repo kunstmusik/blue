@@ -291,6 +291,7 @@ impl BlueLive {
             .child(
                 button("blue-live-trigger-selected", "Trigger Selected")
                     .disabled(!ready || selected.is_none())
+                    .when(!ready || selected.is_none(), |button| button.opacity(0.5))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(id) = &selected
                             && this.selected_id().as_ref() == Some(id)
@@ -302,6 +303,7 @@ impl BlueLive {
             .child(
                 button("blue-live-trigger", "Trigger")
                     .disabled(!ready)
+                    .when(!ready, |button| button.opacity(0.5))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.trigger(BlueLiveTrigger::Enabled, window, cx)
                     })),
