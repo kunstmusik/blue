@@ -628,6 +628,7 @@ impl ProjectEditor {
             Command::SaveAs(path) => Some(Save::New(path)),
             _ => None,
         };
+        let saving_existing = matches!(save, Some(Save::Existing));
         let author_builder = matches!(
             &cmd,
             Command::Operation(operation, _) if matches!(
@@ -713,7 +714,22 @@ impl ProjectEditor {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 self.message = "File already exists. Choose an unused name with Save As.".into();
             }
-            Err(error) => self.message = format!("Save failed: {error}"),
+            Err(error) => {
+                self.message = if saving_existing
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ResourceBusy
+                    )
+                    && let Some(path) = self.path()
+                {
+                    format!(
+                        "Save failed for {}. {error}\nUse Save As with an unused name to keep your edits.",
+                        path.display()
+                    )
+                } else {
+                    format!("Save failed: {error}")
+                };
+            }
         }
         if author_builder && let Some(ChangeKind::Arrangement(change)) = &outcome.change {
             // The Orchestra initializes the mode before handling DraftReplaced.

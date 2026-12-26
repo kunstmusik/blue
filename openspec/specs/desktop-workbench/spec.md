@@ -4283,3 +4283,17 @@ The Output pane SHALL support copying and clearing displayed messages without mo
 
 - **WHEN** the user invokes Copy for available log text
 - **THEN** the clipboard receives the text and the project stays unchanged
+
+### Requirement: Recover from missing or externally modified save targets
+
+Blue SHALL preserve in-memory changes and identify a recovery action when a project disappears or a competing save prevents publication.
+
+#### Scenario: Missing file
+
+- **WHEN** the destination no longer exists
+- **THEN** Save identifies the affected path and recommends Save As without recreating it
+
+#### Scenario: Competing publication
+
+- **WHEN** a peer has modified the target
+- **THEN** the peer’s file remains untouched and a new destination can receive the current edits

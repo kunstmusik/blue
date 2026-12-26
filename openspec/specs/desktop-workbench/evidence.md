@@ -1937,3 +1937,9 @@ Adversarial review found that keyboard clicks on release could also seek to zero
 Compared Electron OutputPanel.tsx and the two initial [Output views](panel-review.md). Blue retains an explicit engine status. Copy All, Select All and Clear act on the engine text. Cmd/Ctrl+L is scoped to Output and leaves the project Loop command available elsewhere. Partial text selection and Electron's per-tab controls remain open.
 
 Independent review covered retained and unpublished bytes, notice offsets and replay. The log selection and clear test checks control labels, enablement, clipboard, project history, diagnostics and retention after an unrelated notification. The engine test verifies pending bytes, later notices and new runs. `pnpm rust:ui:verify` passed 1,813 tests with 110 ignored. Detached native window keyboard dispatch and screen-reader output are unverified.
+
+## Phase 191 — Recovery guidance on failed saves
+
+When an existing project disappears or a detected competing write prevents replacement, show the path, retained cause and a Save As recovery action. Rust deliberately avoids recreating a vanished path implicitly. Electron's project-file-writer.ts permits recreation. No change to publication order, conflict checks or error handling on symlink and read-only failures.
+
+Independent review confirmed the limited diagnostic scope. The missing-file and competing-window tests preserve pending work, dirty history and the original location before recovery. Saving under a new name succeeds without modifying a peer's file. `pnpm rust:ui:verify` passed 1,813 tests with 110 ignored. Wide and constrained workspace comparison is recorded in the [panel audit](panel-review.md). Failure assertions are headless and do not qualify native prompt appearance.

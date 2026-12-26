@@ -525,12 +525,10 @@ fn competing_windows_preserve_conflicting_edits_for_save_as(cx: &mut TestAppCont
         );
     });
 
-    assert!(
-        cx.pending_prompt()
-            .unwrap()
-            .1
-            .contains("Project changed on disk")
-    );
+    let message = cx.pending_prompt().unwrap().1;
+    assert!(message.contains("Project changed on disk"));
+    assert!(message.contains("shared.blue"));
+    assert!(message.contains("Save As"));
     cx.simulate_prompt_answer("OK");
     second_view.run_until_parked();
     second_view.dispatch_action(crate::SaveAsProject);
@@ -544,6 +542,47 @@ fn competing_windows_preserve_conflicting_edits_for_save_as(cx: &mut TestAppCont
         assert!(!second.read(cx).history().unwrap().dirty());
         assert_eq!(second.read(cx).path(), Some(copy.as_path()));
         assert_eq!(first.read(cx).path(), Some(file.as_path()));
+    });
+}
+
+#[gpui::test]
+fn missing_project_path_keeps_edits_for_save_as(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("missing.blue");
+    let copy = dir.path().join("recovered.blue");
+    fs::write(&file, START).unwrap();
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let editor = project(cx, &shell);
+    edit(&mut view, &editor, "i1 0 1 660");
+    fs::remove_file(&file).unwrap();
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let message = cx.pending_prompt().unwrap().1;
+    assert!(message.contains("missing.blue"));
+    assert!(message.contains("Save As"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert_eq!(editor.path(), Some(file.as_path()));
+        let history = editor.history().unwrap();
+        assert!(history.dirty());
+        assert!(history.undo_label().is_some());
+    });
+
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveAsProject);
+    view.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    view.run_until_parked();
+    assert!(!file.exists());
+    assert!(fs::read_to_string(&copy).unwrap().contains("i1 0 1 660"));
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert_eq!(editor.path(), Some(copy.as_path()));
+        assert!(!editor.history().unwrap().dirty());
     });
 }
 
