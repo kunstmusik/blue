@@ -333,3 +333,39 @@ fn settings_geometry_survives_a_score_split_change(cx: &mut TestAppContext) {
         assert_eq!(crate::window_frame::title(window, cx).as_ref(), "Blue");
     });
 }
+
+#[gpui::test]
+fn blocked_layout_reports_once_and_recovers_on_the_next_write(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let reporter = cx.update(crate::preference_warnings::record_only);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILENAME);
+    cx.update(|cx| {
+        storage::install(cx, Some(dir.path().to_owned()));
+    });
+    cx.run_until_parked();
+    let change = |cx: &mut TestAppContext, width| {
+        cx.update(|cx| save_split(SplitKey::ScoreMain, Some(width), cx));
+        cx.read(storage::flush);
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| split(SplitKey::ScoreMain, cx)), Some(width));
+    };
+    std::fs::create_dir(&path).unwrap();
+    change(cx, 260.);
+    let message = reporter.take_message().unwrap();
+    assert!(message.contains("window layout"));
+    assert!(message.contains("repeat the change"));
+    assert!(!message.contains(&dir.path().display().to_string()));
+    change(cx, 270.);
+    assert!(reporter.take_message().is_none());
+
+    std::fs::remove_dir(&path).unwrap();
+    change(cx, 280.);
+    assert!(reporter.take_message().is_none());
+    cx.update(|cx| storage::install(cx, Some(dir.path().to_owned())));
+    assert_eq!(cx.read(|cx| split(SplitKey::ScoreMain, cx)), Some(280.));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    change(cx, 290.);
+    assert!(reporter.take_message().is_some());
+}

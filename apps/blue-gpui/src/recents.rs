@@ -5,6 +5,7 @@ mod worker;
 /// The between-process lock that guards a shared settings file.
 pub(crate) use storage::lock;
 
+use crate::preference_warnings::{Preference, Reporter};
 use gpui_kit::{App, Context, Global, SharedString, Task};
 use std::{
     collections::{HashMap, VecDeque},
@@ -30,6 +31,7 @@ pub(crate) struct RecentProjects {
     pending: VecDeque<Pending>,
     persistence: Persistence,
     monitor: Option<Task<()>>,
+    reporter: Reporter,
 }
 
 impl Global for RecentProjects {}
@@ -42,7 +44,7 @@ struct Pending {
 }
 
 impl RecentProjects {
-    fn at(path: PathBuf) -> Self {
+    fn at(path: PathBuf, reporter: Reporter) -> Self {
         let paths = storage::load_or_empty(&path).unwrap_or_else(|error| {
             eprintln!(
                 "Cannot read recent projects from {}: {error}",
@@ -61,6 +63,7 @@ impl RecentProjects {
             confirmed: paths.clone(),
             paths,
             persistence,
+            reporter,
             ..Self::default()
         }
     }
@@ -73,6 +76,7 @@ impl RecentProjects {
         };
         match outcome {
             Some(Ok(paths)) => {
+                self.reporter.published(Preference::RecentProjects, true);
                 self.confirmed = paths;
                 self.pending.drain(..count);
             }
@@ -88,6 +92,8 @@ impl RecentProjects {
                 }
                 for pending in self.pending.drain(..count) {
                     if matches!(pending.operation, Operation::Record(_)) {
+                        // Forget and Clear already have their own rollback prompts.
+                        self.reporter.published(Preference::RecentProjects, false);
                         pending.operation.apply(&mut self.confirmed);
                     } else if let Some(report) = pending.on_error {
                         errors.push(report);
@@ -155,7 +161,11 @@ pub(crate) fn install(cx: &mut App) {
         install_at(directory.join("recent-projects"), cx);
     } else {
         eprintln!("Cannot locate user configuration directory for recent projects");
-        cx.set_global(RecentProjects::default());
+        cx.set_global(RecentProjects {
+            persistence: Persistence::Unavailable,
+            reporter: Reporter::get(cx),
+            ..RecentProjects::default()
+        });
     }
     drain_on_quit(cx);
     crate::menus::sync_recents(cx);
@@ -197,7 +207,7 @@ fn finish_writes(cx: &mut App) {
 
 pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
     finish_writes(cx);
-    cx.set_global(RecentProjects::at(path));
+    cx.set_global(RecentProjects::at(path, Reporter::get(cx)));
     crate::menus::sync_recents(cx);
 }
 
@@ -297,11 +307,14 @@ fn update(operation: Operation, on_error: Option<OnForgetError>, cx: &mut App) {
         return;
     }
     if let Some(path) = operation.path()
-        && let Err(error) = storage::validate(path)
+        && storage::validate(path).is_err()
     {
-        eprintln!("Cannot save recent projects: {error}");
         if let Some(report) = on_error {
             cx.defer(report);
+        } else {
+            recents
+                .reporter
+                .published(Preference::RecentProjects, false);
         }
         return;
     }
@@ -311,13 +324,15 @@ fn update(operation: Operation, on_error: Option<OnForgetError>, cx: &mut App) {
         {
             writer.results.clone()
         } else {
-            eprintln!("Cannot save recent projects: writer unavailable");
             // Disconnection means the queued completions may never arrive. Keep
             // the latest in-memory records after consuming failed older work.
             let errors = recents.complete(None);
             recents.persistence = Persistence::Unavailable;
             drop(recents.monitor.take());
             if on_error.is_none() {
+                recents
+                    .reporter
+                    .published(Preference::RecentProjects, false);
                 operation.apply(&mut recents.confirmed);
                 operation.apply(&mut recents.paths);
             }

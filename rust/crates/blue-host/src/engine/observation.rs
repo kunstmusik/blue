@@ -72,6 +72,37 @@ impl Observations {
         })
     }
 
+    /// Reject stale and replaced passes before exposing a recoverable error.
+    pub(super) fn poll(
+        &mut self,
+        report: super::protocol::StateReport,
+        sequence: &mut u64,
+    ) -> Result<EngineState, EngineError> {
+        let state = report.state;
+        if state.sequence < *sequence {
+            return Err(EngineError::Protocol("stale lifecycle sequence"));
+        }
+        // Frame updates can share a lifecycle sequence. A counted failure
+        // must end a progressing pass in a new lifecycle transition.
+        if report.failed_by_count.is_some()
+            && (state.sequence == *sequence || state.sample_frames == 0)
+        {
+            return Err(EngineError::Protocol("invalid counted pass completion"));
+        }
+        self.observe(&state)?;
+        *sequence = state.sequence;
+        if state.stop_reason == StopReason::Error {
+            return Err(match report.failed_by_count {
+                Some(count) => EngineError::CsoundErrors {
+                    count,
+                    message: state.last_error,
+                },
+                None => EngineError::Performance(state.last_error),
+            });
+        }
+        Ok(state)
+    }
+
     pub(super) fn observe(&mut self, state: &EngineState) -> Result<(), EngineError> {
         if !self.active {
             return Ok(());
@@ -184,13 +215,85 @@ mod tests {
         }
     }
     #[test]
+    fn counted_completion_is_typed_and_bound_to_the_observed_pass() {
+        let mut state = json!({
+            "state":"stopped", "stopReason":"error", "running":false, "engineCreated":true,
+            "sampleRate":44100, "ksmps":64, "sampleFrames":256, "sequence":38, "passId":37,
+            "failureReason":"csound-errors", "csoundErrors":2, "lastError":"Two notes failed"
+        });
+        let poll = |snapshot: &Value| {
+            let mut tracker = Observations::project(&capabilities(), None).unwrap();
+            tracker.observe(&running()).unwrap();
+            super::super::protocol::state_report(&serde_json::to_vec(snapshot).unwrap())
+                .and_then(|report| tracker.poll(report, &mut 37))
+                .unwrap_err()
+        };
+        assert!(
+            matches!(poll(&state), EngineError::CsoundErrors { count: 2, message }
+            if message == "Two notes failed")
+        );
+        for (key, value) in [
+            ("sequence", json!(36)),
+            ("sequence", json!(37)),
+            ("sampleFrames", json!(0)),
+            ("passId", json!(38)),
+            ("passId", json!(0)),
+            ("csoundErrors", json!(0)),
+            ("csoundErrors", Value::Null),
+            ("stopReason", json!("completed")),
+            ("state", json!("running")),
+        ] {
+            let mut invalid = state.clone();
+            invalid[key] = value;
+            assert!(
+                matches!(poll(&invalid), EngineError::Protocol(_)),
+                "{invalid}"
+            );
+        }
+        state["lastError"] = json!("Csound reported 2 performance error(s)");
+        for reason in [json!("other"), json!("unknown"), Value::Null] {
+            state["failureReason"] = reason;
+            assert!(matches!(poll(&state), EngineError::Performance(_)));
+        }
+        state.as_object_mut().unwrap().remove("failureReason");
+        assert!(matches!(
+            poll(&state),
+            EngineError::CsoundErrors { count: 2, .. }
+        ));
+        for (key, value) in [("sequence", 36), ("sequence", 37), ("sampleFrames", 0)] {
+            let mut invalid = state.clone();
+            invalid[key] = json!(value);
+            assert!(matches!(poll(&invalid), EngineError::Protocol(_)));
+        }
+        for message in [
+            "Csound reported 3 performance error(s)",
+            "unrelated performance error(s)",
+        ] {
+            state["lastError"] = json!(message);
+            assert!(matches!(poll(&state), EngineError::Performance(_)));
+        }
+    }
+
+    #[test]
     fn equal_sequence_can_advance_but_the_same_pass_cannot_regress() {
         let mut tracker = Observations::project(&capabilities(), None).unwrap();
         let mut state = running();
-        tracker.observe(&state).unwrap();
+        let mut sequence = 0;
+        let mut poll = |tracker: &mut Observations, state| {
+            tracker
+                .poll(
+                    super::super::protocol::StateReport {
+                        state,
+                        failed_by_count: None,
+                    },
+                    &mut sequence,
+                )
+                .unwrap()
+        };
+        state = poll(&mut tracker, state);
         assert!(!tracker.performing(37));
         state.sample_frames = 128;
-        tracker.observe(&state).unwrap();
+        state = poll(&mut tracker, state);
         assert!(tracker.performing(37));
         assert!(!tracker.performing(38));
         state.sample_frames = 64;

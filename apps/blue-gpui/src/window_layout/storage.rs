@@ -2,7 +2,10 @@
 //! replacement, bounded regular-file reads, coalesced background writes,
 //! quit flush, and monotonic revision tracking.
 use super::{FILENAME, Snapshot, parse_snapshot};
-use crate::atomic_file;
+use crate::{
+    atomic_file,
+    preference_warnings::{Preference, Reporter},
+};
 use gpui_kit::{App, Global};
 use std::{
     fs::{self, File},
@@ -59,7 +62,7 @@ pub(crate) fn install(cx: &mut App, directory: Option<PathBuf>) {
                 Snapshot::default()
             }
         };
-        let writer = Writer::start(directory)
+        let writer = Writer::start(directory, Reporter::get(cx))
             .inspect_err(|error| eprintln!("Cannot start window layout writer: {error}"))
             .ok();
         State {
@@ -101,6 +104,7 @@ pub(crate) fn update(
     if !enabled(cx) {
         return None;
     }
+    let reporter = Reporter::get(cx);
     let state = cx.global_mut::<State>();
     if let Some(expected) = expected_revision
         && state.revision != expected
@@ -113,15 +117,19 @@ pub(crate) fn update(
         return Some(state.revision);
     }
     let Ok(bytes) = serde_json::to_vec(&next) else {
+        reporter.published(Preference::Windows, false);
         return None;
     };
     if bytes.len() > MAX_FILE_BYTES {
-        eprintln!("Cannot save {FILENAME}: window layout exceeds {MAX_FILE_BYTES} bytes");
+        reporter.published(Preference::Windows, false);
         return None;
     }
-    let data: Arc<[u8]> = Arc::from(bytes);
-    if let Some(writer) = &state.writer {
-        writer.queue.save(data);
+    if state
+        .writer
+        .as_ref()
+        .is_none_or(|writer| !writer.queue.save(bytes.into()))
+    {
+        reporter.published(Preference::Windows, false);
     }
     state.revision += 1;
     if next.windows.main != state.snapshot.windows.main {
@@ -138,17 +146,20 @@ pub(crate) fn reset(cx: &mut App) {
     if !enabled(cx) {
         return;
     }
+    let reporter = Reporter::get(cx);
     let state = cx.global_mut::<State>();
     // Reset in a Source or Preview window leaves the legacy project file intact.
     let next = Snapshot {
         legacy_score_consumed: true,
         ..Snapshot::default()
     };
-    if let Ok(bytes) = serde_json::to_vec(&next) {
-        let data: Arc<[u8]> = Arc::from(bytes);
-        if let Some(writer) = &state.writer {
-            writer.queue.save(data);
-        }
+    if !serde_json::to_vec(&next).is_ok_and(|bytes| {
+        state
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.queue.save(bytes.into()))
+    }) {
+        reporter.published(Preference::Windows, false);
     }
     state.snapshot = next;
     state.revision += 1;
@@ -229,13 +240,17 @@ impl Queue {
         self.ready.wait_while(self.state.lock()?, predicate)
     }
 
-    fn save(&self, bytes: Arc<[u8]>) {
-        if let Ok(mut pending) = self.state.lock()
+    fn save(&self, bytes: Arc<[u8]>) -> bool {
+        let accepted = if let Ok(mut pending) = self.state.lock()
             && !pending.closed
         {
             pending.bytes = Some(bytes);
-        }
+            true
+        } else {
+            false
+        };
         self.ready.notify_all();
+        accepted
     }
 
     fn close(&self) {
@@ -257,17 +272,14 @@ struct Writer {
 }
 
 impl Writer {
-    fn start(directory: PathBuf) -> io::Result<Self> {
+    fn start(directory: PathBuf, reporter: Reporter) -> io::Result<Self> {
         let queue = Arc::new(Queue::default());
         let pending = queue.clone();
         let thread = thread::Builder::new()
             .name("window-layout".into())
             .spawn(move || {
                 run(&pending, |bytes| {
-                    if let Err(error) = replace(&directory, bytes) {
-                        let path = directory.join(FILENAME);
-                        eprintln!("Cannot save window layout to {}: {error}", path.display());
-                    }
+                    reporter.published(Preference::Windows, replace(&directory, bytes).is_ok());
                 });
             })?;
         Ok(Self {

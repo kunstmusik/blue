@@ -56,6 +56,9 @@ enum class EngineStopReason : uint8_t {
   FAILED = 4,
 };
 
+// Meaningful only when stopReason is FAILED.
+enum class EngineFailureReason : uint8_t { OTHER, CSOUND_ERRORS };
+
 struct EngineStateSnapshot {
   EngineLifecycleState state = EngineLifecycleState::EMPTY;
   EngineStopReason stopReason = EngineStopReason::NONE;
@@ -68,6 +71,7 @@ struct EngineStateSnapshot {
   std::string lastError;
   uint64_t passId = 0;
   std::optional<int32_t> csoundErrors;
+  EngineFailureReason failureReason = EngineFailureReason::OTHER;
 };
 
 struct EnginePerformanceSummary {
@@ -329,7 +333,8 @@ private:
   void clearLastError();
   void transitionState(EngineLifecycleState state, EngineStopReason stopReason,
                        const std::string &lastError = "", bool newPass = false,
-                       std::optional<int32_t> csoundErrors = std::nullopt);
+                       std::optional<int32_t> csoundErrors = std::nullopt,
+                       EngineFailureReason failureReason = EngineFailureReason::OTHER);
   void publishStateSnapshot(const EngineStateSnapshot &snapshot);
 
   csound::CSOUND *csound_ = nullptr;
@@ -442,6 +447,7 @@ private:
   uint64_t stateSequence_ = 0;
   uint64_t passId_ = 0;
   std::optional<int32_t> csoundErrors_;
+  EngineFailureReason failureReason_ = EngineFailureReason::OTHER;
   std::string lastError_;
   mutable std::mutex performanceMutex_;
   EnginePerformanceSummary lastPerformanceSummary_{};

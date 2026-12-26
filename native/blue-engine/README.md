@@ -478,7 +478,15 @@ provides scoped message diagnostics and the `csoundErrCnt` counter.
 `csoundErrors` is the terminal count read from that
 instance before reset, or `null` while running or if unavailable. A qualified
 ordinary pass that reaches the score end with errors reports `stopReason`
-`error`. Pre-start owned ordinary `READ_SCORE` rejects a typed Csound error
+`error`. Failed snapshots also include `failureReason`: `csound-errors` only
+when this positive count alone changed completion to failure, or `other`
+for every other failure, even if its count is positive. The reason and
+count belong to the same `passId`. Keep `lastError` for display. Older
+protocol v2 servers omit the reason. Only then can the exact historical
+message `Csound reported N performance error(s)` identify a counted
+failure, with N equal to the positive terminal count for that pass.
+
+Pre-start owned ordinary `READ_SCORE` rejects a typed Csound error
 during synchronous submission, even at a quiet message level. A refused
 submission requires a fresh engine instance. Acknowledgement does not certify
 future execution of the submitted notes. A repeat requires positive progress

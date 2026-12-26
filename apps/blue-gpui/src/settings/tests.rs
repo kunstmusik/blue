@@ -626,3 +626,54 @@ fn project_defaults_controls_disabled_states_cancel_reset_and_apply(cx: &mut Tes
             .contains("\"project\"")
     );
 }
+
+#[gpui::test]
+fn blocked_settings_apply_keeps_the_draft_until_retry(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private-settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    let saved = cx.read(current);
+    click(&mut view, "settings-mixer");
+    let draft = cx.read(|cx| settings.read(cx).draft(cx));
+    assert_ne!(draft.mixer, saved.mixer);
+
+    std::fs::create_dir(&path).unwrap();
+    click(&mut view, "settings-apply");
+    cx.read(|cx| {
+        let error = settings.read(cx).error.as_deref().unwrap();
+        assert!(error.contains("try saving again"));
+        assert!(!error.contains("private-settings"));
+        assert_eq!(settings.read(cx).draft(cx), draft);
+        assert_eq!(current(cx), saved);
+    });
+    std::fs::remove_dir(&path).unwrap();
+    click(&mut view, "settings-apply");
+    cx.read(|cx| assert!(settings.read(cx).error.is_none()));
+    cx.update(|cx| super::store::install_at(path, cx));
+    assert_eq!(cx.read(current), draft);
+}
+
+#[gpui::test]
+fn malformed_settings_stay_private_on_load_and_blocked_apply(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("desktop-settings.json");
+    let bytes = br#"{"private-sentinel": true}"#;
+    std::fs::write(&path, bytes).unwrap();
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let warning = cx.read(super::store::warning).unwrap();
+    assert!(warning.contains("Invalid settings file"));
+    assert!(!warning.contains("private-sentinel"));
+    let (mut view, settings) = open(cx);
+    let saved = cx.read(current);
+    click(&mut view, "settings-mixer");
+    click(&mut view, "settings-apply");
+    cx.read(|cx| {
+        assert_eq!(settings.read(cx).error.as_deref(), Some(warning.as_str()));
+        assert_ne!(settings.read(cx).draft(cx).mixer, saved.mixer);
+        assert_eq!(current(cx), saved);
+    });
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}

@@ -1262,6 +1262,11 @@ std::string ZmqHandler::serializeStateSnapshot(const EngineStateSnapshot &snapsh
     json += "\"passId\":" + std::to_string(snapshot.passId) + ",";
     json += "\"csoundErrors\":";
     json += snapshot.csoundErrors ? std::to_string(*snapshot.csoundErrors) : "null";
+    if (snapshot.stopReason == EngineStopReason::FAILED) {
+        json += snapshot.failureReason == EngineFailureReason::CSOUND_ERRORS
+                    ? ",\"failureReason\":\"csound-errors\""
+                    : ",\"failureReason\":\"other\"";
+    }
     json += ",\"lastError\":\"" + escapeJsonString(snapshot.lastError) + "\"";
     json += "}";
     return json;

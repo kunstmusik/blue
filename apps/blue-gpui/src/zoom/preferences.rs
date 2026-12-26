@@ -1,4 +1,5 @@
 use crate::atomic_file;
+use crate::preference_warnings::{Preference, Reporter};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -116,25 +117,32 @@ fn replace(path: &Path, level: Level) -> io::Result<()> {
 /// leaves the previous file intact and the worker ready for the next change.
 pub(crate) struct Preferences {
     sender: Option<mpsc::Sender<Level>>,
+    reporter: Reporter,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Preferences {
-    pub(crate) fn open() -> (Self, Level) {
+    pub(crate) fn open(reporter: Reporter) -> (Self, Level) {
         if let Some(dir) = config_dir() {
-            return Self::at(dir.join("zoom-percent"));
+            return Self::with_reporter(dir.join("zoom-percent"), reporter);
         }
         eprintln!("Cannot locate user configuration directory for app zoom");
         (
             Self {
                 sender: None,
+                reporter,
                 worker: None,
             },
             Level::default(),
         )
     }
 
+    #[cfg(any(test, feature = "zoom-probe", feature = "visual-audit"))]
     pub(crate) fn at(path: PathBuf) -> (Self, Level) {
+        Self::with_reporter(path, Reporter::default())
+    }
+
+    fn with_reporter(path: PathBuf, reporter: Reporter) -> (Self, Level) {
         let level = match fs::read_to_string(&path) {
             Ok(text) => text
                 .trim()
@@ -149,27 +157,28 @@ impl Preferences {
                 Level::default()
             }
         };
-        let preferences = Self::start(move |level| {
-            if let Err(error) = replace(&path, level) {
-                eprintln!("Cannot save {}: {error}", path.display());
-            }
-        });
+        let preferences = Self::start(reporter, move |level| replace(&path, level));
         (preferences, level)
     }
 
-    fn start(mut write: impl FnMut(Level) + Send + 'static) -> Self {
+    fn start(
+        reporter: Reporter,
+        mut write: impl FnMut(Level) -> io::Result<()> + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
+        let report = reporter.clone();
         let worker = thread::Builder::new()
             .name("zoom-preferences".into())
             .spawn(move || {
                 for level in receiver {
-                    write(level);
+                    report.published(Preference::Zoom, write(level).is_ok());
                 }
             })
             .inspect_err(|error| eprintln!("Cannot start app zoom writer: {error}"))
             .ok();
         Self {
             sender: Some(sender),
+            reporter,
             worker,
         }
     }
@@ -180,7 +189,7 @@ impl Preferences {
             .as_ref()
             .is_none_or(|sender| sender.send(level).is_err())
         {
-            eprintln!("Cannot save app zoom: writer unavailable");
+            self.reporter.published(Preference::Zoom, false);
         }
     }
 }
@@ -239,9 +248,11 @@ mod tests {
         fs::create_dir(&path).unwrap();
         let target = path.clone();
         let (tx, rx) = mpsc::channel();
-        let prefs = Preferences::start(move |level| {
-            let saved = replace(&target, level).is_ok();
-            tx.send((level, saved)).unwrap();
+        let reporter = Reporter::default();
+        let prefs = Preferences::start(reporter.clone(), move |level| {
+            let saved = replace(&target, level);
+            tx.send((level, saved.is_ok())).unwrap();
+            saved
         });
         prefs.save(Level(150));
         assert_eq!(rx.recv().unwrap(), (Level(150), false));
@@ -256,6 +267,7 @@ mod tests {
             commands.map(|level| (level, true))
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "100\n");
+        assert!(!reporter.failed(Preference::Zoom));
     }
 
     #[test]
@@ -313,5 +325,24 @@ mod tests {
         if let Some(dir) = config_dir() {
             assert_eq!(dir.file_name(), Some(std::ffi::OsStr::new("Blue")));
         }
+    }
+
+    #[test]
+    fn failed_zoom_write_is_reported_and_a_successful_write_rearms_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zoom-percent");
+        let reporter = Reporter::default();
+        let save = |level| {
+            let (prefs, _) = Preferences::with_reporter(path.clone(), reporter.clone());
+            prefs.save(level);
+            drop(prefs);
+        };
+        fs::create_dir(&path).unwrap();
+        save(Level(140));
+        assert!(reporter.failed(Preference::Zoom));
+        fs::remove_dir(&path).unwrap();
+        save(Level(160));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "160\n");
+        assert!(!reporter.failed(Preference::Zoom));
     }
 }

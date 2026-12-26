@@ -1,6 +1,9 @@
 //! App-owned layout preferences. The caller owns the versioned envelope and
 //! validates its meaning. Storage bounds the bytes and publishes whole files.
-use crate::atomic_file;
+use crate::{
+    atomic_file,
+    preference_warnings::{Preference, Reporter},
+};
 use gpui_kit::{App, Global};
 use std::{
     fs::{self, File},
@@ -29,6 +32,14 @@ impl Profile {
             "preview" => Some(Self::Preview),
             "source" => Some(Self::Source),
             _ => None,
+        }
+    }
+
+    fn preference(self) -> Preference {
+        match self {
+            Self::Project => Preference::Project,
+            Self::Preview => Preference::Preview,
+            Self::Source => Preference::Source,
         }
     }
 
@@ -86,7 +97,7 @@ pub(in crate::workbench) fn install(cx: &mut App, directory: Option<PathBuf>) {
                 .ok()
                 .map(Arc::from)
         });
-        let writer = Writer::start(directory)
+        let writer = Writer::start(directory, Reporter::get(cx))
             .inspect_err(|error| eprintln!("Cannot start workbench layout writer: {error}"))
             .ok();
         Preferences {
@@ -128,17 +139,19 @@ pub(in crate::workbench) fn save(cx: &mut App, profile: &str, data: Vec<u8>) {
     if !enabled(cx) {
         return;
     }
+    let reporter = Reporter::get(cx);
     if data.len() > MAX_FILE_BYTES {
-        eprintln!(
-            "Cannot save {}: workbench layout exceeds {MAX_FILE_BYTES} bytes",
-            profile.filename()
-        );
+        reporter.published(profile.preference(), false);
         return;
     }
     let preferences = cx.global_mut::<Preferences>();
     let data: Arc<[u8]> = Arc::from(data);
-    if let Some(writer) = &preferences.writer {
-        writer.queue.save(profile, data.clone());
+    if preferences
+        .writer
+        .as_ref()
+        .is_none_or(|writer| !writer.queue.save(profile, data.clone()))
+    {
+        reporter.published(profile.preference(), false);
     }
     preferences.layouts[profile as usize] = Some(data);
     preferences.revisions[profile as usize] += 1;
@@ -227,13 +240,17 @@ impl Queue {
         self.ready.wait_while(self.state.lock()?, predicate)
     }
 
-    fn save(&self, profile: Profile, bytes: Arc<[u8]>) {
-        if let Ok(mut pending) = self.state.lock()
+    fn save(&self, profile: Profile, bytes: Arc<[u8]>) -> bool {
+        let accepted = if let Ok(mut pending) = self.state.lock()
             && !pending.closed
         {
             pending.layouts[profile as usize] = Some(bytes);
-        }
+            true
+        } else {
+            false
+        };
         self.ready.notify_all();
+        accepted
     }
 
     fn close(&self) {
@@ -256,20 +273,17 @@ struct Writer {
 }
 
 impl Writer {
-    fn start(directory: PathBuf) -> io::Result<Self> {
+    fn start(directory: PathBuf, reporter: Reporter) -> io::Result<Self> {
         let queue = Arc::new(Queue::default());
         let pending = queue.clone();
         let thread = thread::Builder::new()
             .name("workbench-layout".into())
             .spawn(move || {
                 run(&pending, |profile, bytes| {
-                    if let Err(error) = replace(&directory, profile, bytes) {
-                        let path = directory.join(profile.filename());
-                        eprintln!(
-                            "Cannot save workbench layout to {}: {error}",
-                            path.display()
-                        );
-                    }
+                    reporter.published(
+                        profile.preference(),
+                        replace(&directory, profile, bytes).is_ok(),
+                    );
                 });
             })?;
         Ok(Self {
@@ -456,12 +470,24 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(Profile::Preview.filename());
         fs::create_dir(&path).unwrap();
-        let mut writer = Writer::start(directory.path().to_owned()).unwrap();
+        let reporter = Reporter::default();
+        let mut writer = Writer::start(directory.path().to_owned(), reporter.clone()).unwrap();
         writer
             .queue
             .save(Profile::Preview, Arc::from(&b"blocked"[..]));
         writer.queue.flush();
         assert!(path.is_dir());
+        assert!(reporter.failed(Preference::Preview));
+        writer
+            .queue
+            .save(Profile::Project, Arc::from(&b"other"[..]));
+        writer.queue.flush();
+        assert!(reporter.failed(Preference::Preview));
+        assert!(!reporter.failed(Preference::Project));
+        assert_eq!(
+            read(&directory.path().join(Profile::Project.filename())).unwrap(),
+            b"other"
+        );
 
         fs::remove_dir(&path).unwrap();
         writer
@@ -469,6 +495,7 @@ mod tests {
             .save(Profile::Preview, Arc::from(&b"first"[..]));
         writer.queue.flush();
         assert_eq!(read(&path).unwrap(), b"first");
+        assert!(!reporter.failed(Preference::Preview));
 
         writer
             .queue

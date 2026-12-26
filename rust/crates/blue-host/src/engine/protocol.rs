@@ -262,6 +262,17 @@ pub(super) fn capabilities(payload: &[u8]) -> Result<Value, EngineError> {
 }
 
 pub(super) fn state(payload: &[u8]) -> Result<EngineState, EngineError> {
+    Ok(state_report(payload)?.state)
+}
+
+/// A count alone is not a cause. A failed performer can also leave a positive
+/// counter behind. Only the final, authoritative poll may act on this reason.
+pub(super) struct StateReport {
+    pub state: EngineState,
+    pub failed_by_count: Option<u32>,
+}
+
+pub(super) fn state_report(payload: &[u8]) -> Result<StateReport, EngineError> {
     let invalid = || EngineError::Protocol("invalid state snapshot");
     if payload.len() > MAX_EVENT {
         return Err(invalid());
@@ -295,7 +306,7 @@ pub(super) fn state(payload: &[u8]) -> Result<EngineState, EngineError> {
     if running && (!engine_created || sample_rate == 0. || ksmps == 0) {
         return Err(invalid());
     }
-    Ok(EngineState {
+    let snapshot = EngineState {
         lifecycle,
         stop_reason,
         engine_created,
@@ -321,6 +332,31 @@ pub(super) fn state(payload: &[u8]) -> Result<EngineState, EngineError> {
         meters_unavailable: false,
         output: Vec::new(),
         last_error: data["lastError"].as_str().ok_or_else(invalid)?.to_owned(),
+    };
+    let count = snapshot
+        .csound_errors
+        .filter(|&n| n > 0 && n <= i32::MAX as u32);
+    let failed_pass = lifecycle == Lifecycle::Stopped
+        && stop_reason == StopReason::Error
+        && engine_created
+        && !running
+        && snapshot.pass_id.is_some_and(|id| id > 0);
+    let counted = match data.get("failureReason") {
+        Some(reason) if reason == "csound-errors" => {
+            if !failed_pass || count.is_none() {
+                return Err(invalid());
+            }
+            count
+        }
+        // Pre-extension ordinary-terminal-v1 servers supply the same count
+        // and pass ID. Match the complete message before appending output.
+        None if failed_pass => count
+            .filter(|n| snapshot.last_error == format!("Csound reported {n} performance error(s)")),
+        _ => None,
+    };
+    Ok(StateReport {
+        state: snapshot,
+        failed_by_count: counted,
     })
 }
 

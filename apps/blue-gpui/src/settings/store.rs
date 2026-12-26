@@ -308,8 +308,9 @@ impl Store {
 
     fn load(&mut self) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("No settings folder available.")?;
-        if let Some(bytes) = read(path).map_err(|e| e.to_string())? {
-            let file: File = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if let Some(bytes) = read(path).map_err(|_| "Could not read the settings file.")? {
+            let file: File =
+                serde_json::from_slice(&bytes).map_err(|_| "Invalid settings file.")?;
             if file.version != 1 {
                 return Err("Unrecognized settings version.".into());
             }
@@ -346,11 +347,12 @@ impl Store {
             return Err("Settings exceed the 64 KiB limit.".into());
         }
         let path = self.path.as_ref().ok_or("No settings folder available.")?;
+        // Preserve the draft on failure. File errors can contain private paths.
+        let blocked = "Could not save settings. Check disk space and folder permissions, then try saving again.";
         fs::create_dir_all(path.parent().ok_or("Invalid settings folder.")?)
-            .map_err(|e| e.to_string())?;
-        let next =
-            atomic_file::stage(path, |file| file.write_all(&bytes)).map_err(|e| e.to_string())?;
-        if read(path).map_err(|e| e.to_string())? != self.bytes {
+            .map_err(|_| blocked)?;
+        let next = atomic_file::stage(path, |file| file.write_all(&bytes)).map_err(|_| blocked)?;
+        if read(path).map_err(|_| blocked)? != self.bytes {
             return Err("Settings changed on disk. Restart Blue before applying changes.".into());
         }
         if self.bytes.is_some() {
@@ -358,7 +360,7 @@ impl Store {
         } else {
             next.persist_noclobber(path)
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| blocked)?;
         self.bytes = Some(bytes);
         self.defaults = defaults;
         self.unpublished = false;

@@ -384,6 +384,11 @@ pub enum EngineError {
         message: String,
     },
     Performance(String),
+    /// An otherwise completed qualified pass failed solely on its terminal count.
+    CsoundErrors {
+        count: u32,
+        message: String,
+    },
     Exited {
         status: std::process::ExitStatus,
         output: String,
@@ -411,7 +416,9 @@ impl fmt::Display for EngineError {
             Self::Rejected { command, message } => {
                 write!(f, "Blue Engine rejected {command}: {message}")
             }
-            Self::Performance(message) => write!(f, "Blue Engine performance failed: {message}"),
+            Self::Performance(message) | Self::CsoundErrors { message, .. } => {
+                write!(f, "Blue Engine performance failed: {message}")
+            }
             Self::Exited { status, output } => write!(f, "Blue Engine exited ({status}): {output}"),
             Self::Worker => write!(f, "Blue Engine worker closed"),
         }

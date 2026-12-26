@@ -13,6 +13,7 @@ mod history;
 mod macos;
 mod menus;
 mod panels;
+mod preference_warnings;
 mod project;
 mod recents;
 mod recovery;
@@ -689,7 +690,9 @@ fn main() -> std::io::Result<()> {
         .run(move |cx| {
             configure(cx);
             zoom::preferences::migrate_legacy();
-            zoom::install(cx, Some(zoom::preferences::Preferences::open()));
+            preference_warnings::install(cx);
+            let zoom = zoom::preferences::Preferences::open(preference_warnings::Reporter::get(cx));
+            zoom::install(cx, Some(zoom));
             recents::install(cx);
             recovery::install(cx);
             settings::install(cx);

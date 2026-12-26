@@ -487,14 +487,8 @@ impl FailedEffects {
     /// `replaced` says that Apply to Audio has sent instruments in this run.
     /// From then on no total of Csound errors ends it, whichever instrument
     /// they came from. Losing the engine or process is another error.
-    fn account_for(&self, error: &EngineError, replaced: bool) -> bool {
-        let expected = format!("Csound reported {} performance error(s)", self.count);
-        // The engine's recent output follows the reason.
-        matches!(error, EngineError::Performance(message)
-        if message.lines().next().is_some_and(|line| {
-            (self.count > 0 && line == expected)
-                || (replaced && line.ends_with("performance error(s)"))
-        }))
+    fn account_for(&self, count: u32, replaced: bool) -> bool {
+        count > 0 && (replaced || usize::try_from(count) == Ok(self.count))
     }
 }
 
@@ -821,10 +815,10 @@ impl Request {
             while !cancelled.load(Ordering::Acquire) {
                 let state = match session.state() {
                     Ok(state) => state,
-                    Err(error) if failed.account_for(&error, machines.explains_errors()) => {
-                        if let EngineError::Performance(message) = &error {
-                            capture(unshown(&shown, message).as_bytes(), self.log.clone());
-                        }
+                    Err(EngineError::CsoundErrors { count, message })
+                        if failed.account_for(count, machines.explains_errors()) =>
+                    {
+                        capture(unshown(&shown, &message).as_bytes(), self.log.clone());
                         self.queue.finish_pass()?;
                         ended_with_failed_effects = true;
                         break;
@@ -1623,19 +1617,16 @@ mod tests {
     }
 
     #[test]
-    fn after_an_apply_csound_error_totals_end_nothing_but_engine_loss_does() {
-        let csound = EngineError::Performance(
-            "Csound reported 3 performance error(s)\nPERF ERROR in instr 2".into(),
-        );
-        let failed = FailedEffects::default();
-        assert!(!failed.account_for(&csound, false));
-        assert!(failed.account_for(&csound, true));
-        for lost in [
-            EngineError::Performance("engine stopped with Error".into()),
-            EngineError::Worker,
-        ] {
-            assert!(!failed.account_for(&lost, true), "{lost}");
-        }
+    fn only_matching_counts_are_explained_until_an_apply() {
+        let mut failed = FailedEffects::default();
+        assert!(!failed.account_for(3, false));
+        assert!(failed.account_for(3, true));
+        assert!(!failed.account_for(0, true));
+        assert!(failed.observe(blue_data::project::EFFECT_FAILED.as_bytes()));
+        assert!(failed.account_for(1, false));
+        assert!(!failed.account_for(2, false));
+        assert!(failed.account_for(2, true));
+        assert!(!FailedEffects::default().account_for(1, false));
     }
 
     #[test]

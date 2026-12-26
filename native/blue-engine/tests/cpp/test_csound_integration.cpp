@@ -87,6 +87,30 @@ void checkQualifiedOrdinaryStartup() {
   }
 }
 
+void checkQualifiedErrorCount() {
+  using namespace blue;
+  if (!CsoundLoader::csoundErrCnt) return;
+  CsoundEngine engine;
+  engine.setThreadPriorityElevationEnabled(false);
+  const std::vector<std::pair<std::string, double>> controls;
+  require(engine.create() && engine.setOption("-+rtaudio=null -n -d -m0") &&
+              engine.compileOrc("sr=48000\nksmps=32\nnchnls=2\n0dbfs=1\n"
+                                "instr 1\niInvalid table 0, 9999\nendin\n") &&
+              engine.readScore("i1 0 .05\nf0 .1") && engine.start(&controls),
+          "Could not start the deleted-note fixture");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (engine.isRunning() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  const auto failed = engine.getStateSnapshot();
+  require(failed.stopReason == EngineStopReason::FAILED && failed.passId != 0 &&
+              failed.failureReason == EngineFailureReason::CSOUND_ERRORS && failed.csoundErrors == 1,
+          "A deleted note must report one counted failure on the active pass");
+  engine.destroy();
+  const auto empty = engine.getStateSnapshot();
+  require(empty.failureReason == EngineFailureReason::OTHER && !empty.csoundErrors && !empty.passId,
+          "Destroyed engine retained the failed pass");
+}
+
 void checkStockScoreWakesWhenParked() {
   using namespace blue;
   using Kind = RuntimeScoreSharedKind;
@@ -3390,6 +3414,7 @@ int main(int argc, char **argv) {
     }
 
     checkQualifiedOrdinaryStartup();
+    checkQualifiedErrorCount();
     if (mode == "--qualified-start-only") return 0;
 
     blue::CsoundEngine engine;

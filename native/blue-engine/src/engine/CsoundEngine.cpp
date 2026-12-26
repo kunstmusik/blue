@@ -221,6 +221,7 @@ EngineStateSnapshot CsoundEngine::getStateSnapshot() const {
       lastError_,
       passId_,
       csoundErrors_,
+      failureReason_,
   };
 }
 
@@ -259,12 +260,14 @@ void CsoundEngine::transitionState(EngineLifecycleState state,
                                    EngineStopReason stopReason,
                                    const std::string &lastError,
                                    bool newPass,
-                                   std::optional<int32_t> csoundErrors) {
+                                   std::optional<int32_t> csoundErrors,
+                                   EngineFailureReason failureReason) {
   EngineStateSnapshot snapshot;
   {
     std::lock_guard<std::mutex> lock(stateMutex_);
     state_ = state;
     stopReason_ = stopReason;
+    failureReason_ = stopReason == EngineStopReason::FAILED ? failureReason : EngineFailureReason::OTHER;
     if (state == EngineLifecycleState::RUNNING || state == EngineLifecycleState::STOPPED)
       running_.store(state == EngineLifecycleState::RUNNING, std::memory_order_release);
     if (!lastError.empty() || stopReason == EngineStopReason::FAILED) {
@@ -296,6 +299,7 @@ void CsoundEngine::transitionState(EngineLifecycleState state,
         lastError_,
         passId_,
         csoundErrors_,
+        failureReason_,
     };
   }
 
@@ -2545,7 +2549,9 @@ void CsoundEngine::performThread() {
   // A positive perform result can include a note that Csound deleted after
   // an init/performance error. Only ordinary qualified playback requires a
   // clean whole pass. Shared playback has per-operation failure receipts.
+  EngineFailureReason failureReason = EngineFailureReason::OTHER;
   if (qualifiedPass_ && stopReason == EngineStopReason::COMPLETED && csoundErrors.value_or(0) > 0) {
+    failureReason = EngineFailureReason::CSOUND_ERRORS;
     stopReason = EngineStopReason::FAILED;
     terminalError = "Csound reported " + std::to_string(*csoundErrors) + " performance error(s)";
   }
@@ -2604,7 +2610,8 @@ void CsoundEngine::performThread() {
   if (preservePerformanceState) {
     running_.store(false, std::memory_order_release);
   } else {
-    transitionState(EngineLifecycleState::STOPPED, stopReason, terminalError, false, csoundErrors);
+    transitionState(EngineLifecycleState::STOPPED, stopReason, terminalError, false, csoundErrors,
+                    failureReason);
   }
 
   // Csound 7.0 leaves its recursive API lock held on an exitnow jump (fixed

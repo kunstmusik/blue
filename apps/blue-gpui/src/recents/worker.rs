@@ -77,6 +77,7 @@ fn run(
     publish: mpsc::Sender<Batch>,
     merge: impl Fn(&Path, &[Operation]) -> Result<Vec<PathBuf>, storage::MergeError>,
 ) {
+    let mut failed = false;
     while let Ok(command) = commands.recv() {
         let mut batch = Vec::new();
         #[cfg(test)]
@@ -95,13 +96,11 @@ fn run(
             }
         }
         if !batch.is_empty() {
-            let result = merge(&path, &batch).inspect_err(|failure| {
-                eprintln!(
-                    "Cannot save recent projects to {}: {}",
-                    path.display(),
-                    failure.error
-                );
-            });
+            let result = merge(&path, &batch);
+            if !failed && let Err(failure) = &result {
+                eprintln!("Cannot save recent projects: {:?}", failure.error.kind());
+            }
+            failed = result.is_err();
             let _ = publish.send(Batch {
                 count: batch.len(),
                 result,

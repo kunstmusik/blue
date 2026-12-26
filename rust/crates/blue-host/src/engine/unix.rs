@@ -1381,16 +1381,8 @@ impl<'a> Peer<'a> {
     }
 
     fn state(&mut self, deadline: Instant) -> Result<EngineState, EngineError> {
-        let state = protocol::state(self.send(Request::State, &[], deadline)?)?;
-        self.observations.observe(&state)?;
-        if state.sequence < self.sequence {
-            return Err(EngineError::Protocol("stale lifecycle sequence"));
-        }
-        self.sequence = state.sequence;
-        if state.stop_reason == StopReason::Error {
-            return Err(EngineError::Performance(state.last_error));
-        }
-        Ok(state)
+        let report = protocol::state_report(self.send(Request::State, &[], deadline)?)?;
+        self.observations.poll(report, &mut self.sequence)
     }
 
     fn wait(&mut self, timeout: Duration) -> Result<EngineState, EngineError> {
@@ -1826,8 +1818,9 @@ pub(super) fn run(
         let outcome = outcome.map_err(|mut error| {
             if config.project.is_some() {
                 peer.child.drain();
-                if let EngineError::Performance(message) | EngineError::Rejected { message, .. } =
-                    &mut error
+                if let EngineError::Performance(message)
+                | EngineError::CsoundErrors { message, .. }
+                | EngineError::Rejected { message, .. } = &mut error
                 {
                     message.push('\n');
                     message.push_str(&peer.child.output_snapshot());

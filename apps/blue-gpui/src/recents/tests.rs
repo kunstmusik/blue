@@ -556,3 +556,36 @@ fn failed_clear_preserves_concurrent_pending_record_and_forget() {
     assert_eq!(errors.len(), 1);
     assert_eq!(recent.paths, [c, a]);
 }
+
+#[gpui::test]
+fn failed_record_warns_without_paths_and_retry_merges_another_writer(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    cx.add_empty_window();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("recent-projects");
+    let local = dir.path().join("private.blue");
+    let other = dir.path().join("other.blue");
+    cx.update(|cx| {
+        crate::preference_warnings::install(cx);
+        install_at(storage.clone(), cx);
+    });
+    fs::create_dir(&storage).unwrap();
+    cx.update(|cx| record(&local, cx));
+    flush(cx);
+    cx.read(|cx| assert_eq!(paths(cx), std::slice::from_ref(&local)));
+    let (_, message) = cx.pending_prompt().unwrap();
+    assert!(message.contains("recent projects"));
+    assert!(!message.contains("private.blue"));
+    cx.simulate_prompt_answer("OK");
+
+    fs::remove_dir(&storage).unwrap();
+    merge(&storage, &[Operation::Record(other.clone())]).unwrap();
+    cx.update(|cx| record(&local, cx));
+    flush(cx);
+    assert_eq!(load(&storage).unwrap(), [local.clone(), other.clone()]);
+    cx.read(|cx| {
+        assert_eq!(paths(cx), [local, other]);
+        assert!(!Reporter::get(cx).failed(Preference::RecentProjects));
+    });
+    assert!(!cx.has_pending_prompt());
+}
