@@ -5,6 +5,40 @@ use super::*;
 use crate::workbench::{EditOwner, files};
 
 impl Timeline {
+    pub(super) fn audition_capture(
+        &self,
+        canvas: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        canvas.when_some(self.painted_audition.clone(), |canvas, run| {
+            canvas.capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                this.interrupt_audition(&run, window, cx);
+            }))
+        })
+    }
+
+    // Do not prevent default, move focus or consume the gesture. The same
+    // mouse down still belongs to the object or background beneath it.
+    pub(super) fn interrupt_audition(
+        &self,
+        painted: &Arc<AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) || !self.curve_host(window, cx) {
+            return;
+        }
+        self.player.update(cx, |player, cx| {
+            if player
+                .standalone_audition()
+                .is_some_and(|run| Arc::ptr_eq(painted, &run))
+            {
+                player.stop();
+                cx.notify();
+            }
+        });
+    }
+
     pub(super) fn allow_score_press(
         entity: &Entity<Self>,
         owner: &Entity<crate::workbench::Workbench>,

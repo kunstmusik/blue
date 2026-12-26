@@ -269,15 +269,6 @@ fn bind_actions(cx: &mut App) {
             None,
         ),
         KeyBinding::new("shift-escape", ToggleGroupZoom, None),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-f"
-            } else {
-                "ctrl-shift-f"
-            },
-            ToggleFollow,
-            None,
-        ),
         KeyBinding::new(new, NewProject, None),
         KeyBinding::new(open, OpenProject, None),
         KeyBinding::new(close, CloseWindow, None),

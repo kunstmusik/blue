@@ -655,3 +655,121 @@ fn shared_sound_object_drop_and_paste_confirm_the_current_choice(cx: &mut TestAp
             .contains("613")
     }));
 }
+
+#[gpui::test]
+fn phase_237_audition_stop_preserves_the_same_press_and_its_gesture(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, &score());
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let start = |view: &mut VisualTestContext| {
+        view.update(|_, cx| {
+            let transport = p.read(cx).transport().unwrap().clone();
+            player.update(cx, |player, cx| {
+                player.set_test_audition(transport);
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+    };
+    let stopped = |cx: &App| !player.read(cx).active();
+    let mods = Modifiers::default();
+    let first = bounds(&mut view, FIRST);
+    let second = bounds(&mut view, BASS);
+    start(&mut view);
+    click(&mut view, BASS);
+    assert!(cx.read(stopped));
+    assert_eq!(cx.read(|cx| p.read(cx).score_selection().len()), 1);
+
+    start(&mut view);
+    let from = point(second.right() + px(10.), first.top() + px(2.));
+    let to = point(first.left() - px(10.), second.bottom() - px(2.));
+    start_drag(&mut view, from, to, mods);
+    assert!(cx.read(stopped));
+    view.simulate_mouse_up(to, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| p.read(cx).score_selection().len()), 2);
+    view.simulate_click(from, mods);
+    view.run_until_parked();
+    let geometry = |cx: &App| {
+        let groups = p.read(cx).history().unwrap().document().score_timeline();
+        let item = &groups[0].layers[0].objects[0];
+        (item.start_beat, item.duration_beats)
+    };
+    for (resize, expected) in [(false, (2., 1.)), (true, (1., 2.))] {
+        start(&mut view);
+        let from = if resize {
+            point(first.right() - px(2.), first.center().y)
+        } else {
+            first.center()
+        };
+        let to = from + point(first.size.width, px(0.));
+        start_drag(&mut view, from, to, mods);
+        assert!(cx.read(stopped));
+        assert_eq!(cx.read(geometry), (1., 1.));
+        view.simulate_mouse_up(to, Left, mods);
+        view.run_until_parked();
+        assert_eq!(cx.read(geometry), expected);
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(geometry), (1., 1.));
+        assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+    }
+}
+
+#[gpui::test]
+fn phase_237_canvas_ignores_preparation_replacement_and_shared_playback(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, &score());
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let transport = cx.read(|cx| p.read(cx).transport().unwrap().clone());
+    let old = view.update(|_, cx| {
+        player.update(cx, |run, cx| {
+            run.set_test_audition(transport.clone());
+            let token = run.standalone_audition().unwrap();
+            run.set_test_elapsed(None);
+            cx.notify();
+            token
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, FIRST);
+    assert!(cx.read(|cx| player.read(cx).active()));
+    view.update(|window, cx| {
+        player.update(cx, |run, cx| {
+            run.set_test_audition(transport);
+            cx.notify();
+        });
+        let timeline = shell.read(cx).timeline.clone().unwrap();
+        timeline.update(cx, |timeline, cx| {
+            timeline.interrupt_audition(&old, window, cx)
+        });
+    });
+    view.run_until_parked();
+    click(&mut view, "timeline-layer-resize-0-0");
+    assert!(cx.read(|cx| player.read(cx).standalone_audition().is_some()));
+    let ruler = bounds(&mut view, "timeline-ruler");
+    view.simulate_click(
+        point(ruler.left() + px(20.), ruler.center().y),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert!(cx.read(|cx| player.read(cx).standalone_audition().is_some()));
+    view.update(|_, cx| {
+        player.update(cx, |run, cx| {
+            run.set_test_pass(0.);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    click(&mut view, FIRST);
+    assert!(cx.read(|cx| player.read(cx).active()));
+    let (commands, _status) = view.update(|_, cx| {
+        let doc = p.read(cx).history().unwrap().document().clone();
+        player.update(cx, |run, cx| {
+            cx.notify();
+            run.install_test_clips_launcher(&doc, true, true, 48_000., 64, vec![])
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, BASS);
+    assert!(cx.read(|cx| player.read(cx).clips_status().unwrap().audition_active));
+    assert!(commands.try_recv().is_err());
+}

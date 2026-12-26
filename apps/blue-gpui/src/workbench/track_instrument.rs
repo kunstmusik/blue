@@ -842,7 +842,7 @@ impl Render for TrackInstrumentFrame {
             root: cx.entity_id(),
         };
         if let Some(owner) = self.owner.upgrade() {
-            body = route.bind(body, owner.read(cx), cx);
+            body = route.bind(body, &owner, window, cx);
         }
         crate::window_frame::frame(
             body.child(div().flex_1().min_w_0().min_h_0().child(self.view.clone())),

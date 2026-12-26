@@ -1158,6 +1158,24 @@ impl Player {
         Some((run.cancelled.clone(), self.elapsed().is_some()))
     }
 
+    /// A standalone selection, once its clock has actually started. Shared
+    /// auditions live on the launcher and must never stop their parent run.
+    pub(crate) fn standalone_audition(&self) -> Option<Arc<AtomicBool>> {
+        let run = self.server.as_ref()?;
+        run.audition.as_ref()?;
+        self.elapsed()?;
+        Some(run.token())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_audition(&mut self, transport: blue_data::project::Transport) {
+        self.set_test_pass(0.);
+        self.server.as_mut().unwrap().audition = Some(AuditionClock {
+            transport,
+            targets: Vec::new(),
+        });
+    }
+
     /// A confirmed ordinary pass at `elapsed` seconds, without an engine.
     #[cfg(test)]
     pub(crate) fn set_test_pass(&mut self, elapsed: f64) {

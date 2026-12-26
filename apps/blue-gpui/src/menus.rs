@@ -15,7 +15,13 @@ use std::{ffi::OsString, path::PathBuf, rc::Rc};
 
 pub(crate) const PROJECT_MENU: &str = "Project";
 pub(crate) const FOLLOW_ON_START: &str = "Enable follow playback on render start";
-pub(crate) const FOLLOW_PLAYBACK: &str = "Follow playback by scrolling score";
+// Follow uses raw key-down to distinguish repeats. GPUI cannot infer a
+// shortcut label for this action from its global binding table.
+pub(crate) const FOLLOW_PLAYBACK: &str = if cfg!(target_os = "macos") {
+    "Follow playback by scrolling score (⌘⇧F)"
+} else {
+    "Follow playback by scrolling score (Ctrl+Shift+F)"
+};
 pub(crate) const LOOP_RENDERING: &str = "Toggle Loop Rendering";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

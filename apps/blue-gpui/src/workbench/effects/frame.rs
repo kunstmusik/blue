@@ -236,7 +236,7 @@ impl Render for EffectFrame {
             root: cx.entity_id(),
         };
         if let Some(owner) = self.owner.upgrade() {
-            body = route.bind(body, owner.read(cx), cx);
+            body = route.bind(body, &owner, window, cx);
         }
         crate::window_frame::frame(
             body.child(self.surface.clone()),

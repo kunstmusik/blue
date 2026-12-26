@@ -1989,3 +1989,35 @@ fn line_and_zak_line_splitters_drag_cancel_keyboard_persist_and_keep_history_cle
         None
     );
 }
+
+#[gpui::test]
+fn phase_237_popup_does_not_interrupt_the_next_audition(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let start = |view: &mut VisualTestContext| {
+        view.update(|_, cx| {
+            let transport = p.read(cx).transport().unwrap().clone();
+            player.update(cx, |player, cx| {
+                player.set_test_audition(transport);
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+    };
+    start(&mut view);
+    let from = view.debug_bounds(FIRST).unwrap().center();
+    right_click(&mut view, from);
+    assert!(!cx.read(|cx| player.read(cx).active()));
+    start(&mut view);
+    let choice = from + point(px(43.), px(17.));
+    view.simulate_mouse_move(choice, None, Modifiers::default());
+    view.simulate_click(choice, Modifiers::default());
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            p.read(cx).history().unwrap().undo_label(),
+            Some("Duplicate GenericScore")
+        );
+        assert!(player.read(cx).standalone_audition().is_some());
+    });
+}

@@ -1299,3 +1299,112 @@ fn play_compiles_the_new_score_and_refuses_invalid_xml_without_losing_the_draft(
         }
     }
 }
+
+#[gpui::test]
+fn phase_237_follow_keyboard_respects_repeat_focus_and_detached_dispatch(cx: &mut TestAppContext) {
+    follow_keyboard(cx, false);
+}
+
+#[gpui::test]
+fn phase_237_x11_repeated_down_requires_release_or_deactivation(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(super::frame_actions::SimulateX11));
+    follow_keyboard(cx, true);
+}
+
+fn follow_keyboard(cx: &mut TestAppContext, x11: bool) {
+    use super::registry::PanelKey;
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke};
+    let (_dir, shell, project, mut view) = setup(cx);
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-f"
+    } else {
+        "ctrl-shift-f"
+    };
+    let initial = cx.read(|cx| shell.read(cx).playback_checks(cx));
+    let check = |follow| {
+        cx.read(|cx| {
+            let owner = shell.read(cx);
+            let checks = owner.playback_checks(cx);
+            assert_eq!(checks.follow, follow);
+            assert_eq!(checks.follow_on_start, initial.follow_on_start);
+            assert_eq!(owner.follow(cx), follow);
+            let history = project.read(cx).history().unwrap();
+            assert!(!history.dirty());
+            assert!(history.undo_label().is_none());
+        });
+    };
+    let down = |view: &mut VisualTestContext, held| {
+        view.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(shortcut).unwrap(),
+            prefer_character_input: false,
+            is_held: held,
+        });
+        view.run_until_parked();
+    };
+    let release = |view: &mut VisualTestContext| {
+        // Release modifiers before F.
+        view.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("f").unwrap(),
+        });
+        view.run_until_parked();
+    };
+    let press = |view: &mut VisualTestContext| {
+        down(view, false);
+        down(view, !x11);
+        release(view);
+    };
+    click(&mut view, "blue-follow");
+    check(false);
+    press(&mut view);
+    check(true);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    down(&mut view, false);
+    check(false);
+    view.deactivate_window();
+    view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    press(&mut view);
+    check(true);
+    view.simulate_keystrokes("f");
+    release(&mut view);
+    check(true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |input, cx| input.focus(window, cx));
+    });
+    view.run_until_parked();
+    press(&mut view);
+    check(true);
+    let id = cx.read(|cx| {
+        shell
+            .read(cx)
+            .pane_for(PanelKey::Score, cx)
+            .unwrap()
+            .entity_id()
+            .into()
+    });
+    view.update(|window, cx| shell.update(cx, |s, cx| s.float_panels(id, false, window, cx)));
+    view.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+    let mut detached = VisualTestContext::from_window(host, cx);
+    detached.update(|window, cx| {
+        shell
+            .read(cx)
+            .timeline
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .surface_focus()
+            .focus(window, cx);
+    });
+    detached.run_until_parked();
+    press(&mut detached);
+    check(false);
+    view.dispatch_action(crate::ToggleFollow);
+    view.run_until_parked();
+    check(true);
+}

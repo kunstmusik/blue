@@ -2240,10 +2240,12 @@ impl Render for Workbench {
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_prepare_edit());
         let (can_undo, can_redo) = self.history_actions(p, cx);
         let checks = self.playback_checks(cx);
+        let is_project = p.is_some();
+        let body = frame_actions::project_key_bindings(div(), can_undo, can_redo, window, cx);
         let area = self.area.read(cx);
         // Panels take their own files. Elsewhere only a project opens.
         file_drop::follow_external_drags(file_drop::on_files(
-            self.window_commands(frame_actions::history_bindings(div(), can_undo, can_redo), cx),
+            self.window_commands(body, cx),
             cx,
             |_, _, _, _| {},
         ))
@@ -2322,7 +2324,7 @@ impl Render for Workbench {
         .on_action(cx.listener(|this, _: &crate::ImportOrcSco, window, cx| {
             this.open_source(files::Request::OrcSco, window, cx);
         }))
-        .when(p.is_some(), |el| {
+        .when(is_project, |el| {
             el.on_action(cx.listener(|this, _: &crate::ImportMidiFile, window, cx| {
                 this.import_midi(window, cx);
             }))

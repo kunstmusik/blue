@@ -137,7 +137,7 @@ impl Render for Frame {
                 frame: window.window_handle(),
                 root: cx.entity_id(),
             };
-            body = route.bind(body, workbench, cx);
+            body = route.bind(body, &owner, window, cx);
             body = body.on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
                 this.toggle_local_zoom(window, cx)
             }));
@@ -171,11 +171,29 @@ pub(super) struct FrameRoute {
     pub(super) root: EntityId,
 }
 
+// GPUI's X11 backend reports repeats as fresh key-downs. Other backends
+// supply is_held and may omit key-up for a system shortcut.
+struct FollowPress {
+    down: bool,
+    _activation: Subscription,
+}
+
+#[cfg(test)]
+pub(super) struct SimulateX11;
+#[cfg(test)]
+impl Global for SimulateX11 {}
+
 /// Kit consumes edits in the focused buffer first, but bubbles an exhausted
 /// stack (also read-only inputs). Never turn that into a project edit. Resolve
 /// scope in the source window before forwarding to the owning workbench.
-pub(super) fn history_bindings(mut body: Div, can_undo: bool, can_redo: bool) -> Div {
-    fn replay(action: &dyn Action, window: &mut Window, cx: &mut App) {
+pub(super) fn project_key_bindings(
+    mut body: Div,
+    can_undo: bool,
+    can_redo: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    fn dispatch(action: &dyn Action, window: &mut Window, cx: &mut App) {
         if window.has_active_prompt()
             || window.has_active_dialog(cx)
             || window.has_focused_input(cx)
@@ -192,24 +210,76 @@ pub(super) fn history_bindings(mut body: Div, can_undo: bool, can_redo: bool) ->
     }
     if can_undo {
         body =
-            body.on_action(|_: &input::Undo, window, cx| replay(&crate::UndoProject, window, cx));
+            body.on_action(|_: &input::Undo, window, cx| dispatch(&crate::UndoProject, window, cx));
     }
     if can_redo {
         body =
-            body.on_action(|_: &input::Redo, window, cx| replay(&crate::RedoProject, window, cx));
+            body.on_action(|_: &input::Redo, window, cx| dispatch(&crate::RedoProject, window, cx));
     }
-    body
+    // KeyBinding actions run before key-down listeners and omit is_held.
+    // Resolve text focus in this frame, before forwarding to the owner.
+    let x11 = cx.compositor_name() == "X11";
+    #[cfg(test)]
+    let x11 = x11 || cx.has_global::<SimulateX11>();
+    let pressed = x11.then(|| {
+        window.use_keyed_state(
+            "follow-press",
+            cx,
+            |window, cx: &mut Context<FollowPress>| FollowPress {
+                down: false,
+                _activation: cx.observe_window_activation(window, |press, window, _| {
+                    if !window.is_window_active() {
+                        press.down = false;
+                    }
+                }),
+            },
+        )
+    });
+    if let Some(press) = pressed.clone() {
+        body = body.capture_key_up(move |event, _, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("f") {
+                press.update(cx, |press, _| press.down = false);
+            }
+        });
+    }
+    body.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if !event.keystroke.key.eq_ignore_ascii_case("f") {
+            return;
+        }
+        if let Some(press) = &pressed
+            && press.update(cx, |press, _| std::mem::replace(&mut press.down, true))
+        {
+            return;
+        }
+        let modifiers = Modifiers {
+            platform: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            shift: true,
+            ..Default::default()
+        };
+        if !event.is_held && event.keystroke.modifiers == modifiers {
+            dispatch(&crate::ToggleFollow, window, cx);
+        }
+    })
 }
 
 impl FrameRoute {
-    pub(super) fn bind(&self, mut body: Div, owner: &Workbench, cx: &App) -> Div {
+    pub(super) fn bind(
+        &self,
+        mut body: Div,
+        owner: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let owner = owner.read(cx);
         let project = match &owner.playback {
             Playback::Project(project) => Some(project.read(cx)),
             _ => None,
         };
         let (undo, redo) = owner.history_actions(project, cx);
-        body = history_bindings(body, undo, redo);
-        for action in project_actions(owner, project, undo, redo, cx) {
+        let actions = project_actions(owner, project, undo, redo, cx);
+        body = project_key_bindings(body, undo, redo, window, cx);
+        for action in actions {
             let route = self.clone();
             body = body.on_boxed_action(&*action, move |action, window, cx| {
                 if window.window_handle() == route.frame {
@@ -430,7 +500,7 @@ fn project_actions(
 
 #[cfg(test)]
 mod tests {
-    use super::history_bindings;
+    use super::project_key_bindings;
     use gpui_kit::{
         self as gpui, AppContext, Context, Entity, EntityInputHandler, Focusable,
         InteractiveElement, IntoElement, ParentElement, Render, TestAppContext, Window,
@@ -447,8 +517,8 @@ mod tests {
     }
 
     impl Render for Fields {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            history_bindings(div(), true, true)
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            project_key_bindings(div(), true, true, window, cx)
                 .on_action(|_: &crate::UndoProject, _, _| panic!("input undid project"))
                 .on_action(|_: &crate::RedoProject, _, _| panic!("input redid project"))
                 .child(Input::new(&self.search))

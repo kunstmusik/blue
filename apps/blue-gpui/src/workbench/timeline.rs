@@ -353,6 +353,7 @@ pub(super) struct Timeline {
     pub(super) follow_playhead: bool,
     saved_follow: bool,
     follow_session: Option<Arc<AtomicBool>>,
+    painted_audition: Option<Arc<AtomicBool>>,
     project: Entity<ProjectEditor>,
     groups: Vec<TimelineGroup>,
     track_addresses: crate::workbench::clips::transfer::TrackAddresses,
@@ -647,7 +648,12 @@ impl Timeline {
             {
                 this.work.player_notifications += 1;
             }
-            if !this.stationary_progress(cx) {
+            // The cached canvas captures the run it was drawn for. Refresh
+            // on an audition transition even when the playhead is stationary.
+            let current = this.player.read(cx).standalone_audition();
+            if current.as_ref().map(Arc::as_ptr) != this.painted_audition.as_ref().map(Arc::as_ptr)
+                || !this.stationary_progress(cx)
+            {
                 cx.notify();
             }
         })
@@ -663,6 +669,7 @@ impl Timeline {
             follow_playhead: saved_follow,
             saved_follow,
             follow_session: None,
+            painted_audition: None,
             roll_draft: false,
             mixer_draft: false,
             gesture: None,
@@ -968,7 +975,10 @@ impl Timeline {
         div()
             .id(SharedString::from(item.key.to_opaque_id()))
             .when(copy_focused, |el| el.track_focus(&self.track_copy_focus))
-            .when(self.placement_mode(), |el| el.block_mouse_except_scroll())
+            // Objects occlude the scrolling canvas under them.
+            .when(self.placement_mode(), |el| {
+                self.audition_capture(el.block_mouse_except_scroll(), cx)
+            })
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
             .left(bounds.left())
@@ -1567,6 +1577,7 @@ impl Render for Timeline {
             self.last_start = start;
         }
         let mut breadcrumbs = Vec::with_capacity(self.path.len());
+        self.painted_audition = self.player.read(cx).standalone_audition();
         let sections = self.sections_with_path(|object| {
             breadcrumbs.push((object.key.to_opaque_id(), object.name.clone()));
         });
@@ -1884,6 +1895,7 @@ impl Render for Timeline {
             .child(
                 div()
                     .id("timeline-scroll")
+                    .map(|canvas| self.audition_capture(canvas, cx))
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
