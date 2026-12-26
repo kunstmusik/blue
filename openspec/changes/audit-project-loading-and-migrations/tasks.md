@@ -8,6 +8,8 @@
 - [ ] 1.5 Trace unresolved references in nested PolyObjects and Frozen originals back to the exact source reference, including migrated Tracks. Verify both direct and nested paths.
 - [ ] 1.6 Verify the seven baseline gaps in the crosswalk including beta Pattern groups, old Audio Layers, panning, processors, named chains, PolyObject fields and commented 0dbfs settings. Review the signed BSB envelope exception separately.
 
+- [ ] 1.7 Verify Signed SubList, literal Equals and SL-H05 direct TimeUnit values, distinguishing retention, editing and generation.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run focused tests, `pnpm rust:verify`, `pnpm spec:check` and `git diff --check`. Separate native, Node WASM and Chromium results and note any unrun platform checks.
