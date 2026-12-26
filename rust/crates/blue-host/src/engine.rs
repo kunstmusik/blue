@@ -14,6 +14,8 @@ mod protocol;
 mod shared;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod unix;
+#[cfg(windows)]
+pub(crate) use unix::WindowsFileIdentity;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod zmq;
 use shared::clips::ClipAction;
@@ -507,6 +509,7 @@ enum Preparation {
     TrackMedia(Box<crate::PreparedTrackMedia>),
     Clips {
         score: Box<blue_data::project::PreparedClipScore>,
+        media: Option<Box<crate::PreparedTrackMedia>>,
         loop_range: Option<(f64, f64)>,
     },
     LiveMixer(unix::LiveMixerPreparation),
@@ -1058,6 +1061,33 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
     ) -> Result<Self, EngineError> {
+        Self::open_launcher(config, score, plan, id, loop_range, None)
+    }
+
+    /// Install a captured one-shot reader in a fresh, parked launcher.
+    pub fn prepare_audio_clip(
+        config: EngineConfig,
+        media: &crate::PreparedClipMedia,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        Self::open_launcher(
+            config,
+            &media.launcher,
+            None,
+            id,
+            None,
+            Some(Box::new(media.recording.clone())),
+        )
+    }
+
+    fn open_launcher(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        plan: Option<&blue_data::project::EnginePlan>,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+        media: Option<Box<crate::PreparedTrackMedia>>,
+    ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             check_clips_catalog(score, plan)?;
@@ -1078,13 +1108,14 @@ impl EngineSession {
                 gates,
                 Some(Preparation::Clips {
                     score: Box::new(score.clone()),
+                    media,
                     loop_range,
                 }),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
-            let _ = (config, score, plan, id, loop_range);
+            let _ = (config, score, plan, id, loop_range, media);
             Err(EngineError::UnsupportedPlatform)
         }
     }

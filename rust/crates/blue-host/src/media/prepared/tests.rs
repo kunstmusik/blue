@@ -25,3 +25,72 @@ fn cancellation_is_checked_before_grant_or_worker_access() {
         Err(TrackMediaPreparationError::Media(EngineError::Cancelled))
     ));
 }
+
+#[test]
+fn captured_bin_rejects_replacement_even_with_matching_bytes_and_times() {
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "blue-capture-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("take.wav");
+    let replacement = root.join("replacement.wav");
+    let bytes = crate::audio_bin::stereo_take();
+    fs::write(&path, &bytes).unwrap();
+    let options = Options {
+        audio_root: Some(root.clone()),
+        ..Default::default()
+    };
+    let mut doc = ProjectDocument::default();
+    assert!(
+        doc.load_xml(
+            include_str!("../../../tests/fixtures/audio-bin.blue"),
+            "take.blue",
+            "test"
+        )
+        .ok
+    );
+    let capture = || {
+        prepare_launcher(&doc, false, &options)
+            .unwrap()
+            .2
+            .unwrap()
+            .recording
+    };
+    let original = capture();
+    let (file, before) = open_source(&path).unwrap();
+    let metadata = file.metadata().unwrap();
+    fs::write(&replacement, &bytes).unwrap();
+    let times = fs::FileTimes::new().set_modified(metadata.modified().unwrap());
+    #[cfg(windows)]
+    let times = {
+        use std::os::windows::fs::FileTimesExt;
+        times.set_created(metadata.created().unwrap())
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+    fs::rename(&path, root.join("old.wav")).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    #[cfg(windows)]
+    assert_eq!(
+        fs::metadata(&path).unwrap().created().unwrap(),
+        metadata.created().unwrap()
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap(),
+        metadata.modified().unwrap()
+    );
+    assert!(verify_open_source(&path, &before, &file).is_err());
+    assert!(original.verify_sources(|| Ok(())).is_err());
+    capture().verify_sources(|| Ok(())).unwrap();
+    drop((file, before, original));
+    fs::remove_dir_all(root).unwrap();
+}

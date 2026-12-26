@@ -675,3 +675,12 @@ Clips SHALL accept a direct SCORE Machine with CSOUND_SCORE notes targeting exis
 
 - **WHEN** a Machine needs scripting, private audio or an unresolved target
 - **THEN** preflight names the clip and refuses it without calling a host or changing Blue Live eligibility
+
+### Requirement: Original audio bin preparation
+
+Preparation SHALL describe one eligible bounded Original WAV excerpt on its Track with finite frame and launch bounds independent of filesystem access.
+
+#### Scenario: Wrong profile
+
+- **WHEN** a bin needs stretching, looping or an unsupported channel layout
+- **THEN** preparation refuses that bin explicitly without losing its saved settings

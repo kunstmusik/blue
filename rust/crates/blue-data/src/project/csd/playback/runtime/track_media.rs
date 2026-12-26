@@ -377,7 +377,7 @@ impl ProjectDocument {
     }
 }
 
-fn resolve(host: &mut CompileHost<'_>, file: &str) -> Result<AudioSource, CompileError> {
+pub(super) fn resolve(host: &mut CompileHost<'_>, file: &str) -> Result<AudioSource, CompileError> {
     let reply = host(HostRequest::Audio { path: file.into() }).map_err(|error| {
         CompileError::new(PATH, format!("Cannot prepare audio {file:?}: {error}"))
     })?;
@@ -415,7 +415,7 @@ fn resolve(host: &mut CompileHost<'_>, file: &str) -> Result<AudioSource, Compil
     })
 }
 
-fn qualify_cursor(
+pub(super) fn qualify_cursor(
     rendered_end: u64,
     offset: f64,
     sample_rate: u32,
@@ -445,7 +445,7 @@ fn absolute_path(path: &str) -> bool {
         || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
-fn startup(
+pub(super) fn startup(
     data: &crate::project::BlueData,
     header: String,
     outputs: u32,

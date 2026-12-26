@@ -583,3 +583,9 @@ impl Item {
         Ok(item)
     }
 }
+
+impl Clips {
+    pub(super) fn starts_from_beginning(&self) -> bool {
+        self.launch == ClipLaunchMode::TriggerFromStart
+    }
+}

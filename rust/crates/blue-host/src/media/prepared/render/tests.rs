@@ -172,7 +172,8 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     ));
     assert_eq!(first.bytes, initial);
 
-    let (reply, next) = capture_source(&original, &mut Budget::default(), &mut || Ok(())).unwrap();
+    let (reply, next, _) =
+        capture_source(&original, &mut Budget::default(), &mut || Ok(())).unwrap();
     assert!(matches!(
         reply,
         HostReply::Audio {
@@ -231,6 +232,11 @@ fn two_readers() -> (
         .prepare_track_score(&mut |_| Ok(reply.clone()))
         .unwrap();
     let source = Source {
+        identity: super::super::open_source(
+            &std::env::current_exe().unwrap().canonicalize().unwrap(),
+        )
+        .unwrap()
+        .1,
         authored: BTreeSet::from(["source.wav".into()]),
         reply,
         recording: Arc::new(Recording { bytes: stereo(1) }),

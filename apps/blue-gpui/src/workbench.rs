@@ -1460,9 +1460,11 @@ impl Workbench {
     }
 
     fn joinable_run(&self, cx: &App) -> Option<(u64, u64)> {
-        let status = self.player.read(cx).clips_status()?;
+        let player = self.player.read(cx);
+        let status = player.clips_status()?;
         let state = status.state.as_ref()?;
-        (!status.audition_active
+        (!player.audio_bin_active()
+            && !status.audition_active
             && !state.audition_active
             // A session compiled again may gain a Score.
             && (status.score_end.is_some() || self.recompiles(cx))
@@ -1478,7 +1480,7 @@ impl Workbench {
         use blue_host::engine::ScheduledTransport;
         let player = self.player.read(cx);
         if let Some(status) = player.clips_status() {
-            if status.audition_active {
+            if player.audio_bin_active() || status.audition_active {
                 return None;
             }
             let state = status.state.as_ref()?;

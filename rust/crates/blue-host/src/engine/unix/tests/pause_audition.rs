@@ -11,6 +11,9 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     let mut data: serde_json::Value = serde_json::from_str(protocol::CAPABILITIES).unwrap();
     let features = data["features"].as_array_mut().unwrap();
     features.push("runtime-score-shared-v1".into());
+    if mode.starts_with("clips-audition-bin-") && !mode.ends_with("-no-wide") {
+        features.push("runtime-score-wide-pfields-v1".into());
+    }
     if mode.ends_with("-catalog") {
         features.push("batch-channels-v1".into());
         features.push("batch-gate-writes-v1".into());
@@ -213,6 +216,14 @@ impl Script {
                     self.owner = u64_at(payload, 4);
                 }
                 let rev = u64_at(payload, 20);
+                match mode {
+                    "clips-audition-bin-wrong" => {
+                        return shared_result(rev + 1, 0, 1, 0, rev, None);
+                    }
+                    "clips-audition-bin-lost" => thread::sleep(Duration::from_secs(2)),
+                    "clips-audition-bin-exit" => std::process::exit(1),
+                    _ => {}
+                }
                 self.revision = rev;
                 let body_size = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
                 let meta = &payload[4 + body_size..];
@@ -892,5 +903,67 @@ fn shared_audition_lifecycle_race_and_rejection_keep_clips_session_usable() {
         session.stop().unwrap();
     }
     let _ = Owner::default();
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn audio_bin_requires_the_reader_and_its_exact_install_receipt() {
+    let private = Private::new().unwrap();
+    let mut doc = ProjectDocument::default();
+    assert!(
+        doc.load_xml(
+            include_str!("../../../../tests/fixtures/audio-bin.blue"),
+            "take.blue",
+            "reader"
+        )
+        .ok
+    );
+    fs::write(
+        private.dir.join("take.wav"),
+        crate::audio_bin::stereo_take(),
+    )
+    .unwrap();
+    let options = crate::Options {
+        audio_root: Some(private.dir.clone()),
+        ..Default::default()
+    };
+    let (_, _, media) = crate::prepare_launcher(&doc, false, &options).unwrap();
+    let media = media.unwrap();
+    for case in ["no-wide", "undeclared", "synth", "wrong", "lost", "exit"] {
+        let name = format!("clips-audition-bin-{case}");
+        let (config, trace) = scripted(&private, &name);
+        let mut trial = media.clone();
+        if matches!(case, "undeclared" | "synth") {
+            let startup = trial.launcher.startup.csd_text.replace(
+                ";@blue-shared-prepared-readers 1",
+                if case == "undeclared" {
+                    ""
+                } else {
+                    ";@blue-shared-prepared-readers 2"
+                },
+            );
+            trial.launcher.startup.csd_text = startup.clone();
+            trial.recording.score.startup.csd_text = startup;
+        }
+        let err = EngineSession::prepare_audio_clip(config, &trial, 1).unwrap_err();
+        let requests = fs::read(&trace).unwrap();
+        let publications = requests.iter().filter(|&&c| c == 0x36).count();
+        assert_eq!(
+            publications,
+            usize::from(matches!(case, "wrong" | "lost" | "exit")),
+            "{case}: {err}"
+        );
+        assert!(
+            !requests.contains(&5),
+            "{case}: start requested without install"
+        );
+        let address = fs::read(trace.with_extension("control")).unwrap();
+        let socket = std::path::Path::new(std::ffi::OsStr::from_bytes(&address[b"ipc://".len()..]));
+        assert!(
+            !socket.parent().unwrap().exists(),
+            "{case}: stale private copy"
+        );
+    }
     fs::remove_dir_all(&private.dir).unwrap();
 }

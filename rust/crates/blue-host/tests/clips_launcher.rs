@@ -942,3 +942,294 @@ fn shared_launcher_installs_saved_range_before_either_participant_starts() {
         assert!(gain_over(&pcm, wrap_frame + 2 * BLOCK, 650., 960) > 0.04);
     }
 }
+
+const AUDIO_BIN: &str = include_str!("fixtures/audio-bin.blue");
+
+fn audio_document(xml: &str) -> ProjectDocument {
+    let mut doc = ProjectDocument::default();
+    let load = doc.load_xml(xml, "audio-bin.blue", "audio-bin");
+    assert!(load.ok, "{load:?}");
+    doc
+}
+
+#[test]
+fn audio_bins_require_an_authorized_reader() {
+    let doc = audio_document(AUDIO_BIN);
+    assert!(
+        doc.prepare_clip_score()
+            .unwrap_err()
+            .message
+            .contains("Audio bins")
+    );
+    assert!(
+        doc.check_clip_playback("hit", Some("take")).unwrap()[0]
+            .message
+            .contains("grant")
+    );
+}
+
+#[path = "fixtures/audio_bin.rs"]
+mod audio_bin;
+use audio_bin::stereo_take;
+
+fn audio_options(root: &Capture) -> blue_host::Options {
+    blue_host::Options {
+        audio_root: Some(root.0.canonicalize().unwrap()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn audio_launch_rejects_missing_or_escaped_sources_and_cancelled_captures() {
+    let root = Capture::new();
+    let doc = audio_document(AUDIO_BIN);
+    let prepare = |options: &blue_host::Options| blue_host::prepare_launcher(&doc, false, options);
+    let options = audio_options(&root);
+    assert!(prepare(&options).is_err());
+    let source = root.0.join("take.wav");
+    fs::write(&source, b"truncated").unwrap();
+    assert!(prepare(&options).is_err());
+    fs::remove_file(&source).unwrap();
+    let outside = Capture::new();
+    fs::write(outside.0.join("escape.wav"), stereo_take()).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("escape.wav"), &source).unwrap();
+    assert!(prepare(&options).is_err());
+    fs::remove_file(&source).unwrap();
+    fs::write(root.0.join("inside.wav"), stereo_take()).unwrap();
+    std::os::unix::fs::symlink(root.0.join("inside.wav"), &source).unwrap();
+    assert!(prepare(&Default::default()).is_err());
+    let (score, plan, media) = prepare(&options).unwrap();
+    assert!(media.is_some());
+    assert!(plan.matches_shared_startup(&score.document, score.revision, &score.startup));
+    assert!(
+        doc.project()
+            .unwrap()
+            .save_xml()
+            .contains("<audioFile>take.wav</audioFile>")
+    );
+    options
+        .cancelled
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(prepare(&options).is_err());
+}
+
+#[test]
+fn audio_bin_retired_grant_cannot_reopen_from_a_snapshot() {
+    let root = Capture::new();
+    fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+    let doc = audio_document(AUDIO_BIN);
+    let options = audio_options(&root);
+    let stale = options.clone();
+    blue_host::prepare_launcher(&doc, false, &stale).unwrap();
+    options
+        .audio_revoked
+        .store(true, std::sync::atomic::Ordering::Release);
+    fs::remove_file(root.0.join("take.wav")).unwrap();
+    let error = blue_host::prepare_launcher(&doc, false, &stale)
+        .err()
+        .unwrap();
+    assert!(error.contains("withdrawn"), "{error}");
+}
+
+fn disk_pcm(root: &Capture, options: &blue_host::Options) -> Vec<u8> {
+    let (head, clips) = AUDIO_BIN.split_once("<clips ").unwrap();
+    let audio = clips
+        .split_once("<audioClip>")
+        .unwrap()
+        .1
+        .split_once("</audioClip>")
+        .unwrap()
+        .0;
+    let xml = format!("{head}</blueData>").replace(
+        r#"uniqueId="first"/>"#,
+        &format!(r#"uniqueId="first"><audioClip>{audio}</audioClip></track>"#),
+    );
+    let doc = audio_document(&xml);
+    let offline = blue_host::compile_observed(&doc, true, options).0.unwrap();
+    let input = root.0.join("offline.csd");
+    let output = root.0.join("reference.raw");
+    fs::write(&input, offline).unwrap();
+    let result = std::process::Command::new(root.config("unused").executable)
+        .current_dir(&root.0)
+        .args(["--run-csound", "--", "-h", "-s", "-o"])
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::read(output).unwrap()
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn original_audio_bin_launch_and_replay() {
+    let root = Capture::new();
+    let doc = audio_document(AUDIO_BIN);
+    let options = audio_options(&root);
+    fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+    let rendered = disk_pcm(&root, &options);
+    assert!(rendered.len() >= 24000 * 4);
+    for run in 1..=2 {
+        let (_, plan, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        plan.live_state(&doc).unwrap();
+        let name = format!("launch-{run}.pcm");
+        let mut session =
+            EngineSession::prepare_audio_clip(root.config(&name), &media.unwrap(), run).unwrap();
+        let staged = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(&session.launch_name()[..25]);
+        assert!(staged.join("m1.wav").is_file());
+        let ticket = session
+            .reserve_clips(
+                &[ClipLaunch {
+                    track_key: 1,
+                    instance_id: 1,
+                    entry: ClipEntry::FromStart,
+                }],
+                ClipGrid::Immediate,
+                true,
+            )
+            .unwrap();
+        let start = frame(&applied(&mut session, ticket));
+        let state = state_after(&mut session, start + 26000);
+        assert_eq!(state.tracks[0].source, ClipSource::Stopped);
+        session.stop().unwrap();
+        assert!(!staged.exists());
+        let bytes = fs::read(root.0.join(name)).unwrap();
+        assert!(bytes.len() >= 16 + 16 * (start as usize + 26000));
+        for (i, frame) in bytes[16..].chunks_exact(16).enumerate() {
+            let sample = |p: usize| f64::from_le_bytes(frame[p..p + 8].try_into().unwrap());
+            let expected = if (start..start + 24000).contains(&(i as u64)) {
+                let offset = (i - start as usize) * 4;
+                let read = |p: usize| {
+                    f64::from(i16::from_le_bytes(rendered[p..p + 2].try_into().unwrap())) / 32768.
+                };
+                (read(offset), read(offset + 2))
+            } else {
+                (0., 0.)
+            };
+            assert_eq!(
+                (sample(0), sample(8)),
+                expected,
+                "at frame {i} start {start}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn audio_bin_rejects_replaced_source_and_track_stop_releases_only_its_reader() {
+    let root = Capture::new();
+    let doc = audio_document(AUDIO_BIN);
+    let options = audio_options(&root);
+    let source = root.0.join("take.wav");
+    let new = root.0.join("new.wav");
+    fs::write(&source, stereo_take()).unwrap();
+    let capture = || {
+        blue_host::prepare_launcher(&doc, false, &options)
+            .unwrap()
+            .2
+            .unwrap()
+    };
+    let stale = capture();
+    fs::write(&new, stereo_take()).unwrap();
+    fs::rename(&new, &source).unwrap();
+    assert!(EngineSession::prepare_audio_clip(root.config("stale.pcm"), &stale, 1).is_err());
+    assert!(!root.0.join("stale.pcm").exists());
+    let mut session =
+        EngineSession::prepare_audio_clip(root.config("stop.pcm"), &capture(), 2).unwrap();
+    let launch = ClipLaunch {
+        track_key: 1,
+        instance_id: 1,
+        entry: ClipEntry::FromStart,
+    };
+    let ticket = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let start = frame(&applied(&mut session, ticket));
+    fs::write(&source, vec![0; stereo_take().len()]).unwrap();
+    state_after(&mut session, start + 4096);
+    let stop = session.stop_clip(1, 1).unwrap();
+    let stopped = frame(&applied(&mut session, stop));
+    state_after(&mut session, stopped + 4096);
+    assert!(matches!(
+        session.reserve_clips(&[launch], ClipGrid::Immediate, true),
+        Err(DeliveryError::Rejected(_))
+    ));
+    session.stop().unwrap();
+    let pcm = mono(&root.0.join("stop.pcm"));
+    assert!(
+        pcm[start as usize..start as usize + 4096]
+            .iter()
+            .all(|x| *x == 0.125)
+    );
+    assert!(pcm[(stopped + BLOCK) as usize..].iter().all(|x| *x == 0.));
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn audio_bin_ready_rechecks_launches_but_allows_a_pending_stop_after_source_loss() {
+    let root = Capture::new();
+    let doc = audio_document(AUDIO_BIN);
+    let source = root.0.join("take.wav");
+    let launch = ClipLaunch {
+        track_key: 1,
+        instance_id: 1,
+        entry: ClipEntry::FromStart,
+    };
+    for (run, target) in [
+        (1, ClipSource::Clip(1)),
+        (2, ClipSource::Stopped),
+        (3, ClipSource::Clip(1)),
+        (4, ClipSource::Stopped),
+    ] {
+        let options = audio_options(&root);
+        fs::write(&source, stereo_take()).unwrap();
+        let (_, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        let mut session = EngineSession::prepare_audio_clip(
+            root.config(&format!("ready-{run}.pcm")),
+            &media.unwrap(),
+            run,
+        )
+        .unwrap();
+        let first = session
+            .reserve_clips(&[launch], ClipGrid::Immediate, true)
+            .unwrap();
+        let start = frame(&applied(&mut session, first));
+        let change = ClipChange {
+            track_key: 1,
+            source: target,
+            entry: ClipEntry::FromStart,
+        };
+        let pending = session
+            .reserve_clip_changes(&[change], ClipGrid::Sixteenth, false)
+            .unwrap();
+        let crossing = pending.crossing().unwrap().frame;
+        assert!(crossing > start);
+        if run < 3 {
+            fs::remove_file(&source).unwrap();
+        } else {
+            options
+                .audio_revoked
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let result = session.ready_clips(&pending);
+        if target == ClipSource::Stopped {
+            result.unwrap();
+            assert_eq!(frame(&applied(&mut session, pending)), crossing);
+            assert_eq!(
+                state_after(&mut session, crossing + BLOCK).tracks[0].source,
+                ClipSource::Stopped
+            );
+        } else {
+            assert!(matches!(result, Err(DeliveryError::Rejected(_))));
+        }
+        session.stop().unwrap();
+    }
+}

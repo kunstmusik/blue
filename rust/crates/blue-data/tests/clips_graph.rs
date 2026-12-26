@@ -763,3 +763,94 @@ fn unsupported_sibling_is_local_but_an_already_scripted_pass_needs_replay() {
     );
     assert!(original.prepare_clip_score().is_ok());
 }
+
+#[test]
+fn audio_bin_checks_are_host_free_and_metadata_is_confined_to_the_reader() {
+    let xml = include_str!("../../blue-host/tests/fixtures/audio-bin.blue");
+    let doc = load(xml);
+    let saved = doc.project().unwrap().save_xml();
+    let revision = doc.revision();
+    assert!(doc.has_audio_bins());
+    let diagnostic = doc.check_clip_playback("hit", Some("take")).unwrap();
+    assert_eq!(diagnostic[0].clip_id, "take");
+    assert!(diagnostic[0].message.contains("grant"));
+    let audio = |channels, sample_rate, frames| HostReply::Audio {
+        path: "/grant/take.wav".into(),
+        channels,
+        sample_rate,
+        frames,
+    };
+    for reply in [
+        audio(1, 48000, 48000),
+        audio(2, 44100, 48000),
+        audio(2, 48000, 35999),
+    ] {
+        assert!(
+            doc.prepare_audio_bin(false, &mut |_| Ok(reply.clone()))
+                .is_err()
+        );
+    }
+    let (graph, reader) = doc
+        .prepare_audio_bin(true, &mut |request| {
+            assert!(matches!(request, HostRequest::Audio{path} if path=="take.wav"));
+            Ok(audio(2, 48000, 36000))
+        })
+        .unwrap();
+    assert_eq!(graph.document, doc.document_id());
+    assert_eq!(graph.revision, revision);
+    assert!(graph.events.is_empty() && graph.compiled_graph.is_none());
+    assert!(
+        graph
+            .startup
+            .csd_text
+            .contains(";@blue-shared-prepared-readers 1")
+    );
+    assert!(!graph.startup.csd_text.contains("take.wav"));
+    let event = &reader.events[0];
+    assert_eq!(
+        (event.rendered_start, event.rendered_end, event.entry_frame),
+        (0, 24000, 0)
+    );
+    assert_eq!(event.authored_path, "take.wav");
+    assert_eq!(event.path, "/grant/take.wav");
+    assert_eq!(event.pfields[4], 0.25);
+    assert_eq!(graph.clips[0].events[0].pfields, event.pfields);
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    assert_eq!(doc.revision(), revision);
+}
+
+#[test]
+fn wrong_audio_bin_profiles_are_refused_before_host_access() {
+    let xml = include_str!("../../blue-host/tests/fixtures/audio-bin.blue");
+    for (from, to) in [
+        ("oneShot", "loop"),
+        ("triggerFromStart", "legatoFromProject"),
+        ("<numChannels>2", "<numChannels>1"),
+        ("<channels>2", "<channels>1"),
+        ("take.wav", "take.flac"),
+        (
+            "</audioClip>",
+            r#"<audioProcessing version="1" reverse="true"/></audioClip>"#,
+        ),
+        ("</audioClip>", "<fadeIn>0.1</fadeIn></audioClip>"),
+        (
+            "<score>",
+            r#"<score><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="60" curve="LINEAR"/><tempoPoint beat="0.45" tempo="61"/></tempoMap></timeContext>"#,
+        ),
+        (
+            "<score>",
+            "<globalOrcSco><globalOrc>giTone = 1</globalOrc></globalOrcSco><score>",
+        ),
+    ] {
+        let doc = load(&swap(xml, from, to));
+        assert!(
+            doc.prepare_audio_bin(false, &mut |_| panic!("unexpected host call for {to}"))
+                .is_err(),
+            "{to}"
+        );
+        assert!(
+            !doc.check_clip_playback("hit", None)
+                .is_ok_and(|d| d.is_empty())
+        );
+    }
+}

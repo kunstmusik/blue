@@ -16,6 +16,8 @@ mod parameters;
 mod scheduled;
 #[cfg(windows)]
 mod staged_file;
+#[cfg(windows)]
+pub(crate) use staged_file::Identity as WindowsFileIdentity;
 mod stock;
 mod track_media;
 use super::{
@@ -1195,7 +1197,9 @@ impl<'a> Peer<'a> {
                 "The engine lacks shared stock Csound Score playback",
             ));
         }
-        if track_media && !has("runtime-score-wide-pfields-v1") {
+        if (track_media || matches!(preparation, Some(Preparation::Clips { media: Some(_), .. })))
+            && !has("runtime-score-wide-pfields-v1")
+        {
             return Err(EngineError::UnsupportedCapability(
                 "The engine lacks wide p-fields for prepared Track audio",
             ));
@@ -1284,8 +1288,12 @@ impl<'a> Peer<'a> {
                 self.admit_track_media(*media, &program, deadline)?;
                 return self.state(deadline);
             }
-            Some(Preparation::Clips { score, loop_range }) => {
-                self.admit_clips(*score, loop_range, &program, deadline)?;
+            Some(Preparation::Clips {
+                score,
+                loop_range,
+                media,
+            }) => {
+                self.admit_clips(*score, loop_range, media, &program, deadline)?;
                 return self.state(deadline);
             }
             ordinary => ordinary,

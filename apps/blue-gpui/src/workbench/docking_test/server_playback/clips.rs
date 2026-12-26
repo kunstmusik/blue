@@ -681,3 +681,148 @@ fn a_knob_reaches_a_score_that_joined_project_audio(cx: &mut TestAppContext) {
     near(levels(cx, &pcm)[2], 0.06, "knob on the joined Score");
     stop(&shell, &player, cx);
 }
+
+const AUDIO_BIN: &str =
+    include_str!("../../../../../../rust/crates/blue-host/tests/fixtures/audio-bin.blue");
+
+fn play_take() -> LauncherCommand {
+    LauncherCommand::Scene {
+        changes: vec![LauncherChange::Play {
+            clip_id: "take".into(),
+            entry: ClipEntry::FromStart,
+        }],
+        grid: ClipGrid::Immediate,
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine prepared audio and paced null PCM"]
+fn audio_bin_uses_granted_media_and_retires_before_replay(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let project_path = dir.path().join("study.blue");
+    fs::write(&project_path, AUDIO_BIN).unwrap();
+    let take = dir.path().join("take.wav");
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let input =
+        crate::project::ProjectEditor::with_runtime(project_path, true, None, Some(root)).into();
+    let (shell, cx) = open_input(cx, input);
+    for round in [0, 1] {
+        let gain = if round == 0 { 4096 } else { 8192 };
+        crate::test_support::write_track_wave(&take, gain, -gain);
+        let path = dir.path().join(format!("take{round}.pcm"));
+        let player = capture(&shell, cx, &path);
+        let (doc, host) = cx.update(|_, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!()
+            };
+            let editor = project.read(cx);
+            (
+                editor.document().unwrap().clone(),
+                editor.host_options().unwrap(),
+            )
+        });
+        cx.update(|_, cx| {
+            player.update(cx, |p, cx| {
+                p.start_clips(
+                    doc.clone(),
+                    Some(dir.path()),
+                    host.clone(),
+                    None,
+                    play_take(),
+                    cx,
+                )
+                .unwrap()
+            })
+        });
+        settle(&player, cx, 1);
+        if round == 0 {
+            cx.update(|_, cx| {
+                let shell = shell.read(cx);
+                assert!(shell.runtime_pause_control(cx).is_none());
+                assert!(shell.joinable_run(cx).is_none());
+            });
+            // The stable Play button must stay inert, not send a refused Pause.
+            click_transport(cx, "blue-play");
+            assert!(!cx.has_pending_prompt());
+        }
+        let owner = cx.update(|_, cx| {
+            player.update(cx, |p, cx| {
+                let status = p.clips_status().unwrap();
+                let run = status.run;
+                assert!(!status.supports_shared_audition);
+                assert!(
+                    p.command_clips_for(&doc, run, LauncherCommand::PlayScore)
+                        .is_err()
+                );
+                assert!(
+                    p.restart_clips(
+                        doc.clone(),
+                        Some(dir.path()),
+                        host,
+                        None,
+                        (play_take(), None),
+                        cx
+                    )
+                    .is_err()
+                );
+                assert_eq!(p.clips_status().unwrap().run, run);
+                run
+            })
+        });
+        if round == 1 {
+            let saved = dir.path().join("retargeted.blue");
+            cx.update(|window, cx| {
+                let Playback::Project(project) = &shell.read(cx).playback else {
+                    panic!()
+                };
+                let project = project.clone();
+                shell.update(cx, |s, cx| {
+                    assert!(s.apply_project_command(
+                        crate::project::Command::SaveAs(&saved),
+                        window,
+                        cx
+                    ));
+                });
+                assert_eq!(
+                    project.read(cx).document().unwrap().revision(),
+                    doc.revision()
+                );
+                player.update(cx, |p, _| {
+                    assert_eq!(p.clips_status().unwrap().run, owner);
+                    assert!(
+                        p.command_clips_for(&doc, owner, play_take())
+                            .unwrap_err()
+                            .contains("withdrawn")
+                    );
+                });
+            });
+        }
+        // Disk changes after admission cannot change the active reader.
+        crate::test_support::write_track_wave(&take, 1024, 1024);
+        listen(cx, 650);
+        if cx.update(|_, cx| player.read(cx).active()) {
+            stop(&shell, &player, cx);
+        }
+        cx.update(|_, cx| {
+            player.update(cx, |p, _| {
+                p.stop();
+                assert!(p.command_clips_for(&doc, owner, play_take()).is_err());
+            })
+        });
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(&bytes[..8], b"BLUEMAST");
+        let mut sounding = 0;
+        let (frames, trailing) = bytes[16..].as_chunks::<16>();
+        assert!(trailing.is_empty());
+        for frame in frames {
+            let left = f64::from_le_bytes(frame[..8].try_into().unwrap());
+            let right = f64::from_le_bytes(frame[8..].try_into().unwrap());
+            if left != 0. || right != 0. {
+                assert_eq!(left, f64::from(gain) / 32768.);
+                assert_eq!(right, -left);
+                sounding += 1;
+            }
+        }
+        assert_eq!(sounding, 24000);
+    }
+}

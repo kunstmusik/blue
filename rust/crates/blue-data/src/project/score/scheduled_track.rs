@@ -99,3 +99,15 @@ impl Score {
         Ok(tracks)
     }
 }
+
+impl Score {
+    /// The launcher does not provide a Score participant in a media pass.
+    pub(in crate::project) fn empty_audio_bin_tracks(&self) -> bool {
+        self.chain.0.is_empty()
+            && self.groups.iter().all(|group| {
+                matches!(group,Group::Tracks{layers,..} if layers.iter().all(|t|
+              t.objects.is_empty() && t.audio.is_empty() && t.instrument.is_none() &&
+              t.chain.0.is_empty() && t.automation_ids.is_empty() && !t.muted && !t.solo))
+            })
+    }
+}

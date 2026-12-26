@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -121,6 +121,7 @@ pub(crate) struct ProjectSession {
     pub(super) changed: [bool; 3],
     pub(super) clojure_libraries_changed: bool,
     pub(super) audio_root: Option<PathBuf>,
+    audio_revoked: Arc<AtomicBool>,
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
     pub(super) targets: Vec<ScoreTarget>,
@@ -204,6 +205,7 @@ impl ProjectSession {
             changed: [false; 3],
             clojure_libraries_changed: false,
             audio_root: None,
+            audio_revoked: Arc::default(),
             transport: None,
             markers: None,
             targets: vec![],
@@ -487,6 +489,7 @@ impl ProjectSession {
             external: self.external_enabled(),
             project_dir: self.directory().map(Path::to_path_buf),
             audio_root: self.audio_root.clone(),
+            audio_revoked: self.audio_revoked.clone(),
             ..Default::default()
         })
     }
@@ -699,6 +702,9 @@ impl ProjectSession {
                 self.changed = [false; 3];
                 self.clojure_libraries_changed = false;
             }
+            // A running reader may finish its captured bytes. Retired workers
+            // must not reopen the old folder, even on a same-directory Save As.
+            self.audio_revoked.store(true, Ordering::Release);
             self.audio_root = None;
             if !committed {
                 self.replace_generation(None);

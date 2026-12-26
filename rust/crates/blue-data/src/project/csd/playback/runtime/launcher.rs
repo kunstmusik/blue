@@ -645,6 +645,227 @@ impl Frames {
     }
 }
 
+struct AudioBin<'a> {
+    id: &'a str,
+    track: &'a str,
+    file: &'a str,
+    rate: u32,
+    offset: f64,
+    end: f64,
+    frames: u64,
+    tempo: Vec<ScheduledTempoPoint>,
+    event: PreparedClipEvent,
+}
+
+/// Qualify authored data before any file request. The material is a single
+/// non-wrapping, sample-aligned Original excerpt on an otherwise dry Track.
+fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
+    let error = |message| CompileError::new("/blueData/clips", message);
+    let invalid =
+        || error("Audio launch requires one Original one-shot bin triggered from the start.");
+    let clips = data.clips.as_ref().ok_or_else(invalid)?;
+    let mut items = clips.launch_items();
+    let Some((group, track, _, id, ClipMode::OneShot, None)) = items.next() else {
+        return Err(invalid());
+    };
+    if items.next().is_some() || !clips.starts_from_beginning() {
+        return Err(invalid());
+    }
+    if data
+        .score
+        .clip_track_labels()
+        .map(|(g, t, _, _)| (g, t))
+        .ne([(group, track)])
+        || !data.score.empty_audio_bin_tracks()
+        || data.mixer.enabled
+        || data.assignment.iter().any(|a| a.enabled)
+        || !data.global_sco.trim().is_empty()
+        || !data.global_orc.trim().is_empty()
+        || !data.tables.trim().is_empty()
+        || !data.opcodes.render().trim().is_empty()
+        || data.live.sounds().next().is_some()
+    {
+        return Err(error(
+            "Audio launch needs one empty, unmuted Track without instruments, mixer, scripts or Score playback.",
+        ));
+    }
+    let clip = clips.audio().next().ok_or_else(invalid)?;
+    let audio = clip
+        .bounded_source()
+        .filter(|a| {
+            a.source.channels == 2
+                && !a.source.looping
+                && a.fades.fade_in == 0.
+                && a.fades.fade_out == 0.
+        })
+        .ok_or_else(|| {
+            error("Audio launch needs a stereo Original excerpt without fades or processing.")
+        })?;
+    let seconds = clip.original_excerpt_seconds().ok_or_else(invalid)?;
+    let end = audio.source_end.ok_or_else(invalid)?;
+    let offset = audio.source.offset;
+    let file = clip.file();
+    if file.chars().any(char::is_control) || !file.to_ascii_lowercase().ends_with(".wav") {
+        return Err(error("Select a WAV file for audio launch."));
+    }
+    let tempo = clips_tempo(data)?;
+    let clock = Frames::new(data, &tempo)?;
+    let rate = data
+        .properties
+        .sample_rate
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|r| *r > 0)
+        .ok_or_else(|| error("Audio launch needs an integral sample rate."))?;
+    let sr = f64::from(rate);
+    let frames = (seconds * sr).round();
+    let beats = seconds / (60. / tempo[0].bpm);
+    if [offset, end].iter().any(|t| *t != (*t * sr).round() / sr)
+        || offset < 0.
+        || !(1. ..=f64::from(i32::MAX)).contains(&frames)
+        || (beats * clock.per_beat).round() != frames
+        || beats > 65536.
+        || clock.block == 0.
+    {
+        return Err(error(
+            "Audio launch requires finite, sample-aligned excerpt boundaries.",
+        ));
+    }
+    super::track_media::qualify_cursor(frames as u64, offset, rate, rate)?;
+    let event = PreparedClipEvent {
+        key: 1,
+        source_order: 0,
+        start_beat: 0.,
+        end_beat: beats,
+        pfields: vec![
+            1., 0., beats, 0., offset, 0., seconds, 0., 0., 0., 0., 0., 0., 1.,
+        ],
+    };
+    clock
+        .clip(beats, std::slice::from_ref(&event), false)
+        .map_err(error)?;
+    let (_, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
+    if outputs != 2 {
+        return Err(error("Audio launch needs stereo output."));
+    }
+    Ok(AudioBin {
+        id,
+        track,
+        file,
+        rate,
+        offset,
+        end,
+        frames: frames as u64,
+        tempo,
+        event,
+    })
+}
+
+impl ProjectDocument {
+    pub fn has_audio_bins(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|p| p.clips.as_ref())
+            .is_some_and(|c| c.audio().next().is_some())
+    }
+
+    /// Return the immutable launcher and its reader binding. The sole host
+    /// request is authorized audio metadata. Neither plan starts a performer.
+    pub fn prepare_audio_bin(
+        &self,
+        metering: bool,
+        host: &mut CompileHost<'_>,
+    ) -> Result<(PreparedClipScore, super::PreparedTrackScore), CompileError> {
+        let data = self.compilable()?;
+        let bin = audio_bin(data)?;
+        let media = super::track_media::resolve(host, bin.file)?;
+        if media.channels != 2
+            || media.sample_rate != bin.rate
+            || bin.end > media.seconds
+            || (bin.offset * f64::from(bin.rate)).round() as u64 + bin.frames > media.frames
+        {
+            return Err(CompileError::new(
+                "/blueData/clips",
+                "The stereo recording must match the project rate and contain the complete excerpt.",
+            ));
+        }
+        let (header, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
+        let mut startup = super::track_media::startup(
+            data,
+            header,
+            outputs,
+            &[(bin.track, 2, true)],
+            &HashSet::new(),
+            metering,
+        )?;
+        EnginePlan::record_bounds(self, &mut startup);
+        let length = bin.event.end_beat;
+        let reader = super::PreparedTrackScore {
+            document: self.document.clone(),
+            revision: self.revision,
+            startup_dependency_signature: startup.csd_text.clone(),
+            startup: startup.clone(),
+            start_beat: 0.,
+            end_beat: length,
+            bounded: true,
+            tail_seconds: 0.,
+            tempo: bin.tempo.clone(),
+            events: vec![super::PreparedTrackEvent {
+                key: bin.event.key,
+                track_key: 1,
+                source_order: 0,
+                start_beat: 0.,
+                end_beat: length,
+                pfields: bin.event.pfields.clone(),
+                media_id: 1,
+                stretch: None,
+                authored_path: bin.file.into(),
+                path: media.path,
+                channels: 2,
+                sample_rate: bin.rate,
+                frames: media.frames,
+                rendered_start: 0,
+                rendered_end: bin.frames,
+                entry_frame: 0,
+            }],
+        };
+        let grid = data
+            .score
+            .time_context()
+            .meter_starts()
+            .iter()
+            .map(|(m, b)| (*b, f64::from(m.numerator) * 4. / f64::from(m.denominator)))
+            .collect();
+        Ok((
+            PreparedClipScore {
+                document: self.document.clone(),
+                revision: self.revision,
+                startup,
+                tempo: bin.tempo,
+                tracks: vec![1],
+                clips: vec![PreparedClip {
+                    clip_id: bin.id.into(),
+                    instance_id: 1,
+                    track_key: 1,
+                    length_beats: length,
+                    looping: false,
+                    events: vec![bin.event],
+                }],
+                events: vec![],
+                score_track_keys: vec![],
+                start_beat: 0.,
+                end_beat: 0.,
+                bounded: false,
+                tail_seconds: 0.,
+                grid,
+                compiled_graph: None,
+            },
+            reader,
+        ))
+    }
+}
+
 impl ProjectDocument {
     /// Inspect only the requested Clips target without starting playback or executing scripts.
     /// A successful check does not guarantee that Csound or the complete shared graph will compile.
@@ -757,8 +978,10 @@ impl ProjectDocument {
             } else {
                 Err((
                     ClipCheckKind::AudioUnsupported,
-                    "Audio clips are not supported by shared playback; media was not inspected."
-                        .to_owned(),
+                    match audio_bin(data) {
+                       Ok(_) => "Audio launch requires a project audio grant, a matching stereo WAV and engine reader support. Media was not inspected.".to_owned(),
+                       Err(error) => error.message,
+                    },
                 ))
             };
             if let Err((kind, message)) = result {

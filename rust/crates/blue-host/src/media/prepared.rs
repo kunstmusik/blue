@@ -68,15 +68,34 @@ impl PreparedTrackMedia {
         self.media.recordings.get(&media_id).map(Arc::as_ref)
     }
 
+    pub(crate) fn grant_current(&self) -> bool {
+        !self.media.revoked.load(Ordering::Acquire)
+    }
+
     pub(crate) fn verify_sources(
         &self,
         mut check: impl FnMut() -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
-        verify_sources(&self.media.root, &self.media.sources, &mut check)
+        let mut verify = || {
+            check_grant(&self.media.revoked)?;
+            check()
+        };
+        verify()?;
+        verify_sources(&self.media.root, &self.media.sources, &mut verify)
     }
 }
 
+fn check_grant(revoked: &AtomicBool) -> Result<(), EngineError> {
+    if revoked.load(Ordering::Acquire) {
+        return Err(EngineError::InvalidInput(
+            "Audio folder access has been withdrawn.".into(),
+        ));
+    }
+    Ok(())
+}
+
 struct Media {
+    revoked: Arc<AtomicBool>,
     root: PathBuf,
     sources: BTreeMap<PathBuf, Source>,
     recordings: BTreeMap<u64, Arc<Recording>>,
@@ -94,6 +113,7 @@ fn verify_sources(
 }
 
 struct Source {
+    identity: SourceIdentity,
     authored: BTreeSet<String>,
     reply: HostReply,
     recording: Arc<Recording>,
@@ -183,13 +203,75 @@ fn prepare(
     plan: Option<&blue_data::project::EnginePlan>,
     metering: bool,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
+    capture(options, executable, plan, |host| {
+        document.prepare_track_score_with(host, metering)
+    })
+}
+
+/// Only a grant-bound, captured recording can enter the audio launcher.
+/// The public score returned to the UI is a projection, never launch authority.
+#[derive(Clone)]
+pub struct PreparedClipMedia {
+    pub(crate) launcher: blue_data::project::PreparedClipScore,
+    pub(crate) recording: PreparedTrackMedia,
+}
+
+pub fn prepare_launcher(
+    document: &ProjectDocument,
+    metering: bool,
+    options: &Options,
+) -> Result<
+    (
+        blue_data::project::PreparedClipScore,
+        blue_data::project::EnginePlan,
+        Option<PreparedClipMedia>,
+    ),
+    String,
+> {
+    if !document.has_audio_bins() {
+        return crate::prepare_clips(document, metering, options)
+            .map(|(score, plan)| (score, plan, None));
+    }
+    let mut launcher = None;
+    let recording = capture(options, None, None, |host| {
+        let (score, track) = document.prepare_audio_bin(metering, host)?;
+        launcher = Some(score);
+        Ok(track)
+    })
+    .map_err(|e| e.to_string())?;
+    let launcher = launcher.ok_or("Missing captured audio bin.")?;
+    let plan = document
+        .bind_launcher_plan(&launcher.startup)
+        .map_err(|error| error.to_string())?;
+    options.check()?;
+    Ok((
+        launcher.clone(),
+        plan,
+        Some(PreparedClipMedia {
+            launcher,
+            recording,
+        }),
+    ))
+}
+
+fn capture(
+    options: &Options,
+    executable: Option<(&Path, Option<&Path>)>,
+    plan: Option<&blue_data::project::EnginePlan>,
+    compile: impl FnOnce(
+        &mut blue_data::project::CompileHost<'_>,
+    ) -> Result<PreparedTrackScore, CompileError>,
+) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
     use TrackMediaPreparationError::{Ineligible, Media as MediaError};
     let deadline = Instant::now().checked_add(options.timeout).ok_or_else(|| {
         MediaError(EngineError::InvalidInput(
             "invalid audio preparation timeout".into(),
         ))
     })?;
-    let mut check = || check(&options.cancelled, deadline, "prepare Track recording");
+    let mut check = || {
+        check_grant(&options.audio_revoked)?;
+        check(&options.cancelled, deadline, "prepare Track recording")
+    };
     check().map_err(MediaError)?;
     let root = options
         .audio_root
@@ -198,8 +280,7 @@ fn prepare(
     let mut sources = BTreeMap::new();
     let mut budget = Budget::default();
     let mut failure = None;
-    let score = document.prepare_track_score_with(
-        &mut |request| {
+    let score = compile(&mut |request| {
         let result = match request {
             HostRequest::Audio { path } => root
                 .ok_or_else(|| {
@@ -233,7 +314,7 @@ fn prepare(
             failure = Some(error);
             description
         })
-    }, metering);
+    });
     let result = match failure {
         Some(error) => Err(MediaError(error)),
         None => score.map_err(Ineligible).and_then(|score| {
@@ -249,6 +330,7 @@ fn prepare(
     Ok(PreparedTrackMedia {
         score,
         media: Arc::new(Media {
+            revoked: options.audio_revoked.clone(),
             root: root.to_owned(),
             sources,
             recordings,
@@ -354,8 +436,9 @@ fn observe_source(
     let source = match sources.entry(path) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let (reply, recording) = capture_source(entry.key(), budget, check)?;
+            let (reply, recording, identity) = capture_source(entry.key(), budget, check)?;
             entry.insert(Source {
+                identity,
                 authored: BTreeSet::new(),
                 reply,
                 recording: Arc::new(recording),
@@ -370,13 +453,13 @@ fn capture_source(
     path: &Path,
     budget: &mut Budget,
     check: &mut impl FnMut() -> Result<(), EngineError>,
-) -> Result<(HostReply, Recording), EngineError> {
+) -> Result<(HostReply, Recording, SourceIdentity), EngineError> {
     let text = path
         .to_str()
         .ok_or_else(|| EngineError::InvalidInput("Non-Unicode Track recording path".into()))?;
     let (mut file, before) = open_source(path)?;
-    budget.retain(before.len())?;
-    let mut bytes = vec![0; before.len() as usize];
+    budget.retain(before.metadata.len())?;
+    let mut bytes = vec![0; before.metadata.len() as usize];
     for chunk in bytes.chunks_mut(CHUNK_BYTES) {
         check()?;
         file.read_exact(chunk).map_err(media_read)?;
@@ -384,7 +467,7 @@ fn capture_source(
     ensure_eof(&mut file)?;
     verify_open_source(path, &before, &file)?;
     let (channels, sample_rate, frames) =
-        wav(&mut Cursor::new(&bytes), before.len()).map_err(media_read)?;
+        wav(&mut Cursor::new(&bytes), before.metadata.len()).map_err(media_read)?;
     Ok((
         HostReply::Audio {
             path: text.into(),
@@ -393,6 +476,7 @@ fn capture_source(
             frames,
         },
         Recording { bytes },
+        before,
     ))
 }
 
@@ -405,7 +489,9 @@ impl Source {
     ) -> Result<(), EngineError> {
         self.verify_paths(root, path, check)?;
         let (mut file, before) = open_source(path)?;
-        if before.len() != self.recording.bytes.len() as u64 {
+        if !self.identity.matches(&before)
+            || before.metadata.len() != self.recording.bytes.len() as u64
+        {
             return Err(changed());
         }
         let mut buffer = vec![0; CHUNK_BYTES];
@@ -440,37 +526,94 @@ impl Source {
     }
 }
 
-fn open_source(path: &Path) -> Result<(File, Metadata), EngineError> {
+struct SourceIdentity {
+    metadata: Metadata,
+    #[cfg(windows)]
+    id: crate::engine::WindowsFileIdentity,
+    // Keep the volume/file ID allocated until this capture retires, even
+    // when the source path is replaced between launches.
+    #[cfg(windows)]
+    _retained: File,
+}
+
+impl SourceIdentity {
+    fn read(path: &Path, file: &File) -> Result<Self, EngineError> {
+        let metadata = file.metadata().map_err(media_read)?;
+        #[cfg(windows)]
+        let id = crate::engine::WindowsFileIdentity::read(file).map_err(media_read)?;
+        #[cfg(not(windows))]
+        let _ = path;
+        Ok(Self {
+            metadata,
+            #[cfg(windows)]
+            _retained: id.retain(path).map_err(media_read)?,
+            #[cfg(windows)]
+            id,
+        })
+    }
+
+    // A write to the same file may restore the original bytes. Compare
+    // those in full separately from identity and per-open metadata.
+    fn matches(&self, other: &Self) -> bool {
+        #[cfg(windows)]
+        if self.id != other.id {
+            return false;
+        }
+        same_recording(&self.metadata, &other.metadata)
+    }
+}
+
+fn open_source(path: &Path) -> Result<(File, SourceIdentity), EngineError> {
     if !fs::symlink_metadata(path).map_err(media_read)?.is_file() {
         return Err(changed());
     }
     let file = File::open(path).map_err(media_read)?;
-    let metadata = file.metadata().map_err(media_read)?;
-    verify_open_source(path, &metadata, &file)?;
-    Ok((file, metadata))
+    let identity = SourceIdentity::read(path, &file)?;
+    verify_open_source(path, &identity, &file)?;
+    Ok((file, identity))
 }
 
-fn verify_open_source(path: &Path, before: &Metadata, file: &File) -> Result<(), EngineError> {
+fn verify_open_source(
+    path: &Path,
+    before: &SourceIdentity,
+    file: &File,
+) -> Result<(), EngineError> {
     let target = fs::symlink_metadata(path).map_err(media_read)?;
     let current = file.metadata().map_err(media_read)?;
     if path.canonicalize().map_err(media_read)? != path
-        || !same_source(before, &current)?
+        || !same_source(&before.metadata, &current)?
         || !same_source(&current, &target)?
     {
         return Err(changed());
     }
+    // Reopen without following reparse points. Matching metadata alone
+    // does not prove the pathname still names the captured handle.
+    #[cfg(windows)]
+    {
+        if crate::engine::WindowsFileIdentity::read(file).map_err(media_read)? != before.id {
+            return Err(changed());
+        }
+        before.id.retain(path).map_err(media_read)?;
+    }
     Ok(())
 }
 
-fn same_source(before: &Metadata, after: &Metadata) -> Result<bool, EngineError> {
+fn same_recording(before: &Metadata, after: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
-            return Ok(false);
-        }
+        (before.dev(), before.ino()) == (after.dev(), after.ino())
     }
-    Ok(before.is_file()
+    #[cfg(not(unix))]
+    {
+        let _ = (before, after);
+        true
+    }
+}
+
+fn same_source(before: &Metadata, after: &Metadata) -> Result<bool, EngineError> {
+    Ok(same_recording(before, after)
+        && before.is_file()
         && after.is_file()
         && before.len() == after.len()
         && before.modified().map_err(media_read)? == after.modified().map_err(media_read)?)

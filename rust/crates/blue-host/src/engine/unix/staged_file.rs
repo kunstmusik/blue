@@ -10,7 +10,7 @@ use std::{
 
 #[repr(C)]
 #[derive(Default, PartialEq)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     volume: u64,
     id: [u8; 16],
 }
@@ -35,7 +35,7 @@ const READ_ATTRIBUTES: u32 = 0x80;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 impl Identity {
-    pub(super) fn retain(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn retain(&self, path: &Path) -> io::Result<File> {
         // Holding write access can prevent the engine from opening its reader.
         // Retain only attributes, sharing read/write/delete (the Rust default).
         let original = OpenOptions::new()
@@ -44,12 +44,12 @@ impl Identity {
             .custom_flags(OPEN_REPARSE_POINT)
             .open(path)?;
         if Self::read(&original)? != *self {
-            return Err(io::Error::other("Staged file was replaced"));
+            return Err(io::Error::other("File was replaced"));
         }
         Ok(original)
     }
 
-    pub(super) fn read(file: &File) -> io::Result<Self> {
+    pub(crate) fn read(file: &File) -> io::Result<Self> {
         const FILE_ID_INFO: i32 = 18;
         let mut info = Self::default();
         // SAFETY: the borrowed handle and the writable FILE_ID_INFO buffer
@@ -66,7 +66,7 @@ impl Identity {
             return Err(io::Error::last_os_error());
         }
         if info.id == [0; 16] {
-            return Err(io::Error::other("Missing staged file identity"));
+            return Err(io::Error::other("Missing file identity"));
         }
         Ok(info)
     }

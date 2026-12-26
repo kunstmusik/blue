@@ -1,5 +1,8 @@
 //! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
+#[cfg(test)]
+#[path = "../tests/fixtures/audio_bin.rs"]
+mod audio_bin;
 mod blue_live;
 #[cfg(feature = "code-repository")]
 pub mod code_repository;
@@ -37,11 +40,12 @@ pub use java::{
 #[cfg(feature = "javascript")]
 pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascript_score_object};
 pub use media::{
-    AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedTrackMedia, TrackAudioFile,
-    TrackMediaPreparationError, observe_audio, prepare_audio_preview, prepare_track_media,
-    prepare_track_media_for_plan, prepare_track_media_with_engine,
-    prepare_track_media_with_runtime, read_track_waveform, read_track_waveform_detail,
-    select_track_audio, select_track_audio_open, unresolved_audio_paths,
+    AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedClipMedia, PreparedTrackMedia,
+    TrackAudioFile, TrackMediaPreparationError, observe_audio, prepare_audio_preview,
+    prepare_launcher, prepare_track_media, prepare_track_media_for_plan,
+    prepare_track_media_with_engine, prepare_track_media_with_runtime, read_track_waveform,
+    read_track_waveform_detail, select_track_audio, select_track_audio_open,
+    unresolved_audio_paths,
 };
 pub use paths::conventional_path;
 use std::{
@@ -108,6 +112,8 @@ pub struct Options {
     pub external_timeout: Option<Duration>,
     pub project_dir: Option<PathBuf>,
     pub audio_root: Option<PathBuf>,
+    /// Shared by all snapshots of one folder grant, independent of run cancellation.
+    pub audio_revoked: Arc<AtomicBool>,
     pub timeout: Duration,
     pub cancelled: Arc<AtomicBool>,
 }
@@ -121,6 +127,7 @@ impl Default for Options {
             external_timeout: None,
             project_dir: None,
             audio_root: None,
+            audio_revoked: Arc::default(),
             timeout: MAX_TIME,
             cancelled: Arc::default(),
         }
@@ -131,6 +138,8 @@ impl Options {
     fn check(&self) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) {
             Err("Compilation cancelled".into())
+        } else if self.audio_root.is_some() && self.audio_revoked.load(Ordering::Acquire) {
+            Err("Audio folder access has been withdrawn.".into())
         } else {
             Ok(())
         }

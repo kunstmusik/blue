@@ -23,6 +23,7 @@ use std::{
 };
 
 pub(super) struct Session {
+    media: Option<Box<crate::PreparedTrackMedia>>,
     owner: Owner,
     revision: u32,
     wire_revision: u64,
@@ -87,10 +88,30 @@ fn clip_limits(limits: Limits) -> ClipLimits {
 }
 
 impl Peer<'_> {
+    // Recheck on every would-block retry. Once the engine accepts the
+    // request, always drain its receipt, even if Save As retires the grant.
+    fn send_clip_request(
+        &mut self,
+        kind: Request,
+        payload: &[u8],
+        deadline: Instant,
+        media: Option<&crate::PreparedTrackMedia>,
+    ) -> Result<Option<&[u8]>, EngineError> {
+        self.request_while(
+            kind,
+            payload,
+            deadline.min(Instant::now() + self.deadline),
+            false,
+            &|| media.is_none_or(crate::PreparedTrackMedia::grant_current),
+            TICK,
+        )
+    }
+
     pub(super) fn admit_clips(
         &mut self,
         score: PreparedClipScore,
         loop_range: Option<(f64, f64)>,
+        media: Option<Box<crate::PreparedTrackMedia>>,
         program: &EngineProgram,
         deadline: Instant,
     ) -> Result<(), EngineError> {
@@ -120,7 +141,46 @@ impl Peer<'_> {
             generation: initial.owner.generation,
         };
         let revision = wire_revision(score.revision);
-        let payload = wire::publish_clips(owner, revision, &score, loop_range, initial.limits)?;
+        let payload = if let Some(media) = &media {
+            let [event] = media.score.events.as_slice() else {
+                return Err(EngineError::Protocol("missing audio bin binding"));
+            };
+            if loop_range.is_some()
+                || score.document != media.score.document
+                || score.revision != media.score.revision
+                || score.startup.csd_text != media.score.startup.csd_text
+                || rate != f64::from(event.sample_rate)
+                || !program
+                    .orchestra
+                    .lines()
+                    .any(|line| line == ";@blue-shared-prepared-readers 1")
+            {
+                return Err(EngineError::UnsupportedCapability(
+                    "The launcher has no matching prepared audio reader",
+                ));
+            }
+            let path = self.private.dir.join("m1.wav");
+            let payload =
+                wire::publish_audio_clip(owner, revision, &score, initial.limits, event, &path)?;
+            self.stage_recordings(
+                media,
+                &std::collections::BTreeMap::from([(event.media_id, path)]),
+                deadline,
+            )?;
+            media.verify_sources(|| self.check(false, deadline, "verify audio bin"))?;
+            payload
+        } else {
+            if program
+                .orchestra
+                .lines()
+                .any(|line| line.starts_with(";@blue-shared-prepared-readers "))
+            {
+                return Err(EngineError::UnsupportedCapability(
+                    "A prepared audio bin requires an authorized recording",
+                ));
+            }
+            wire::publish_clips(owner, revision, &score, loop_range, initial.limits)?
+        };
         if let Some((start, end)) = loop_range
             && (end - start) * (60. / score.tempo[0].bpm) * rate < f64::from(quantum)
         {
@@ -128,7 +188,20 @@ impl Peer<'_> {
                 "The saved Score loop is shorter than one engine control period",
             ));
         }
-        let reply = wire::clip_receipt(self.send(Request::SharedPublish, &payload, deadline)?)?;
+        // SharedPublish installs the prepared reader. Only an exact Ready
+        // receipt followed by the matching Applied record can arm a launch.
+        let receipt = self
+            .send_clip_request(Request::SharedPublish, &payload, deadline, media.as_deref())?
+            .ok_or_else(|| {
+                EngineError::InvalidInput("Audio folder access has been withdrawn.".into())
+            })?;
+        let reply = wire::clip_receipt(receipt)?;
+        expect_revision(
+            reply.members.is_empty()
+                && reply.target.is_none()
+                && reply.crossing.is_none()
+                && reply.loop_range.is_none(),
+        )?;
         check_identity(reply.proof, 0, revision)?;
         if reply.proof.code != ResultCode::Ready {
             return Err(rejected("initial Clip graph publication", reply.proof));
@@ -141,6 +214,7 @@ impl Peer<'_> {
         let mut tracks = score.tracks;
         tracks.sort_unstable();
         let mut session = Session {
+            media,
             owner,
             revision: score.revision,
             wire_revision: revision,
@@ -213,7 +287,9 @@ impl Peer<'_> {
             session.frame = snapshot.frame;
             thread::sleep(TICK);
         }
-        self.install_managed_input(owner, rate, session.revision);
+        if session.media.is_none() {
+            self.install_managed_input(owner, rate, session.revision);
+        }
         self.clips = Some(session);
         Ok(())
     }
@@ -324,6 +400,11 @@ impl Peer<'_> {
         score: &ScheduledScore,
         deadline: Instant,
     ) -> Result<u64, EngineError> {
+        if session.media.is_some() {
+            return Err(EngineError::UnsupportedCapability(
+                "Audio bins do not support shared audition",
+            ));
+        }
         if !score.start_beat.is_finite()
             || !score.end_beat.is_finite()
             || score.start_beat < 0.
@@ -738,6 +819,11 @@ impl Peer<'_> {
         loop_range: Option<(f64, f64)>,
         deadline: Instant,
     ) -> Result<u64, DeliveryError> {
+        if session.media.is_some() {
+            return Err(DeliveryError::Rejected(
+                "Stop and start a fresh audio bin pass to hear edits.".into(),
+            ));
+        }
         if session.tx.active_candidate.is_some() {
             return Err(DeliveryError::Rejected(
                 "Wait for the active audition to finish before updating Clips.".into(),
@@ -905,6 +991,46 @@ impl Peer<'_> {
         }
         let action = session.resolve_action(&before, action)?;
         session.validate_action(&before, clock, &action)?;
+        let mut launch = false;
+        if let Some(media) = &session.media {
+            // Ready inherits the validated reservation's media requirements.
+            // Losing a source must not prevent a pending stop from taking effect.
+            let media_action = match &action {
+                ClipAction::Ready(ticket) => {
+                    &session
+                        .issued
+                        .get(&ticket.id)
+                        .ok_or(DeliveryError::Fenced)?
+                        .action
+                }
+                _ => &action,
+            };
+            match media_action {
+                ClipAction::Reserve(changes, ..)
+                    if changes.iter().any(|c| {
+                        c.source == ClipSource::Score || c.entry != ClipEntry::FromStart
+                    }) =>
+                {
+                    return Err(DeliveryError::Unsupported);
+                }
+                ClipAction::Reserve(changes, ..)
+                    if changes
+                        .iter()
+                        .any(|c| matches!(c.source, ClipSource::Clip(_))) =>
+                {
+                    media
+                        .verify_sources(|| self.check(false, deadline, "verify audio bin"))
+                        .map_err(|e| DeliveryError::Rejected(e.to_string()))?;
+                    launch = true;
+                }
+                ClipAction::PlayScore
+                | ClipAction::StartScore { .. }
+                | ClipAction::JoinScore
+                | ClipAction::Seek(_)
+                | ClipAction::SetLoop(_) => return Err(DeliveryError::Unsupported),
+                _ => {}
+            }
+        }
         session.prune(&before);
         let revision = session.wire_revision;
         let id = session.next_id;
@@ -912,10 +1038,18 @@ impl Peer<'_> {
             .checked_add(1)
             .ok_or_else(|| unresolved(EngineError::Protocol("Clip command IDs exhausted")))?;
         let payload = wire::clip_control(session.owner, id, revision, before.run, &action);
-        let admission = self
-            .send(Request::SharedControl, &payload, deadline)
-            .and_then(wire::clip_receipt)
-            .map_err(unresolved)?;
+        let receipt = self
+            .send_clip_request(
+                Request::SharedControl,
+                &payload,
+                deadline,
+                session.media.as_deref().filter(|_| launch),
+            )
+            .map_err(unresolved)?
+            .ok_or_else(|| {
+                DeliveryError::Rejected("Audio folder access has been withdrawn.".into())
+            })?;
+        let admission = wire::clip_receipt(receipt).map_err(unresolved)?;
         let proof = admission.proof;
         check_identity(proof, action.kind(), id).map_err(unresolved)?;
         let advanced = before.run.checked_add(1) == Some(proof.run);
@@ -1564,6 +1698,7 @@ mod tests {
 
     fn base_session() -> Session {
         Session {
+            media: None,
             owner: Owner {
                 session: 1,
                 generation: 1,

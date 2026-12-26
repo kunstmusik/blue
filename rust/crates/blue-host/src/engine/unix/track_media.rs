@@ -210,7 +210,7 @@ impl Peer<'_> {
         Ok(())
     }
 
-    fn stage_recordings(
+    pub(super) fn stage_recordings(
         &mut self,
         media: &PreparedTrackMedia,
         paths: &BTreeMap<u64, PathBuf>,

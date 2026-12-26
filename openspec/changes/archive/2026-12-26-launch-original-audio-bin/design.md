@@ -18,7 +18,7 @@ Loop refresh, mixed synth and media graphs, shared Score handoff with audio and 
 
 ## UI scope
 
-No visible change. No new panel or action is introduced. The existing Clips launch action gains an eligible reader using the current notices.
+No visible change. No new panel or action is introduced. The existing Clips launch action gains an eligible reader using the current notices. Its existing transport capability checks keep Pause and Join Score unavailable for this new one-shot profile.
 
 ## Constitution and license review
 

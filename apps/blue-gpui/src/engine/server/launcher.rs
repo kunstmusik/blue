@@ -220,6 +220,10 @@ pub(super) struct Handle {
     ran: Arc<AtomicBool>,
     /// Background single-clip preparation worker for this session.
     refresher: Option<ClipRefresher>,
+    // Frozen at admission. Media sessions never acquire synth targets or
+    // accept refreshed bins, even after an edit removes the last recording.
+    audio_bin: bool,
+    audio_revoked: Arc<AtomicBool>,
     /// Last clip notice echoed into the Player log (for deduplication).
     last_clip_notice: Option<String>,
     /// Whether the last observed clip refresh left waiting edits.
@@ -282,6 +286,29 @@ impl Handle {
             || document.revision() != self.latest.revision
         {
             return Err("The project changed. Start a new Clip performance.".into());
+        }
+        if self.audio_bin {
+            match &command {
+                LauncherCommand::Scene { changes, .. } => {
+                    if changes
+                        .iter()
+                        .any(|item| matches!(item, LauncherChange::Play { .. }))
+                    {
+                        if self.audio_revoked.load(Ordering::Acquire) {
+                            return Err("Audio folder access has been withdrawn.".into());
+                        }
+                        if document.revision() != self.started {
+                            return Err("The audio bin changed. Stop and launch it again.".into());
+                        }
+                    }
+                }
+                LauncherCommand::StopClip(_)
+                | LauncherCommand::StopAll(_)
+                | LauncherCommand::Cancel(_)
+                | LauncherCommand::CancelTrack(..)
+                | LauncherCommand::Park => {}
+                _ => return Err("Stop the audio bin before starting another transport.".into()),
+            }
         }
         self.enqueue(command)
     }
@@ -783,6 +810,17 @@ impl Player {
         (command, recall): (LauncherCommand, Option<Arc<Recall>>),
         cx: &mut Context<Self>,
     ) -> Result<(u64, u64), String> {
+        // Admission includes file validation on the next worker. Do not
+        // tear down an unrelated run to attempt it.
+        if document.has_audio_bins()
+            || self
+                .server
+                .as_ref()
+                .and_then(|r| r.launcher.as_ref())
+                .is_some_and(|h| h.audio_bin)
+        {
+            return Err("Stop the current performance before changing audio bin sessions.".into());
+        }
         let powered = self.clips_status().is_some_and(|status| status.powered);
         self.stop();
         // Only a joining Score can be unpowered here, and Power would power it.
@@ -888,6 +926,14 @@ impl Player {
         self.clips_status().is_some()
     }
 
+    /// Use the same startup capability as Handle::queue, even after project edits.
+    pub(crate) fn audio_bin_active(&self) -> bool {
+        self.server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .is_some_and(|handle| handle.audio_bin)
+    }
+
     pub(crate) fn clips_status(&self) -> Option<&LauncherStatus> {
         let status = &self.server.as_ref()?.launcher.as_ref()?.latest;
         (!status.ordinary).then_some(status)
@@ -929,7 +975,8 @@ impl Player {
         }
         // Metering alone keeps the shared launcher. It reads the advisory
         // meter topic instead of the ordinary meter request.
-        if !plan.controls.is_empty()
+        if document.has_audio_bins()
+            || !plan.controls.is_empty()
             || plan.playback.mixer_gate_bindings.is_some()
             || plan.playback.panner_bindings.is_some()
             || bindings
@@ -1031,6 +1078,7 @@ impl Startup {
         generation: Arc<Mutex<()>>,
     ) -> std::io::Result<(Run, u64)> {
         let (mut handle, pending, first_id) = channel(&self.document, first);
+        handle.audio_revoked = self.host.audio_revoked.clone();
         let needs = crate::script_permission::restart_needs(&self.document);
         handle.runs = [
             needs.javascript.is_some() && self.host.javascript,
@@ -1054,8 +1102,9 @@ impl Startup {
         let cancelled = Arc::<AtomicBool>::default();
         let token = cancelled.clone();
         let refresh_channel = ClipRefreshChannel::new(cancelled.clone());
-        let refresher = ClipRefresher::spawn(refresh_channel.clone())?;
-        handle.refresher = Some(refresher);
+        if !self.document.has_audio_bins() {
+            handle.refresher = Some(ClipRefresher::spawn(refresh_channel.clone())?);
+        }
         let current = Arc::<Mutex<Observation>>::default();
         let monitor = current.clone();
         let schedule = self
@@ -1135,7 +1184,17 @@ impl Startup {
             // cancellation.
             let mut options = self.host.clone();
             options.cancelled = token.clone();
-            let clips = blue_host::prepare_clips(&self.document, self.metering, &options);
+            // Power remains an input session. Only an explicit launch
+            // can authorize preparing the sample, never Score playback.
+            let powered = published
+                .lock()
+                .map_err(|_| "Input observation failed.")?
+                .powered;
+            let clips = if powered && self.document.has_audio_bins() {
+                Err("Stop Project Audio before launching an audio bin.".into())
+            } else {
+                blue_host::prepare_launcher(&self.document, self.metering, &options)
+            };
             ran.store(true, Ordering::Release);
             if clips.is_err()
                 && published
@@ -1223,6 +1282,7 @@ impl Startup {
                                 state: state.clone(),
                                 hand_over: hand_over.clone(),
                             }),
+                            None,
                         ),
                         configure(),
                         (run, self.for_play),
@@ -1349,8 +1409,18 @@ impl Startup {
                 }
                 return Ok(());
             }
-            let (score, plan) = clips.map_err(LauncherError::Unavailable)?;
-            let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
+            let (score, plan, media) = clips.map_err(LauncherError::Unavailable)?;
+            let controls = if media.is_none() {
+                let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
+                Some(Controls {
+                    plan: Arc::new(plan),
+                    state,
+                    hand_over: hand_over.clone(),
+                })
+            } else {
+                compiling.store(false, Ordering::Release);
+                None
+            };
             if token.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -1387,11 +1457,8 @@ impl Startup {
                     score,
                     saved,
                     meters.map(|pass| Pass::new(pass, observation.clone())),
-                    Some(Controls {
-                        plan: Arc::new(plan),
-                        state,
-                        hand_over: hand_over.clone(),
-                    }),
+                    controls,
+                    media,
                 ),
                 config,
                 (run, self.for_play),
@@ -1601,6 +1668,8 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             live_ready: Arc::default(),
             unheard: Arc::default(),
             compiling: Arc::new(AtomicBool::new(true)),
+            audio_bin: document.has_audio_bins() && !latest.powered,
+            audio_revoked: Arc::default(),
             latest,
             started: document.revision(),
             transport_request: None,
@@ -1694,11 +1763,12 @@ type Performance = (
     Option<(f64, f64)>,
     Option<Pass>,
     Option<Controls>,
+    Option<blue_host::PreparedClipMedia>,
 );
 
 #[allow(clippy::too_many_arguments)]
 fn perform(
-    (score, saved_loop, mut meters, controls): Performance,
+    (score, saved_loop, mut meters, controls, media): Performance,
     config: EngineConfig,
     (run, for_play): (u64, bool),
     pending: &Receiver<Job>,
@@ -1737,7 +1807,11 @@ fn perform(
     let queue = crate::engine::live::Queue::default();
     let mut plan = controls.as_ref().map(|controls| controls.plan.clone());
     let prepare = |score: &PreparedClipScore, plan: Option<&EnginePlan>| {
-        EngineSession::prepare_clips_with_plan(config.clone(), score, plan, run, saved_loop)
+        if let Some(media) = &media {
+            EngineSession::prepare_audio_clip(config.clone(), media, run)
+        } else {
+            EngineSession::prepare_clips_with_plan(config.clone(), score, plan, run, saved_loop)
+        }
     };
     let mut admission = prepare(&score, plan.as_deref());
     // Code of an effect that is off must not keep the launcher from starting.
@@ -1763,10 +1837,13 @@ fn perform(
         }
         Err(error) => return Err(error.to_string().into()),
     };
-    status.supports_shared_audition = session.supports_shared_audition().unwrap_or(false);
-    let mut input = if session
-        .supports_managed_input()
-        .map_err(|e| e.to_string())?
+    let refresh_channel = refresh_channel.filter(|_| media.is_none());
+    status.supports_shared_audition =
+        media.is_none() && session.supports_shared_audition().unwrap_or(false);
+    let mut input = if media.is_none()
+        && session
+            .supports_managed_input()
+            .map_err(|e| e.to_string())?
     {
         Some(performer(status.input.clone(), &score))
     } else if status.powered {
@@ -3566,7 +3643,7 @@ mod tests {
         let run = handle.latest.run;
         let worker = spawn_worker("test-clip-launcher", Arc::default(), move || {
             perform(
-                (score, None, None, None),
+                (score, None, None, None, None),
                 config,
                 (run, false),
                 &pending,
@@ -4214,7 +4291,7 @@ out a1</instrumentText>
         let worker_log = log.clone();
         let worker = spawn_worker("test-clip-refresh", Arc::default(), move || {
             perform(
-                (score, None, None, None),
+                (score, None, None, None, None),
                 config,
                 (run, false),
                 &pending,

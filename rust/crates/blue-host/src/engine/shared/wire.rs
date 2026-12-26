@@ -8,7 +8,7 @@ use super::{
 };
 use crate::engine::EngineError;
 use blue_data::{
-    project::{PreparedClipScore, PreparedTrackScore, ScheduledScore},
+    project::{PreparedClipScore, PreparedTrackEvent, PreparedTrackScore, ScheduledScore},
     time::{Curve, TempoPoint},
 };
 use std::{
@@ -177,7 +177,84 @@ pub(crate) fn publish_clips_revision(
     loop_range: Option<(f64, f64)>,
     limits: Limits,
 ) -> Result<Vec<u8>, EngineError> {
+    encode_clips(
+        owner,
+        revision,
+        expected_applied,
+        score,
+        loop_range,
+        limits,
+        None,
+    )
+}
+
+pub(crate) fn publish_audio_clip(
+    owner: Owner,
+    revision: u64,
+    score: &PreparedClipScore,
+    limits: Limits,
+    reader: &PreparedTrackEvent,
+    path: &std::path::Path,
+) -> Result<Vec<u8>, EngineError> {
+    encode_clips(
+        owner,
+        revision,
+        0,
+        score,
+        None,
+        limits,
+        Some((reader, path)),
+    )
+}
+
+fn encode_clips(
+    owner: Owner,
+    revision: u64,
+    expected_applied: u64,
+    score: &PreparedClipScore,
+    loop_range: Option<(f64, f64)>,
+    limits: Limits,
+    reader: Option<(&PreparedTrackEvent, &std::path::Path)>,
+) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
+    let audio_fields = if let Some((binding, path)) = reader {
+        if limits.readers == 0 {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine has no shared audio reader slots",
+            ));
+        }
+        let [bin] = score.clips.as_slice() else {
+            return Err(invalid());
+        };
+        let [event] = bin.events.as_slice() else {
+            return Err(invalid());
+        };
+        if !score.events.is_empty()
+            || bin.looping
+            || event.start_beat != 0.
+            || event.end_beat != bin.length_beats
+            || binding.track_key != bin.track_key
+            || binding.key != event.key
+            || binding.start_beat != 0.
+            || binding.end_beat != event.end_beat
+            || binding.media_id == 0
+            || binding.entry_frame != 0
+            || binding.rendered_start != 0
+            || binding.rendered_end == 0
+            || binding.pfields != event.pfields
+            || binding.pfields.len() != 14
+            || binding.pfields[0] != 1.
+            || binding.pfields[11] != 0.
+            || !path.is_absolute()
+        {
+            return Err(invalid());
+        }
+        let mut fields = binding.pfields.clone();
+        bind_recording_path(&mut fields, path)?;
+        Some(fields)
+    } else {
+        None
+    };
     let allow_empty_clips = expected_applied > 0;
     let tracks: HashSet<_> = score.tracks.iter().copied().collect();
     if revision == 0
@@ -258,7 +335,10 @@ pub(crate) fn publish_clips_revision(
     let mut order = HashSet::new();
     let mut prior = -1.;
     for event in &score.events {
-        if !keys.insert(event.key) || !order.insert(event.source_order) || event.start_beat < prior
+        if event.pfields.len() > 64
+            || !keys.insert(event.key)
+            || !order.insert(event.source_order)
+            || event.start_beat < prior
         {
             return Err(invalid());
         }
@@ -299,7 +379,11 @@ pub(crate) fn publish_clips_revision(
             }
             bytes.extend_from_slice(&clip.instance_id.to_le_bytes());
             bytes.extend_from_slice(&clip.length_beats.to_le_bytes());
-            bytes.push(u8::from(clip.looping));
+            bytes.push(if reader.is_some() {
+                2
+            } else {
+                u8::from(clip.looping)
+            });
             bytes.extend_from_slice(&clip.track_key.to_le_bytes());
             if has_grid {
                 bytes.extend_from_slice(&0_u64.to_le_bytes()); // No deprecated staged stop.
@@ -314,12 +398,15 @@ pub(crate) fn publish_clips_revision(
                 {
                     return Err(invalid());
                 }
+                if reader.is_none() && event.pfields.len() > 64 {
+                    return Err(invalid());
+                }
                 append_clip_event(
                     &mut bytes,
                     event.key,
                     event.start_beat,
                     event.end_beat,
-                    &event.pfields,
+                    audio_fields.as_deref().unwrap_or(&event.pfields),
                 )?;
                 prior = event.start_beat;
             }
@@ -350,13 +437,44 @@ pub(crate) fn publish_clips_revision(
         bytes.extend_from_slice(&track.to_le_bytes());
         bytes.extend_from_slice(&event.source_order.to_le_bytes());
     }
-    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No prepared audio readers in this profile.
+    bytes.extend_from_slice(&u16::from(reader.is_some()).to_le_bytes());
+    if let Some((event, _)) = reader {
+        for value in [
+            score.clips[0].instance_id,
+            event.key,
+            event.media_id,
+            revision,
+            event.rendered_start,
+            event.rendered_end,
+            event.entry_frame,
+        ] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
     if bytes.len() > limits.bytes || bytes.len() > MAX_BYTES {
         return Err(EngineError::UnsupportedCapability(
             "The compiled launcher exceeds the wire byte budget",
         ));
     }
     Ok(bytes)
+}
+
+fn bind_recording_path(fields: &mut Vec<f64>, path: &std::path::Path) -> Result<(), EngineError> {
+    let path = path
+        .to_str()
+        .ok_or(EngineError::UnsupportedCapability(
+            "The private Track recording path is not Unicode",
+        ))?
+        .as_bytes();
+    if path.len() > usize::from(u8::MAX) - fields.len() || path.contains(&0) {
+        return Err(EngineError::UnsupportedCapability(
+            "Prepared recording path exceeds the wire limit",
+        ));
+    }
+    fields[3] = path.len() as f64;
+    fields.splice(12..12, path.iter().map(|&byte| f64::from(byte)));
+
+    Ok(())
 }
 
 fn append_clip_event(
@@ -370,7 +488,7 @@ fn append_clip_event(
         || !is_beat(start)
         || !is_beat(end)
         || end <= start
-        || !(3..=64).contains(&fields.len())
+        || !(3..=usize::from(u8::MAX)).contains(&fields.len())
         || fields.iter().any(|value| !value.is_finite())
         || fields[0] <= 0.
         || fields[1] < 0.
@@ -634,20 +752,7 @@ pub(crate) fn publish_track(
             .get(&event.media_id)
             .filter(|path| path.is_absolute())
             .ok_or_else(invalid)?;
-        let path = path
-            .to_str()
-            .ok_or(EngineError::UnsupportedCapability(
-                "The private Track recording path is not Unicode",
-            ))?
-            .as_bytes();
-        if path.len() > usize::from(u8::MAX) - fields.len() || path.contains(&0) {
-            return Err(EngineError::UnsupportedCapability(
-                "Prepared recording path exceeds the wire limit",
-            ));
-        }
-        fields[3] = path.len() as f64;
-        fields.splice(12..12, path.iter().map(|&byte| f64::from(byte)));
-
+        bind_recording_path(&mut fields, path)?;
         bytes.extend_from_slice(&event.key.to_le_bytes());
         bytes.extend_from_slice(&event.start_beat.to_le_bytes());
         bytes.extend_from_slice(&event.end_beat.to_le_bytes());
@@ -1191,6 +1296,106 @@ mod tests {
             .chunks_exact(2)
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn one_audio_bin_matches_electron_and_respects_negotiated_limits() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../tests/fixtures/audio-bin.blue"),
+                "audio-bin.blue",
+                "wire"
+            )
+            .ok
+        );
+        let (mut score, track) = doc
+            .prepare_audio_bin(false, &mut |_| {
+                Ok(blue_data::project::HostReply::Audio {
+                    path: "/source.wav".into(),
+                    channels: 2,
+                    sample_rate: 48000,
+                    frames: 48000,
+                })
+            })
+            .unwrap();
+        let event = &track.events[0];
+        let owner = Owner {
+            session: 1,
+            generation: 2,
+        };
+        let limits = Limits {
+            bytes: MAX_BYTES,
+            events: 1,
+            pending: 4,
+            commands: 8,
+            due: 16,
+            wraps: 8,
+            voices: 128,
+            terminal: 32,
+            generations: 1,
+            tracks: 1,
+            clips: 1,
+            readers: 1,
+            records: MAX_RECORDS,
+        };
+        let encode = |score: &PreparedClipScore, event: &PreparedTrackEvent, limits| {
+            publish_audio_clip(
+                owner,
+                3,
+                score,
+                limits,
+                event,
+                std::path::Path::new("/t.wav"),
+            )
+        };
+        // encodeRuntimeScoreSharedPublish without the five-byte request header.
+        let expected = hex_bytes(
+            "3b010000010000000000000002000000000000000300000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000004e40000000700001000100000000000000000000000000e03f020100000000000000000000000100000001000000000000000000000000000000000000000000e03f14000000000000f03f0000000000000000000000000000e03f0000000000001840000000000000d03f0000000000000000000000000000e03f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008047400000000000005d4000000000000047400000000000c05d4000000000004058400000000000805d400000000000000000000000000000f03f010000000000000000000000000000001040010001000000010001000000000000000100000000000000010000000000000003000000000000000000000000000000c05d0000000000000000000000000000",
+        );
+        assert_eq!(encode(&score, event, limits).unwrap(), expected);
+        for limited in [
+            Limits {
+                readers: 0,
+                ..limits
+            },
+            Limits {
+                bytes: expected.len() - 1,
+                ..limits
+            },
+        ] {
+            assert!(encode(&score, event, limited).is_err());
+        }
+        for bad in [
+            PreparedTrackEvent {
+                entry_frame: 24000,
+                ..event.clone()
+            },
+            PreparedTrackEvent {
+                track_key: 2,
+                ..event.clone()
+            },
+            PreparedTrackEvent {
+                media_id: 0,
+                ..event.clone()
+            },
+        ] {
+            assert!(encode(&score, &bad, limits).is_err());
+        }
+        let duplicate = score.clips[0].events[0].clone();
+        score.clips[0].events.push(duplicate);
+        assert!(
+            encode(
+                &score,
+                event,
+                Limits {
+                    events: 2,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
