@@ -1471,3 +1471,96 @@ fn discard_of_detached_source_preserves_the_replacement_window(cx: &mut TestAppC
     });
     assert!(cx.simulate_close());
 }
+
+#[gpui::test]
+fn detached_project_panel_matrix_returns_to_the_same_group_after_restart(cx: &mut TestAppContext) {
+    use super::{Playback, origin::Origin, preferences::storage, registry::PanelKey};
+    use crate::{Input, project::ProjectEditor, test_support};
+
+    test_support::init(cx);
+    let mut count = 0;
+    for key in PanelKey::ALL {
+        if matches!(
+            key,
+            PanelKey::Source | PanelKey::Generated | PanelKey::LibraryItem
+        ) {
+            continue;
+        }
+        count += 1;
+        cx.update(|cx| storage::install(cx, None));
+        let (shell, mut main) = test_support::open(cx, Input::from(ProjectEditor::untitled()));
+        main.update(|w, cx| w.dispatch_action(key.action(), cx));
+        main.run_until_parked();
+        let state = |s: &Workbench, cx: &gpui::App| {
+            let Playback::Project(p) = &s.playback else {
+                unreachable!()
+            };
+            let p = p.read(cx);
+            assert!(!p.pending(cx), "{key:?}");
+            assert!(!p.history().unwrap().dirty(), "{key:?}");
+            assert_eq!(
+                s.panes().filter(|pane| pane.read(cx).key == key).count(),
+                1,
+                "{key:?}"
+            );
+            let id = s.pane_for(key, cx).unwrap().entity_id().into();
+            let area = s.area.read(cx);
+            let origin =
+                Origin::capture(area, id).unwrap_or_else(|| panic!("missing docked {key:?}"));
+            assert_eq!(origin.active, id, "{key:?}");
+            let keys = origin
+                .peers
+                .iter()
+                .map(|peer| s.pane_by_id(*peer).unwrap().read(cx).key)
+                .collect::<Vec<_>>();
+            (
+                origin.slot.placement,
+                origin.slot.index,
+                keys,
+                area.dock_size(origin.slot.placement),
+            )
+        };
+        let expected = cx.read(|cx| state(shell.read(cx), cx));
+        main.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                let id = s.pane_for(key, cx).unwrap().entity_id().into();
+                s.float_panels(id, false, w, cx);
+            })
+        });
+        main.run_until_parked();
+        main.update(|w, cx| w.dispatch_action(key.action(), cx));
+        main.run_until_parked();
+        cx.read(|cx| {
+            let s = shell.read(cx);
+            let id = s.pane_for(key, cx).unwrap().entity_id().into();
+            assert_eq!(cx.windows().len(), 2, "{key:?}");
+            assert!(Origin::capture(s.area.read(cx), id).is_none(), "{key:?}");
+            let (_, area) = s.frames.host(id).unwrap();
+            assert_eq!(
+                Origin::capture(area.read(cx), id).unwrap().active,
+                id,
+                "{key:?}"
+            );
+        });
+        main.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.windows().is_empty()), "{key:?}");
+
+        let (restored, mut main) = test_support::open(cx, Input::from(ProjectEditor::untitled()));
+        main.update(|w, cx| {
+            restored.update(cx, |s, cx| {
+                let id = s.pane_for(key, cx).unwrap().entity_id().into();
+                assert!(s.frames.host(id).is_some(), "missing restored {key:?}");
+                s.dock_floating(id, false, w, cx);
+            })
+        });
+        main.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.windows().len(), 1, "{key:?}");
+            assert_eq!(state(restored.read(cx), cx), expected, "{key:?}");
+        });
+        main.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+    }
+    assert_eq!(count, 26);
+}

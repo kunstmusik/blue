@@ -4681,3 +4681,17 @@ Focused source boundaries SHALL support Left and Right at 10 ms, Shift at 1 ms a
 
 - **WHEN** the edge cannot advance without crossing the other edge or source extent
 - **THEN** the edge remains within its legal range and a no-op preserves redo
+
+### Requirement: Floating command ownership
+
+Blue SHALL check command and prompt ownership across detached frames.
+
+#### Scenario: Cancelled prompt
+
+- **WHEN** a detached editor cancels a native prompt
+- **THEN** the originating draft survives and the other project is unchanged
+
+#### Scenario: Restoration
+
+- **WHEN** a floating group is restored
+- **THEN** the report checks tab order, presentation and single ownership

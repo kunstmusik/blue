@@ -283,6 +283,26 @@ impl Workbench {
         });
     }
 
+    // WeakEntity::update_in resolves the window that last read this workbench,
+    // which can be a detached frame. Use the prompt's own window context.
+    // Callers must release project prompts first, even if the window or owner is gone.
+    pub(super) fn finish_file_prompt(
+        owner: WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+        finish: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let updated = cx.update(|window, cx| {
+            _ = owner.update(cx, |shell, cx| {
+                shell.picking = false;
+                finish(shell, window, cx);
+            });
+        });
+        if updated.is_err() {
+            // A retained owner can outlive its native window.
+            _ = owner.update(cx, |shell, _| shell.picking = false);
+        }
+    }
+
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picking || !Self::owns_window(window, cx) {
             return;
@@ -298,8 +318,7 @@ impl Workbench {
         let selection = pick_project(project_folder, window, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let result = selection.await;
-            _ = shell.update_in(cx, |shell, window, cx| {
-                shell.picking = false;
+            Self::finish_file_prompt(shell, cx, |_, window, cx| {
                 if !Self::owns_window(window, cx) {
                     return;
                 }
@@ -439,9 +458,8 @@ impl Workbench {
         );
         cx.spawn_in(window, async move |owner, cx| {
             let answer = answer.await;
-            _ = owner.update_in(cx, |shell, window, cx| {
-                shell.picking = false;
-                let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+            let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+            Self::finish_file_prompt(owner, cx, |shell, window, cx| {
                 if !matches!(answer, Ok(0))
                     || shell.project_has_modal(window, cx)
                     || !Self::owns_window(window, cx)
@@ -541,13 +559,11 @@ impl Workbench {
                     Err(error) => result = Err(error.to_string()),
                 }
             }
-            _ = shell.update_in(cx, |shell, window, cx| {
-                shell.picking = false;
-                let Playback::Project(project) = &shell.playback else {
-                    return;
-                };
-                let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
-                if !Self::owns_window(window, cx) {
+            let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+            Self::finish_file_prompt(shell, cx, |shell, window, cx| {
+                if !Self::owns_window(window, cx)
+                    || !matches!(&shell.playback, Playback::Project(active) if active == &project)
+                {
                     return;
                 }
                 match result {

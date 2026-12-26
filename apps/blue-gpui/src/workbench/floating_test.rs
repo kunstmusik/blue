@@ -556,6 +556,32 @@ fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppCont
     float(&shell, &mut main, ids[0], true);
     let mut child = detached(&shell, ids[0], cx);
     detached(&shell, ids[1], cx);
+    let (project, revision, area) = cx.read(|cx| {
+        let s = shell.read(cx);
+        let Playback::Project(project) = &s.playback else {
+            unreachable!()
+        };
+        (
+            project.clone(),
+            project.read(cx).editor_revision(),
+            s.frames.host(ids[0]).unwrap().1,
+        )
+    });
+    main.dispatch_action(crate::ShowGenerated);
+    main.run_until_parked();
+    for zoomed in [true, false] {
+        child.dispatch_action(crate::ToggleGroupZoom);
+        child.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(area.read(cx).is_zoomed(), zoomed);
+            assert!(!shell.read(cx).area.read(cx).is_zoomed());
+            assert!(selected(area.read(cx), ids[1]));
+            for id in ids {
+                assert_eq!(shell.read(cx).frames.host(id).unwrap().1, area);
+            }
+        });
+    }
     child.dispatch_action(crate::ResetLayout);
     main.run_until_parked();
     cx.read(|cx| {
@@ -571,6 +597,312 @@ fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppCont
     main.dispatch_action(crate::ShowGenerated);
     main.run_until_parked();
     cx.read(|cx| {
+        assert_eq!(project.read(cx).editor_revision(), revision);
+        assert!(!project.read(cx).history().unwrap().dirty());
         assert!(selected(shell.read(cx).area.read(cx), ids[1]));
+    });
+}
+
+#[gpui::test]
+fn detached_save_as_owns_the_origin_draft_and_rejects_retired_replies(cx: &mut TestAppContext) {
+    let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let (other_dir, other, _other_main) = open_score(cx, TARGETS, true);
+    let owner = |s: &Entity<Workbench>| {
+        cx.read(|cx| {
+            let Playback::Project(p) = &s.read(cx).playback else {
+                unreachable!()
+            };
+            p.clone()
+        })
+    };
+    let project = owner(&shell);
+    let peer = owner(&other);
+    let before = cx.read(|cx| peer.read(cx).editor_revision());
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let text = "i1 0 2 333 0.2";
+    let draft = child.update(|w, cx| {
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| {
+            e.set_value(text, w, cx);
+            e.focus(w, cx);
+        });
+        draft
+    });
+    child.run_until_parked();
+    child.dispatch_action(crate::SaveAsProject);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.read(|cx| {
+        assert!(shell.read(cx).picking);
+        assert!(!other.read(cx).picking);
+    });
+    cx.simulate_new_path_selection(|_| None);
+    child.run_until_parked();
+    child.update(|w, cx| {
+        assert!(!shell.read(cx).picking);
+        assert!(!project.read(cx).prompt_active());
+        assert!(project.read(cx).pending(cx));
+        assert_eq!(draft.read(cx).value().as_ref(), text);
+        assert!(draft.focus_handle(cx).is_focused(w));
+    });
+    child.dispatch_action(crate::CloseProject);
+    child.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    child.run_until_parked();
+    child.update(|w, cx| {
+        assert_eq!(draft.read(cx).value().as_ref(), text);
+        assert!(project.read(cx).pending(cx));
+        assert!(draft.focus_handle(cx).is_focused(w));
+    });
+    let copy = dir.path().join("edited.blue");
+    child.dispatch_action(crate::SaveAsProject);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    refresh_detached(&mut child);
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    child.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "{:?}", cx.pending_prompt());
+    assert!(std::fs::read_to_string(&copy).unwrap().contains(text));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("score.blue")).unwrap(),
+        TARGETS
+    );
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).path(), Some(copy.as_path()));
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    child.dispatch_action(crate::SaveAsProject);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    main.update(|w, cx| {
+        w.replace_root(cx, |w, cx| {
+            let view = cx.new(|cx| crate::welcome::Welcome::new(w, cx));
+            gpui::component::Root::new(view, w, cx)
+        })
+    });
+    main.run_until_parked();
+    let late = dir.path().join("late.blue");
+    cx.simulate_new_path_selection(|_| Some(late.clone()));
+    main.run_until_parked();
+    assert!(!late.exists());
+    cx.read(|cx| {
+        assert!(shell.read(cx).frames.host(id).is_none());
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(project.read(cx).path(), Some(copy.as_path()));
+        assert_eq!(peer.read(cx).editor_revision(), before);
+        assert_eq!(
+            peer.read(cx).path(),
+            Some(other_dir.path().join("score.blue").as_path())
+        );
+        assert!(!peer.read(cx).pending(cx));
+        assert!(!peer.read(cx).history().unwrap().dirty());
+    });
+}
+
+// Render the child while a reply is pending so the last window reading
+// the workbench is not necessarily the window that opened the prompt.
+fn refresh_detached(child: &mut VisualTestContext) {
+    child.update(|window, _| window.refresh());
+    child.run_until_parked();
+}
+
+fn current_editor(view: &mut VisualTestContext) -> Entity<ProjectEditor> {
+    view.update(|window, cx| {
+        let root = window.root::<gpui::component::Root>().flatten().unwrap();
+        let shell = crate::window_content(root.read(cx), cx)
+            .downcast::<Workbench>()
+            .ok()
+            .unwrap();
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        project.clone()
+    })
+}
+
+#[gpui::test]
+fn detached_open_uses_the_original_picker_after_child_refresh(cx: &mut TestAppContext) {
+    let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let initial = current_editor(&mut main);
+    let score = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
+    float(&shell, &mut main, score, false);
+    let mut child = detached(&shell, score, cx);
+    let path = dir.path().join("opened.blue");
+    std::fs::write(&path, TARGETS).unwrap();
+    child.dispatch_action(crate::OpenProject);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    refresh_detached(&mut child);
+    let prior = cx.read(|cx| cx.windows());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    main.run_until_parked();
+    let opened = cx.read(|cx| {
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 3);
+        assert!(!shell.read(cx).picking);
+        windows.into_iter().find(|h| !prior.contains(h)).unwrap()
+    });
+    let loaded = current_editor(&mut VisualTestContext::from_window(opened, cx));
+    assert_eq!(current_editor(&mut main), initial);
+    assert_ne!(initial, loaded);
+    cx.read(|cx| assert_eq!(loaded.read(cx).path(), Some(path.as_path())));
+}
+
+#[gpui::test]
+fn detached_revert_reloads_the_main_project_after_child_refresh(cx: &mut TestAppContext) {
+    let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let initial = current_editor(&mut main);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    child.update(|w, cx| {
+        let draft = initial.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| {
+            e.set_value("i1 0 1 610", w, cx);
+            e.focus(w, cx);
+        });
+    });
+    child.run_until_parked();
+    for answer in ["Cancel", "Revert"] {
+        child.dispatch_action(crate::RevertProject);
+        child.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        refresh_detached(&mut child);
+        cx.simulate_prompt_answer(answer);
+        main.run_until_parked();
+        if answer == "Cancel" {
+            assert_eq!(current_editor(&mut main), initial);
+            assert!(cx.read(|cx| initial.read(cx).pending(cx)));
+        }
+    }
+    let loaded = current_editor(&mut main);
+    assert_ne!(initial, loaded);
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(
+            loaded.read(cx).path(),
+            Some(dir.path().join("score.blue").as_path())
+        );
+        assert!(!loaded.read(cx).pending(cx));
+        assert!(!loaded.read(cx).history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn detached_save_as_cannot_publish_to_a_replacement_workbench(cx: &mut TestAppContext) {
+    let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let initial = current_editor(&mut main);
+    let score = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
+    float(&shell, &mut main, score, false);
+    let mut child = detached(&shell, score, cx);
+    child.dispatch_action(crate::SaveAsProject);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    refresh_detached(&mut child);
+    main.update(|window, cx| {
+        shell.update(cx, |s, cx| s.reset_frames(cx));
+        crate::replace_project(ProjectEditor::untitled(), window, cx);
+    });
+    main.run_until_parked();
+    let replacement = current_editor(&mut main);
+    assert_ne!(initial, replacement);
+    let late = dir.path().join("late.blue");
+    cx.simulate_new_path_selection(|_| Some(late.clone()));
+    main.run_until_parked();
+    assert!(!late.exists());
+    assert_eq!(current_editor(&mut main), replacement);
+    cx.read(|cx| {
+        assert!(!initial.read(cx).prompt_active());
+        assert_eq!(
+            initial.read(cx).path(),
+            Some(dir.path().join("score.blue").as_path())
+        );
+        assert!(replacement.read(cx).path().is_none());
+        assert!(!replacement.read(cx).history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn detached_save_as_releases_the_retained_project_when_the_window_is_gone(cx: &mut TestAppContext) {
+    let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let project = current_editor(&mut main);
+    let score = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
+    float(&shell, &mut main, score, false);
+    let mut child = detached(&shell, score, cx);
+    child.dispatch_action(crate::SaveAsProject);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    refresh_detached(&mut child);
+    assert!(cx.read(|cx| project.read(cx).prompt_active()));
+    main.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+
+    let late = dir.path().join("late.blue");
+    cx.simulate_new_path_selection(|_| Some(late.clone()));
+    cx.run_until_parked();
+    assert!(!late.exists());
+    cx.read(|cx| {
+        assert!(!shell.read(cx).picking);
+        assert!(!project.read(cx).prompt_active());
+        assert_eq!(
+            project.read(cx).path(),
+            Some(dir.path().join("score.blue").as_path())
+        );
+    });
+}
+
+#[gpui::test]
+fn detached_revert_releases_the_retained_draft_after_owner_removal(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let project = current_editor(&mut main);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let text = "i1 0 1 610";
+    child.update(|w, cx| {
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| {
+            e.set_value(text, w, cx);
+            e.focus(w, cx);
+        });
+    });
+    child.run_until_parked();
+    child.dispatch_action(crate::RevertProject);
+    child.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    refresh_detached(&mut child);
+    assert!(cx.read(|cx| project.read(cx).prompt_active()));
+    main.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    drop(shell);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Revert");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(cx.windows().is_empty());
+        let editor = project.read(cx);
+        assert!(!editor.prompt_active());
+        assert!(editor.pending(cx));
+        assert_eq!(
+            editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .score
+                .read(cx)
+                .value()
+                .as_ref(),
+            text
+        );
     });
 }

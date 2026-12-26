@@ -42,22 +42,18 @@ impl Workbench {
                 Ok(None) => Ok(None),
                 Err(error) => Err(error.to_string()),
             };
-            let opened = shell.update_in(cx, |shell, window, cx| {
-                if Self::owns_window(window, cx) {
-                    match result {
-                        Ok(Some((preview, directory))) if !window.has_active_dialog(cx) => {
-                            shell.show_midi_import_preview(preview, directory, window, cx);
-                            return;
-                        }
-                        Err(error) => alert(&error, window, cx),
-                        _ => {}
-                    }
+            Self::finish_file_prompt(shell, cx, |shell, window, cx| {
+                if !Self::owns_window(window, cx) {
+                    return;
                 }
-                shell.picking = false;
+                match result {
+                    Ok(Some((preview, directory))) if !window.has_active_dialog(cx) => {
+                        shell.show_midi_import_preview(preview, directory, window, cx);
+                    }
+                    Err(error) => alert(&error, window, cx),
+                    _ => {}
+                }
             });
-            if opened.is_err() {
-                let _ = shell.update(cx, |shell, _| shell.picking = false);
-            }
         })
         .detach();
     }

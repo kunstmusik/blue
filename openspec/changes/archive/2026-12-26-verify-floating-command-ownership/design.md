@@ -13,3 +13,7 @@ Compare selected dock tabs before and after floating, native frame title, prompt
 ## Constitution and license review
 
 Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance and existing notices under LICENSING.md. No new runtime, build or packaging dependencies, native integration, Node requirement, bundled assets or helper operations. Preserve Principle IV. Hosts own grants and execution, GPUI Project Play uses a committed snapshot and its private qualified server. Keep standalone execution separate.
+
+## Running reference before implementation
+
+On macOS at 2×, the isolated dark Electron build opened a disposable copy of the 212a project. The selected Global Orchestra tab followed Score and Project Properties. The group measured 1199 × 663.75 CSS pixels at 1200 × 768 (100%) and 749.15 × 392.09 at 900 × 650 (120%). Float moved just that tab into a “Blue” frame with a 760 × 488 or 749 × 360 client area, respectively. Both detached frames used 100%. Window → Editors → Global Orchestra kept one tab. After editing the detached code, File → Save as… supplied the main project window to the intercepted Save Blue Project dialog. Cancel preserved the draft. Completing Save As wrote the edited copy. Dock, Float Group and Dock Group returned the active third tab and the original group dimensions. Reset Windows left Score and Project Properties and reset both main clients to 1200 × 768, retaining zoom. These were menu callbacks and intercepted dialog responses, with no OS focus or physical picker claim.

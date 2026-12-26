@@ -387,3 +387,33 @@ fn new_import_dialogs_load_saved_grouping_and_keep_overrides_local(cx: &mut Test
         MidiImportLayerGroup::SoundObject
     );
 }
+
+#[gpui::test]
+fn detached_midi_import_keeps_the_preview_in_the_picker_window(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("detached.mid");
+    fs::write(&path, midi(1)).unwrap();
+    let project = cx.read(ProjectEditor::new_project);
+    let (shell, mut main) = open(cx, project.into());
+    main.dispatch_action(crate::ShowOutput);
+    main.run_until_parked();
+    let output = cx.read(|cx| shell.read(cx).output);
+    main.update(|w, cx| shell.update(cx, |s, cx| s.float_panels(output, false, w, cx)));
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(output).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.dispatch_action(ImportMidiFile);
+    child.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    child.update(|w, _| w.refresh());
+    child.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    main.run_until_parked();
+    assert!(main.debug_bounds("midi-import-settings").is_some());
+    assert!(child.debug_bounds("midi-import-settings").is_none());
+    assert!(cx.read(|cx| shell.read(cx).picking));
+    click(&mut main, "midi-import-cancel");
+    assert!(!cx.read(|cx| shell.read(cx).picking));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+}

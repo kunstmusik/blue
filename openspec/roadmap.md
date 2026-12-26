@@ -416,7 +416,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 #### Desktop polish
 
-- **212. Focus and commands.** Compare populated menus, keyboard routing, native prompts, accessibility and dock/float restoration across the 26 panels. Carry forward the zoomed and constrained visual audit. See [212a Populated panel commands](changes/audit-populated-panel-commands/proposal.md), [212b Floating command ownership](changes/verify-floating-command-ownership/proposal.md).
+- **212. Focus and commands.** Compare populated menus, keyboard routing, native prompts, accessibility and dock/float restoration across the 26 panels. Carry forward the zoomed and constrained visual audit. See [212a Populated panel commands](changes/audit-populated-panel-commands/proposal.md), [212b Floating command ownership](specs/desktop-workbench/evidence.md#phase-212b-floating-command-ownership).
 - **213. Score and application zoom.** Compare [Electron wheel handling](../packages/blue-app/src/renderer/components/workbench/panels/score/useScoreWheelZoom.ts) with GPUI on real devices. Separate Ctrl/pinch from layer height modifiers and preserve the pointer beat and follow state. Electron writes `zoomIterations`. Resolve transient versus persisted Score magnification explicitly before changing saved data. If persisted, require typed history, undo and cross-app reopen. Keep the physical app zoom checks separate. See [213 Score gesture routing and persistence decision](changes/qualify-score-wheel-gestures/proposal.md).
 
 #### Reliability and performance
