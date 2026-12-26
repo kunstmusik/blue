@@ -561,8 +561,9 @@ mod tests {
         drop(lock);
         registration.retire();
 
-        // Even a delayed framework callback is rejected before it examines
-        // any packet bytes. The null pointer exercises that early guard.
+        // SAFETY: retire cleared the active generation and claim never reuses
+        // an ID. receive rejects this retired ID before reading the null packet
+        // pointer and uses only the address of the context as an integer.
         unsafe {
             receive(
                 ptr::null(),

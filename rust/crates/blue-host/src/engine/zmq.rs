@@ -563,7 +563,7 @@ impl Context<'_> {
     ) -> Socket<'_> {
         let bind = binding_for_test(self.api);
         // SAFETY: test sockets are governed by the same thread and lifetime
-        // rules as the client sockets. The endpoint buffer lives through bind.
+        // rules as the client sockets.
         let raw = unsafe { (self.api.socket)(self.raw.as_ptr(), kind) };
         let socket = Socket {
             ctx: self,
@@ -575,6 +575,8 @@ impl Context<'_> {
             socket.option(CURVE_SECRETKEY, secret).unwrap();
             socket.option(CURVE_SERVER, &1_i32.to_ne_bytes()).unwrap();
         }
+        // SAFETY: The socket is still owned here and the NUL-terminated
+        // endpoint stays valid throughout this synchronous call.
         assert_eq!(unsafe { bind(raw, endpoint.as_ptr()) }, 0);
         socket
     }

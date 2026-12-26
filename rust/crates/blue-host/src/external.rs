@@ -277,12 +277,12 @@ pub(crate) fn build_macos_path(
 fn terminate_process_group(child: &mut Child) {
     let pid = child.id();
     if pid > 0 && pid <= i32::MAX as u32 {
-        // SAFETY: `pid` is the leader of the child's own process group
-        // created via `process_group(0)`. Negating it signals only that group.
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         const SIGKILL: i32 = 9;
+        // SAFETY: The unreaped child leads its own group via `process_group(0)`.
+        // Negating its checked positive PID targets only that group.
         unsafe {
             let _ = kill(-(pid as i32), SIGKILL);
         }

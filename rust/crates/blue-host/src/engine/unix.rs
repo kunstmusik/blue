@@ -628,10 +628,10 @@ impl OwnedChild {
             .try_wait()
             .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?;
         if status.is_none() && !self.hard_abort {
-            // SAFETY: only this worker waits on the child. While unreaped the
-            // pid cannot be reused even if the child exits before this call.
             // The engine handles SIGTERM and closes its own ZeroMQ binders.
             if let Ok(pid) = c_int::try_from(self.child.id()) {
+                // SAFETY: Only this worker waits on the child. While unreaped the
+                // PID cannot be reused even if the child exits before this call.
                 unsafe { kill(pid, SIGTERM) };
             }
             let deadline = Instant::now() + CLEANUP;

@@ -42,5 +42,9 @@ coremidi = { version = "=0.9.2", optional = true }
 core-foundation = { version = "=0.10.1", optional = true }
 
 [[example]]
+name = "console_bindings"
+required-features = ["javascript"]
+
+[[example]]
 name = "mcp_fixture"
 required-features = ["local-control"]
