@@ -31,13 +31,19 @@ pub struct TrackClipDetails {
 impl ProjectDocument {
     pub fn track_clip_details(&self, target: &str) -> Option<TrackClipDetails> {
         let (_, path) = self.placed_clip_address(target).ok()?;
-        let score = &self.project()?.score;
+        let project = self.project()?;
+        let playback = project.track_audio_clock();
+        let score = &project.score;
         let clip = score.placed_clip(&path)?;
         let context = score.time_context();
         let (start, duration) = clip.authored_placement();
-        let elapsed_seconds = clip.bounds(context).ok().map(|(beat, length)| {
-            context.seconds_at_beat(beat + length) - context.seconds_at_beat(beat)
-        });
+        let tempo = playback.as_ref().unwrap_or(&context.tempo);
+        let elapsed_seconds =
+            clip.track_bounds(context, playback.as_ref())
+                .ok()
+                .map(|(beat, length)| {
+                    tempo.beats_to_seconds(beat + length) - tempo.beats_to_seconds(beat)
+                });
         Some(TrackClipDetails {
             start,
             duration,
@@ -68,13 +74,18 @@ impl ProjectDocument {
         if let AudioClipEdit::MoveToTrack { layer, .. } = edit {
             self.audio_clip_destination(layer)?;
         }
-        let score = &self.project().ok_or(EditError::NoProject)?.score;
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let score = &project.score;
         let context = score.time_context();
         let clip = score
             .placed_clip(&path)
             .ok_or(EditError::MissingClipTarget)?;
-        let replacement = clip.edited(edit, context)?;
-        Ok((replacement.edit_bounds(context)?, replacement.media_view()))
+        let playback = project.track_audio_clock();
+        let replacement = clip.edited(edit, context, playback.as_ref())?;
+        Ok((
+            replacement.track_edit_bounds(context, playback.as_ref())?,
+            replacement.media_view(),
+        ))
     }
 
     pub(in crate::project) fn swap_audio_clip(
@@ -98,7 +109,8 @@ impl ProjectDocument {
             AudioClipAction::Edit(
                 edit @ (AudioClipEdit::Create { .. } | AudioClipEdit::Paste { .. }),
             ) => {
-                let score = &self.project().ok_or(EditError::NoProject)?.score;
+                let project = self.project().ok_or(EditError::NoProject)?;
+                let score = &project.score;
                 let track = target
                     .strip_prefix("layer:")
                     .and_then(|id| target_key(&self.document, id))
@@ -112,7 +124,7 @@ impl ProjectDocument {
                     return Err(EditError::InvalidLayerTarget);
                 }
                 let clip = AudioClip::from_audio_edit(edit)?;
-                clip.edit_bounds(score.time_context())?;
+                clip.track_edit_bounds(score.time_context(), project.track_audio_clock().as_ref())?;
                 let keys =
                     self.identities
                         .allocate_score_branch(ScoreNode(ScoreNodeKind::Clip {
@@ -147,12 +159,13 @@ impl ProjectDocument {
             _ => {
                 let (_, path) = self.placed_clip_address(target)?;
                 let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+                let playback = project.track_audio_clock();
                 let clock = project.score.context.clone();
                 let clip = project
                     .score
                     .placed_clip_mut(&path)
                     .ok_or(EditError::MissingClipTarget)?;
-                return action.swap(clip, &clock);
+                return action.swap(clip, &clock, playback.as_ref());
             }
         };
         let key = keys.id();

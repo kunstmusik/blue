@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { GenericScore, beatsToDuration, beatsToTimePosition } = referenceRequire('index.js');
+const { GenericScore, beatsToDuration, beatsToTimePosition, readAudioClipScoreTempo } =
+  referenceRequire('index.js');
 
 export function selectionEditCases({ add, canonical, replace }) {
   const phrase = (start, pitch) =>
@@ -59,23 +60,90 @@ export function selectionEditCases({ add, canonical, replace }) {
     ),
     { selectionCase: { group: 1, row: 0 } },
   );
+
+  const mixed = replace(
+    canonical,
+    '  </score>',
+    '<trackLayerGroup name="Mixed" uniqueId="mixed"><tracks>' +
+      '<track uniqueId="arrange" muted="true">' +
+      phrase(1, 530) +
+      '<audioClip><audioFile>media/held.wav</audioFile><numChannels>2</numChannels>' +
+      '<audioDuration>4</audioDuration><startTime>5</startTime><duration>3</duration></audioClip>' +
+      phrase(12, 540) +
+      '</track></tracks></trackLayerGroup>  </score>',
+  );
+  const bounded = replace(
+    replace(mixed, /(<globalOrcSco>[\s\S]*?<globalSco>)/, '$1t 0 120'),
+    '<duration>3</duration></audioClip>',
+    '<subjectiveDuration type="SECONDS"><totalSeconds>1.5</totalSeconds></subjectiveDuration>' +
+      '<audioTiming version="1" mode="original" endSeconds="1.5"/></audioClip>',
+  );
+  add('selection edit on interleaved Track bounded Original with Global Score tempo', bounded, {
+    selectionCase: { group: 1, row: 0, transform: { kind: 'reverse' } },
+  });
+  for (const kind of Object.keys(trackStarts)) {
+    const transform = kind === 'shift' ? { kind, beats: -0.5 } : { kind };
+    add('selection edit on interleaved Track ' + kind, mixed, {
+      selectionCase: { group: 1, row: 0, transform },
+    });
+  }
 }
 
-export function selectionReference(project, { group, row, delta = 2 }, reload, timelineReference) {
+// TrackLayerGroupCanvas.tsx uses the occupied span [1, 8]. Reversing Score
+// start slots or averaging extreme centers would give different results.
+const trackStarts = {
+  alignLeft: [1, 1],
+  alignCenter: [4, 3],
+  alignRight: [7, 5],
+  followTheLeader: [1, 2],
+  reverse: [7, 1],
+  shift: [0.5, 4.5],
+};
+
+export function selectionReference(
+  project,
+  { group, row, delta = 2, transform },
+  reload,
+  timelineReference,
+) {
   const score = project.getScore();
   const context = score.getTimeContext();
   const [first, second, third] = Array.from(score[group]).slice(row);
-  const lead = first[0];
-  const follow = second[0];
   const capture = (p) => ({
     xml: p.saveToString(),
     timeline: timelineReference(p.getScore()),
     csd: compilePair(p, () => p.saveToString()),
   });
   const before = capture(project);
+  if (transform) {
+    // Apply the reference starts through the live TypeScript placement model.
+    // Preserve authored slots, including the unselected trailing object.
+    for (const [slot, beat] of trackStarts[transform.kind].entries()) {
+      const item = first[slot];
+      const start = item.getStartTime();
+      item.setStartTime(beatsToTimePosition(beat, start.getTimeBase(), context));
+    }
+    const snapshot = (p) => {
+      const current = p.getScore();
+      const time = current.getTimeContext();
+      const clip = current[group][row][1];
+      const clock = time.getTempoMap().isEnabled()
+        ? time.getTempoMap()
+        : readAudioClipScoreTempo(p.getGlobalOrcSco().getGlobalSco())?.clock;
+      const startBeat = clip.getStartTime().toBeats(time);
+      const durationBeats = clip.getTimelineDurationBeats(time, clock);
+      return { ...capture(p), clip: { startBeat, durationBeats } };
+    };
+    const arranged = snapshot(project);
+    const reopened = snapshot(reload(arranged.xml));
+    assert.deepEqual(reopened, arranged);
+    return { before, arranged, reopened };
+  }
 
   // Electron's score patch converts target beats to the authored start base
   // and appends cross-layer arrivals to the destination in source order.
+  const lead = first[0];
+  const follow = second[0];
   first.splice(0, 1);
   second.splice(0, 1);
   for (const [item, destination] of [

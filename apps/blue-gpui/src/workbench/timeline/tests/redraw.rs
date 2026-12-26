@@ -345,6 +345,53 @@ fn project_sample_rate_rebuilds_frame_placement_on_edit_and_history(cx: &mut Tes
 }
 
 #[gpui::test]
+fn track_excerpt_follows_combined_global_score_edits_and_history(cx: &mut TestAppContext) {
+    use crate::{project::Command, test_support::TRACK_MEDIA};
+    use blue_data::project::ProjectCodeField::{GlobalScore, Tables};
+    let xml = TRACK_MEDIA.replace("<fileStart>0.125</fileStart>",
+        r#"<audioDuration>4</audioDuration><fileStart>0.125</fileStart>
+        <audioTiming version="1" mode="original" endSeconds="1.125"/>"#)
+        .replace("<duration>0.75</duration>", r#"<subjectiveDuration type="SECONDS"><totalSeconds>1</totalSeconds></subjectiveDuration>"#);
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let clip = |cx: &App| timeline.read(cx).groups[0].layers[0].clips[0].clone();
+    let original = cx.read(clip);
+    assert_eq!(original.duration_beats, Some(1.));
+    view.update(|window, cx| {
+        for (field, text) in [(GlobalScore, "t 0 120"), (Tables, "; simultaneous draft")] {
+            let editor = project.read(cx).project_code_editor(field).unwrap().clone();
+            editor.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+    });
+    work(&timeline, &mut view);
+    for (cmd, length) in [
+        (Command::Apply, 2.),
+        (Command::Undo, 1.),
+        (Command::Redo, 2.),
+    ] {
+        view.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                assert!(owner.apply_project_command(cmd, window, cx))
+            })
+        });
+        assert_eq!(work(&timeline, &mut view).score_changes, 1);
+        let current = cx.read(clip);
+        assert_eq!(current.key, original.key);
+        assert_eq!(
+            (current.start_beat, current.duration_beats),
+            (Some(1.), Some(length))
+        );
+        let clock = cx.read(|cx| project.read(cx).transport().unwrap().clone());
+        assert_eq!(clock.score_end, 1. + length);
+        assert_eq!(clock.project_beat_at(1.), 1.);
+        assert_eq!(
+            clock.track_audio_clock().unwrap().seconds_to_beats(1.),
+            length
+        );
+    }
+}
+
+#[gpui::test]
 fn automation_curves_rebuild_only_for_changed_visible_geometry(cx: &mut TestAppContext) {
     use crate::workbench::timeline::curves::tests::automation_xml;
     use blue_data::project::{LayerEdit, MixerEdit, ProjectOperation};

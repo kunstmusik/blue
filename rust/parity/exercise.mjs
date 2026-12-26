@@ -788,7 +788,7 @@ function exerciseObjectProperties(handle, edits, reload) {
   return { before, steps, reopened: capture() };
 }
 
-function exerciseSelection(handle, { group, row, delta = 2 }, reload) {
+function exerciseSelection(handle, { group, row, delta = 2, transform }, reload) {
   const save = () => handle.saveXml();
   const readLayers = () => readTimeline(handle).groups[group].layers;
   const copy = (targets) => JSON.parse(handle.copyScoreSelection(JSON.stringify(targets)));
@@ -799,13 +799,51 @@ function exerciseSelection(handle, { group, row, delta = 2 }, reload) {
     csd: compilePair(handle, save),
   });
   const before = capture();
+  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+  const base = { document, revision };
+  if (transform) {
+    const track = () => JSON.parse(handle.keyedScoreTimeline())[group].layers[row];
+    const { objects, clips } = track();
+    const object = objects[0].target;
+    const { key: clip, slot } = clips[0];
+    const other = readTimeline(handle).groups[0].layers[0].objects[0].target;
+    const arrange = (targets) => ({ ...base, op: { type: 'transform', targets, transform } });
+    for (const rejected of [
+      [clip, clip],
+      [object, clip, other],
+    ]) {
+      expectError(() => apply(arrange(rejected)));
+    }
+    const invalid = arrange([clip, object]);
+    invalid.op.transform = { kind: 'shift', beats: -2 };
+    expectError(() => apply(invalid));
+    if (save() !== before.xml || handle.revision() !== revision)
+      throw new Error('Invalid Track transform changed the document');
+    const edit = arrange([clip, object]);
+    const change = apply(edit);
+    expectError(() => apply(edit));
+    const moved = track();
+    if (
+      change?.type !== 'moved' ||
+      handle.revision() !== revision + 1 ||
+      moved.objects[0].target !== object ||
+      moved.clips[0].key !== clip ||
+      moved.clips[0].slot !== slot
+    )
+      throw new Error('Track transform lost an identity or committed more than once');
+    const snapshot = () => {
+      const { startBeat, durationBeats } = track().clips[0];
+      return { ...capture(), clip: { startBeat, durationBeats } };
+    };
+    const arranged = snapshot();
+    reload(arranged.xml);
+    return { before, arranged, reopened: snapshot() };
+  }
   const layers = JSON.parse(handle.editableScoreLayers());
   const layer = (row) => layers.find(({ path }) => path.join('/') === group + '/' + row).id;
   const targets = [readLayers()[row].objects[0].target, readLayers()[row + 1].objects[0].target];
   const moves = (offset) =>
     targets.map((target, index) => ({ target, layer: layer(row + index + offset) }));
-  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
-  const base = { document, revision };
   const move = { type: 'move', moves: moves(1), delta };
   const patch = { ...base, op: move };
   expectError(() => apply([document, revision, move]));

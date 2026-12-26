@@ -730,7 +730,24 @@ impl ProjectEditor {
         };
         let edit = match cmd {
             Command::Operation(operation, label) => {
-                Edit::Operation(*operation, label, draft.base.target.as_deref())
+                // A single inspected waveform has no canvas highlight. Keep
+                // its key for timing history instead of the hidden score draft.
+                let previous = if self.session.selected.is_empty()
+                    && let Some(clip) = &self.track_clip
+                    && let ProjectOperation::Selection(patch) = operation.as_ref()
+                    && matches!(
+                        &patch.op,
+                        blue_data::project::SelectionEdit::Transform { .. }
+                    ) {
+                    Some(session::PreviousEditor::Clip(clip))
+                } else {
+                    draft
+                        .base
+                        .target
+                        .as_deref()
+                        .map(session::PreviousEditor::Score)
+                };
+                Edit::Operation(*operation, label, previous)
             }
             Command::ApplyTrack(target) => match draft.closing_track(target, cx) {
                 Ok(edit) => edit,
@@ -752,6 +769,7 @@ impl ProjectEditor {
             },
         };
         let old_sample_rate = self.transport().map(Transport::score_sample_rate);
+        let previous_clock = self.transport().and_then(Transport::track_audio_clock);
         let keys = save.is_some().then(|| self.control_keys());
         if let Some(permission) = permission {
             self.session.allow_reset(permission);
@@ -849,7 +867,12 @@ impl ProjectEditor {
             &outcome.change,
             Some(ChangeKind::Arrangement(change)) if change.target.starts_with("layer:")
         );
+        // Global Score can be one part of a combined text history entry.
+        // Compare the effective clock in either replay direction.
+        let clock_changed =
+            previous_clock != self.transport().and_then(Transport::track_audio_clock);
         if sample_rate_changed
+            || clock_changed
             || renamed_track
             || matches!(
                 &outcome.change,

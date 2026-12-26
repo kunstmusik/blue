@@ -59,6 +59,376 @@ fn changed(result: ProjectChange) -> SelectionChange {
 }
 
 #[test]
+fn track_transforms_restore_interleaved_starts_keys_and_units() {
+    use blue_data::project::SelectionTransform::*;
+    let xml = fixture().replace(
+        "opening.wav</audioFile><duration>1",
+        r#"opening.wav</audioFile><startTime type="SECONDS"><totalSeconds>5</totalSeconds></startTime><duration>3"#,
+    );
+    let mut doc = load(&xml);
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    let clip = row.clips[0].key.to_opaque_id();
+    let object = row.objects[0].target.clone().unwrap();
+    let before = save(&doc);
+    let saved = doc.history_state();
+    for (transform, expected) in [
+        (AlignLeft, [1., 1.]),
+        (AlignCenter, [3.5, 3.]),
+        (AlignRight, [6., 5.]),
+        (FollowTheLeader, [1., 3.]),
+        (Reverse, [6., 1.]),
+        (Shift { beats: 1. }, [2., 6.]),
+    ] {
+        let op = SelectionEdit::Transform {
+            targets: vec![object.clone(), clip.clone()],
+            transform,
+        };
+        let patch = doc.selection_patch(op.clone());
+        let commit = selection(&mut doc, op).unwrap().unwrap();
+        let after = doc.keyed_score_timeline();
+        let edited = &after[1].layers[0];
+        assert_eq!(
+            [
+                edited.objects[0].start_beat,
+                edited.clips[0].start_beat.unwrap()
+            ],
+            expected
+        );
+        assert_eq!(edited.objects[0].key, row.objects[0].key);
+        assert_eq!(edited.clips[0].key, row.clips[0].key);
+        assert_eq!(edited.clips[0].media, row.clips[0].media);
+        assert_eq!(edited.clips[0].duration_beats, Some(3.));
+        assert_eq!(edited.objects[1], row.objects[1]);
+        assert_eq!(edited.clips[1..], row.clips[1..]);
+        let xml = save(&doc);
+        in_order(
+            &xml,
+            &[
+                "opening.wav",
+                "Mixed Alpha",
+                "middle.wav",
+                "Mixed Beta",
+                "closing.wav",
+            ],
+        );
+        assert!(xml.contains(r#"<startTime type="SECONDS">"#));
+        assert!(xml.contains(r#"<startTime type="FRAME">"#));
+        assert_eq!(save(&load(&xml)), xml);
+        assert_eq!(
+            doc.submit(ProjectOperation::Selection(patch)).unwrap_err(),
+            EditError::StaleRevision
+        );
+        let undo = doc.replay(&commit.inverse).unwrap();
+        assert_eq!(doc.history_state(), saved);
+        assert_eq!(doc.keyed_score_timeline(), initial);
+        assert_eq!(save(&doc), before);
+        let redo = doc.replay(&undo.inverse).unwrap();
+        assert_eq!(doc.keyed_score_timeline(), after);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(
+            changed(redo),
+            SelectionChange::Moved {
+                targets: vec![clip.clone(), object.clone()]
+            }
+        );
+    }
+}
+
+#[test]
+fn track_follow_uses_playback_spans_but_keeps_authored_seconds_positions() {
+    use blue_data::project::SelectionTransform::*;
+    let xml = fixture()
+        .replace("</blueData>", "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco></blueData>")
+        .replace("opening.wav</audioFile><duration>1</duration>", r#"opening.wav</audioFile>
+            <audioDuration>4</audioDuration>
+            <audioTiming version="1" mode="original" endSeconds="1"/>
+            <startTime type="SECONDS"><totalSeconds>0</totalSeconds></startTime>
+            <subjectiveDuration type="SECONDS"><totalSeconds>1</totalSeconds></subjectiveDuration>"#)
+        .replace("<startTime>3</startTime>", "<startTime>5</startTime>");
+    let mut doc = load(&xml);
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    assert_eq!(row.clips[0].duration_beats, Some(2.));
+    assert_eq!(
+        doc.score_layer_entries(&[1], 0, 10).unwrap()[0].duration_beats,
+        2.
+    );
+    let clip = row.clips[0].key.to_opaque_id();
+    let follow = SelectionEdit::Transform {
+        targets: vec![clip.clone(), row.objects[1].target.clone().unwrap()],
+        transform: FollowTheLeader,
+    };
+    let aligned = selection(&mut doc, follow).unwrap().unwrap();
+    assert_eq!(
+        doc.keyed_score_timeline()[1].layers[0].objects[1].start_beat,
+        2.
+    );
+    let shift = SelectionEdit::Transform {
+        targets: vec![clip],
+        transform: Shift { beats: 1. },
+    };
+    let moved = selection(&mut doc, shift).unwrap().unwrap();
+    let edited = doc.keyed_score_timeline();
+    let excerpt = &edited[1].layers[0].clips[0];
+    assert_eq!(excerpt.start_beat, Some(1.));
+    assert_eq!(excerpt.duration_beats, Some(2.));
+    assert_eq!(excerpt.media, row.clips[0].media);
+    assert!(save(&doc).contains(r#"<startTime type="SECONDS">"#));
+    assert_eq!(
+        load(&save(&doc)).keyed_score_timeline()[1].layers[0].clips[0].start_beat,
+        Some(1.)
+    );
+    doc.replay(&moved.inverse).unwrap();
+    doc.replay(&aligned.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), initial);
+}
+
+#[test]
+fn follow_packs_the_next_track_item_against_the_moved_excerpt() {
+    // The excerpt starts in the 60 BPM region. Follow moves it to the
+    // earlier 120 BPM plateau where a second occupies two beats.
+    let xml = fixture()
+        .replace("</blueData>", "<globalOrcSco><globalSco>t 0 120 4 120 5 60</globalSco></globalOrcSco></blueData>")
+        .replace("middle.wav</audioFile><duration>1</duration>", r#"middle.wav</audioFile>
+            <audioDuration>4</audioDuration><audioTiming version="1" mode="original" endSeconds="1"/>
+            <startTime>6</startTime><subjectiveDuration type="SECONDS"><totalSeconds>1</totalSeconds></subjectiveDuration>"#)
+        .replace("closing.wav</audioFile><duration>", "closing.wav</audioFile><startTime>9</startTime><duration>");
+    let mut doc = load(&xml);
+    let original = doc.keyed_score_timeline();
+    let clips = &original[1].layers[0].clips;
+    assert_eq!(clips[1].duration_beats, Some(1.));
+    let result = selection(
+        &mut doc,
+        SelectionEdit::Transform {
+            targets: clips
+                .iter()
+                .rev()
+                .map(|clip| clip.key.to_opaque_id())
+                .collect(),
+            transform: blue_data::project::SelectionTransform::FollowTheLeader,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let check = |doc: &ProjectDocument| {
+        let snapshot = doc.keyed_score_timeline();
+        let clips = &snapshot[1].layers[0].clips;
+        assert_eq!(clips[1].start_beat, Some(1.));
+        assert_eq!(clips[1].duration_beats, Some(2.));
+        assert_eq!(clips[2].start_beat, Some(3.));
+    };
+    check(&doc);
+    check(&load(&save(&doc)));
+    let undo = doc.replay(&result.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), original);
+    doc.replay(&undo.inverse).unwrap();
+    check(&doc);
+}
+
+#[test]
+fn track_alignment_retains_fractional_anchors_and_redo() {
+    use blue_data::project::SelectionTransform::*;
+    let xml = fixture()
+        .replace(
+            "<duration>1</duration>",
+            "<start>0.1</start><duration>1</duration>",
+        )
+        .replace(
+            "closing.wav</audioFile><start>0.1</start><duration>1",
+            "closing.wav</audioFile><start>0.3</start><duration>0.5",
+        );
+    let mut doc = load(&xml);
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    let mut keys: Vec<_> = row
+        .clips
+        .iter()
+        .take(2)
+        .map(|c| c.key.to_opaque_id())
+        .collect();
+    let edit = |transform, keys: &[String]| SelectionEdit::Transform {
+        targets: keys.to_vec(),
+        transform,
+    };
+    let change = selection(&mut doc, edit(Shift { beats: 1. }, &keys))
+        .unwrap()
+        .unwrap();
+    let undo = doc.replay(&change.inverse).unwrap();
+    let revision = doc.revision();
+    for align in [AlignRight, AlignCenter] {
+        assert!(selection(&mut doc, edit(align, &keys)).unwrap().is_none());
+    }
+    assert_eq!(doc.revision(), revision);
+    let redo = doc.replay(&undo.inverse).unwrap();
+    doc.replay(&redo.inverse).unwrap();
+    keys.push(row.clips[2].key.to_opaque_id());
+    for align in [AlignRight, AlignCenter] {
+        let result = selection(&mut doc, edit(align, &keys)).unwrap().unwrap();
+        assert_eq!(
+            doc.keyed_score_timeline()[1].layers[0].clips[0].start_beat,
+            Some(0.1)
+        );
+        doc.replay(&result.inverse).unwrap();
+    }
+    assert_eq!(doc.keyed_score_timeline(), initial);
+}
+
+#[test]
+fn track_reverse_rounds_clock_fields_after_reflecting_the_occupied_interval() {
+    use blue_data::project::SelectionTransform::*;
+    let xml = fixture()
+        .replace("opening.wav</audioFile><duration>1", "opening.wav</audioFile><start>2</start><duration>1.9375")
+        .replace(r#"<startTime type="FRAME"><frameNumber>44100</frameNumber></startTime>"#, r#"<startTime type="TIME"><hours>0</hours><minutes>0</minutes><seconds>0</seconds><milliseconds>100</milliseconds></startTime>"#)
+        .replace("<totalSeconds>2</totalSeconds>", "<totalSeconds>1</totalSeconds>");
+    let mut doc = load(&xml);
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    let reverse = SelectionEdit::Transform {
+        targets: vec![
+            row.objects[0].target.clone().unwrap(),
+            row.clips[0].key.to_opaque_id(),
+        ],
+        transform: Reverse,
+    };
+    let change = selection(&mut doc, reverse).unwrap().unwrap();
+    assert!(save(&doc).contains("<milliseconds>937</milliseconds>"));
+    doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), initial);
+}
+
+#[test]
+fn track_objects_use_interval_reflection_without_selected_audio() {
+    use blue_data::project::SelectionTransform::*;
+    let xml = fixture().replace(
+        "<startTime>3</startTime>",
+        "<startTime>5</startTime><subjectiveDuration>3</subjectiveDuration>",
+    );
+    let mut doc = load(&xml);
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    let edit = SelectionEdit::Transform {
+        targets: row
+            .objects
+            .iter()
+            .map(|o| o.target.clone().unwrap())
+            .collect(),
+        transform: Reverse,
+    };
+    let change = selection(&mut doc, edit).unwrap().unwrap();
+    let after = doc.keyed_score_timeline();
+    let edited = &after[1].layers[0];
+    assert_eq!(edited.objects[0].start_beat, 6.);
+    assert_eq!(edited.objects[1].start_beat, 1.);
+    assert_eq!(edited.clips, row.clips);
+    doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), initial);
+}
+
+#[test]
+fn track_clip_shift_and_cross_row_follow_preserve_owners() {
+    use blue_data::project::SelectionTransform::*;
+    let mut doc = load(&fixture());
+    let initial = doc.keyed_score_timeline();
+    let rows = &initial[1].layers;
+    let destination = rows[1].clips[0].key.to_opaque_id();
+    let shift = SelectionEdit::Transform {
+        targets: vec![destination.clone()],
+        transform: Shift { beats: 5. },
+    };
+    let moved = selection(&mut doc, shift).unwrap().unwrap();
+    let follow = SelectionEdit::Transform {
+        targets: vec![destination, rows[0].objects[0].target.clone().unwrap()],
+        transform: FollowTheLeader,
+    };
+    let aligned = selection(&mut doc, follow).unwrap().unwrap();
+    let after = doc.keyed_score_timeline();
+    assert_eq!(after[1].layers[1].clips[0].start_beat, Some(3.));
+    assert_eq!(after[1].layers[1].clips[0].key, rows[1].clips[0].key);
+    assert_eq!(after[1].layers[0], rows[0]);
+    doc.replay(&aligned.inverse).unwrap();
+    assert_eq!(
+        doc.keyed_score_timeline()[1].layers[1].clips[0].start_beat,
+        Some(5.)
+    );
+    doc.replay(&moved.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), initial);
+}
+
+#[test]
+fn track_ties_follow_authored_order_and_rejections_preserve_redo() {
+    use blue_data::project::SelectionTransform::*;
+    let mut doc = load(&fixture());
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    let clip = row.clips[1].key.to_opaque_id();
+    let object = row.objects[0].target.clone().unwrap();
+    let root = initial[0].layers[0].objects[0].target.clone().unwrap();
+    let before = save(&doc);
+    let transform = |targets, transform| SelectionEdit::Transform { targets, transform };
+    let commit = selection(
+        &mut doc,
+        transform(
+            vec![
+                object.clone(),
+                clip.clone(),
+                row.clips[0].key.to_opaque_id(),
+            ],
+            FollowTheLeader,
+        ),
+    )
+    .unwrap()
+    .unwrap();
+    let after = doc.keyed_score_timeline();
+    let moved = &after[1].layers[0];
+    assert_eq!(moved.clips[0].start_beat, Some(0.));
+    assert_eq!(moved.clips[1].start_beat, Some(1.));
+    assert_eq!(moved.objects[0].start_beat, 2.);
+    let undo = doc.replay(&commit.inverse).unwrap();
+    let revision = doc.revision();
+    let state = doc.history_state();
+    assert!(
+        selection(&mut doc, transform(vec![clip.clone()], Shift { beats: 0. }))
+            .unwrap()
+            .is_none()
+    );
+    for (op, error) in [
+        (
+            transform(vec![object.clone(), clip.clone()], Shift { beats: -1. }),
+            EditError::InvalidAudioClipGeometry,
+        ),
+        (
+            transform(vec![clip.clone(), clip.clone()], Reverse),
+            EditError::DuplicateScoreTarget,
+        ),
+        (
+            transform(vec![root, object.clone()], Reverse),
+            EditError::MixedScoreSurfaces,
+        ),
+        (
+            SelectionEdit::SetSubjectiveDurationToObjective {
+                targets: vec![object, clip.clone()],
+            },
+            EditError::InvalidScoreTarget,
+        ),
+        (
+            SelectionEdit::ConvertToPolyObject {
+                targets: vec![clip],
+                layer: initial[0].layers[0].key.to_opaque_id(),
+            },
+            EditError::InvalidScoreTarget,
+        ),
+    ] {
+        assert_eq!(selection(&mut doc, op).unwrap_err(), error);
+    }
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(save(&doc), before);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), after);
+}
+
+#[test]
 fn selection_geometry_and_grouping_restore_keys_and_reject_stale_edits() {
     use blue_data::project::SelectionTransform::*;
     let xml=XML.replacen("<soundLayer name=\"Layer 1\">",r#"<soundLayer name="Layer 1"><soundObject type="blue.soundObject.GenericScore"><name>Second</name><startTime>4</startTime><subjectiveDuration>1</subjectiveDuration><score>i1 0 1 660 0.2</score></soundObject>"#,1);

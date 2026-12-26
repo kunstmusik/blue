@@ -164,6 +164,22 @@ pub(super) fn object_selection_target(item: &TimelineObject) -> String {
 }
 
 impl Timeline {
+    pub(super) fn additive_selection(&self, cx: &App) -> Vec<String> {
+        let mut selected = self.visible_selection(cx);
+        // A plain clip click opens its inspector without filling score_selection.
+        // Promote that visible clip only for explicit additive selection.
+        if selected.is_empty()
+            && self.project.read(cx).score_selection().is_empty()
+            && let Some(clip) = self.project.read(cx).selected_track_clip()
+            && self.placement_mode()
+            && self.path.is_empty()
+            && self.track_clip(clip).is_some()
+        {
+            selected.push(clip.to_owned());
+        }
+        selected
+    }
+
     pub(super) fn visible_selection(&self, cx: &App) -> Vec<String> {
         let mut selected = self.project.read(cx).score_selection().to_vec();
         if !self.placement_mode() {
@@ -452,6 +468,11 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let modifiers = event.keystroke.modifiers;
+        // The waveform's temporary copy focus is only a drag capture.
+        // Never publish the pressed member of a group before release.
+        if self.audio_gesture.is_some() {
+            return;
+        }
         let active_gesture = self.stroke.is_some()
             || self.placement.is_some()
             || self.layer_activity.is_some()

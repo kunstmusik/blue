@@ -170,10 +170,10 @@ impl ProjectDocument {
         layer_index: usize,
         scan_limit: usize,
     ) -> Result<Vec<ScoreLayerEntry<'_>>, ScoreLayerInspectionError> {
-        use crate::time::{TimeDuration, TimeInput, TimePosition};
         use ScoreLayerInspectionError::{InvalidTiming, MissingLayer, TooManyObjects};
 
-        let score = &self.current.as_ref().ok_or(MissingLayer)?.score;
+        let project = self.current.as_ref().ok_or(MissingLayer)?;
+        let score = &project.score;
         if group_path.len() % 2 != 1
             || (group_path.len() > 1
                 && !matches!(
@@ -211,21 +211,21 @@ impl ProjectDocument {
                 },
             });
         }
+        let playback = if layer.audio.is_empty() {
+            None
+        } else {
+            project.track_audio_clock()
+        };
         for (clip_index, (before, clip)) in layer.audio.iter().enumerate() {
-            let (start, duration) = clip.authored_placement();
-            let context = score.time_context();
-            let start = context
-                .resolve(TimeInput::Position(TimePosition(start)), None)
-                .map_err(|_| InvalidTiming)?;
-            let duration = context
-                .resolve(TimeInput::Duration(TimeDuration(duration)), None)
+            let (start, duration) = clip
+                .track_bounds(score.time_context(), playback.as_ref())
                 .map_err(|_| InvalidTiming)?;
             entries.push(ScoreLayerEntry {
                 object_index: before + clip_index,
                 kind: "blue.soundObject.AudioClip",
                 name: clip.name(),
-                start_beat: start.beats,
-                duration_beats: duration.beats,
+                start_beat: start,
+                duration_beats: duration,
                 text: None,
             });
         }
@@ -318,10 +318,15 @@ impl ProjectDocument {
             return vec![];
         };
         let document = Arc::from(self.document.as_str());
+        let playback = if project.score.has_tracks() {
+            project.track_audio_clock()
+        } else {
+            None
+        };
         project
             .score
             .keyed_groups(&self.identities)
-            .map(|node| self.timeline_group(project, &document, node))
+            .map(|node| self.timeline_group(project, &document, node, playback.as_ref()))
             .collect()
     }
 
@@ -339,6 +344,7 @@ impl ProjectDocument {
         project: &BlueData,
         document: &Arc<str>,
         node: KeyedNode<'_>,
+        playback: Option<&crate::time::TempoMap>,
     ) -> KeyedTimelineGroup {
         let (name, kind) = match node.node.0 {
             ScoreNodeKind::Group(Group::Poly(root)) => (&root.basic.name, "poly"),
@@ -356,7 +362,7 @@ impl ProjectDocument {
             kind,
             layers: node
                 .children()
-                .map(|child| self.timeline_layer(project, document, child))
+                .map(|child| self.timeline_layer(project, document, child, playback))
                 .collect(),
         }
     }
@@ -366,6 +372,7 @@ impl ProjectDocument {
         project: &BlueData,
         document: &Arc<str>,
         node: KeyedNode<'_>,
+        playback: Option<&crate::time::TempoMap>,
     ) -> KeyedTimelineLayer {
         let path = self
             .identities
@@ -381,7 +388,9 @@ impl ProjectDocument {
         for child in node.children() {
             match child.node.0 {
                 ScoreNodeKind::Clip { clip, slot } => {
-                    let bounds = clip.bounds(project.score.time_context()).ok();
+                    let bounds = clip
+                        .track_bounds(project.score.time_context(), playback)
+                        .ok();
                     clips.push(KeyedTimelineClip {
                         key: ClipKey::new(document, child.key),
                         name: clip.name().to_owned(),
@@ -464,7 +473,7 @@ impl ProjectDocument {
             can_remove_object: direct_placement && object.can_remove_structure(),
             layers: node
                 .children()
-                .map(|child| self.timeline_layer(project, document, child))
+                .map(|child| self.timeline_layer(project, document, child, None))
                 .collect(),
         }
     }

@@ -262,11 +262,11 @@ impl Score {
         mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio)
     }
 
-    pub(super) fn end_beat(&self) -> f64 {
+    pub(super) fn end_beat(&self, track_clock: Option<&crate::time::TempoMap>) -> f64 {
         let layer_end = |layer: &SoundLayer| {
             let objects = layer.objects.iter().map(|o| o.start() + o.duration());
             let clips = layer.audio.iter().filter_map(|(_, clip)| {
-                let (start, duration) = clip.bounds(self.time_context()).ok()?;
+                let (start, duration) = clip.track_bounds(self.time_context(), track_clock).ok()?;
                 Some(start + duration)
             });
             objects.chain(clips).fold(0., f64::max)

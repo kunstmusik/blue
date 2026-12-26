@@ -44,7 +44,8 @@ impl ProjectDocument {
             return Err(EditError::InvalidClipTarget);
         };
         let source_path = [*group, *layer];
-        let score = &self.project().ok_or(EditError::NoProject)?.score;
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let score = &project.score;
         let source = root_track(score, source_path).ok_or(EditError::InvalidClipTarget)?;
         let source_index = child
             .checked_sub(source.objects.len())
@@ -62,17 +63,18 @@ impl ProjectDocument {
                     unreachable!()
                 };
                 let (destination, destination_path) = self.audio_clip_destination(layer)?;
+                let playback = project.track_audio_clock();
                 if destination == source_track {
                     let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
                     let clock = score.context.clone();
                     let clip = score
                         .placed_clip_mut(&path)
                         .ok_or(EditError::MissingClipTarget)?;
-                    return action.swap(clip, &clock);
+                    return action.swap(clip, &clock, playback.as_ref());
                 }
                 let track =
                     root_track(score, destination_path).expect("validated destination Track");
-                let candidate = clip.edited(edit, score.time_context())?;
+                let candidate = clip.edited(edit, score.time_context(), playback.as_ref())?;
                 (
                     destination,
                     destination_path,

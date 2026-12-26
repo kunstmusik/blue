@@ -180,15 +180,19 @@ fn welcome_arrangement_and_timing_controls(cx: &mut TestAppContext) {
 fn insert(view: &mut VisualTestContext, lane: &'static str, choice: &str) {
     let bounds = view.debug_bounds(lane).unwrap();
     let at = point(bounds.left() + px(4.), bounds.center().y);
+    context_menu(view, at);
+    keys(view, choice);
+    // Place precisely even when the project has snapping disabled.
+    keys(view, "f3");
+    field(view, "score-properties-start", "0");
+}
+
+fn context_menu(view: &mut VisualTestContext, at: Point<Pixels>) {
     let mods = Modifiers::default();
     view.simulate_mouse_move(at, None, mods);
     view.simulate_mouse_down(at, MouseButton::Right, mods);
     view.simulate_mouse_up(at, MouseButton::Right, mods);
     view.run_until_parked();
-    keys(view, choice);
-    // Place precisely even when the project has snapping disabled.
-    keys(view, "f3");
-    field(view, "score-properties-start", "0");
 }
 
 fn enter_phrase(view: &mut VisualTestContext, project: &Entity<ProjectEditor>) {
@@ -671,5 +675,86 @@ fn snap_the_reopened_study_on_score_and_tempo_then_save_again(cx: &mut TestAppCo
     let (_, next) = workbench(&mut view);
     assert_ne!(next, project);
     assert_eq!(read(&mut view, &next, xml), edited);
+    crate::recents::flush(cx);
+}
+
+#[gpui::test]
+fn reverse_unequal_track_phrases_in_the_reopened_study(cx: &mut TestAppContext) {
+    let (_dir, _shell, mut view) = reopened(cx);
+    let path = view.document_path().unwrap();
+    let (_, project) = workbench(&mut view);
+    let score = ProjectDocument::keyed_score_timeline;
+    let original = read(&mut view, &project, score);
+    for selector in [
+        "score-manager-open",
+        "score-manager-group-add",
+        "score-manager-add-track",
+        "score-manager-group-up",
+        "score-manager-close",
+    ] {
+        click(&mut view, selector);
+    }
+    assert_eq!(read(&mut view, &project, score)[0].kind, "tracks");
+    insert(&mut view, "timeline-lane-0-0", "down enter down enter");
+    field(&mut view, "score-properties-duration", "1");
+    let first = view.debug_bounds(FIRST).unwrap();
+    context_menu(&mut view, point(first.right() + px(20.), first.center().y));
+    keys(&mut view, "down enter down enter");
+    keys(&mut view, "f3");
+    field(&mut view, "score-properties-start", "5");
+    field(&mut view, "score-properties-duration", "3");
+
+    let before = read(&mut view, &project, score);
+    assert_eq!(before[1..], original);
+    let objects = &before[0].layers[0].objects;
+    assert_eq!(objects.len(), 2);
+    assert_eq!((objects[0].start_beat, objects[0].duration_beats), (0., 1.));
+    assert_eq!((objects[1].start_beat, objects[1].duration_beats), (5., 3.));
+    // Track phrases use placement keys. Shift-click makes the last
+    // clicked phrase the primary target.
+    let ids = objects
+        .iter()
+        .rev()
+        .map(|object| object.key.to_opaque_id())
+        .collect::<Vec<_>>();
+    click(&mut view, FIRST);
+    let second = view.debug_bounds("timeline-block-0-0-1").unwrap().center();
+    view.simulate_click(
+        second,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    view.run_until_parked();
+    let selected = |cx: &gpui::App| project.read(cx).score_selection().to_vec();
+    assert_eq!(cx.read(selected), ids);
+    let at = view.debug_bounds(FIRST).unwrap().center();
+    context_menu(&mut view, at);
+    click(&mut view, "score-reverse");
+    // Reflect intervals inside [0, 8]. Exchanging start slots would put
+    // the short phrase at 5 and miss the Track-specific reversal.
+    let mut reversed = before.clone();
+    let phrases = &mut reversed[0].layers[0].objects;
+    phrases[0].start_beat = 7.;
+    phrases[1].start_beat = 0.;
+    assert_eq!(read(&mut view, &project, score), reversed);
+    assert_eq!(cx.read(selected), ids);
+    shortcut(&mut view, "z");
+    assert_eq!(read(&mut view, &project, score), before);
+    shortcut(&mut view, "shift-z");
+    assert_eq!(read(&mut view, &project, score), reversed);
+
+    let xml = |doc: &ProjectDocument| doc.project().unwrap().save_xml();
+    let saved = read(&mut view, &project, xml);
+    shortcut(&mut view, "s");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    shortcut(&mut view, "shift-w");
+    click(&mut view, "welcome-open");
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    view.run_until_parked();
+    let (_, next) = workbench(&mut view);
+    assert_ne!(next, project);
+    assert_eq!(read(&mut view, &next, xml), saved);
     crate::recents::flush(cx);
 }

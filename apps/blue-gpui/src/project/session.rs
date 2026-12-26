@@ -23,6 +23,11 @@ enum Project {
     LoadFailure,
 }
 
+pub(super) enum PreviousEditor<'a> {
+    Score(&'a str),
+    Clip(&'a String),
+}
+
 pub(super) enum Edit<'a> {
     Text {
         base: &'a ProjectPatch,
@@ -33,7 +38,7 @@ pub(super) enum Edit<'a> {
         /// Text of open Track instrument editors, as saved and as typed.
         tracks: Vec<(InstrumentEdit, InstrumentEdit)>,
     },
-    Operation(ProjectOperation, &'static str, Option<&'a str>),
+    Operation(ProjectOperation, &'static str, Option<PreviousEditor<'a>>),
     Undo,
     Redo,
     /// An MCP tool's edit of a copy of the current document.
@@ -706,7 +711,12 @@ impl ProjectSession {
                 )
             }
             Edit::Operation(operation, label, editor) => {
-                history.perform(operation, label, &self.selected, editor)
+                let (selection, score_editor) = match editor {
+                    Some(PreviousEditor::Clip(id)) => (std::slice::from_ref(id), None),
+                    Some(PreviousEditor::Score(id)) => (self.selected.as_slice(), Some(id)),
+                    None => (self.selected.as_slice(), None),
+                };
+                history.perform(operation, label, selection, score_editor)
             }
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),

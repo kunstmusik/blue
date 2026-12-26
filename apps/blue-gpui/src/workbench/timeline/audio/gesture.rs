@@ -29,6 +29,8 @@ pub(in crate::workbench::timeline) struct ClipGesture {
     source_layer: LayerKey,
     track_rows: Vec<(LayerKey, Bounds<Pixels>)>,
     dragged: bool,
+    additive: bool,
+    editor_revision: u64,
     target: String,
     handle: Handle,
     bounds: (f64, f64),
@@ -58,6 +60,7 @@ impl ClipGesture {
             && self.viewport == view.scroll.bounds()
             && self.offset == view.scroll.offset()
             && view.track_copy_focus.is_focused(window)
+            && view.project.read(cx).editor_revision() == self.editor_revision
             && view.structure_current(&self.scope, window, cx)
             && view.is_track_copy_target(&self.target, cx)
             && !view.inline_draft_blocked(cx)
@@ -184,6 +187,8 @@ impl Timeline {
                         Vec::new()
                     },
                     dragged: false,
+                    additive: event.modifiers.shift,
+                    editor_revision: view.project.read(cx).editor_revision(),
                     target,
                     handle,
                     bounds,
@@ -203,7 +208,12 @@ impl Timeline {
         if !self.is_track_copy_target(&clip.key.to_opaque_id(), cx) {
             return element;
         }
-        let Some(clock) = self.project.read(cx).transport() else {
+        let Some(clock) = self
+            .project
+            .read(cx)
+            .transport()
+            .and_then(|t| t.track_audio_clock())
+        else {
             return element;
         };
         let media = self
@@ -215,10 +225,8 @@ impl Timeline {
         let edge = (width / 4.).min(rem * crate::style::rem_value(6.));
         let handle = edge.min(rem * crate::style::rem_value(5.));
         let width_from_start = |beat| (rem * (axis.x(beat) - axis.x(start))).clamp(px(0.), width);
-        let fade_in =
-            clock.project_beat_at(clock.project_seconds_at(start) + media.fade_in_seconds);
-        let fade_out =
-            clock.project_beat_at(clock.project_seconds_at(end) - media.fade_out_seconds);
+        let fade_in = clock.seconds_to_beats(clock.beats_to_seconds(start) + media.fade_in_seconds);
+        let fade_out = clock.seconds_to_beats(clock.beats_to_seconds(end) - media.fade_out_seconds);
         element
             .child(
                 div()
@@ -333,7 +341,8 @@ impl Timeline {
         };
         let (start, duration) = gesture.bounds;
         let end = start + duration;
-        let seconds = |beat| clock.project_seconds_at(beat);
+        let clock = clock.track_audio_clock()?;
+        let seconds = |beat| clock.beats_to_seconds(beat);
         let output = seconds(end) - seconds(start);
         let edit = match gesture.handle {
             Handle::Body => {
@@ -365,14 +374,14 @@ impl Timeline {
                 end_beat: snap(end + delta),
             },
             Handle::FadeIn => {
-                let edge = clock.project_beat_at(seconds(start) + gesture.media.fade_in_seconds);
+                let edge = clock.seconds_to_beats(seconds(start) + gesture.media.fade_in_seconds);
                 AudioClipEdit::FadeIn {
                     seconds: (seconds((edge + delta).clamp(start, end)) - seconds(start))
                         .clamp(0., (output - gesture.media.fade_out_seconds).max(0.)),
                 }
             }
             Handle::FadeOut => {
-                let edge = clock.project_beat_at(seconds(end) - gesture.media.fade_out_seconds);
+                let edge = clock.seconds_to_beats(seconds(end) - gesture.media.fade_out_seconds);
                 AudioClipEdit::FadeOut {
                     seconds: (seconds(end) - seconds((edge + delta).clamp(start, end)))
                         .clamp(0., (output - gesture.media.fade_in_seconds).max(0.)),
@@ -390,7 +399,7 @@ impl Timeline {
     fn release_audio_gesture(
         &mut self,
         event: &MouseUpEvent,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.invalidate_audio_gesture(window, cx);
@@ -405,7 +414,14 @@ impl Timeline {
             && !gesture.dragged
             && !gesture.past_threshold(event.position)
         {
-            cx.emit(InspectTrackClip(gesture.target));
+            if gesture.additive {
+                let selected = selection::toggle(self.additive_selection(cx), gesture.target);
+                // The gesture's copy focus may disappear with this toggle.
+                window.focus(&self.surface_focus(), cx);
+                cx.emit(SelectScores(selected));
+            } else {
+                cx.emit(InspectTrackClip(gesture.target));
+            }
             return;
         }
         let Some((edit, _, _)) =

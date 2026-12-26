@@ -311,6 +311,92 @@ fn excerpt_source() -> String {
         .replace("<renderEndTime>1.625", "<renderEndTime>2.5")
 }
 
+#[test]
+fn disabled_project_tempo_uses_global_elapsed_time_for_preview_trim_and_move() {
+    let source = excerpt_source()
+        .replace("<startTime>1</startTime>", "<startTime>0</startTime>")
+        .replace(
+            "</blueData>",
+            "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco></blueData>",
+        );
+    let mut doc = load(&source, "global-clock");
+    let original = xml(&doc);
+    let key = doc.keyed_score_timeline()[0].layers[0].clips[0]
+        .key
+        .to_opaque_id();
+    for (op, placement, source_start, source_end) in [
+        (
+            AudioClipEdit::TrimRight { end_beat: 1.5 },
+            (0., 1.5),
+            0.125,
+            0.875,
+        ),
+        (
+            AudioClipEdit::TrimLeft { start_beat: 0.5 },
+            (0.5, 1.5),
+            0.375,
+            1.125,
+        ),
+        (
+            AudioClipEdit::Move { start_beat: 3. },
+            (3., 2.),
+            0.125,
+            1.125,
+        ),
+    ] {
+        let (preview, media) = doc.preview_audio_clip(&key, &op).unwrap();
+        assert_eq!(preview, placement);
+        assert_eq!(media.source_start_seconds, source_start);
+        assert_eq!(media.source_end_seconds, Some(source_end));
+        let change = doc.submit(edit(&doc, &key, op)).unwrap().unwrap();
+        let clip = &doc.keyed_score_timeline()[0].layers[0].clips[0];
+        assert_eq!(clip.start_beat, Some(placement.0));
+        assert_eq!(clip.duration_beats, Some(placement.1));
+        assert_eq!(clip.media, media);
+        assert_eq!(
+            doc.track_clip_details(&key).unwrap().elapsed_seconds,
+            Some(placement.1 / 2.)
+        );
+        doc.replay(&change.inverse).unwrap();
+        assert_eq!(xml(&doc), original);
+    }
+}
+
+#[test]
+fn global_tempo_limits_fades_and_source_offsets_on_beat_based_clips() {
+    let source = XML
+        .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
+        .replace(
+            "</blueData>",
+            "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco></blueData>",
+        );
+    let mut doc = load(&source, "beat-clock");
+    let key = doc.keyed_score_timeline()[0].layers[0].clips[1]
+        .key
+        .to_opaque_id();
+    assert_eq!(
+        doc.track_clip_details(&key).unwrap().elapsed_seconds,
+        Some(0.5)
+    );
+    let fade = AudioClipEdit::FadeIn { seconds: 0.75 };
+    assert_eq!(
+        doc.preview_audio_clip(&key, &fade).unwrap_err(),
+        EditError::InvalidAudioClipFades
+    );
+    assert_eq!(
+        doc.submit(edit(&doc, &key, fade)).unwrap_err(),
+        EditError::InvalidAudioClipFades
+    );
+    let trim = AudioClipEdit::TrimLeft { start_beat: 6.5 };
+    let (preview, media) = doc.preview_audio_clip(&key, &trim).unwrap();
+    assert_eq!(preview, (6.5, 0.5));
+    assert_eq!(media.source_start_seconds, 0.25);
+    doc.submit(edit(&doc, &key, trim)).unwrap().unwrap();
+    let details = doc.track_clip_details(&key).unwrap();
+    assert_eq!(details.media, media);
+    assert_eq!(details.elapsed_seconds, Some(0.25));
+}
+
 fn four_second_recording(request: HostRequest) -> Result<HostReply, String> {
     assert!(matches!(request, HostRequest::Audio { .. }));
     Ok(HostReply::Audio {

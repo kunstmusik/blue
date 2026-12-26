@@ -158,10 +158,11 @@ impl AudioClipAction {
         &mut self,
         clip: &mut AudioClip,
         clock: &TimeContext,
+        playback: Option<&crate::time::TempoMap>,
     ) -> Result<Option<ChangeKind>, EditError> {
         let (replacement, media_change) = match self {
             Self::Edit(edit) => (
-                clip.edited(edit, clock)?,
+                clip.edited(edit, clock, playback)?,
                 matches!(edit, AudioClipEdit::Relink { .. }),
             ),
             Self::Restore { clip, media_change } => (clip.as_ref().clone(), *media_change),
@@ -240,6 +241,7 @@ impl AudioClip {
         &self,
         edit: &AudioClipEdit,
         clock: &TimeContext,
+        playback: Option<&crate::time::TempoMap>,
     ) -> Result<Self, EditError> {
         let mut candidate = self.clone();
         match edit {
@@ -270,29 +272,29 @@ impl AudioClip {
                 return Ok(candidate);
             }
             AudioClipEdit::Move { start_beat } | AudioClipEdit::MoveToTrack { start_beat, .. } => {
-                let (start, _) = self.edit_bounds(clock)?;
+                let (start, _) = self.track_edit_bounds(clock, playback)?;
                 if *start_beat == start {
                     return Ok(candidate);
                 }
                 candidate.start = start_at(self.start, *start_beat, clock)?;
             }
             AudioClipEdit::TrimLeft { start_beat } => {
-                let (start, duration) = self.edit_bounds(clock)?;
+                let (start, duration) = self.track_edit_bounds(clock, playback)?;
                 let end = start + duration;
                 if *start_beat == start {
                     return Ok(candidate);
                 }
                 candidate.start = start_at(self.start, *start_beat, clock)?;
                 let new_start = position(candidate.start, clock)?;
-                candidate.trim(start, end, new_start, end, clock)?;
+                candidate.trim(start, end, new_start, end, clock, playback)?;
             }
             AudioClipEdit::TrimRight { end_beat } => {
-                let (start, duration) = self.edit_bounds(clock)?;
+                let (start, duration) = self.track_edit_bounds(clock, playback)?;
                 let end = start + duration;
                 if *end_beat == end {
                     return Ok(candidate);
                 }
-                candidate.trim(start, end, start, *end_beat, clock)?;
+                candidate.trim(start, end, start, *end_beat, clock, playback)?;
             }
             AudioClipEdit::SetSourceRange {
                 start_seconds,
@@ -319,7 +321,7 @@ impl AudioClip {
                 {
                     Calibration::Retain
                 } else {
-                    Calibration::Beats(self.edit_bounds(clock)?.1)
+                    Calibration::Beats(self.track_edit_bounds(clock, playback)?.1)
                 };
                 candidate.apply_speed(*mode, calibration)?;
             }
@@ -329,28 +331,53 @@ impl AudioClip {
                 unreachable!("creation is handled by the score")
             }
         }
-        let (start, duration) = candidate.edit_bounds(clock)?;
+        let (start, duration) = candidate.track_edit_bounds(clock, playback)?;
+        candidate.validate_output(start, duration, playback.unwrap_or(&clock.tempo))?;
+        Ok(candidate)
+    }
+
+    fn validate_output(
+        &self,
+        start: f64,
+        duration: f64,
+        clock: &crate::time::TempoMap,
+    ) -> Result<(), EditError> {
         // Original excerpts save their exact source span. The XML loader
         // checks that span with its duration tolerance.
-        let (output, fade_tolerance) = match candidate.original_excerpt_seconds() {
+        let (output, fade_tolerance) = match self.original_excerpt_seconds() {
             Some(seconds) => (seconds, super::settings::duration_tolerance(seconds)),
             None => (
-                clock.seconds_at_beat(start + duration) - clock.seconds_at_beat(start),
+                clock.beats_to_seconds(start + duration) - clock.beats_to_seconds(start),
                 1e-9,
             ),
         };
         if !output.is_finite() || output <= 0. {
             return Err(EditError::InvalidAudioClipGeometry);
         }
-        if !candidate.fade_in.is_finite()
-            || !candidate.fade_out.is_finite()
-            || candidate.fade_in < 0.
-            || candidate.fade_out < 0.
-            || candidate.fade_in + candidate.fade_out > output + fade_tolerance
+        if !self.fade_in.is_finite()
+            || !self.fade_out.is_finite()
+            || self.fade_in < 0.
+            || self.fade_out < 0.
+            || self.fade_in + self.fade_out > output + fade_tolerance
         {
             return Err(EditError::InvalidAudioClipFades);
         }
-        Ok(candidate)
+        Ok(())
+    }
+
+    pub(in crate::project) fn plan_track_move(
+        &self,
+        beat: f64,
+        context: &TimeContext,
+        playback: Option<&crate::time::TempoMap>,
+    ) -> Result<(TimeValue, f64, f64), EditError> {
+        let mut candidate = self.clone();
+        if beat != self.track_edit_bounds(context, playback)?.0 {
+            candidate.start = start_at(self.start, beat, context)?;
+        }
+        let (start, duration) = candidate.track_edit_bounds(context, playback)?;
+        candidate.validate_output(start, duration, playback.unwrap_or(&context.tempo))?;
+        Ok((candidate.start, start, duration))
     }
 
     fn excerpt_end(&self) -> Option<f64> {
@@ -461,12 +488,13 @@ impl AudioClip {
         Ok(())
     }
 
-    pub(in crate::project) fn edit_bounds(
+    pub(in crate::project) fn track_edit_bounds(
         &self,
         clock: &TimeContext,
+        playback: Option<&crate::time::TempoMap>,
     ) -> Result<(f64, f64), EditError> {
         let (start, duration) = self
-            .bounds(clock)
+            .track_bounds(clock, playback)
             .map_err(|_| EditError::InvalidAudioClipGeometry)?;
         if start < 0.
             || duration <= 0.
@@ -486,6 +514,7 @@ impl AudioClip {
         start: f64,
         end: f64,
         clock: &TimeContext,
+        playback: Option<&crate::time::TempoMap>,
     ) -> Result<(), EditError> {
         if !start.is_finite() || !end.is_finite() || start < 0. || end <= start {
             return Err(EditError::InvalidAudioClipGeometry);
@@ -495,7 +524,7 @@ impl AudioClip {
         if !duration_known && (start < old_start || end > old_end) {
             return Err(EditError::InvalidAudioClipGeometry);
         }
-        let seconds = |beat| clock.seconds_at_beat(beat);
+        let seconds = |beat| playback.unwrap_or(&clock.tempo).beats_to_seconds(beat);
         if let Some(excerpt) = &mut self.excerpt {
             let beginning =
                 excerpt.source_delta(start - old_start, seconds(start) - seconds(old_start));

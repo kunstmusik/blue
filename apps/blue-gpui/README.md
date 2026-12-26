@@ -633,6 +633,10 @@ Enable **Use Seed** for RandomAdd and RandomMultiply before rendering. The seed 
 
 ### Score selection transforms
 
+On Tracks, Shift-click SoundObjects and AudioClips or drag a rectangle around them. Right-click either selected item for **Follow the Leader**, **Reverse**, **Align** or **Shift…**. Shift-click toggles on release. Shift-drag keeps the existing unsnapped gesture. Use **Shift…** to move the mixed selection by a signed number of beats. Mixing Tracks and ordinary Score layers in one arrangement is unavailable.
+
+On Tracks, Reverse mirrors the occupied intervals and Align Center uses the center of the entire span. Both use the original widths. An Original-speed excerpt can span more or fewer beats after moving across a tempo change. Follow the Leader places each next item at the preceding item's new end.
+
 Shift-click SoundObjects on one score surface to select a group. Right-click a selected object to align starts, centers or ends, follow the leader, reverse start positions, shift by signed beats or group the objects in a PolyObject. Shift refuses positions before zero. Each applied command is one undo step. Grouping creates new nested identities. Undo restores the original objects and their identities.
 
 **Set Subjective Time to Objective Time** measures GenericScore notes, host-free PolyObjects and linked definitions. Other objects retain their duration. Copy one SoundObject to replace compatible placements while keeping their timing. **Paste as PolyObject** preserves gaps between rows.

@@ -416,13 +416,16 @@ impl Timeline {
             }
             _ => clip.name.clone(),
         };
-        let body = match (preview, project.transport()) {
+        let body = match (
+            preview,
+            project.transport().and_then(|t| t.track_audio_clock()),
+        ) {
             (Some(WaveformPreview::Ready(data)), Some(clock)) => Some(
                 waveform(
                     data.clone(),
                     media.clone(),
                     bounds,
-                    clock.project_time_context(),
+                    clock,
                     bar::wave_color(clip.color, selected),
                 )
                 .into_any_element(),
@@ -437,7 +440,7 @@ fn waveform(
     data: Arc<blue_host::AudioWaveform>,
     media: AudioClipMediaView,
     (start, duration): (f64, f64),
-    clock: Arc<blue_data::time::TimeContext>,
+    clock: Arc<blue_data::time::TempoMap>,
     color: Hsla,
 ) -> impl IntoElement {
     div().absolute().inset_0().overflow_hidden().child(
@@ -452,13 +455,13 @@ fn waveform(
                 let steps = width.ceil().clamp(1., 256.) as usize;
                 let line_width = bounds.size.width / steps as f32;
                 let height = bounds.size.height / data.channels.len() as f32;
-                let first_second = clock.seconds_at_beat(start);
+                let first_second = clock.beats_to_seconds(start);
                 let mut previous_second = 0.;
                 for step in 0..steps {
                     let from = step as f64 / steps as f64;
                     let through = (step + 1) as f64 / steps as f64;
                     let end_second =
-                        clock.seconds_at_beat(start + through * duration) - first_second;
+                        clock.beats_to_seconds(start + through * duration) - first_second;
                     let source = media.source_ranges(
                         from..through,
                         previous_second..end_second,

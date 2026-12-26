@@ -33,13 +33,13 @@ fn curve_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Curve, D::Error>
 }
 
 /// An immutable beat-to-second mapping. The default disabled map uses 60 BPM.
-#[derive(Retained, Clone, Debug, Default)]
+#[derive(Retained, Clone, Debug, Default, PartialEq)]
 pub struct TempoMap {
     enabled: bool,
     segments: Vec<Segment>,
 }
 
-#[derive(Retained, Clone, Debug)]
+#[derive(Retained, Clone, Debug, PartialEq)]
 struct Segment {
     point: TempoPoint,
     seconds: f64,

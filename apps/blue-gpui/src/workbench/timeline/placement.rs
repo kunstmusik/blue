@@ -63,6 +63,7 @@ pub(super) struct PlacementGesture {
     scroll: Point<Pixels>,
     rows: Vec<ScoreRow>,
     selection: Vec<String>,
+    editor_revision: u64,
     dragged: bool,
     preview: Option<Preview>,
     focus: FocusHandle,
@@ -82,6 +83,7 @@ impl PlacementGesture {
                 || project.can_set_range(cx))
             && project.transport().is_some_and(|t| t.patch == self.base)
             && project.score_selection() == self.selection
+            && project.editor_revision() == self.editor_revision
     }
 
     fn preview(
@@ -470,6 +472,7 @@ impl Timeline {
         let Some(t) = project.transport() else { return };
         let base = t.patch.clone();
         let selection = project.score_selection().to_vec();
+        let editor_revision = project.editor_revision();
         let editable = project.can_set_range(cx);
         let own_window = window.window_handle();
         let timeline = cx.weak_entity();
@@ -499,6 +502,7 @@ impl Timeline {
             press,
             base,
             selection,
+            editor_revision,
             path: self.path.clone(),
             space: DragSpace {
                 axis,
@@ -601,7 +605,7 @@ impl Timeline {
                         ..
                     } if !g.dragged => {
                         if *shift && hit.layer.is_some() {
-                            let selected = toggle(self.visible_selection(cx), hit.target.clone());
+                            let selected = toggle(self.additive_selection(cx), hit.target.clone());
                             cx.emit(SelectScores(selected));
                         } else if hit.nested && *click_count == 2 {
                             cx.emit(Navigate::Enter(hit.key.clone()));
@@ -622,7 +626,7 @@ impl Timeline {
                             self.paste_point.clone_from(paste);
                         }
                         let mut selected = if *additive {
-                            self.visible_selection(cx)
+                            self.additive_selection(cx)
                         } else {
                             self.layer_selection = Default::default();
                             vec![]

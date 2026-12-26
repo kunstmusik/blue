@@ -231,9 +231,24 @@ impl AudioClip {
         &self,
         context: &crate::time::TimeContext,
     ) -> std::result::Result<(f64, f64), &'static str> {
+        self.track_bounds(context, None)
+    }
+
+    pub(super) fn track_bounds(
+        &self,
+        context: &crate::time::TimeContext,
+        playback: Option<&crate::time::TempoMap>,
+    ) -> std::result::Result<(f64, f64), &'static str> {
         use crate::time::{TimeDuration, TimeInput, TimePosition};
         let start = context.resolve(TimeInput::Position(TimePosition(self.start)), None)?;
         if let Some(seconds) = self.original_excerpt_seconds() {
+            if let Some(map) = playback {
+                let end = map.seconds_to_beats(map.beats_to_seconds(start.beats) + seconds);
+                if !end.is_finite() || end <= start.beats {
+                    return Err("Invalid audio playback span");
+                }
+                return Ok((start.beats, end - start.beats));
+            }
             let end = context.resolve(
                 TimeInput::Position(TimePosition(TimeValue::Seconds(start.seconds + seconds))),
                 None,

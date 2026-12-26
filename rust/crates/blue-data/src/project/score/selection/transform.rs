@@ -1,7 +1,11 @@
-//! ScoreTimeCanvas transforms operate on beat positions. Retain authored
+//! Score and Track transforms operate on beat positions. Retain authored
 //! coordinate units and atomically validate every destination before mutation.
-use super::super::{SoundLayer, nodes::ScoreNodeMut, structure::NewPlacement};
+use super::super::{Group, SoundLayer, nodes::ScoreNodeMut, structure::NewPlacement};
 use super::*;
+use crate::{
+    project::{BlueData, ClipKey},
+    time::TimeValue,
+};
 
 #[derive(Retained, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -35,11 +39,28 @@ impl SelectionTransform {
 
     pub(super) fn plan(
         self,
-        score: &Score,
+        project: &BlueData,
         sources: &[Source],
-    ) -> Result<Vec<Relocation>, EditError> {
+    ) -> Result<Vec<StartEdit>, EditError> {
+        let score = &project.score;
+        let playback = if sources
+            .iter()
+            .any(|source| score.placed_clip(&source.path).is_some())
+        {
+            project.track_audio_clock()
+        } else {
+            None
+        };
+
         if sources.len() < 2 && !matches!(self, Self::Shift { .. }) {
             return Err(EditError::EmptyScoreSelection);
+        }
+        let on_track = |source: &Source| {
+            source.path.len() == 3 && matches!(score.groups[source.path[0]], Group::Tracks { .. })
+        };
+        let track = on_track(sources.first().ok_or(EditError::EmptyScoreSelection)?);
+        if sources.iter().any(|source| on_track(source) != track) {
+            return Err(EditError::MixedScoreSurfaces);
         }
         let mut entries = Vec::with_capacity(sources.len());
         let mut first = f64::INFINITY;
@@ -47,15 +68,32 @@ impl SelectionTransform {
         let mut min_center = f64::INFINITY;
         let mut max_center = 0.0f64;
         for source in sources {
-            let fields = &selection_object(score, &source.path)?.basic;
-            let start = fields.start.beats;
-            let duration = fields.duration.beats;
+            let (original, duration) = if let Some(clip) = score.placed_clip(&source.path) {
+                let (beats, duration) =
+                    clip.track_edit_bounds(&score.context, playback.as_ref())?;
+                (
+                    Coordinate {
+                        authored: clip.authored_placement().0,
+                        beats,
+                    },
+                    duration,
+                )
+            } else {
+                let fields = &selection_object(score, &source.path)?.basic;
+                (fields.start, fields.duration.beats)
+            };
+            let start = original.beats;
             first = first.min(start);
             end = end.max(checked_end(start, duration, &score.context)?);
             let center = start + duration / 2.;
             min_center = min_center.min(center);
             max_center = max_center.max(center);
-            entries.push((source, fields.start, duration));
+            entries.push((source, original, duration));
+        }
+        if track {
+            // The identity index keeps clips after placements. Restore the
+            // authored interleaving before sorting by beat.
+            entries.sort_by_cached_key(|(source, _, _)| authored_slot(score, source));
         }
         // Stable ties follow the visible row and authored slot order.
         let mut ordered: Vec<_> = (0..entries.len()).collect();
@@ -66,41 +104,137 @@ impl SelectionTransform {
                 .partial_cmp(&entries[b].1.beats)
                 .expect("validated beats")
         });
-        let mut targets = vec![0.; entries.len()];
+        let mut changed = false;
+        let mut plan = vec![None; entries.len()];
         let mut cursor = first;
         for (i, &slot) in ordered.iter().enumerate() {
-            let (_, start, duration) = entries[slot];
-            targets[slot] = match self {
+            let (source, start, duration) = entries[slot];
+            let beat = match self {
                 Self::AlignLeft => first,
-                Self::AlignCenter => (min_center.midpoint(max_center) - duration / 2.).max(0.),
-                Self::AlignRight => (end - duration).max(0.),
-                Self::FollowTheLeader => {
-                    let value = cursor;
-                    cursor += duration;
-                    value
+                // Preserve the authored coordinate when reversing a subtraction
+                // would introduce a rounding-only edit (e.g. 1.1 - 1.0).
+                Self::AlignCenter
+                    if track
+                        && start.beats.midpoint(start.beats + duration) == first.midpoint(end) =>
+                {
+                    start.beats
                 }
+                Self::AlignCenter
+                    if !track && start.beats + duration / 2. == min_center.midpoint(max_center) =>
+                {
+                    start.beats
+                }
+                Self::AlignCenter if track => (first.midpoint(end) - duration / 2.).max(0.),
+                Self::AlignCenter => (min_center.midpoint(max_center) - duration / 2.).max(0.),
+                Self::AlignRight if start.beats + duration == end => start.beats,
+                Self::AlignRight => (end - duration).max(0.),
+                Self::FollowTheLeader => cursor,
+                Self::Reverse if track && start.beats + duration == end => first,
+                // Match TrackLayerGroupCanvas addition order before discrete unit conversion.
+                Self::Reverse if track => (first + end - (start.beats + duration)).max(0.),
                 Self::Reverse => entries[ordered[ordered.len() - 1 - i]].1.beats,
                 Self::Shift { beats } => start.beats + beats,
             };
-        }
-        let mut changed = false;
-        let mut plan = Vec::with_capacity(sources.len());
-        for ((source, original, duration), beat) in entries.into_iter().zip(targets) {
-            let start = coordinate_at(original, beat, false, &score.context)?;
-            checked_end(start.beats, duration, &score.context)?;
-            changed |= start != original;
-            plan.push(Relocation {
+            // Use the occupied end at the destination. A one-second
+            // Original excerpt can span a different number of beats there.
+            let placement = if let Some(clip) = score.placed_clip(&source.path) {
+                let (authored, beats, span) =
+                    clip.plan_track_move(beat, &score.context, playback.as_ref())?;
+                cursor = checked_end(beats, span, &score.context)?;
+                changed |= authored != start.authored;
+                Start::Clip(authored)
+            } else {
+                let next = coordinate_at(start, beat, false, &score.context)?;
+                let resolved = checked_end(next.beats, duration, &score.context)?;
+                // Score canvas packs the original durations before quantization.
+                cursor = if track { resolved } else { beat + duration };
+                changed |= next != start;
+                Start::Object(next)
+            };
+            plan[slot] = Some(StartEdit {
                 key: source.key,
-                layer: source.layer,
-                start,
-                position: None,
+                start: placement,
             });
         }
         if !changed {
-            plan.clear();
+            return Ok(Vec::new());
         }
-        Ok(plan)
+        // The chronological walk visits every slot. Keep the published
+        // selection in authored order, independent of the direction of travel.
+        plan.into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(EditError::HistoryStateMismatch)
     }
+}
+
+fn authored_slot(score: &Score, source: &Source) -> (usize, usize, usize) {
+    let &[group, row, slot] = source.path.as_slice() else {
+        unreachable!("validated root Track member");
+    };
+    let Group::Tracks { layers, .. } = &score.groups[group] else {
+        unreachable!("validated Track group");
+    };
+    let track = &layers[row];
+    let slot = if slot < track.objects.len() {
+        slot + track.audio.partition_point(|(before, _)| *before <= slot)
+    } else {
+        let index = slot - track.objects.len();
+        track.audio[index].0 + index
+    };
+    (group, row, slot)
+}
+
+// Transforms never cross a row boundary. Replay swaps only starts, leaving
+// placement subtrees, media, identities and authored clip boundaries in place.
+#[derive(Retained, Clone, Copy, Debug)]
+pub(super) struct StartEdit {
+    key: NodeId,
+    start: Start,
+}
+
+#[derive(Retained, Clone, Copy, Debug)]
+enum Start {
+    Object(Coordinate),
+    Clip(TimeValue),
+}
+
+pub(super) fn apply_starts(
+    score: &mut Score,
+    index: &IdentityIndex,
+    document: &str,
+    plan: &[StartEdit],
+) -> (Inverse, SelectionChange) {
+    let mut inverse = Vec::with_capacity(plan.len());
+    let mut targets = Vec::with_capacity(plan.len());
+    for edit in plan {
+        let start = match edit.start {
+            Start::Clip(value) => {
+                let path = index
+                    .score_path(edit.key, Kind::Clip)
+                    .expect("validated clip key");
+                let clip = score.placed_clip_mut(&path).expect("validated clip");
+                let (original, duration) = clip.authored_placement();
+                clip.set_placement(value, duration);
+                targets.push(ClipKey::new(&Arc::from(document), edit.key).to_opaque_id());
+                Start::Clip(original)
+            }
+            Start::Object(value) => {
+                let path = index
+                    .score_path(edit.key, Kind::Placement)
+                    .expect("validated object key");
+                let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
+                    unreachable!("validated placement slot");
+                };
+                targets.push(placement_target_id(document, edit.key, object));
+                Start::Object(std::mem::replace(&mut object.basic.start, value))
+            }
+        };
+        inverse.push(StartEdit { start, ..*edit });
+    }
+    (
+        Inverse::Transform(inverse.into()),
+        SelectionChange::Moved { targets },
+    )
 }
 
 #[derive(Retained, Clone, Copy, Debug)]

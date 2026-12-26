@@ -225,8 +225,8 @@ pub(crate) struct HistoryEntry {
 
 /// The change whose views also cover those of the other changes in one step.
 fn widest_change(kinds: Vec<ChangeKind>) -> Option<ChangeKind> {
-    // A text batch can touch both editor lists. Project code has no
-    // extra projection. Merge these flags in either replay direction.
+    // A text batch can touch both editor lists. Merge these flags in either
+    // replay direction. The editor compares the effective Track clock separately.
     if kinds
         .iter()
         .all(|kind| matches!(kind, ChangeKind::Text { .. } | ChangeKind::ProjectCode(_)))

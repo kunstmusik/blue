@@ -1274,6 +1274,20 @@ impl Timeline {
                                 bounds: bounds(object_bounds(item), *lane),
                             })
                         })
+                        // Waveforms participate in marquee hits. Placement
+                        // rejects a drag of any selection containing a clip.
+                        .chain(clips.iter().zip(&lanes[objects.len()..]).map(
+                            |((clip, authored), lane)| {
+                                let (start, duration) = clip_bounds(clip, *authored);
+                                BarHit {
+                                    target: clip.key.to_opaque_id(),
+                                    start,
+                                    duration,
+                                    accepts_track: true,
+                                    bounds: bounds((start, duration), *lane),
+                                }
+                            },
+                        ))
                         .collect(),
                 ),
             )

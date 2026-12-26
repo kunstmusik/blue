@@ -189,6 +189,7 @@ enum Inverse {
         restore: Arc<[Detached]>,
     },
     Duration(Arc<[transform::DurationEdit]>),
+    Transform(Arc<[transform::StartEdit]>),
     Move(Arc<[Relocation]>),
     Remove(Arc<[NodeId]>),
     Restore(Arc<[Detached]>),
@@ -313,18 +314,19 @@ impl ProjectDocument {
                 replacement::replace_selection(score, index, document, targets, clipboard)?
             }
             SelectionAction::Edit(SelectionEdit::Transform { targets, transform }) => {
-                let (sources, _) =
-                    resolve_selection(score, index, document, targets.iter().map(String::as_str))?;
-                let plan = transform.plan(score, &sources)?;
+                let (sources, _) = resolve_targets(
+                    score,
+                    index,
+                    document,
+                    targets.iter().map(String::as_str),
+                    true,
+                )?;
+                let plan = transform.plan(project, &sources)?;
+                let score = &mut project.score;
                 if plan.is_empty() {
                     return Ok(None);
                 }
-                let inverse = relocate(score, index, &plan);
-                let targets = target_ids(score, index, document, sources.iter().map(|s| s.key));
-                (
-                    Inverse::Move(inverse.into()),
-                    SelectionChange::Moved { targets },
-                )
+                transform::apply_starts(score, index, document, &plan)
             }
             SelectionAction::Edit(SelectionEdit::ConvertToPolyObject { targets, layer }) => {
                 transform::group(score, index, document, targets, layer)?
@@ -435,6 +437,7 @@ impl ProjectDocument {
                     transform::replace(score, index, document, remove, restore)
                 }
                 Inverse::Duration(plan) => duration_change(score, index, document, plan),
+                Inverse::Transform(plan) => transform::apply_starts(score, index, document, plan),
                 Inverse::Move(plan) => {
                     let inverse = relocate(score, index, plan);
                     let targets =
@@ -617,9 +620,41 @@ fn resolve_selection<'a>(
     document: &str,
     targets: impl Iterator<Item = &'a str>,
 ) -> Result<(Vec<Source>, Surface), EditError> {
+    resolve_targets(score, index, document, targets, false)
+}
+
+// Only geometry transforms accept audio. Other commands must still resolve
+// every member to a SoundObject before preparing a structural edit.
+fn resolve_targets<'a>(
+    score: &Score,
+    index: &IdentityIndex,
+    document: &str,
+    targets: impl Iterator<Item = &'a str>,
+    allow_clips: bool,
+) -> Result<(Vec<Source>, Surface), EditError> {
     let mut selection = Vec::new();
     let mut seen = HashSet::new();
     for (input, target) in targets.enumerate() {
+        if allow_clips && let Some(id) = target.strip_prefix("clip:") {
+            let key = target_key(document, id).ok_or(EditError::InvalidClipTarget)?;
+            if !seen.insert(key) {
+                return Err(EditError::DuplicateScoreTarget);
+            }
+            let path = index
+                .score_path(key, Kind::Clip)
+                .ok_or(EditError::MissingClipTarget)?;
+            let [group, row, _] = path.as_slice() else {
+                return Err(EditError::MissingClipTarget);
+            };
+            let layer = index.children(index.groups()[*group])[*row];
+            selection.push(Source {
+                key,
+                layer,
+                path,
+                input,
+            });
+            continue;
+        }
         let key = target_key(
             document,
             target.strip_prefix("placement:").unwrap_or(target),

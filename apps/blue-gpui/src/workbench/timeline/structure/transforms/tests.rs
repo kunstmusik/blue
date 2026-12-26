@@ -376,3 +376,332 @@ fn export_rejects_sound_object_invalid_in_standalone_meter(cx: &mut TestAppConte
     click(&mut view, "score-export");
     assert!(!cx.did_prompt_for_new_path());
 }
+
+const INTERLEAVED: &str =
+    include_str!("../../../../../../../rust/fixtures/mixer-track-audio-interleaved.blue");
+const CLIP: &str = "timeline-clip-0-0-0";
+
+#[gpui::test]
+fn interleaved_track_arrangement_from_clip_and_object_shares_selection_and_history(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut view) = setup(cx, INTERLEAVED);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    // Settle the startup picker before using Save. Arranging clips
+    // requires no grant to read the source recordings.
+    if let Some((message, _)) = view.pending_prompt() {
+        assert!(message.contains("local audio"), "{message}");
+        view.simulate_prompt_answer("Cancel");
+        view.run_until_parked();
+    }
+    assert!(!cx.read(|cx| shell.read(cx).picking));
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let layer = |cx: &App| timeline.read(cx).groups[0].layers[0].clone();
+    let original = cx.read(layer);
+    let clip = original.clips[0].key.to_opaque_id();
+    let phrase = super::selection::object_selection_target(&original.objects[0]);
+    let ids = [clip.clone(), phrase.clone()];
+    let selected = |cx: &App| project.read(cx).score_selection().to_vec();
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+
+    click(&mut view, FIRST);
+    assert_eq!(cx.read(selected), std::slice::from_ref(&phrase));
+    let at = view.debug_bounds(CLIP).unwrap().center();
+    view.simulate_mouse_down(at, MouseButton::Left, shift);
+    view.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(selected), ids);
+    open_menu_at(&mut view, CLIP);
+    for selector in [
+        "score-relink-audio",
+        "score-copy",
+        "score-set-objective-duration",
+        "score-replace-with-buffer",
+        "score-convert-polyobject",
+        "score-export",
+    ] {
+        assert!(view.debug_bounds(selector).is_none(), "{selector}");
+    }
+    click(&mut view, "score-follow-leader");
+    let moved = cx.read(layer);
+    assert_eq!(moved.objects[0].start_beat, 3.);
+    assert_eq!(moved.clips, original.clips);
+    assert_eq!(cx.read(selected), ids);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer), original);
+
+    // Object-side invocation must keep the clip in the minimum and the edit.
+    open_menu(&mut view);
+    click(&mut view, "score-shift");
+    replace_field(&mut view, SHIFT, "-3");
+    click(&mut view, "score-shift-ok");
+    assert!(view.debug_bounds("score-shift-error").is_some());
+    click(&mut view, "score-shift-cancel");
+    assert_eq!(cx.read(layer), original);
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().redo_label().is_some()));
+
+    open_menu(&mut view);
+    click(&mut view, "score-shift");
+    replace_field(&mut view, SHIFT, "1");
+    select(&mut view, &timeline, vec![phrase.clone()]);
+    select(&mut view, &timeline, ids.to_vec());
+    click(&mut view, "score-shift-ok");
+    assert_eq!(cx.read(layer), original);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer), moved);
+    let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
+    assert!(cx.read(dirty));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(!cx.read(dirty));
+
+    open_menu(&mut view);
+    click(&mut view, "score-reverse");
+    let reversed = cx.read(layer);
+    assert_eq!(reversed.clips[0].start_beat, Some(3.));
+    assert_eq!(reversed.objects[0].start_beat, 2.);
+    assert_eq!(reversed.clips[0].key, original.clips[0].key);
+    assert_eq!(reversed.objects[0].key, original.objects[0].key);
+    assert_eq!(cx.read(selected), ids);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer), moved);
+    assert!(!cx.read(dirty));
+    open_menu_at(&mut view, CLIP);
+    click(&mut view, "score-shift");
+    replace_field(&mut view, SHIFT, "1");
+    click(&mut view, "score-shift-ok");
+    let branch = cx.read(layer);
+    assert_eq!(branch.objects[0].start_beat, 4.);
+    assert_eq!(branch.clips[0].start_beat, Some(3.));
+    assert!(cx.read(dirty));
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().redo_label().is_none()));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer), moved);
+    assert!(!cx.read(dirty));
+}
+
+#[gpui::test]
+fn track_clip_inspector_additive_selection_and_marquee_are_arrangement_only(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton::Left, point, px};
+    let (_dir, shell, project, mut view) = setup(cx, INTERLEAVED);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let row = cx.read(|cx| timeline.read(cx).groups[0].layers[0].clone());
+    let clip = row.clips[0].key.to_opaque_id();
+    let phrase = super::selection::object_selection_target(&row.objects[0]);
+    let selected = |cx: &App| project.read(cx).score_selection().to_vec();
+    click(&mut view, CLIP);
+    assert!(cx.read(selected).is_empty());
+    assert_eq!(
+        cx.read(|cx| project.read(cx).selected_track_clip().map(str::to_owned)),
+        Some(clip.clone())
+    );
+    open_menu_at(&mut view, CLIP);
+    assert!(view.debug_bounds("score-copy").is_some());
+    assert!(view.debug_bounds("score-relink-audio").is_some());
+    assert!(view.debug_bounds("score-reverse").is_none());
+    click(&mut view, "score-shift");
+    replace_field(&mut view, SHIFT, "1");
+    click(&mut view, "score-shift-ok");
+    let moved = cx.read(|cx| timeline.read(cx).groups[0].layers[0].clone());
+    assert_eq!(moved.clips[0].start_beat, Some(3.));
+    assert_eq!(moved.objects, row.objects);
+    assert_eq!(
+        cx.read(|cx| project.read(cx).selected_track_clip().map(str::to_owned)),
+        Some(clip.clone())
+    );
+
+    let check_inspector = |cx: &App| {
+        let editor = project.read(cx);
+        assert_eq!(editor.selected_track_clip(), Some(clip.as_str()));
+        assert!(editor.score_selection().is_empty());
+        timeline.read(cx).groups[0].layers[0].clone()
+    };
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(check_inspector), row);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(check_inspector), moved);
+
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let at = view.debug_bounds(FIRST).unwrap().center();
+    view.simulate_click(at, shift);
+    view.run_until_parked();
+    assert_eq!(cx.read(selected), [phrase.clone(), clip.clone()]);
+    let audio = view.debug_bounds(CLIP).unwrap().center();
+    let generation = cx.read(crate::workbench::library_transfer::generation);
+    view.simulate_mouse_move(audio, None, shift);
+    view.simulate_mouse_down(audio, Left, shift);
+    view.run_until_parked();
+    assert!(cx.read(|cx| timeline.read(cx).audio_gesture.is_some()));
+    crate::workbench::timeline::tests::marker_project_key(&mut view, "c");
+    assert_eq!(
+        cx.read(crate::workbench::library_transfer::generation),
+        generation
+    );
+    assert!(!cx.read(|cx| project.read(cx).has_score_clipboard()));
+    view.simulate_mouse_up(audio, Left, shift);
+    view.run_until_parked();
+    assert_eq!(cx.read(selected), std::slice::from_ref(&phrase));
+
+    view.update(|window, cx| {
+        assert!(timeline.read(cx).surface_focus().is_focused(window));
+    });
+    crate::workbench::timeline::tests::marker_project_key(&mut view, "c");
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        let document = editor.history().unwrap().document();
+        let expected = document
+            .copy_score_selection(std::slice::from_ref(&phrase))
+            .unwrap();
+        assert_eq!(editor.score_clipboard(), Some(&expected));
+    });
+
+    let from = point(
+        view.debug_bounds(CLIP).unwrap().left() - px(12.),
+        audio.y - px(5.),
+    );
+    let to = point(
+        view.debug_bounds(FIRST).unwrap().right() + px(12.),
+        at.y + px(5.),
+    );
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, Left, mods);
+    view.simulate_mouse_move(to, Left, mods);
+    view.run_until_parked();
+    view.simulate_mouse_up(to, Left, mods);
+    view.run_until_parked();
+    let group = cx.read(selected);
+    assert_eq!(group.len(), 2);
+    assert!(group.contains(&clip) && group.contains(&phrase));
+
+    // The marquee adds waveforms to hit testing, not to phrase movement.
+    let end = at + point(px(76.), px(0.));
+    view.simulate_mouse_move(at, None, mods);
+    view.simulate_mouse_down(at, Left, mods);
+    view.simulate_mouse_move(end, Left, mods);
+    view.simulate_mouse_up(end, Left, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| timeline.read(cx).groups[0].layers[0].clone()),
+        moved
+    );
+    assert_eq!(cx.read(selected), group);
+}
+
+#[gpui::test]
+fn shifting_another_clip_restores_the_inspector_and_rejects_stale_presses(cx: &mut TestAppContext) {
+    use crate::project::Target;
+    let (_dir, shell, project, mut view) = setup(cx, INTERLEAVED);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let clips = |cx: &App| timeline.read(cx).groups[0].layers[0].clips.clone();
+    let initial = cx.read(clips);
+    let a = initial[0].key.to_opaque_id();
+    let b = initial[1].key.to_opaque_id();
+    let inspector = |cx: &App| project.read(cx).selected_track_clip().map(str::to_owned);
+    click(&mut view, CLIP);
+    assert_eq!(cx.read(inspector).as_ref(), Some(&a));
+    open_menu_at(&mut view, "timeline-clip-0-0-1");
+    click(&mut view, "score-shift");
+    replace_field(&mut view, SHIFT, "1");
+    click(&mut view, "score-shift-ok");
+    let shifted = cx.read(clips);
+    assert_eq!(shifted[0], initial[0]);
+    assert_eq!(
+        shifted[1].start_beat,
+        Some(initial[1].start_beat.unwrap() + 1.)
+    );
+    assert_eq!(cx.read(inspector).as_ref(), Some(&b));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clips), initial);
+    assert_eq!(cx.read(inspector).as_ref(), Some(&a));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clips), shifted);
+    assert_eq!(cx.read(inspector).as_ref(), Some(&b));
+    for (id, next) in [(FIRST, &a), ("timeline-clip-0-0-1", &b)] {
+        let pos = view.debug_bounds(id).unwrap().center();
+        let mods = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        view.simulate_mouse_move(pos, None, mods);
+        view.simulate_mouse_down(pos, MouseButton::Left, mods);
+        view.run_until_parked();
+        view.update(|window, cx| {
+            project.update(cx, |project, cx| {
+                project.accept_selection(&Target::TrackClip(next.clone()), window, cx)
+            })
+        });
+        view.run_until_parked();
+        view.simulate_mouse_up(pos, MouseButton::Left, mods);
+        view.run_until_parked();
+        assert_eq!(cx.read(inspector).as_ref(), Some(next));
+        assert!(cx.read(|cx| project.read(cx).score_selection().is_empty()));
+    }
+}
+
+#[gpui::test]
+fn track_arrangement_never_subsets_cross_canvas_or_partial_selections(cx: &mut TestAppContext) {
+    let xml = INTERLEAVED.replace("</trackLayerGroup>", concat!(
+        r#"</trackLayerGroup><soundObject type="blue.soundObject.PolyObject"><name>SoundObject Layer Group</name>"#,
+        r#"<soundLayer name="Notes"><soundObject type="blue.soundObject.GenericScore">"#,
+        "<name>First</name><startTime>1</startTime><subjectiveDuration>1</subjectiveDuration>",
+        "<score>i1 0 1</score></soundObject></soundLayer></soundObject>"
+    ));
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let (clip, phrase, other) = cx.read(|cx| {
+        let groups = &timeline.read(cx).groups;
+        let track = &groups[0].layers[0];
+        (
+            track.clips[0].key.to_opaque_id(),
+            super::selection::object_selection_target(&track.objects[0]),
+            super::selection::object_selection_target(&groups[1].layers[0].objects[0]),
+        )
+    });
+    for ids in [
+        vec![clip.clone(), other.clone()],
+        vec![phrase.clone(), other],
+    ] {
+        select(&mut view, &timeline, ids.clone());
+        assert_eq!(
+            cx.read(|cx| project.read(cx).score_selection().to_vec()),
+            ids
+        );
+        open_menu_at(&mut view, "timeline-block-1-0-0");
+        for action in ["score-shift", "score-follow-leader", "score-reverse"] {
+            assert!(view.debug_bounds(action).is_none(), "{action}");
+        }
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+    }
+    cx.read(|cx| {
+        let timeline = timeline.read(cx);
+        for ids in [vec![clip.clone(), clip], vec![phrase, "clip:stale".into()]] {
+            assert!(timeline.selection_transforms(&ids, None, cx).is_none());
+        }
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+}

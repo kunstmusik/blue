@@ -183,6 +183,7 @@ impl ProjectDocument {
                     return Err(EditError::InvalidAudioRepair);
                 }
             }
+            let playback = project.track_audio_clock();
             let clock = project.score.context.clone();
             let mut prepared = Vec::new();
             let mut matched = HashSet::new();
@@ -211,6 +212,7 @@ impl ProjectDocument {
                                 duration_seconds: replacement.duration_seconds,
                             },
                             &clock,
+                            playback.as_ref(),
                         )?)),
                     };
                     prepared.push((position, candidate));

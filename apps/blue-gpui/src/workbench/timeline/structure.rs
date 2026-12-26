@@ -75,7 +75,9 @@ enum Choices {
     },
     TrackClip {
         target: String,
+        transforms: Option<transforms::SelectionMenu>,
     },
+    Arrange(transforms::SelectionMenu),
 }
 
 pub(super) struct OpenMenu {
@@ -815,14 +817,30 @@ impl Timeline {
                             select::BlankSelection::capture(s, layer.clone(), raw, window, cx),
                         )
                     }
+                    // A mixed selection has one timing menu regardless of which
+                    // member was pressed. Never fall back to editing just the hit.
+                    StructureMenu::TrackClip { target } | StructureMenu::Object { target, .. }
+                        if scope.selection.len() > 1
+                            && scope.selection.contains(target)
+                            && scope.selection.iter().any(|id| id.starts_with("clip:")) =>
+                    {
+                        let Some(actions) = s.selection_transforms(&scope.selection, None, cx)
+                        else {
+                            return;
+                        };
+                        Choices::Arrange(actions)
+                    }
                     StructureMenu::TrackClip { target } => {
-                        if !s.root_track_item(target)
-                            || (scope.selection.len() > 1 && scope.selection.contains(target))
-                        {
+                        if !s.root_track_item(target) {
                             return;
                         }
                         Choices::TrackClip {
                             target: target.clone(),
+                            transforms: s.selection_transforms(
+                                std::slice::from_ref(target),
+                                None,
+                                cx,
+                            ),
                         }
                     }
                     StructureMenu::Object {
@@ -897,9 +915,8 @@ impl Timeline {
                         | Choices::Header(_)
                         | Choices::Spacer(_)
                         | Choices::Create(..) => vec![],
-                        Choices::TrackClip { target } => {
-                            vec![target.clone()]
-                        }
+                        Choices::Arrange(actions) => actions.targets.clone(),
+                        Choices::TrackClip { target, .. } => vec![target.clone()],
                         Choices::Object { targets, .. } => targets.clone(),
                     },
                     scope: menu_scope.clone(),
@@ -999,7 +1016,10 @@ impl Timeline {
                     headers::Menu::new(timeline.clone(), menu_scope, generation)
                         .spacer(menu, owner, window, cx)
                 }
-                Choices::TrackClip { target } => {
+                Choices::Arrange(actions) => {
+                    actions.items(menu, &timeline, &menu_scope, generation, window, cx)
+                }
+                Choices::TrackClip { target, transforms } => {
                     let menu = audio::clip_media_items(
                         menu,
                         timeline.clone(),
@@ -1008,7 +1028,12 @@ impl Timeline {
                         target.clone(),
                         cx,
                     );
-                    menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &[target]))
+                    let menu = menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &[target]));
+                    if let Some(actions) = transforms {
+                        actions.items(menu, &timeline, &menu_scope, generation, window, cx)
+                    } else {
+                        menu
+                    }
                 }
                 Choices::Create(options, paste, audio_target, selection) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {

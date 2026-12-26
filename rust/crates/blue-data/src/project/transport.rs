@@ -39,6 +39,8 @@ pub struct Transport {
     #[serde(skip)]
     render_clock: Option<TempoMap>,
     #[serde(skip)]
+    track_audio: Option<Arc<TempoMap>>,
+    #[serde(skip)]
     relative_tempo: bool,
     #[serde(skip)]
     context: Arc<TimeContext>,
@@ -168,6 +170,12 @@ impl Transport {
     /// marker and render-clock state.
     pub fn project_time_context(&self) -> Arc<TimeContext> {
         self.context.clone()
+    }
+
+    /// Maps elapsed waveform and fade times for projects with Tracks.
+    /// Positions and snapping still use the project ruler.
+    pub fn track_audio_clock(&self) -> Option<Arc<TempoMap>> {
+        self.track_audio.clone()
     }
 
     /// Project ruler time excludes Global Score statements and render-only tempo points.
@@ -322,6 +330,12 @@ impl ProjectDocument {
             }
             _ => None,
         };
+        let track_audio = p.score.has_tracks().then(|| {
+            Arc::new(
+                p.track_audio_clock()
+                    .unwrap_or_else(|| context.tempo.clone()),
+            )
+        });
         Some(Transport {
             initial_tempo: p.score.timing.initial_tempo(),
             minimum_tempo: if p.score.timing.state.snap_uses_frames() {
@@ -345,7 +359,8 @@ impl ProjectDocument {
                 },
             },
             markers,
-            score_end: p.score.end_beat(),
+            score_end: p.score.end_beat(track_audio.as_deref()),
+            track_audio,
             context,
             state: p.score.timing.state.clone(),
             piano_roll_sample_rate: piano_roll_rate(&p.properties.sample_rate),

@@ -157,6 +157,18 @@ fn score_clock(text: &str) -> Option<TempoMap> {
     tempo
 }
 
+impl crate::project::BlueData {
+    /// A disabled project map allows a supported Global Score tempo to
+    /// determine elapsed audio. Authored positions still use the Score clock.
+    pub(in crate::project) fn track_audio_clock(&self) -> Option<TempoMap> {
+        if self.score.timing.tempo_enabled() {
+            None
+        } else {
+            score_clock(&self.global_sco)
+        }
+    }
+}
+
 impl ProjectDocument {
     pub fn preview_clips_placement(
         &self,
@@ -262,11 +274,7 @@ impl ProjectDocument {
             return Err(invalid_time);
         }
         let data = self.current.as_ref().ok_or(EditError::NoProject)?;
-        let global = if data.score.timing.tempo_enabled() {
-            None
-        } else {
-            score_clock(&data.global_sco)
-        };
+        let global = data.track_audio_clock();
         let clock = global.as_ref().unwrap_or(&data.score.time_context().tempo);
         // The canvas snaps pointer drops. Preserve explicit dialog values.
         let start = request.start_beat;

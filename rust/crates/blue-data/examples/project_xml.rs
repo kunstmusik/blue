@@ -14,7 +14,8 @@ use blue_data::project::{
     InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState, ObjectPropertiesKind,
     ObjectPropertyEdit, PatternGridEdit, PianoRollEdit, PianoRollTarget, PlacementEdit,
     ProjectDocument, ProjectEdit, ProjectOperation, ScheduledScore, ScoreTimingEdit,
-    SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
+    SelectionChange, SelectionEdit, SelectionMove, SelectionTransform, StructureEdit,
+    StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -219,9 +220,10 @@ enum InvalidPianoRollEdit {
 
 #[derive(Deserialize)]
 struct SelectionCase {
-    delta: Option<f64>,
     group: usize,
     row: usize,
+    delta: Option<f64>,
+    transform: Option<SelectionTransform>,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -976,11 +978,58 @@ fn commit_selection(doc: &mut ProjectDocument, op: SelectionEdit) -> SelectionCh
 
 fn exercise_selection(
     doc: &mut ProjectDocument,
-    SelectionCase { group, row, delta }: SelectionCase,
+    SelectionCase {
+        group,
+        row,
+        delta,
+        transform,
+    }: SelectionCase,
     diagnostics: &Value,
     name: &str,
 ) -> Value {
     let before = selection_snapshot(doc);
+    if let Some(transform) = transform {
+        let initial = doc.keyed_score_timeline();
+        let track = &initial[group].layers[row];
+        let object = track.objects[0].target.clone().unwrap();
+        let clip = track.clips[0].key.to_opaque_id();
+        let other = initial[0].layers[0].objects[0].target.clone().unwrap();
+        for targets in [
+            vec![clip.clone(), clip.clone()],
+            vec![object.clone(), clip.clone(), other],
+        ] {
+            let patch = doc.selection_patch(SelectionEdit::Transform { targets, transform });
+            assert!(doc.submit(ProjectOperation::Selection(patch)).is_err());
+        }
+        assert_eq!(doc.keyed_score_timeline(), initial);
+        assert_eq!(selection_snapshot(doc), before);
+        commit_selection(
+            doc,
+            SelectionEdit::Transform {
+                targets: vec![clip.clone(), object.clone()],
+                transform,
+            },
+        );
+        let updated = doc.keyed_score_timeline();
+        let moved = &updated[group].layers[row];
+        assert_eq!(moved.objects[0].target.as_ref(), Some(&object));
+        assert_eq!(moved.clips[0].key.to_opaque_id(), clip);
+        assert_eq!(moved.clips[0].slot, track.clips[0].slot);
+        let snapshot = |doc: &ProjectDocument| {
+            let rows = doc.keyed_score_timeline();
+            let item = &rows[group].layers[row].clips[0];
+            let mut result = selection_snapshot(doc);
+            result["clip"] = json!({
+                "startBeat": item.start_beat,
+                "durationBeats": item.duration_beats,
+            });
+            result
+        };
+        let arranged = snapshot(doc);
+        let saved = doc.project().unwrap().save_xml();
+        assert_eq!(&reload(doc, &saved, name), diagnostics);
+        return json!({ "before": before, "arranged": arranged, "reopened": snapshot(doc) });
+    }
     let layers = doc.editable_score_layers();
     let layer = |row| {
         layers

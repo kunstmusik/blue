@@ -12,7 +12,9 @@ use gpui_kit::component::{
 use std::collections::HashSet;
 
 pub(super) struct SelectionMenu {
-    targets: Vec<String>,
+    pub(super) targets: Vec<String>,
+    has_clips: bool,
+    can_arrange: bool,
     poly_layer: Option<String>,
     minimum: f64,
     pub(super) removable: bool,
@@ -33,8 +35,11 @@ impl Timeline {
             return None;
         }
 
-        // At Score root, rows across all editable groups share a surface.
-        // Inside a PolyObject, sections() exposes just that object's layers.
+        // Track items use occupied intervals. Sound layers share a separate
+        // canvas, so a cross-canvas selection has no common arrangement rule.
+        let mut tracks = false;
+        let mut sound_layers = false;
+        let mut has_clips = false;
         let mut found = 0;
         let mut minimum = f64::INFINITY;
         let mut removable = true;
@@ -46,9 +51,21 @@ impl Timeline {
                 .iter()
                 .filter(|layer| layer.accepts_new_phrase)
             {
+                for clip in &layer.clips {
+                    if unique.contains(clip.key.to_opaque_id().as_str()) {
+                        let (start, _) = clip.start_beat.zip(clip.duration_beats)?;
+                        minimum = minimum.min(start);
+                        found += 1;
+                        tracks = true;
+                        has_clips = true;
+                        removable = false;
+                    }
+                }
                 for object in &layer.objects {
                     let id = selection::object_selection_target(object);
                     if unique.contains(id.as_str()) {
+                        tracks |= section.kind == SectionKind::Tracks;
+                        sound_layers |= section.kind != SectionKind::Tracks;
                         minimum = minimum.min(object.start_beat);
                         found += 1;
                         removable &= object.target.is_some() || object.can_remove_object;
@@ -72,23 +89,28 @@ impl Timeline {
                 }
             }
         }
-        if found != unique.len() || !minimum.is_finite() {
+        if found != unique.len() || !minimum.is_finite() || (has_clips && sound_layers) {
             return None;
         }
         let project = self.project.read(cx);
-        let replacement = project.transport().and_then(|transport| {
-            let clipboard = project.score_clipboard()?;
-            (clipboard.entries.len() == 1
-                && library_transfer::allows_score_clipboard(&transport.patch.document, cx)
-                && project.history().is_some_and(|history| {
-                    history
-                        .document()
-                        .can_replace_score_selection(targets, clipboard)
-                }))
-            .then(|| library_transfer::generation(cx))
-        });
+        let replacement = project
+            .transport()
+            .filter(|_| !has_clips)
+            .and_then(|transport| {
+                let clipboard = project.score_clipboard()?;
+                (clipboard.entries.len() == 1
+                    && library_transfer::allows_score_clipboard(&transport.patch.document, cx)
+                    && project.history().is_some_and(|history| {
+                        history
+                            .document()
+                            .can_replace_score_selection(targets, clipboard)
+                    }))
+                .then(|| library_transfer::generation(cx))
+            });
         Some(SelectionMenu {
             targets: targets.to_vec(),
+            has_clips,
+            can_arrange: !(tracks && sound_layers),
             poly_layer: poly_layer.filter(|_| removable),
             minimum,
             removable,
@@ -420,7 +442,7 @@ impl SelectionMenu {
                 generation,
             ));
         }
-        if self.targets.len() > 1 {
+        if self.can_arrange && self.targets.len() > 1 {
             let transform = |op| SelectionEdit::Transform {
                 targets: self.targets.clone(),
                 transform: op,
@@ -494,29 +516,36 @@ impl SelectionMenu {
             );
         }
 
-        let objective = owner.item(
-            "Set Subjective Time to Objective Time",
-            "score-set-objective-duration",
-            SelectionEdit::SetSubjectiveDurationToObjective {
-                targets: self.targets.clone(),
-            },
-        );
-        menu.item(
-            crate::style::popup::identified("Shift…", "score-shift").on_click(
-                move |_, window, cx| {
-                    _ = owner.timeline.update(cx, |timeline, cx| {
-                        timeline.begin_selection_shift(
-                            &owner,
-                            self.targets.clone(),
-                            self.minimum,
-                            window,
-                            cx,
-                        );
-                    });
+        let objective = (!self.has_clips).then(|| {
+            owner.item(
+                "Set Subjective Time to Objective Time",
+                "score-set-objective-duration",
+                SelectionEdit::SetSubjectiveDurationToObjective {
+                    targets: self.targets.clone(),
                 },
-            ),
-        )
-        .item(objective)
+            )
+        });
+        if self.can_arrange {
+            menu = menu.item(
+                crate::style::popup::identified("Shift…", "score-shift").on_click(
+                    move |_, window, cx| {
+                        _ = owner.timeline.update(cx, |timeline, cx| {
+                            timeline.begin_selection_shift(
+                                &owner,
+                                self.targets.clone(),
+                                self.minimum,
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ),
+            );
+        }
+        if let Some(item) = objective {
+            menu = menu.item(item);
+        }
+        menu
     }
 }
 
