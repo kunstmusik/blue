@@ -25,3 +25,7 @@ Pinned gpui-kit 1.0.0 uses gpui 0.3.0. In its `src/window.rs`, `Window::paint_gl
 ## Constitution and license review
 
 Original presentation and test work in the existing GPL-3.0-or-later GPUI scope. Electron is a behavior and layout reference. Reuse existing fonts and icons. No new runtime, build or packaging dependencies, Node services, native bindings, third-party assets or notice changes planned. Shared GPUI behavior applies on macOS, Linux and Windows. Record missing platform checks separately. No change to host grants, XML, history or playback ownership.
+
+## Rendering feasibility
+
+Pinned GPUI 0.3.0 uses a separate SVG font database. Test a vertical SVG view box with outlines from the bundled Roboto face via the already locked and inventoried ttf-parser 0.25.1 (MIT or Apache-2.0) before adopting a direct dependency. Measure advances, track the letters and use an upright, focusable Kit button, clipping the artwork to its target. Prefer one scroll handle per edge. Validate the direct dependency declaration, asset provenance and both inventories if selected. A source check does not establish glyph quality.
