@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
+import { legacyAudioLayerCases } from './historical.mjs';
 import { visitExamples } from './examples.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
 import { checkManifest, makeManifest } from './generation-policy.mjs';
@@ -48,7 +49,7 @@ const native = join(
   process.platform === 'win32' ? 'corpus.exe' : 'corpus',
 );
 
-async function rust(input, reference, page, observeGeneration) {
+async function rust(input, reference, page, observeGeneration, expectedRustSave) {
   const { report, saved } = JSON.parse(
     execFileSync(native, [], {
       input,
@@ -83,7 +84,9 @@ async function rust(input, reference, page, observeGeneration) {
     assert.deepEqual(JSON.parse(wasm.loadXml(input, 'example', 'corpus')), report);
     if (report.ok) {
       assert.ok(wasm.saveXml() === saved, 'native/WASM save mismatch');
-      if (reference === undefined) {
+      if (expectedRustSave !== undefined) {
+        assert.ok(saved === expectedRustSave, 'Rust compatibility case changed on reload');
+      } else if (reference === undefined) {
         assert.ok(saved === input, 'Rust changed canonical TypeScript XML');
       } else {
         const second = readProjectXml(input).value.saveToString();
@@ -132,6 +135,89 @@ async function inspect(xml, page, observeGeneration = false) {
   return observeGeneration ? { ...reports, canonicalReload, portableGeneration } : reports;
 }
 
+// This callback also runs inside Chromium, without Node globals.
+async function assertAtomicAudioMigration({ initial, invalid }, Binding) {
+  const Model = Binding ?? (await import('/blue_data_wasm.js')).Project;
+  const model = new Model();
+  try {
+    if (!JSON.parse(model.loadXml(initial, 'initial', 'legacy')).ok)
+      throw new Error('Initial Audio Layer fixture failed');
+    const saved = model.saveXml();
+    for (const [index, xml] of invalid.entries()) {
+      if (JSON.parse(model.loadXml(xml, 'invalid', 'legacy')).ok || model.saveXml() !== saved)
+        throw new Error('Malformed Audio Layer changed the project at case ' + index);
+    }
+  } finally {
+    model.free();
+  }
+}
+
+async function inspectAudioLayers(page) {
+  const fixture = (kind) =>
+    readFileSync(
+      join(
+        root,
+        'packages/blue-data/src/migration/fixtures/track-layer',
+        `legacy-${kind}-audio-layers.blue.xml`,
+      ),
+      'utf8',
+    );
+  const initial = fixture('java');
+  const { valid, invalid } = legacyAudioLayerCases(initial, fixture('typescript'));
+  for (const [name, xml, fields] of valid) {
+    const reports = await inspect(xml, page);
+    assert.ok(reports.original.ok && reports.canonical.ok, name + JSON.stringify(reports));
+    const saved = readProjectXml(xml).value.saveToString();
+    assert.doesNotMatch(saved, /<(?:audioLayerGroup|audioLayers|audioLayer|layer)\b/);
+    let offset = 0;
+    for (const field of fields) {
+      const index = saved.indexOf(field, offset);
+      assert.ok(index !== -1, name + ' dropped or reordered ' + field);
+      offset = index + field.length;
+    }
+  }
+  for (const xml of invalid) {
+    const reference = readProjectXml(xml);
+    assert.equal(reference.ok, false, xml);
+    const { report } = await rust(xml, undefined, page);
+    assert.equal(report.ok, false, xml);
+    assert.equal(report.diagnostics.at(-1).path, reference.diagnostics.at(-1).path);
+  }
+  for (const kind of ['AudioFile', 'PolyObject']) {
+    const input = `<blueData><score><audioLayerGroup><tracks><track><soundObject type="blue.soundObject.${kind}"/></track></tracks></audioLayerGroup></score></blueData>`;
+    await retainedTraversal(input, page, 'type', 'TRACK-ELECTRON-PLACEMENT', (saved) =>
+      assert.ok(saved.includes('type="blue.soundObject.' + kind + '"')),
+    );
+  }
+  const cases = { initial, invalid };
+  await assertAtomicAudioMigration(cases, Project);
+  if (page) await page.evaluate(assertAtomicAudioMigration, cases);
+  console.log('Historical Audio Layer XML:', valid.length, 'accepted,', invalid.length, 'rejected');
+}
+
+async function retainedTraversal(xml, page, error, code, checkSave) {
+  const model = new Project();
+  try {
+    const result = JSON.parse(model.loadXml(xml, 'example', 'corpus'));
+    assert.ok(result.ok);
+    const canonical = model.saveXml();
+    checkSave(canonical);
+    for (const source of [xml, canonical]) {
+      const { report } = await rust(source, undefined, page, false, canonical);
+      assert.ok(report.ok);
+      const warnings = report.diagnostics.filter((d) => d.code === code);
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0].severity, 'warning');
+      const reference = readProjectXml(source);
+      assert.equal(reference.ok, false);
+      assert.equal(reference.diagnostics.at(-1).code, error);
+      assert.equal(warnings[0].path, reference.diagnostics.at(-1).path);
+    }
+  } finally {
+    model.free();
+  }
+}
+
 async function inventory(page) {
   if (page) {
     await page.evaluate(async () => {
@@ -139,6 +225,7 @@ async function inventory(page) {
       await wasm.default();
     });
   }
+  await inspectAudioLayers(page);
   // A historical TypeScript writer emitted two PianoRoll scales. Keep this
   // regression separate from the bundled examples and their published counts.
   const smoke = await inspect(readFileSync(join(root, 'fixtures/smoke-test.blue'), 'utf8'), page);

@@ -400,7 +400,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 #### Composition compatibility
 
-- **209d. Release blocker [#770](https://github.com/kunstmusik/blue/issues/770).** Restore [legacy Audio Layer Groups](changes/migrate-legacy-audio-layer-groups/proposal.md). Verify the original through canonical reload without executing it.
+- **209d. Release blocker [#770](https://github.com/kunstmusik/blue/issues/770).** Restore [legacy Audio Layer Groups](specs/project-xml/evidence.md#phase-209d-legacy-audio-layers). Verify the original through canonical reload without executing it.
 
 - **209e. [Java BSB point order](changes/retain-java-bsb-line-point-order/proposal.md).** Retain signed segments with a warning. Keep edits, presets and clipboard validation strict.
 

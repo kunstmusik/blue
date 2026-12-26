@@ -104,3 +104,111 @@ export function historicalCases({ add, sparse }) {
   test('enabled LADSPA', retired.replace('<enabled>false', '<enabled>true'), true);
   test('populated LADSPA', retired.replace('<maker/>', '<maker>studio</maker>'), true);
 }
+
+// The original files have no GenericScore to edit. Exercise them unchanged
+// through the corpus reader, separately from the bundled example counts.
+export function legacyAudioLayerCases(java, typescript) {
+  const project = (groups) => `<blueData version="2.3.0"><score>${groups}</score></blueData>`;
+  const legacy = (children) => `<audioLayerGroup>${children}</audioLayerGroup>`;
+  const processor =
+    '<noteProcessorChain><noteProcessor type="blue.noteProcessor.AddProcessor"><pfield>4</pfield><value>2</value></noteProcessor></noteProcessorChain>';
+  const clip =
+    '<audioClip><name>retained</name><audioFile>sample.wav</audioFile><fileStart>0.25</fileStart><subjectiveDuration type="SECONDS"><totalSeconds>5</totalSeconds></subjectiveDuration></audioClip>';
+  const mixed = legacy(
+    '<layer name="Direct" uniqueId=" repeat "/>' +
+      '<audioLayers><layer name="Legacy" uniqueId="repeat" customHeight="120"><backgroundColor>-1024</backgroundColor>' +
+      clip +
+      '<parameterId>one</parameterId><parameterId>two</parameterId></layer></audioLayers>' +
+      '<tracks><track name="Current" uniqueId=" current ">' +
+      processor +
+      clip +
+      phrase +
+      clip +
+      '</track><audioLayer name="Transitional"/></tracks>' +
+      '<audioLayer name="Last"/>',
+  );
+  const collision =
+    '<audioLayerGroup uniqueId="held"><audioLayer uniqueId="migrated-group-1"/><layer uniqueId="held"/><layer uniqueId=" "/></audioLayerGroup>' +
+    '<trackLayerGroup uniqueId="migrated-group-1"><tracks><track uniqueId="held"/><track uniqueId="migrated-track-1"/></tracks></trackLayerGroup>';
+  const valid = [
+    [
+      'Java',
+      java,
+      [
+        'association="java-track-1"',
+        'uniqueId="java-group-1"',
+        'solo="true" heightIndex="2"',
+        '<audioFile>/fixtures/wind.wav</audioFile>',
+        '<fadeOutType>Constant Power</fadeOutType>',
+        '<looping>true</looping>',
+        '<parameterId>java-param-1</parameterId>',
+      ],
+    ],
+    [
+      'TypeScript',
+      typescript,
+      [
+        'uniqueId="ts-track-1" automationSelectedIndex="1"',
+        '<fileStart>0.25</fileStart>',
+        '<parameterId>ts-param-1</parameterId>',
+        '<parameterId>ts-param-2</parameterId>',
+        'name="Empty" muted="true"',
+        'uniqueId="ts-track-2"',
+      ],
+    ],
+    [
+      'mixed',
+      project(mixed),
+      [
+        'name="Current"',
+        'uniqueId="current"',
+        'type="blue.noteProcessor.AddProcessor"',
+        '<audioFile>sample.wav</audioFile>',
+        'type="blue.soundObject.GenericScore"',
+        '<audioFile>sample.wav</audioFile>',
+        'name="Transitional"',
+        'name="Legacy"',
+        'customHeight="120"',
+        'uniqueId="repeat"',
+        '<backgroundColor>-1024</backgroundColor>',
+        '<audioFile>sample.wav</audioFile>',
+        '<totalSeconds>5</totalSeconds>',
+        '<parameterId>one</parameterId>',
+        '<parameterId>two</parameterId>',
+        'name="Direct"',
+        'uniqueId="migrated-track-2"',
+        'name="Last"',
+      ],
+    ],
+    [
+      'reserved IDs',
+      project(collision),
+      [
+        'uniqueId="migrated-group-2"',
+        'uniqueId="migrated-track-2"',
+        'uniqueId="migrated-track-3"',
+        'uniqueId="migrated-track-4"',
+        'uniqueId="migrated-group-1"',
+        'uniqueId="held"',
+        'uniqueId="migrated-track-1"',
+      ],
+    ],
+    [
+      'empty',
+      project(legacy('') + legacy('<audioLayers/>')),
+      ['uniqueId="migrated-group-1"', 'uniqueId="migrated-group-2"'],
+    ],
+  ];
+  const invalid = [
+    '<audioLayers/><audioLayers><layer/></audioLayers>',
+    '<tracks/><tracks><track/></tracks>',
+    '<audioLayers extra="keep"><layer/></audioLayers>',
+    '<audioLayers><unknown/></audioLayers>',
+    '<layer muted="true" unknown="1"/>',
+    '<audioLayer><instrument type="blue.orchestra.GenericInstrument"/></audioLayer>',
+    '<layer>' + processor + '</layer>',
+    '<tracks><track><noteProcessorChain><unknown/></noteProcessorChain></track></tracks>',
+    '<audioLayers><audioLayer>' + clip + '<unknown/></audioLayer></audioLayers>',
+  ].map((children) => project(mixed + legacy(children)));
+  return { valid, invalid };
+}

@@ -1,4 +1,5 @@
 //! Project-wide XML upgrades. Moved elements retain their original diagnostic paths.
+mod audio_layers;
 use super::timing;
 use super::xml::{Element, Issue, Result};
 
@@ -165,6 +166,7 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
         score.children.push(context);
     }
     timing::migrate_tempo(root, &mut score)?;
+    audio_layers::migrate(&mut score, root)?;
     root.children.extend([props, score]);
     timing::prepare_states(root, warnings)?;
     root.shape(&["version"], SECTIONS, &[])

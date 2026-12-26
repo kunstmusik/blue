@@ -1,0 +1,173 @@
+use blue_data::project::ProjectDocument;
+
+fn saved(xml: &str) -> String {
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(xml, "audio.blue", "test");
+    assert!(report.ok, "{report:?}");
+    doc.project().unwrap().save_xml()
+}
+
+#[test]
+fn mixed_legacy_layers_keep_order_content_and_canonical_identity() {
+    let xml = r#"<blueData version="2.9.2"><score>
+    <audioLayerGroup name="A" uniqueId="g">
+      <layer name="third" uniqueId="t"/>
+      <audioLayers><audioLayer name="second" uniqueId=" t " solo="true" heightIndex="2">
+        <audioClip><name>field</name><audioFile>field.wav</audioFile>
+        <numChannels>2</numChannels><audioDuration>8</audioDuration>
+        <start>1</start><duration>3</duration></audioClip>
+        <parameterId>param</parameterId>
+      </audioLayer></audioLayers>
+      <defaultHeightIndex>3</defaultHeightIndex>
+      <tracks><track name="first" uniqueId="migrated-track-1"><noteProcessorChain/></track></tracks>
+      <audioLayer name="fourth"/>
+    </audioLayerGroup>
+    <trackLayerGroup name="later" uniqueId="g"><tracks><track uniqueId="migrated-track-1"/></tracks></trackLayerGroup>
+    </score></blueData>"#;
+    let canonical = saved(xml);
+    assert_eq!(saved(&canonical), canonical);
+    assert!(!canonical.contains("audioLayer"));
+    let parsed = roxmltree::Document::parse(&canonical).unwrap();
+    let tracks: Vec<_> = parsed
+        .descendants()
+        .filter(|n| n.has_tag_name("track"))
+        .collect();
+    for (track, (name, id)) in tracks.iter().zip([
+        ("first", "migrated-track-2"),
+        ("second", "t"),
+        ("third", "migrated-track-3"),
+        ("fourth", "migrated-track-4"),
+    ]) {
+        assert_eq!(track.attribute("name"), Some(name));
+        assert_eq!(track.attribute("uniqueId"), Some(id));
+        assert_eq!(
+            track
+                .children()
+                .filter(|n| n.has_tag_name("noteProcessorChain"))
+                .count(),
+            1
+        );
+    }
+    assert_eq!(tracks.len(), 5);
+    assert_eq!(tracks[4].attribute("uniqueId"), Some("migrated-track-1"));
+    assert_eq!(tracks[1].attribute("solo"), Some("true"));
+    assert_eq!(tracks[1].attribute("heightIndex"), Some("2"));
+    assert!(canonical.contains("uniqueId=\"migrated-group-1\""));
+    assert!(canonical.contains("<defaultHeightIndex>3</defaultHeightIndex>"));
+    assert!(canonical.contains("<audioFile>field.wav</audioFile>"));
+    assert!(canonical.contains("<parameterId>param</parameterId>"));
+}
+
+#[test]
+fn malformed_legacy_data_rejects_replacement_at_original_path() {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml("<blueData/>", "prior", "prior").ok);
+    let before = doc.project().unwrap().save_xml();
+    for content in [
+        "<audioLayers/><audioLayers/>",
+        "<tracks hidden='true'/>",
+        "<audioLayers>lost</audioLayers>",
+        "<layer><noteProcessorChain><processor/></noteProcessorChain></layer>",
+        "<audioLayer><instrument/></audioLayer>",
+        "<audioLayers><layer><audioClip><unrecognized/></audioClip></layer></audioLayers>",
+        "<tracks><track><unknown/></track></tracks>",
+    ] {
+        let xml = format!(
+            "<blueData><score><audioLayerGroup>{content}</audioLayerGroup></score></blueData>"
+        );
+        let report = doc.load_xml(&xml, "bad", "test");
+        assert!(!report.ok, "{content}");
+        let error = report.diagnostics.last().unwrap();
+        assert!(
+            error.issue.path.contains("/audioLayerGroup[1]"),
+            "{error:?}"
+        );
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+    }
+}
+
+#[test]
+fn generated_ids_never_take_a_mixer_link_from_a_later_layer() {
+    let input = r#"<blueData><score>
+    <audioLayerGroup><layer/></audioLayerGroup>
+    <audioLayerGroup uniqueId="migrated-group-1"><audioLayer name="wind" uniqueId="migrated-track-1"/></audioLayerGroup>
+    </score><mixer><channelListGroups><channelList association="migrated-group-1">
+    <channel association="migrated-track-1"><name>wind</name></channel>
+    <channel><association>migrated-track-2</association><name>unrelated</name></channel>
+    </channelList></channelListGroups></mixer></blueData>"#;
+    let xml = saved(input);
+    assert_eq!(saved(&xml), xml);
+    let parsed = roxmltree::Document::parse(&xml).unwrap();
+    let ids: Vec<_> = parsed
+        .descendants()
+        .filter(|n| n.has_tag_name("track") || n.has_tag_name("trackLayerGroup"))
+        .map(|n| n.attribute("uniqueId").unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "migrated-group-2",
+            "migrated-track-3",
+            "migrated-group-1",
+            "migrated-track-1"
+        ]
+    );
+    for bad in [
+        input.replace("<layer/>", r#"<layer uniqueId="migrated-track-1"/>"#),
+        input.replace("migrated-track-1", " migrated-track-1 "),
+    ] {
+        let failure = ProjectDocument::default().load_xml(&bad, "bad", "test");
+        assert!(!failure.ok);
+        assert_eq!(failure.diagnostics.last().unwrap().issue.code, "reference");
+    }
+}
+
+#[test]
+fn generating_a_track_id_must_not_bind_a_dangling_clip() {
+    let xml = r##"<blueData><score><audioLayerGroup uniqueId="g"><audioLayer uniqueId="&#xFEFF;"/></audioLayerGroup></score><clips version="1"><scene id="s" name="S" color="#ffffff"><stop groupId="g" trackId="migrated-track-1"/></scene></clips></blueData>"##;
+    let report = ProjectDocument::default().load_xml(xml, "bad", "test");
+    assert!(!report.ok);
+    assert!(
+        report
+            .diagnostics
+            .last()
+            .unwrap()
+            .issue
+            .path
+            .ends_with("/@trackId"),
+        "{report:?}"
+    );
+    let valid = xml.replace("&#xFEFF;", "migrated-track-1");
+    let xml = saved(&valid);
+    assert_eq!(saved(&xml), xml);
+}
+
+#[test]
+fn migrated_track_instances_check_the_target_at_the_original_source() {
+    let xml = r#"<blueData><score><audioLayerGroup><tracks><track><soundObject type="Instance"><soundObjectReference soundObjectLibraryID="x"/></soundObject></track></tracks></audioLayerGroup></score></blueData>"#;
+    for (entry, suffix) in [
+        ("", "/soundObjectReference[1]/@soundObjectLibraryID"),
+        (
+            r#"<soundObjectLibrary><soundObject type="PolyObject" objRefId="x"/></soundObjectLibrary>"#,
+            "/@type",
+        ),
+    ] {
+        let input = xml.replace("<score>", &format!("{entry}<score>"));
+        let report = ProjectDocument::default().load_xml(&input, "bad", "test");
+        assert_eq!(report.ok, !entry.is_empty());
+        if report.ok {
+            assert_eq!(
+                report.diagnostics.last().unwrap().issue.code,
+                "TRACK-ELECTRON-PLACEMENT"
+            );
+            let canonical = saved(&input);
+            assert_eq!(saved(&canonical), canonical);
+        }
+        assert_eq!(
+            report.diagnostics.last().unwrap().issue.path,
+            format!(
+                "/blueData/score[1]/audioLayerGroup[1]/tracks[1]/track[1]/soundObject[1]{suffix}"
+            )
+        );
+    }
+}

@@ -428,11 +428,33 @@ impl Score {
             .map(|(i, (id, _))| (id.as_str(), i))
             .collect();
         let mut depth = vec![None; library.len()];
-        for object in groups
-            .iter()
-            .flat_map(Group::objects)
-            .chain(library.iter().map(|(_, o)| o))
-        {
+        let mut tracks = node
+            .many("trackLayerGroup")
+            .filter_map(|g| g.one("tracks"))
+            .flat_map(|t| t.many("track"))
+            .flat_map(|t| t.many("soundObject"));
+        for group in &groups {
+            for object in group.objects() {
+                if matches!(group, Group::Tracks { .. }) {
+                    // Mixed Tracks retain object order and store clips separately.
+                    let source = tracks
+                        .next()
+                        .ok_or_else(|| node.unsupported("missing Track object source"))?;
+                    let reference = source.one("soundObjectReference").unwrap_or(source);
+                    object.validate_refs(reference, &library, &index, &mut depth, 0, false)?;
+                    if object.electron_rejects_track_placement(&library, &index) {
+                        warnings.push(source.issue(
+                            "TRACK-ELECTRON-PLACEMENT", Some("@type"), source.attr("type"),
+                            "Blue retained a nested timeline or AudioFile on a Track.",
+                            "Move the object to a SoundObject layer before opening in Electron.",
+                        ).warning());
+                    }
+                } else {
+                    object.validate_refs(node, &library, &index, &mut depth, 0, false)?;
+                }
+            }
+        }
+        for (_, object) in &library {
             object.validate_refs(node, &library, &index, &mut depth, 0, false)?;
         }
         Ok(Self {
@@ -571,11 +593,7 @@ impl Score {
             0,
             true,
         )?;
-        let mut target = &object;
-        while let Content::Instance(id) = &target.content {
-            target = &self.library[index[id.as_str()]].1;
-        }
-        if matches!(&target.content, Content::Poly(_) | Content::Audio { .. }) {
+        if object.electron_rejects_track_placement(&self.library, &index) {
             return Err(node.unsupported("nested timeline or AudioFile in a Track clip"));
         }
         Ok(object)
@@ -815,6 +833,26 @@ impl Object {
             }
             _ => {}
         }
+    }
+
+    // Call only after validate_refs has ruled out missing references and cycles.
+    // Rust can retain these placements in Score but a launcher payload cannot.
+    fn electron_rejects_track_placement(
+        &self,
+        library: &[(String, Object)],
+        ids: &HashMap<&str, usize>,
+    ) -> bool {
+        let mut target = self;
+        while let Content::Instance(id) = &target.content {
+            if id == "null" {
+                return false;
+            }
+            let Some(&slot) = ids.get(id.as_str()) else {
+                return true;
+            };
+            target = &library[slot].1;
+        }
+        matches!(&target.content, Content::Poly(_) | Content::Audio { .. })
     }
 
     // Cache the maximum expansion depth for each shared target. Zero marks an active visit.
