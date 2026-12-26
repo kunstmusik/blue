@@ -1314,3 +1314,68 @@ fn mixer_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
         );
     }
 }
+
+#[test]
+fn channel_labels_survive_level_edits_without_replacing_units_or_bindings() {
+    for (attribute, unit) in [
+        ("", ""),
+        (r#"label="""#, ""),
+        (r#"label=" Gain &amp; trim ""#, " Gain & trim "),
+    ] {
+        let xml = STUDY.replacen(
+            "</channel>",
+            &format!(
+                r#"
+            <parameter name="Volume" uniqueId="level-id" {attribute} min="-96" max="12"/>
+            <parameter name="Pan" uniqueId="pan-id" label="Stereo %"/>
+            </channel>"#
+            ),
+            1,
+        );
+        let mut doc = load(&xml);
+        let check = |doc: &ProjectDocument| {
+            let snapshot = doc.automation_snapshot();
+            let level = snapshot
+                .parameters
+                .iter()
+                .find(|p| p.id == "level-id")
+                .unwrap();
+            assert_eq!(level.unit, unit);
+            assert_eq!(level.label, if unit.is_empty() { "Volume" } else { unit });
+            assert_eq!((level.min, level.max), (-96., 12.));
+            let pan = snapshot
+                .parameters
+                .iter()
+                .find(|p| p.id == "pan-id")
+                .unwrap();
+            assert_eq!(pan.unit, "Stereo %");
+            assert_eq!(pan.label, "Stereo %");
+            assert!(
+                snapshot
+                    .parameters
+                    .iter()
+                    .any(|p| p.name == "Volume" && p.id != "level-id" && p.unit == "dB")
+            );
+            assert_eq!(doc.mixer_snapshot().channels[0].output, "Master");
+        };
+        check(&doc);
+        let before = save(&doc);
+        let target = doc.mixer_snapshot().channels[0].id.clone();
+        let applied = submit(&mut doc, MixerEdit::SetChannelLevel { target, level: -6. })
+            .unwrap()
+            .unwrap();
+        check(&doc);
+        let after = save(&doc);
+        let reopened = load(&after);
+        check(&reopened);
+        assert_eq!(save(&reopened), after);
+        let redo = doc.replay(&applied.inverse).unwrap();
+        check(&doc);
+        assert_eq!(save(&doc), before);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&doc), after);
+        let bad = xml.replace("min=\"-96\"", "min=\"-95\"");
+        assert!(!doc.load_xml(&bad, "bounds.blue", "fixture").ok);
+        assert_eq!(save(&doc), after);
+    }
+}

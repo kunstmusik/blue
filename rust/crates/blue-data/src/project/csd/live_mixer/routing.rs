@@ -636,7 +636,7 @@ fn fixed_sends(channel: &Channel) -> impl Iterator<Item = &MixerSend> {
         .iter()
         .flatten()
         .filter_map(|entry| match entry {
-            Entry::Send(send) => Some(send),
+            Entry::Send(send) => Some(send.as_ref()),
             Entry::Effect(_) => None,
         })
 }

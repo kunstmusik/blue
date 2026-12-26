@@ -14,6 +14,8 @@
 
 - [x] 1.9 Combine both historical Audio Layer fixtures with timing, sample rate, automation and shared references in both root orders. Check source paths and preservation of the active document on failed replacement. Provide a digest-pinned local #770 check.
 
+- [x] 1.10 Preserve omitted, empty and custom channel and Send labels separately from missing parameter defaults. Check projected labels, identity, copy, edits, history, compilation and fixed bounds.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run focused tests, `pnpm rust:verify`, `pnpm spec:check` and `git diff --check`. Separate native, Node WASM and Chromium results and note any unrun platform checks.

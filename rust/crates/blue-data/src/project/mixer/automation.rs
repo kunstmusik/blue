@@ -210,13 +210,16 @@ pub(in crate::project) struct Control<'a> {
     pub manual: Option<f64>,
 }
 
-impl ParameterDefault<'_> {
+impl<'p> ParameterDefault<'p> {
     pub(super) fn control<'a>(
-        &'a self,
+        &self,
         id: &'a str,
         automation: &'a Automation,
         manual: Option<f64>,
-    ) -> Control<'a> {
+    ) -> Control<'a>
+    where
+        'p: 'a,
+    {
         Control {
             id,
             name: self.name,

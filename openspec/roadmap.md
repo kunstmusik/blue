@@ -414,6 +414,8 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 - **210g. [Combined migrations](specs/project-xml/evidence.md#phase-210g-combined-migrations).** Exercise both root orders, recovery and the original #770 digest.
 
+- **210h. [Mixer parameter labels](specs/project-xml/evidence.md#phase-210h-mixer-parameter-labels).** Preserve historical channel and Send label metadata without changing binding identity or numeric validation.
+
 - **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate. See [211a Two-way authored composition exchange](changes/exchange-authored-composition/proposal.md), [211b Exchanged composition audio](changes/compare-exchanged-composition-audio/proposal.md).
 
 #### Desktop polish

@@ -277,9 +277,14 @@ fn moving_between_strips_preserves_automation_and_rebinds_gate_owner_and_tap() {
 
 #[test]
 fn renamed_transfer_and_duplicate_have_independent_manual_amount_and_keep_curve() {
-    let mut doc = load(&with_source_send(
-        &AUTOMATED.replace("<level>", "<enabled>false</enabled><level>"),
-    ));
+    let input = AUTOMATED.replace("<level>", "<enabled>false</enabled><level>");
+    let labeled = input.replace(
+        r#"name="Send Amount""#,
+        r#"name="Send Amount" label=" Wet &amp; dry ""#,
+    );
+    let mut doc = load(&with_source_send(&labeled));
+    let unlabeled = load(&with_source_send(&input));
+    assert_eq!(doc.to_disk_csd().unwrap(), unlabeled.to_disk_csd().unwrap());
     let source = channel(&doc, "1");
     let bus = channel(&doc, "Bus");
     let original = &source.pre[0];
@@ -302,6 +307,7 @@ fn renamed_transfer_and_duplicate_have_independent_manual_amount_and_keep_curve(
     );
     let duplicate_entry = channel(&doc, "1").pre.pop().unwrap();
     assert_ne!(duplicate_entry.id, original.id);
+    assert_eq!(xml(&doc).matches(r#"label=" Wet &amp; dry ""#).count(), 2);
     let undo_duplicate = doc.replay(&duplicate.inverse).unwrap();
     doc.replay(&undo_duplicate.inverse).unwrap();
     doc.replay(&duplicate.inverse).unwrap();
@@ -334,6 +340,14 @@ fn renamed_transfer_and_duplicate_have_independent_manual_amount_and_keep_curve(
     assert!(save.contains(r#"automationEnabled="false" value="0.27""#));
     assert!(save.contains(r#"automationEnabled="true" value="0.51""#));
     for owner in [&doc, &load(&save)] {
+        let catalog = owner.automation_snapshot();
+        for id in ["send-original", send.parameter_id.as_str()] {
+            let binding = catalog.parameters.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(binding.name, "Send Amount");
+            assert_eq!(binding.label, " Wet & dry ");
+            assert_eq!(binding.unit, " Wet & dry ");
+            assert_eq!((binding.min, binding.max), (0.0, 1.0));
+        }
         let parameters = owner.to_realtime_playback_csd().unwrap().parameters;
         let original = parameters
             .iter()
@@ -349,6 +363,25 @@ fn renamed_transfer_and_duplicate_have_independent_manual_amount_and_keep_curve(
         assert_eq!(copied.curve, original.curve);
         assert!(!copied.automation_enabled);
     }
+    let amount = apply(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: copy.id.clone(),
+            amount: 0.4,
+        },
+    );
+    let edited = xml(&doc);
+    assert_eq!(edited.matches(r#"label=" Wet &amp; dry ""#).count(), 2);
+    let reloaded = load(&edited);
+    let updated = channel(&reloaded, "1").pre;
+    assert_eq!(updated[0].send.as_ref().unwrap().amount, 0.27);
+    assert_eq!(updated[1].send.as_ref().unwrap().amount, 0.4);
+    assert_eq!(
+        updated[1].send.as_ref().unwrap().parameter_id,
+        send.parameter_id
+    );
+    doc.replay(&amount.inverse).unwrap();
+    assert_eq!(xml(&doc), save);
     let redo = doc.replay(&change.inverse).unwrap();
     assert_eq!(xml(&doc), previous);
     doc.replay(&redo.inverse).unwrap();

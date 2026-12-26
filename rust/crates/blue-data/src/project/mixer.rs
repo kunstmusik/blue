@@ -52,6 +52,7 @@ pub(super) struct Channel {
     pub association: String,
     pub values: [f64; 5],
     pub ids: [String; 5],
+    labels: [String; 5],
     pub automation: [Automation; 5],
     pub muted: bool,
     pub solo: bool,
@@ -61,6 +62,13 @@ pub(super) struct Channel {
 impl Channel {
     pub(super) fn canonical_name(name: &str) -> &str {
         if name == "master" { MASTER } else { name }
+    }
+
+    fn parameter(&self, index: usize) -> ParameterDefault<'_> {
+        ParameterDefault {
+            label: &self.labels[index],
+            ..PARAMETERS[index]
+        }
     }
 
     // Compilation and the editing catalog walk the same stored controls.
@@ -95,16 +103,14 @@ impl Channel {
                         }))
                 })
             });
-        let faders = PARAMETERS
-            .iter()
-            .enumerate()
-            .take(if pan { PARAMETERS.len() } else { 1 })
-            .map(|(i, parameter)| {
-                (
-                    ChannelControlSlot::Fader(i),
-                    parameter.control(&self.ids[i], &self.automation[i], Some(self.values[i])),
-                )
-            });
+        let count = if pan { PARAMETERS.len() } else { 1 };
+        let faders = (0..count).map(|i| {
+            (
+                ChannelControlSlot::Fader(i),
+                self.parameter(i)
+                    .control(&self.ids[i], &self.automation[i], Some(self.values[i])),
+            )
+        });
         chains.chain(faders)
     }
 
@@ -175,6 +181,7 @@ impl Default for Channel {
             association: String::new(),
             values: std::array::from_fn(|i| PARAMETERS[i].value),
             ids: Default::default(),
+            labels: PARAMETERS.map(|p| p.label.to_owned()),
             automation: std::array::from_fn(|i| {
                 let mut automation = Automation::default();
                 automation.fixed = PARAMETERS[i].value;
@@ -813,8 +820,9 @@ impl Channel {
                 w.close("effectsChain");
             }
         }
-        for (i, parameter) in PARAMETERS.iter().enumerate() {
-            parameter.write(w, &self.ids[i], &self.automation[i]);
+        for i in 0..PARAMETERS.len() {
+            self.parameter(i)
+                .write(w, &self.ids[i], &self.automation[i]);
         }
         w.close("channel");
     }
@@ -1014,7 +1022,10 @@ fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) 
             ));
         }
         seen[index] = true;
-        channel.automation[index] = PARAMETERS[index].read(parameter)?;
+        // An authored parameter replaces the constructor default. Its
+        // omitted label means empty even on a Volume fader.
+        channel.labels[index] = parameter.attr("label").unwrap_or_default().to_owned();
+        channel.automation[index] = channel.parameter(index).read(parameter)?;
         if let Some(id) = parameter.attr("uniqueId") {
             if id.trim().is_empty() {
                 return Err(parameter.issue(

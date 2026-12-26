@@ -548,6 +548,7 @@ function addSendCase(add, canonical) {
   const original = source.getPreEffects()[1];
   assert.ok(original instanceof Send);
   const parameter = original.getLevelParameter();
+  parameter.setLabel(' Wet & dry ');
   original.setLevel(0.27);
   original.setEnabled(false);
   parameter.setFixedValue(0.51);
@@ -601,6 +602,7 @@ function addSendCase(add, canonical) {
       destination('manual', 'channel:bus'),
       { op: { type: 'duplicateSend', target: 'send' }, changed: true, bind: 'duplicate' },
       { op: paste, changed: true, bind: 'copied' },
+      amount(0.4, true, false, 'copied'),
       {
         op: { type: 'renameSubchannel', target: 'channel:bus', name: 'Wet Return' },
         changed: true,

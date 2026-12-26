@@ -120,7 +120,7 @@ impl Send {
         {
             return Err(invalid);
         }
-        Ok(send)
+        Ok(*send)
     }
 }
 
@@ -206,6 +206,7 @@ impl ProjectDocument {
                         level: 1.0,
                         enabled: true,
                         id: String::new(),
+                        label: Default::default(),
                         automation,
                     },
                 )?
@@ -375,7 +376,7 @@ impl ProjectDocument {
             .map(|suffix| format!("mixer-send-{revision}-parameter-{suffix}"))
             .find(|id| *id != send.id && !reserved.contains(id))
             .expect("finite binding set");
-        self.insert_mixer_entry(location, Entry::Send(send))
+        self.insert_mixer_entry(location, Entry::Send(Box::new(send)))
     }
 }
 

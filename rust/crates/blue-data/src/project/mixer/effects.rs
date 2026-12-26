@@ -11,12 +11,13 @@ pub(in crate::project) struct Send {
     pub level: f64,
     pub enabled: bool,
     pub id: String,
+    pub(super) label: Box<str>,
     pub automation: Automation,
 }
 #[derive(Clone, Debug)]
 pub(in crate::project) enum Entry {
     Effect(Box<Effect>),
-    Send(Send),
+    Send(Box<Send>),
 }
 impl Entry {
     pub(super) fn read(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
@@ -29,12 +30,14 @@ impl Entry {
             target = MASTER.into();
         }
         let mut id = String::new();
+        let mut label = Box::<str>::default();
         let mut automation = Automation::default();
         if let Some(p) = node.one("parameter") {
             if p.attr("name") != Some(SEND.name) {
                 return Err(p.unsupported("send parameter name"));
             }
-            automation = SEND.read(p)?;
+            label = p.attr("label").unwrap_or_default().into();
+            automation = Send::parameter(&label).read(p)?;
             if let Some(value) = p.attr("uniqueId") {
                 if value.trim().is_empty() {
                     return Err(p.unsupported("empty send identity"));
@@ -50,13 +53,14 @@ impl Entry {
         if !automation.enabled {
             automation.fixed = level;
         }
-        Ok(Self::Send(Send {
+        Ok(Self::Send(Box::new(Send {
             target,
             level,
             enabled: node.bool_or("enabled", true)?,
             id,
+            label,
             automation,
-        }))
+        })))
     }
     pub(super) fn write(&self, w: &mut Writer) {
         match self {
@@ -67,8 +71,12 @@ impl Entry {
 }
 
 impl Send {
+    fn parameter(label: &str) -> ParameterDefault<'_> {
+        ParameterDefault { label, ..SEND }
+    }
+
     pub(super) fn control(&self) -> Control<'_> {
-        SEND.control(&self.id, &self.automation, Some(self.level))
+        Self::parameter(&self.label).control(&self.id, &self.automation, Some(self.level))
     }
 
     pub(super) fn write(&self, w: &mut Writer) {
@@ -76,7 +84,7 @@ impl Send {
         w.leaf("sendChannel", &self.target);
         w.leaf("level", number(self.level));
         w.leaf("enabled", self.enabled);
-        SEND.write(w, &self.id, &self.automation);
+        Self::parameter(&self.label).write(w, &self.id, &self.automation);
         w.close("send");
     }
 }

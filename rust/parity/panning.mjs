@@ -1,6 +1,20 @@
 // The sparse project has no Mixer. The canonical variant supplies a full
 // Mixer with stable parameter identities for the two-owner cases.
 export function panningCases({ add, sparse, canonical }) {
+  // Channel defaults only apply to absent parameters. Once a parameter
+  // exists, both readers preserve its own display label (empty if omitted).
+  if (!canonical.includes('name="Volume" label="dB"') || !canonical.includes('name="Pan" label=""'))
+    throw new Error('Missing default Volume or Pan label in the mixer fixture');
+  for (const [name, label] of [
+    ['omitted', ''],
+    ['empty', ' label=""'],
+    ['authored', ' label=" Gain &amp; trim "'],
+  ]) {
+    const xml = canonical
+      .replace('name="Volume" label="dB"', 'name="Volume"' + label)
+      .replace('name="Pan" label=""', 'name="Pan" label="Stereo %"');
+    add('historical channel labels ' + name, xml, { compile: null });
+  }
   const legacy = 'panningEnabled="true" panLawDb="-6" panOffCenterBoost="true"';
   const test = (name, score, mixer, reject = false) => {
     const source =
