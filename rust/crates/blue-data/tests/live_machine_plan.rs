@@ -600,31 +600,214 @@ fn repeated_both_rejects_stacked_repeats_and_excess_work() {
     }
 }
 
-/// Rows are generated ahead of their steps, where no curve can be placed, so
-/// such a project does not compile at all.
+/// The source is authored once, but each active step owns a private envelope.
 #[test]
-fn a_pattern_row_machine_with_parameters_does_not_compile() {
-    for (output, message) in [
-        ("AUDIO", "untransformed audio placement"),
-        (
-            "BOTH",
-            "isn't supported in a repeated placement or pattern row",
-        ),
-    ] {
+fn pattern_machine_templates_with_parameters_compile_in_both_modes() {
+    for output in ["AUDIO", "BOTH"] {
         let rows = format!(
             r#"<patternsLayerGroup name="Patterns"><patternBeatsLength>2</patternBeatsLength>
             <patternLayers><patternLayer name="Row">{}<patternData>1</patternData>
             </patternLayer></patternLayers></patternsLayerGroup>"#,
             machine(Voice { output, ..VOICE })
         );
-        // The project's own Score closes last.
         let mut xml = SINE.to_owned();
         xml.insert_str(SINE.rfind("</score>").unwrap(), &rows);
         let doc = load(&xml);
-        let error = doc.to_realtime_engine_plan().unwrap_err();
-        assert!(error.message.contains(message), "{}", error.message);
-        assert!(doc.to_realtime_playback_csd().is_err());
+        let pass = plan(&doc);
+        assert_eq!(pass.controls.len(), 1);
+        assert!(pass.machine_channels().is_empty());
+        assert!(pass.controls[0].manual_locked);
     }
+}
+
+const PATTERNS: &str = include_str!("../../../fixtures/pattern-machines.blue");
+
+#[test]
+fn pattern_machine_rows_keep_controls_private_across_overlap_reorder_and_reload() {
+    use blue_data::project::LayerEdit;
+    for output in ["AUDIO", "BOTH"] {
+        let xml = PATTERNS.replace("BOTH", output);
+        let (prefix, rows) = xml.split_once("<patternLayers>").unwrap();
+        let (rows, suffix) = rows.split_once("</patternLayers>").unwrap();
+        let (a, b) = rows.split_once("</patternLayer>\n").unwrap();
+        let swapped =
+            format!("{prefix}<patternLayers>{b}{a}</patternLayer></patternLayers>{suffix}");
+        for (source, gains) in [(&xml, [0.2, 0.1]), (&swapped, [0.1, 0.2])] {
+            let mut doc = load(source);
+            let saved = doc.project().unwrap().save_xml();
+            let disk = doc.to_disk_csd().unwrap();
+            assert!(disk.contains("i4\t1.0\t2\n") && disk.contains("i5\t4.0\t2\n"));
+            let loaded = load(&saved);
+            assert_eq!(disk, loaded.to_disk_csd().unwrap());
+            assert_eq!(doc.to_csd().unwrap(), loaded.to_csd().unwrap());
+            for project in [&doc, &loaded] {
+                let pass = plan(project);
+                let state = pass.running_state(project).unwrap();
+                assert_eq!(pass.controls.len(), 12);
+                assert!(pass.machine_channels().is_empty());
+                assert!(machines(project).is_empty());
+                let mut channels = std::collections::HashSet::new();
+                for (index, control) in pass.controls.iter().enumerate() {
+                    assert!(control.manual_locked && channels.insert(&control.channel));
+                    assert!(
+                        state
+                            .preview_values(&control.owner, &control.parameter_id, 0.3)
+                            .is_err()
+                    );
+                    if index % 2 == 0 {
+                        assert_eq!(control.value, gains[index / 6]);
+                    } else {
+                        assert!(control.automation.is_some());
+                    }
+                }
+            }
+            let group = doc.keyed_score_timeline()[0].key.to_opaque_id();
+            let patch = doc.layer_patch(group, LayerEdit::SetPatternBeatsLength { length: 2 });
+            let change = submit(&mut doc, ProjectOperation::Layer(patch));
+            let spaced = doc.to_disk_csd().unwrap();
+            assert!(spaced.contains("i4\t2.0\t2\n") && spaced.contains("i5\t8.0\t2\n"));
+            let edited = doc.project().unwrap().save_xml();
+            assert_eq!(edited.matches("<csoundBeats>7</csoundBeats>").count(), 2);
+            assert_eq!(load(&edited).to_disk_csd().unwrap(), spaced);
+            doc.replay(&change.inverse).unwrap();
+            assert_eq!(doc.to_disk_csd().unwrap(), disk);
+            assert_eq!(doc.project().unwrap().save_xml(), saved);
+        }
+    }
+}
+
+#[test]
+fn pattern_machine_gates_clipping_and_expansion_limits() {
+    for output in ["AUDIO", "BOTH"] {
+        let xml = PATTERNS.replace("BOTH", output);
+        for (attribute, gain) in [("muted", 0.1), ("solo", 0.2)] {
+            let row = xml.replacen(
+                "<patternLayer name=",
+                &format!("<patternLayer {attribute}=\"true\" name="),
+                1,
+            );
+            let pass = plan(&load(&row));
+            assert_eq!(pass.controls.len(), 6);
+            assert_eq!(pass.controls[0].value, gain);
+        }
+        let empty = load(&xml.replace("11001", ""));
+        assert!(plan(&empty).controls.is_empty());
+        let clipped = load(&xml.replace(
+            "</blueData>",
+            "<renderStartTime>1.25</renderStartTime><renderEndTime>2.5</renderEndTime></blueData>",
+        ));
+        let pass = plan(&clipped);
+        assert_eq!(pass.controls.len(), 8);
+        assert_eq!(pass.controls[1].value, 0.625);
+        assert_eq!(pass.controls[3].value, 0.125);
+        let disk = clipped.to_disk_csd().unwrap();
+        assert!(disk.contains("i2\t0.0\t0.75\n") && disk.contains("i4\t0.0\t1.25\n"));
+        let repeat = load(&xml.replace("<timeBehavior>2", "<timeBehavior>3"));
+        assert!(repeat.to_realtime_engine_plan().is_err());
+        let short_window =
+            xml.replace("</blueData>", "<renderEndTime>1</renderEndTime></blueData>");
+        for dense in [
+            short_window.replace("11001", &"1".repeat(4097)),
+            short_window.replacen("11001", &"1".repeat(8193), 1),
+        ] {
+            assert!(
+                load(&dense)
+                    .to_disk_csd()
+                    .unwrap_err()
+                    .message
+                    .contains("8192")
+            );
+        }
+        let oversized = load(&xml.replace("11001", &"1".repeat(4097)));
+        assert!(
+            oversized
+                .to_disk_csd()
+                .unwrap_err()
+                .message
+                .contains("8192")
+        );
+    }
+}
+
+#[test]
+fn pattern_both_public_notes_keep_ordinary_processors_offsets_and_host_count() {
+    let ordinary = PATTERNS.replace("i&lt;MACHINE_ID&gt; 0 2", "i1 0 2 440 0.1");
+    let processor = r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.AddProcessor">
+        <pfield>4</pfield><value>1</value></noteProcessor></noteProcessorChain>"#;
+    for end in ["</soundObject>", "</patternsLayerGroup>", "</score>"] {
+        let xml = ordinary.replace(end, &format!("{processor}{end}"));
+        let doc = load(&xml);
+        assert!(plan(&doc).controls.is_empty());
+        assert_eq!(doc.to_csd().unwrap().matches("\t441\t0.1\n").count(), 6);
+    }
+    let repeated = load(&ordinary.replace("<timeBehavior>2", "<timeBehavior>3"));
+    assert!(plan(&repeated).controls.is_empty());
+    assert_eq!(
+        repeated.to_csd().unwrap().matches("\t440\t0.1\n").count(),
+        6
+    );
+
+    let script = PATTERNS
+        .replace("CSOUND_SCORE", "SCRIPT")
+        .replace("<code/>", "<code>notes</code>");
+    let mut calls = 0;
+    let generated = load(&script)
+        .compile_with_host_options(false, true, &mut |request| {
+            assert!(matches!(request, HostRequest::Script { .. }));
+            calls += 1;
+            Ok(HostReply::Text {
+                text: "i1 0 2 440 0.1".into(),
+            })
+        })
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(generated.matches("\t440\t0.1\n").count(), 6);
+
+    for ending in ["", "\ni&lt;MACHINE_ID&gt; 0 2"] {
+        let xml=ordinary.replace("440 0.1", &format!("440 0.1{ending}")).replace("</blueData>","<renderStartTime>1.25</renderStartTime><renderEndTime>2.5</renderEndTime></blueData>");
+        let csd = load(&xml).to_disk_csd().unwrap();
+        for beat in [1, 4] {
+            assert_eq!(
+                csd.matches(&format!("i1\t{beat}.0\t2\t440\t0.1\n")).count(),
+                2
+            );
+        }
+        assert_eq!(csd.matches("\t440\t0.1\n").count(), 4);
+    }
+}
+
+#[test]
+fn pattern_machine_window_cuts_notes_not_trigger_positions() {
+    let range = |source: &str, start: f64, end: f64| {
+        load(&source.replace("</blueData>",&format!("<renderStartTime>{start}</renderStartTime><renderEndTime>{end}</renderEndTime></blueData>")))
+    };
+    let clipped = range(PATTERNS, 3., 5.25);
+    let pass = plan(&clipped);
+    assert_eq!(pass.controls.len(), 4);
+    assert!(
+        pass.playback
+            .csd_text
+            .contains("i2\t1.0\t1.25\ni3\t1.0\t1.25\n")
+    );
+    let early = PATTERNS
+        .replace("11001", "01")
+        .replace("i&lt;MACHINE_ID&gt; 0 2", "i&lt;MACHINE_ID&gt; -0.25 1");
+    let doc = range(&early, 0., 1.);
+    assert!(
+        doc.to_disk_csd()
+            .unwrap()
+            .contains("i2\t0.75\t0.25\ni3\t0.75\t0.25\n")
+    );
+    // Electron and Rust extrapolate the ramp to -0.125. Never admit
+    // out-of-range control points into interactive playback.
+    assert!(
+        doc.to_realtime_engine_plan()
+            .unwrap_err()
+            .message
+            .contains("invalid bounds")
+    );
+    let bounded = early.replace("x=\"0\" y=\"0\"", "x=\"0\" y=\"0.5\"");
+    assert_eq!(plan(&range(&bounded, 0., 1.)).controls.len(), 4);
 }
 
 fn shaped(enabled: bool, shape: &str, resolution: &str, points: &[(f64, f64)]) -> MachineEdit {

@@ -642,8 +642,8 @@ impl VoiceBudget {
 }
 
 struct PrivateVoice {
-    /// A Both Machine's, which plays only while one of its notes does.
-    both: bool,
+    /// Both and Pattern voices require a surviving note in the render window.
+    drop_if_silent: bool,
     /// Whether a curve may be placed over its notes.
     placeable: bool,
     id: String,
@@ -729,7 +729,8 @@ impl<'a, 'h> Generation<'a, 'h> {
     fn own(&mut self, object: &Object) {
         let machine = std::ptr::from_ref(object).addr();
         if let Some(voice) = self.private.last_mut() {
-            voice.both = matches!(&object.content, Content::Machine(m) if m.output == "BOTH");
+            voice.drop_if_silent =
+                matches!(&object.content, Content::Machine(m) if m.output == "BOTH");
             voice.site = Some(VoiceSite {
                 machine,
                 placement: self.instance.unwrap_or(machine),
@@ -751,7 +752,7 @@ impl<'a, 'h> Generation<'a, 'h> {
             ));
         }
         self.private.push(PrivateVoice {
-            both: false,
+            drop_if_silent: false,
             placeable: true,
             id: id.to_string(),
             template,
@@ -798,7 +799,7 @@ impl Occurrences {
                     let copy = &mut generation.private[index];
                     copy.site = site;
                     copy.track = track;
-                    copy.both = true;
+                    copy.drop_if_silent = true;
                     index
                 };
                 *slot.insert(voice)
@@ -1087,6 +1088,9 @@ impl Score {
             lines: render_lines::LineResources::new(tables),
             ..Generation::standalone(session)
         };
+        // Count candidates across rows and groups before making any step
+        // copies. Clipping can leave only a handful of audible notes.
+        let mut pattern_budget = MAX_REPEAT_EVENTS;
         for group in &self.groups {
             match group {
                 Group::Patterns(p) => {
@@ -1117,13 +1121,53 @@ impl Score {
                             }
                             continue;
                         }
-                        // Java and TypeScript zero the source offset. Apply this
-                        // only to a render-local object, preserving authored XML.
-                        let mut source = row.object.clone();
-                        source.basic.start.beats = 0.;
-                        generation.repetition = Repetition::Unsupported;
-                        let events = self.generate(&source, -1., -1., None, &mut generation)?;
-                        generation.repetition = Repetition::None;
+                        let events = if let Content::Machine(machine) = &row.object.content
+                            && (machine.output == "BOTH"
+                                || machine.output == "AUDIO"
+                                    && !machine.template.parameters().is_empty())
+                            && generation.envelope_allowed
+                            && p.chain.0.is_empty()
+                            && row.object.basic.chain.0.is_empty()
+                            && matches!(
+                                row.object.basic.behavior,
+                                TimeBehavior::None | TimeBehavior::Scale
+                            ) {
+                            // A Both script may generate only public notes. Decide from
+                            // parsed self references without asking the host a second time.
+                            let events = self.pattern_machine(&row.object, &mut generation)?;
+                            if events.iter().any(|note| {
+                                matches!(note.envelope, Some(PlacedEnvelope::Group(Some(_))))
+                            }) {
+                                let triggers = row.steps.bytes().filter(|&b| b == b'1').count();
+                                pattern_budget = triggers
+                                    .checked_mul(events.len())
+                                    .and_then(|count| pattern_budget.checked_sub(count))
+                                    .ok_or_else(|| {
+                                        CompileError::new(
+                                            PATH,
+                                            "Pattern Machines exceed 8192 candidate events.",
+                                        )
+                                    })?;
+                                let placed = Self::pattern_occurrences(
+                                    &events,
+                                    &row.steps,
+                                    p.length as f64,
+                                    &mut generation,
+                                )?;
+                                append(&mut local, placed)?;
+                                continue;
+                            }
+                            events
+                        } else {
+                            // Keep ordinary Pattern transformations. The existing guard
+                            // rejects unsupported curves only for actual private voices.
+                            let mut source = row.object.clone();
+                            source.basic.start.beats = 0.;
+                            generation.repetition = Repetition::Unsupported;
+                            let events = self.generate(&source, -1., -1., None, &mut generation)?;
+                            generation.repetition = Repetition::None;
+                            events
+                        };
                         for (i, step) in row.steps.bytes().enumerate().skip(first) {
                             if step != b'1' {
                                 continue;
@@ -1250,7 +1294,7 @@ impl Score {
         // Electron creates no instrument for notes that all miss the window.
         generation
             .private
-            .retain(|voice| !voice.both || sounding.contains_key(&voice.id));
+            .retain(|voice| !voice.drop_if_silent || sounding.contains_key(&voice.id));
         if let Some(arrangement) = arrangement {
             // Blue registers ordinary helpers as they are encountered and
             // appends Machine builders during finalization, retaining the
@@ -1591,14 +1635,6 @@ impl Score {
         global_solo: Option<bool>,
         generation: &mut Generation<'_, '_>,
     ) -> Result<Vec<Note>, CompileError> {
-        if generation
-            .session
-            .cancelled
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-        {
-            return Err(CompileError::new(PATH, "Preparation was cancelled."));
-        }
         // Machine curves are in absolute beats. Do not publish a partial
         // envelope if a later transform can move or duplicate its owner.
         let previous = generation.envelope_allowed;
@@ -1629,7 +1665,8 @@ impl Score {
                 }
                 _ => true,
             };
-        let result = self.generate_object(object, start, end, global_solo, generation);
+        let result =
+            self.generate_object(object, &object.basic, start, end, global_solo, generation);
         generation.envelope_allowed = previous;
         generation.repetition = outer;
         generation.lines.absolute_zak = zak_window;
@@ -1660,14 +1697,92 @@ impl Score {
         })
     }
 
+    // Compile a direct controlled template once. Keep the authored object
+    // for ownership, overriding only its timing during source generation.
+    fn pattern_machine(
+        &self,
+        object: &Object,
+        generation: &mut Generation<'_, '_>,
+    ) -> Result<Vec<Note>, CompileError> {
+        let mut timing = object.basic.clone();
+        timing.start.beats = 0.;
+        let (start, end) = std::mem::replace(&mut generation.window, (0., -1.));
+        // A bare self voice still reserves an instrument for each step.
+        generation.repetition = Repetition::Machine;
+        let result = self.generate_object(object, &timing, 0., -1., None, generation);
+        generation.repetition = Repetition::None;
+        generation.window = (start, end);
+        let mut source = result?;
+        // Like Both notes, clip Audio at finalization, after step placement.
+        // Occurrences::bind allocates only surviving voices, in score order.
+        for note in &mut source {
+            if let Some(PlacedEnvelope::Audio(envelope)) = note.envelope.as_ref() {
+                generation.private[envelope.voice].drop_if_silent = true;
+                note.envelope = Some(PlacedEnvelope::Group(Some(envelope.clone())));
+            }
+        }
+        Ok(source)
+    }
+
+    fn pattern_occurrences(
+        source: &[Note],
+        steps: &str,
+        spacing: f64,
+        generation: &mut Generation<'_, '_>,
+    ) -> Result<Vec<Note>, CompileError> {
+        let (start, end) = generation.window;
+        let first = (start / spacing).floor() as usize;
+        let mut notes = Vec::new();
+        for (i, step) in steps.bytes().enumerate() {
+            if step != b'1' {
+                continue;
+            }
+            let at = finite(i as f64 * spacing)?;
+            // A negative local p2 can sound before the step itself. Clip
+            // private events individually, never discard a whole later step.
+            let mut placed = generation.fields.copy(source)?;
+            for note in &mut placed {
+                if matches!(note.envelope, Some(PlacedEnvelope::Group(Some(_)))) {
+                    note.shift_for_placement(at)?;
+                    if start > 0. {
+                        note.shift_for_placement(-start)?;
+                    }
+                    if let Some(PlacedEnvelope::Group(Some(envelope))) = &mut note.envelope {
+                        envelope.cycle = Some(at.to_bits());
+                    }
+                } else {
+                    note.set_start(finite(note.start + at)?);
+                }
+            }
+            placed.retain(|note| {
+                if matches!(note.envelope, Some(PlacedEnvelope::Group(Some(_)))) {
+                    note.start + note.duration > 0. && (end <= start || note.start < end - start)
+                } else {
+                    i >= first
+                }
+            });
+            append(&mut notes, placed)?;
+        }
+        Ok(notes)
+    }
+
     fn generate_object(
         &self,
         object: &Object,
+        timing: &SoundObjectFields,
         start: f64,
         end: f64,
         global_solo: Option<bool>,
         generation: &mut Generation<'_, '_>,
     ) -> Result<Vec<Note>, CompileError> {
+        if generation
+            .session
+            .cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(CompileError::new(PATH, "Preparation was cancelled."));
+        }
         generation.budget = generation
             .budget
             .checked_sub(1)
@@ -1683,7 +1798,6 @@ impl Score {
             }
             _ => {}
         }
-        let timing = &object.basic;
         let mut length_override = None;
         if !matches!(&object.content, Content::Machine(m) if m.output == "AUDIO")
             && !matches!(

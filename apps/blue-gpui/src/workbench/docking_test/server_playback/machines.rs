@@ -57,3 +57,41 @@ fn repeated_both_machine_restarts_the_ramp_and_releases_each_voice(cx: &mut Test
         }
     }
 }
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn pattern_machines_overlap_then_leave_a_silent_gap(cx: &mut TestAppContext) {
+    let source = include_str!("../../../../../../rust/fixtures/pattern-machines.blue");
+    for mode in ["AUDIO", "BOTH"] {
+        let xml = source.replace("<outputMode>BOTH", &format!("<outputMode>{mode}"));
+        let (dir, _, input) = editable(&xml);
+        let (shell, view) = open_input(cx, input);
+        for name in ["first.pcm", "replay.pcm"] {
+            let path = dir.path().join(name);
+            let player = capture(&shell, view, &path);
+            click_transport(view, "blue-play");
+            let (status, log, elapsed) = finish(&player, view, 6.5);
+            assert!(elapsed > 5.7, "{mode}: {status} {log}");
+            let pcm = fs::read(path).unwrap();
+            // Two same-name sources with gains 0.2 and 0.1, opposite channels.
+            // At 1.5 s the first ramp is at 75% and the second at 25%.
+            for (t, sum) in [
+                (0.5, 0.25),
+                (1.5, 1.),
+                (2.5, 0.75),
+                (3.5, 0.),
+                (4.5, 0.25),
+                (5.5, 0.75),
+            ] {
+                let actual = levels(&pcm, t);
+                for (rms, gain) in actual.into_iter().zip([0.2, 0.1]) {
+                    let expected = sum * gain / 2f64.sqrt();
+                    assert!(
+                        (rms - expected).abs() < if sum == 0. { 1e-6 } else { 0.005 },
+                        "{mode} {t}s: {actual:?} expected {expected}"
+                    );
+                }
+            }
+        }
+    }
+}

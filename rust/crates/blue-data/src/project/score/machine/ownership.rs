@@ -1,7 +1,7 @@
 //! Which authored Machine can sound where. Interactive playback identifies its
 //! private channels by these, never by name or channel order.
 use super::super::{
-    Content, MAX_REFERENCE_DEPTH, Object, Score,
+    Content, Group, MAX_REFERENCE_DEPTH, Object, Score,
     nodes::{ScoreNode, ScoreNodeKind},
 };
 use super::Machine;
@@ -59,24 +59,31 @@ impl Score {
         identities: &'a IdentityIndex,
     ) -> Vec<MachineSite<'a>> {
         let mut sites = Vec::new();
-        let _: ControlFlow<()> = self.visit_keyed_nodes(identities, |node| {
-            let ScoreNode(ScoreNodeKind::Placement(object)) = node.node else {
-                return ControlFlow::Continue(());
-            };
-            match &object.content {
-                Content::Machine(machine) => sites.push(MachineSite {
-                    source: MachineSource::Placement(node.key),
-                    placement: node.key,
-                    machine,
-                    addresses: (address(object), address(object)),
-                }),
-                Content::Instance(id) => {
-                    self.shared_sites(id, (object, node.key), 0, &mut sites);
-                }
-                _ => {}
+        // Pattern sources have stable placement keys too, but their
+        // per-step voices are compiled-only, never live editor targets.
+        for group in self.keyed_groups(identities) {
+            if matches!(group.node.0, ScoreNodeKind::Group(Group::Patterns(_))) {
+                continue;
             }
-            ControlFlow::Continue(())
-        });
+            let _: ControlFlow<()> = group.visit(&mut |node| {
+                let ScoreNode(ScoreNodeKind::Placement(object)) = node.node else {
+                    return ControlFlow::Continue(());
+                };
+                match &object.content {
+                    Content::Machine(machine) => sites.push(MachineSite {
+                        source: MachineSource::Placement(node.key),
+                        placement: node.key,
+                        machine,
+                        addresses: (address(object), address(object)),
+                    }),
+                    Content::Instance(id) => {
+                        self.shared_sites(id, (object, node.key), 0, &mut sites);
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
+        }
         sites
     }
 

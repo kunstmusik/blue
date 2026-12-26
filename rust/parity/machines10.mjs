@@ -1,7 +1,63 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { builder, classic, widget } from './project4.mjs';
 
 export function machineCases({ add, canonical, replace }) {
+  // The TS renderer zeroes source starts in-place. Start at zero here so
+  // the ordinary no-mutation checks remain active. Native tests use the
+  // original, nonzero fixture and verify saved offsets across step edits.
+  const patternGroup = readFileSync(
+    new URL('../fixtures/pattern-machines.blue', import.meta.url),
+    'utf8',
+  )
+    .split('<score>')[1]
+    .split('</score>')[0]
+    .replaceAll('<startTime>7', '<startTime>0');
+  for (const mode of ['AUDIO', 'BOTH']) {
+    const rows = replace(
+      canonical,
+      '  </score>',
+      patternGroup.replaceAll('BOTH', mode) + '  </score>',
+    );
+    add('controlled Pattern Machine single ' + mode, rows.replaceAll('11001', '1'));
+    add('controlled Pattern Machine recurring ' + mode, rows, {
+      patternOracle: mode === 'AUDIO' ? 'audio' : undefined,
+    });
+    if (mode === 'BOTH') {
+      const range = rows
+        .replace('<renderStartTime>0', '<renderStartTime>3')
+        .replace('<renderEndTime>-1', '<renderEndTime>5.25');
+      add('controlled Pattern Machine offset', range, { patternOracle: 'offset' });
+      add(
+        'controlled Pattern Machine early',
+        rows
+          .replaceAll('11001', '01')
+          .replaceAll('i&lt;MACHINE_ID&gt; 0 2', 'i&lt;MACHINE_ID&gt; -0.25 1')
+          .replace('<renderEndTime>-1', '<renderEndTime>1'),
+      );
+      const ordinary = rows.replaceAll('i&lt;MACHINE_ID&gt; 0 2', 'i1 0 2 440 0.1');
+      add(
+        'controlled Pattern Machine ordinary',
+        ordinary.replaceAll(
+          '<timeBehavior>2</timeBehavior><outputMode>',
+          '<timeBehavior>3</timeBehavior><outputMode>',
+        ),
+      );
+      add(
+        'controlled Pattern Machine ranged',
+        ordinary
+          .replace('<renderStartTime>0', '<renderStartTime>1.25')
+          .replace('<renderEndTime>-1', '<renderEndTime>2.5'),
+      );
+      add(
+        'controlled Pattern Machine bare',
+        rows.replace(
+          /<instrument type="blue.orchestra.BlueSynthBuilder">[\s\S]*?<\/instrument>/,
+          builder('', 'aTone poscil 0.1, 330\nouts aTone, aTone', ''),
+        ),
+      );
+    }
+  }
   const slider = widget(
     'HSlider',
     'machine-slider',
@@ -339,4 +395,61 @@ ${legacy ? '' : '<outputMode>AUDIO</outputMode><scoreGeneration mode="CSOUND_SCO
     '<soundObject type="blue.soundObject.LineObject"><startTime>1</startTime><subjectiveDuration>1</subjectiveDuration>' +
     '<line name="control" min="0" max="1" version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></line></soundObject>';
   add('control line and deferred private voice order', place(voice(0) + line));
+}
+
+// Electron Audio shifts a repeated template's unsliced range by one beat.
+// Pin the live discrepancy, then use the same instrument with a single
+// full-span self note to compare every CSD and binding against authored times.
+export function patternMachineReference(scenario, project, load, compile) {
+  // Only the two tagged discrepancies use equivalent reference renders.
+  // All other cases, including ordinary p1s and negative local p2, run
+  // unmodified through the common TypeScript oracle.
+  if (scenario === 'offset') {
+    const reference = compile(project);
+    const xml = project.saveToString();
+    // In [3,5.25), TS drops both beat-four triggers. Place the surviving
+    // sources directly at beat four to compare full profiles and bindings.
+    const voices = xml.match(
+      /<soundObject type="blue.soundObject.Machine">[\s\S]*?<\/soundObject>/g,
+    );
+    assert.equal(voices.length, 2);
+    const placed = voices.map((v) => v.replace('<csoundBeats>0', '<csoundBeats>4')).join('');
+    const direct = compile(
+      load(
+        xml
+          .replace(/<patternsLayerGroup[\s\S]*?<\/patternsLayerGroup>/, '')
+          .replace('</soundLayer>', placed + '</soundLayer>'),
+      ),
+    );
+    for (const method of ['toCSD', 'toDiskCSD', 'realtimePlayback']) {
+      const lines = (pair) => (pair[method].csdText ?? pair[method]).match(/^i[2-4]\t.*/gm);
+      assert.deepEqual(lines(reference), ['i2\t2.25\t0.1']);
+      assert.deepEqual(lines(direct), ['i2\t1.0\t1.25', 'i3\t1.0\t1.25', 'i4\t2.25\t0.1']);
+    }
+    return direct;
+  }
+  assert.equal(scenario, 'audio');
+  const audio = compile(project);
+  const xml = project.saveToString();
+  const both = compile(load(xml.replaceAll('<outputMode>AUDIO', '<outputMode>BOTH')));
+  for (const method of ['toCSD', 'toDiskCSD', 'realtimePlayback']) {
+    const lines = (pair) => (pair[method].csdText ?? pair[method]).match(/^i[2-7]\t.*/gm);
+    assert.deepEqual(lines(audio), [
+      'i2\t0.0\t2',
+      'i4\t0.0\t3',
+      'i5\t3.0\t3',
+      'i3\t0.0\t2',
+      'i6\t0.0\t3',
+      'i7\t3.0\t3',
+    ]);
+    assert.deepEqual(lines(both), [
+      'i2\t0.0\t2',
+      'i4\t1.0\t2',
+      'i5\t4.0\t2',
+      'i3\t0.0\t2',
+      'i6\t1.0\t2',
+      'i7\t4.0\t2',
+    ]);
+  }
+  return both;
 }

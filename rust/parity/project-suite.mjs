@@ -3,7 +3,7 @@ import {
   moveRangeWithAnchors,
   scaleRangeWithAnchors,
 } from '../../packages/blue-app/src/shared/automation-range-math.ts';
-import { machineCases } from './machines10.mjs';
+import { machineCases, patternMachineReference } from './machines10.mjs';
 import { eventCases } from './events9.mjs';
 import { trackerCases } from './tracker9.mjs';
 import { lineCases } from './lines9.mjs';
@@ -559,6 +559,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       objectPropertySteps,
       csdIncludes = [],
       controlledHeap = false,
+      patternOracle,
     } = {},
   ) {
     if (
@@ -641,6 +642,11 @@ export function projectSuite(matches, prefixes = new Map()) {
         assert.deepEqual(actual, [7, 6, 3, 3, 7, 6], name + ' exact heap order');
       }
       const referenceCompile = (project, save, invalid, referenceProfiles) => {
+        if (patternOracle) {
+          return patternMachineReference(patternOracle, project, load, (source) =>
+            compilePair(source, () => source.saveToString(), invalid, referenceProfiles),
+          );
+        }
         if (!controlledHeap) return compilePair(project, save, invalid, referenceProfiles);
         const controlled = new Proxy(project, {
           get(target, key) {
