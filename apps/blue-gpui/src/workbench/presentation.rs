@@ -177,8 +177,18 @@ impl Workbench {
             && self.score_panel().is_some()
         {
             self.minimize(self.output, false, window, cx);
+            // Kit draws a second tab strip even when collapsed. Keep the
+            // editor's remembered slot for reveal and layout persistence.
+            let editor = self
+                .pane_for(super::PanelKey::ScoreEditor, cx)
+                .map(|pane| PanelId::from(pane.entity_id()));
             self.area.update(cx, |area, cx| {
-                if area.is_dock_open(DockPlacement::Bottom) {
+                if editor.is_some_and(|id| {
+                    area.layout(DockPlacement::Bottom)
+                        .is_some_and(|tree| tree.panels().eq([id]))
+                }) {
+                    area.remove_dock(DockPlacement::Bottom, window, cx);
+                } else if area.is_dock_open(DockPlacement::Bottom) {
                     area.toggle_dock(DockPlacement::Bottom, window, cx);
                 }
             });

@@ -700,8 +700,19 @@ fn saved_v1_layout_with_mixer_and_output_on_bottom_rail_restores_order_and_exten
             .map(|(id, _, _)| id)
             .collect();
         assert_eq!(bottom, vec![mixer, output]);
-        assert!(!s.area.read(cx).is_dock_open(DockPlacement::Bottom));
+        assert!(!s.area.read(cx).has_dock(DockPlacement::Bottom));
+        let layout = Layout::capture(s, cx).unwrap();
+        assert!(
+            layout
+                .closed
+                .iter()
+                .any(|entry| entry.panel == PanelKey::ScoreEditor.name())
+        );
+        assert!(layout.prepare(s, cx).is_some());
     });
+    // Exercise an older layout with the editor in a collapsed Kit dock.
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
     // Set a known bottom extent while docked, then park Mixer then Output back onto the rail.
     main.dispatch_action(crate::ShowOutput);
     main.run_until_parked();

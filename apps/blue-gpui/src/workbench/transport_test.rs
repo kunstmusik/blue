@@ -991,8 +991,8 @@ fn assert_fresh_score_defaults(
         let s = shell.read(cx);
         let area = s.area.read(cx);
         assert!(
-            !area.is_dock_open(Bottom),
-            "expected bottom dock collapsed by default"
+            !area.has_dock(Bottom),
+            "only the Mixer and Output rail should occupy the bottom edge"
         );
         assert!(
             !area.is_dock_open(Right),

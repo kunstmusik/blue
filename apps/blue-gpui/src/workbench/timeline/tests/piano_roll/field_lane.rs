@@ -13,6 +13,8 @@ fn field_fixture() -> String {
 }
 
 fn open_lane(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
+    // With no GenericScore selected the first pick creates the bottom dock.
+    click(view, FIRST);
     let area = view.read(|cx| shell.read(cx).area.clone());
     view.update(|window, cx| {
         area.update(cx, |area, cx| {
@@ -20,7 +22,6 @@ fn open_lane(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
         });
     });
     view.run_until_parked();
-    click(view, FIRST);
     assert_eq!(view.debug_bounds(LANE).unwrap().size.height, px(40.));
 }
 
