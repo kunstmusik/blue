@@ -133,7 +133,12 @@ fn split_divider_drags_clamps_cancels_and_responds_to_keyboard(cx: &mut TestAppC
 
     let dirty_before = cx.read(|cx| project.read(cx).history().unwrap().dirty());
     let divider = view.debug_bounds("score-split-divider").unwrap();
+    let grip = view.debug_bounds("score-split-divider-grip").unwrap();
+    assert_eq!(divider.size.width, px(12.));
+    assert_eq!(grip.size, gpui::size(px(1.), px(40.)));
     let start = divider.center();
+    assert!((grip.center().x - start.x).abs() <= px(1.));
+    assert!((grip.center().y - start.y).abs() <= px(1.));
     let width = |view: &mut VisualTestContext| {
         view.update(|window, cx| timeline.read(cx).split.width_px(window))
     };

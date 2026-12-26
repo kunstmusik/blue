@@ -1,14 +1,14 @@
 //! Controlled split sizing for `LineObject` (`line-object.lines`) and
 //! `ZakLineObject` (`zak-line-object.lines`).
 use super::SoundObjectEditor;
+use crate::workbench::geometry::splitter::{DIVIDER, Editor, Handle, Resize};
 use crate::{
-    style::{palette, scale, unit},
+    style::{scale, unit},
     window_layout::{self, SplitKey},
 };
 use gpui_kit::{base::ElementExt, *};
 use std::{cell::Cell, rc::Rc};
 
-pub(super) const DIVIDER: f32 = 6.;
 const DEFAULT_WIDTH: f32 = 200.;
 const MIN_LINE_FIRST: f32 = 220.;
 const MIN_ZAK_FIRST: f32 = 240.;
@@ -43,20 +43,12 @@ impl Frame {
     }
 }
 
-struct Resize {
-    frame: Frame,
-    origin: Pixels,
-    baseline: f32,
-    preview: f32,
-    _guards: [Subscription; 3],
-}
-
 pub(in crate::workbench::sound_object_editor) struct LineSplits {
     measured: Rc<Cell<Option<Frame>>>,
     focus: FocusHandle,
     line_width: f32,
     zak_width: f32,
-    resize: Option<Resize>,
+    resize: Option<Resize<Frame, bool>>,
 }
 
 impl LineSplits {
@@ -78,10 +70,6 @@ impl LineSplits {
         self.resize = None;
         self.line_width = DEFAULT_WIDTH;
         self.zak_width = DEFAULT_WIDTH;
-    }
-
-    pub(in crate::workbench::sound_object_editor) fn cancel(&mut self) -> bool {
-        self.resize.take().is_some()
     }
 
     fn key(zak: bool) -> SplitKey {
@@ -162,7 +150,7 @@ impl LineSplits {
                             if this.line_splits.resize.as_ref().is_some_and(|drag| {
                                 Some(drag.frame) != this.line_splits.measured.get()
                             }) {
-                                this.cancel_line_split(cx);
+                                this.cancel_resize(cx);
                             }
                             cx.notify();
                         });
@@ -177,7 +165,7 @@ impl LineSplits {
             )
             .child(self.handle(zak, extent, cx))
             .child(graph.flex_1().min_w_0())
-            .child(Self::mouse_capture(cx))
+            .child(SoundObjectEditor::capture(cx))
     }
 
     fn handle(&self, zak: bool, extent: f32, cx: &Context<SoundObjectEditor>) -> impl IntoElement {
@@ -186,185 +174,43 @@ impl LineSplits {
         } else {
             "Line definitions and line canvas splitter"
         };
-        div()
-            .id("score-line-divider")
-            .debug_selector(|| "score-line-divider".into())
-            .role(Role::Splitter)
-            .aria_label(label)
-            .aria_value(format!("{extent:.0} pixels"))
-            .track_focus(&self.focus)
-            .tab_index(0)
-            .w(unit(DIVIDER))
-            .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(palette::SIDEBAR))
-            .cursor_ew_resize()
-            .hover(|style| style.bg(rgb(palette::BUTTON)))
-            .focus_visible(|style| style.bg(rgb(palette::BUTTON_HOVER)))
-            .child(div().w(px(1.)).h(unit(40.)).bg(rgba(palette::DIVIDER)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.press_line_split(zak, event.position.x, window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
-                let delta = match event.keystroke.key.as_str() {
-                    "left" => -step,
-                    "right" => step,
-                    "home" => f32::NEG_INFINITY,
-                    "end" => f32::INFINITY,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.cancel_line_split(cx);
-                let frame = this.line_splits.frame(zak, window);
-                let current = this.line_splits.extent(zak, frame);
-                let next = frame.limit(current + delta);
-                if next != current {
-                    this.line_splits.commit(zak, next, cx);
-                    cx.notify();
-                }
-            }))
-    }
 
-    fn mouse_capture(cx: &Context<SoundObjectEditor>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let move_view = view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && move_view
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).line_splits.resize.is_some())
-                    {
-                        let _ = move_view.update(cx, |this, cx| {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                this.move_line_split(event.position.x, window, cx);
-                            } else {
-                                this.cancel_line_split(cx);
-                            }
-                        });
-                    }
-                });
-                let release_view = view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && event.button == MouseButton::Left
-                        && release_view
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).line_splits.resize.is_some())
-                    {
-                        let _ = release_view.update(cx, |this, cx| {
-                            if this.move_line_split(event.position.x, window, cx)
-                                && let Some(drag) = this.line_splits.resize.take()
-                            {
-                                if drag.preview != drag.baseline {
-                                    this.line_splits.commit(drag.frame.zak, drag.preview, cx);
-                                }
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-                let exit_view = view.clone();
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = exit_view.update(cx, |this, cx| this.cancel_line_split(cx));
-                    }
-                });
+        SoundObjectEditor::handle(
+            Handle {
+                id: "score-line-divider",
+                label,
+                focus: &self.focus,
+                extent,
+                stacked: false,
+                dragging: self.resize.is_some(),
+                key: zak,
             },
+            cx,
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size(px(0.))
     }
 }
 
-impl SoundObjectEditor {
-    fn press_line_split(
-        &mut self,
-        zak: bool,
-        x: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+impl Editor<Frame, bool> for SoundObjectEditor {
+    fn resizing(&self) -> bool {
+        self.line_splits.resize.is_some()
+    }
+    fn resize(&mut self) -> &mut Option<Resize<Frame, bool>> {
+        &mut self.line_splits.resize
+    }
+    fn split_frame(&self, key: bool, window: &Window, _: &App) -> Frame {
+        self.line_splits.frame(key, window)
+    }
+    fn extent(&self, key: bool, frame: Frame) -> f32 {
+        self.line_splits.extent(key, frame)
+    }
+    fn limit(_: bool, frame: Frame, extent: f32) -> f32 {
+        frame.limit(extent)
+    }
+    fn commit(&mut self, key: bool, _: Frame, extent: f32, cx: &mut Context<Self>) {
+        self.line_splits.commit(key, extent, cx);
+    }
+    fn prepare_resize(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
         self.cancel_line_drag();
-        self.cancel_line_split(cx);
-        let frame = self.line_splits.frame(zak, window);
-        let baseline = self.line_splits.extent(zak, frame);
-        let focus = self.line_splits.focus.clone();
-        window.focus(&focus, cx);
-        let view = cx.weak_entity();
-        let host = frame.host;
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape"
-                && window.window_handle() == host
-                && view
-                    .update(cx, |this, cx| this.cancel_line_split(cx))
-                    .unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        });
-        let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.cancel_line_split(cx);
-        });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.cancel_line_split(cx);
-            }
-        });
-        self.line_splits.resize = Some(Resize {
-            frame,
-            origin: x,
-            baseline,
-            preview: baseline,
-            _guards: [escape, blur, activation],
-        });
-        cx.notify();
-    }
-
-    fn move_line_split(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) -> bool {
-        let Some(zak) = self.line_splits.resize.as_ref().map(|d| d.frame.zak) else {
-            return false;
-        };
-        let frame = self.line_splits.frame(zak, window);
-        let Some(drag) = self.line_splits.resize.as_mut() else {
-            return false;
-        };
-        if drag.frame != frame {
-            self.cancel_line_split(cx);
-            return false;
-        }
-        let delta = (x - drag.origin) / scale(frame.rem);
-        let next = frame.limit(drag.baseline + f32::from(delta));
-        if next != drag.preview {
-            drag.preview = next;
-            cx.notify();
-        }
-        cx.stop_propagation();
         true
-    }
-
-    pub(in crate::workbench::sound_object_editor) fn cancel_line_split(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let changed = self.line_splits.cancel();
-        if changed {
-            cx.notify();
-        }
-        changed
     }
 }

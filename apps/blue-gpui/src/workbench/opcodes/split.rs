@@ -1,10 +1,10 @@
 //! The UDO divider previews a local height in the window that owns its press.
 use super::OpcodePanel;
-use crate::style::{palette, scale, unit};
+use crate::style::{scale, unit};
+use crate::workbench::geometry::splitter::{DIVIDER, Editor, Handle, Resize};
 use gpui_kit::{base::ElementExt, *};
 use std::{cell::Cell, rc::Rc};
 
-const DIVIDER: f32 = 12.;
 const DEFAULT_TABLE: f32 = 200.;
 // Allow more space for the signature when there is no second row to select.
 const ONE_ROW: f32 = 120.;
@@ -41,19 +41,11 @@ impl Frame {
     }
 }
 
-struct Resize {
-    frame: Frame,
-    press: Pixels,
-    baseline: f32,
-    preview: f32,
-    _guards: [Subscription; 3],
-}
-
 pub(super) struct Split {
     measured: Rc<Cell<Option<Frame>>>,
     focus: FocusHandle,
     height: f32,
-    resize: Option<Resize>,
+    resize: Option<Resize<Frame>>,
 }
 
 impl Split {
@@ -126,7 +118,7 @@ impl Split {
                     .child(self.divider(extent, cx))
                     .child(definition),
             )
-            .child(Self::capture(cx))
+            .child(OpcodePanel::capture(cx))
     }
 
     fn frame(&self, window: &Window, cx: &App) -> Frame {
@@ -149,185 +141,51 @@ impl Split {
     }
 
     fn divider(&self, extent: f32, cx: &Context<OpcodePanel>) -> impl IntoElement {
-        div()
-            .id("opcode-divider")
-            .debug_selector(|| "opcode-divider".into())
-            .role(Role::Splitter)
-            .aria_label("Resize UDO list and definition")
-            .aria_value(format!("{extent:.0} pixels"))
-            .track_focus(&self.focus)
-            .tab_index(0)
-            .flex_none()
-            .h(unit(DIVIDER))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(palette::SIDEBAR))
-            .cursor_row_resize()
-            .hover(|style| style.bg(rgb(palette::BUTTON)))
-            .focus_visible(|style| style.bg(rgb(palette::BUTTON_HOVER)))
-            .child(div().w(unit(40.)).h(px(1.)).bg(rgba(palette::DIVIDER)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|panel, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    panel.press_split(event.position.y, window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
-                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
-                let delta = match event.keystroke.key.as_str() {
-                    "up" => -step,
-                    "down" => step,
-                    "home" => f32::NEG_INFINITY,
-                    "end" => f32::INFINITY,
-                    _ => return,
-                };
-                let frame = panel.split.frame(window, cx);
-                panel.cancel_split(cx);
-                let extent = panel.split.extent(frame);
-                let next = frame.constrain(extent + delta);
-                if next != extent {
-                    panel.split.height = next;
-                    crate::window_layout::save_split(
-                        crate::window_layout::SplitKey::UdoWorkspaceOuter,
-                        Some(next),
-                        cx,
-                    );
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }))
-    }
-
-    fn capture(cx: &Context<OpcodePanel>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let moving = view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    let Some(view) = moving
-                        .upgrade()
-                        .filter(|view| view.read(cx).split.resize.is_some())
-                    else {
-                        return;
-                    };
-                    view.update(cx, |panel, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            panel.move_split(event.position.y, window, cx);
-                        } else {
-                            panel.cancel_split(cx);
-                        }
-                    });
-                });
-                let releasing = view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
-                        return;
-                    }
-                    let Some(view) = releasing
-                        .upgrade()
-                        .filter(|view| view.read(cx).split.resize.is_some())
-                    else {
-                        return;
-                    };
-                    view.update(cx, |panel, cx| {
-                        if panel.move_split(event.position.y, window, cx)
-                            && let Some(drag) = panel.split.resize.take()
-                        {
-                            if drag.preview != drag.baseline {
-                                panel.split.height = drag.preview;
-                                crate::window_layout::save_split(
-                                    crate::window_layout::SplitKey::UdoWorkspaceOuter,
-                                    Some(drag.preview),
-                                    cx,
-                                );
-                            }
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    });
-                });
-                let leaving = view.clone();
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = leaving.update(cx, |panel, cx| panel.cancel_split(cx));
-                    }
-                });
+        OpcodePanel::handle(
+            Handle {
+                id: "opcode-divider",
+                label: "Resize UDO list and definition",
+                focus: &self.focus,
+                extent,
+                stacked: true,
+                dragging: self.resize.is_some(),
+                key: (),
             },
+            cx,
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size(px(0.))
     }
 }
 
+impl Editor<Frame> for OpcodePanel {
+    fn resizing(&self) -> bool {
+        self.split.resize.is_some()
+    }
+    fn resize(&mut self) -> &mut Option<Resize<Frame>> {
+        &mut self.split.resize
+    }
+    fn split_frame(&self, _: (), window: &Window, cx: &App) -> Frame {
+        self.split.frame(window, cx)
+    }
+    fn extent(&self, _: (), frame: Frame) -> f32 {
+        self.split.extent(frame)
+    }
+    fn limit(_: (), frame: Frame, extent: f32) -> f32 {
+        frame.constrain(extent)
+    }
+    fn commit(&mut self, _: (), _: Frame, extent: f32, cx: &mut Context<Self>) {
+        self.split.height = extent;
+        crate::window_layout::save_split(
+            crate::window_layout::SplitKey::UdoWorkspaceOuter,
+            Some(extent),
+            cx,
+        );
+    }
+    fn prepare_resize(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.composing(cx)
+    }
+}
 impl OpcodePanel {
-    fn press_split(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(cx) {
-            return;
-        }
-        self.cancel_split(cx);
-        let frame = self.split.frame(window, cx);
-        let baseline = self.split.extent(frame);
-        let focus = self.split.focus.clone();
-        window.focus(&focus, cx);
-        let view = cx.weak_entity();
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape"
-                && window.window_handle() == frame.host
-                && view
-                    .update(cx, |panel, cx| panel.cancel_split(cx))
-                    .unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        });
-        let blur = cx.on_blur(&focus, window, |panel, _, cx| {
-            panel.cancel_split(cx);
-        });
-        let deactivate = cx.observe_window_activation(window, |panel, _, cx| {
-            panel.cancel_split(cx);
-        });
-        self.split.resize = Some(Resize {
-            frame,
-            press: y,
-            baseline,
-            preview: baseline,
-            _guards: [escape, blur, deactivate],
-        });
-    }
-
-    fn move_split(&mut self, y: Pixels, window: &Window, cx: &mut Context<Self>) -> bool {
-        let frame = self.split.frame(window, cx);
-        let Some(drag) = &mut self.split.resize else {
-            return false;
-        };
-        if drag.frame != frame {
-            self.cancel_split(cx);
-            return false;
-        }
-        let next = frame.constrain(drag.baseline + f32::from((y - drag.press) / scale(frame.rem)));
-        if drag.preview != next {
-            drag.preview = next;
-            cx.notify();
-        }
-        cx.stop_propagation();
-        true
-    }
-
     pub(in crate::workbench) fn cancel_split(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = self.split.resize.take().is_some();
-        if cancelled {
-            cx.notify();
-        }
-        cancelled
+        self.cancel_resize(cx)
     }
 }

@@ -1,4 +1,6 @@
 //! Dock sizes retain their design values while projected into the available window.
+pub(super) mod splitter;
+
 use super::{
     DockExtent, Playback, Workbench, locations, rail::dock_height_and_rail_size, registry::PanelKey,
 };

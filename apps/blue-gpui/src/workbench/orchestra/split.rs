@@ -1,11 +1,11 @@
 //! View-only split sizing. A press captures one host and geometry and changes
 //! the remembered extent only on release.
 use super::Orchestra;
-use crate::style::{palette, scale, unit};
+use crate::style::{scale, unit};
+use crate::workbench::geometry::splitter::{DIVIDER, Editor, Handle, Resize};
 use gpui_kit::{base::ElementExt, component::scroll::ScrollableElement, prelude::FluentBuilder, *};
 use std::{cell::Cell, rc::Rc};
 
-const DIVIDER: f32 = 12.;
 const ARRANGEMENT_WIDTH: f32 = 300.;
 const ARRANGEMENT_HEIGHT: f32 = 145.;
 // Keep a scrollable minimum when the docks or high zoom leave less than
@@ -34,14 +34,6 @@ impl Frame {
         self.bounds.size.width < px(420.) * factor
     }
 
-    fn coordinate(self, position: Point<Pixels>) -> Pixels {
-        if self.stacked() {
-            position.y
-        } else {
-            position.x
-        }
-    }
-
     fn limits(self) -> (f32, f32) {
         let factor = scale(self.rem);
         let (total, minimum, editor): (Pixels, f32, f32) = if self.stacked() {
@@ -65,20 +57,12 @@ impl Frame {
     }
 }
 
-struct Resize {
-    frame: Frame,
-    origin: Pixels,
-    baseline: f32,
-    preview: f32,
-    _guards: [Subscription; 3],
-}
-
 pub(super) struct Split {
     measured: Rc<Cell<Option<Frame>>>,
     focus: FocusHandle,
     width: f32,
     height: f32,
-    resize: Option<Resize>,
+    resize: Option<Resize<Frame>>,
 }
 
 impl Split {
@@ -203,193 +187,42 @@ impl Split {
                 });
             })
             .child(div().size_full().child(content).overflow_scrollbar())
-            .child(Self::mouse_capture(cx))
+            .child(Orchestra::capture(cx))
     }
 
     fn handle(&self, frame: Frame, cx: &Context<Orchestra>) -> impl IntoElement {
-        let stacked = frame.stacked();
-        div()
-            .id("orchestra-divider")
-            .debug_selector(|| "orchestra-divider".into())
-            .role(Role::Splitter)
-            .aria_label("Resize arrangement and instrument editor panels")
-            .aria_value(format!("{:.0} pixels", self.extent(frame)))
-            .track_focus(&self.focus)
-            .tab_index(0)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(palette::SIDEBAR))
-            .focus_visible(|style| style.bg(rgb(palette::BUTTON_HOVER)))
-            .hover(|style| style.bg(rgb(palette::BUTTON)))
-            .when_else(
-                stacked,
-                |el| el.h(unit(DIVIDER)).w_full().cursor_row_resize(),
-                |el| el.w(unit(DIVIDER)).h_full().cursor_ew_resize(),
-            )
-            .child(div().bg(rgba(palette::DIVIDER)).when_else(
-                stacked,
-                |el| el.h(px(1.)).w(unit(40.)),
-                |el| el.w(px(1.)).h(unit(40.)),
-            ))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.press_divider(event.position, window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let frame = this.split.frame(window);
-                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
-                let delta = match (frame.stacked(), event.keystroke.key.as_str()) {
-                    (false, "left") | (true, "up") => -step,
-                    (false, "right") | (true, "down") => step,
-                    (_, "home") => f32::NEG_INFINITY,
-                    (_, "end") => f32::INFINITY,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.cancel_resize(cx);
-                let extent = this.split.extent(frame);
-                let next = frame.limit(extent + delta);
-                if next != extent {
-                    this.split.commit(frame, next, cx);
-                    cx.notify();
-                }
-            }))
-    }
-
-    fn mouse_capture(cx: &Context<Orchestra>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let move_view = view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && move_view
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).split.resize.is_some())
-                    {
-                        let _ = move_view.update(cx, |this, cx| {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                this.move_divider(event.position, window, cx);
-                            } else {
-                                this.cancel_resize(cx);
-                            }
-                        });
-                    }
-                });
-                let release_view = view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && event.button == MouseButton::Left
-                        && release_view
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).split.resize.is_some())
-                    {
-                        let _ = release_view.update(cx, |this, cx| {
-                            if this.move_divider(event.position, window, cx)
-                                && let Some(drag) = this.split.resize.take()
-                            {
-                                if drag.preview != drag.baseline {
-                                    this.split.commit(drag.frame, drag.preview, cx);
-                                }
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-                let exit_view = view.clone();
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = exit_view.update(cx, |this, cx| this.cancel_resize(cx));
-                    }
-                });
+        Orchestra::handle(
+            Handle {
+                id: "orchestra-divider",
+                label: "Resize arrangement and instrument editor panels",
+                focus: &self.focus,
+                extent: self.extent(frame),
+                stacked: frame.stacked(),
+                dragging: self.resize.is_some(),
+                key: (),
             },
+            cx,
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size(px(0.))
     }
 }
 
-impl Orchestra {
-    fn press_divider(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.cancel_resize(cx);
-        let frame = self.split.frame(window);
-        let baseline = self.split.extent(frame);
-        let focus = self.split.focus.clone();
-        window.focus(&focus, cx);
-        let view = cx.weak_entity();
-        let host = frame.host;
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape"
-                && window.window_handle() == host
-                && view
-                    .update(cx, |this, cx| this.cancel_resize(cx))
-                    .unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        });
-        let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.cancel_resize(cx);
-        });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.cancel_resize(cx);
-            }
-        });
-        self.split.resize = Some(Resize {
-            frame,
-            origin: frame.coordinate(position),
-            baseline,
-            preview: baseline,
-            _guards: [escape, blur, activation],
-        });
-        cx.notify();
+impl Editor<Frame> for Orchestra {
+    fn resizing(&self) -> bool {
+        self.split.resize.is_some()
     }
-
-    fn move_divider(
-        &mut self,
-        position: Point<Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let frame = self.split.frame(window);
-        let Some(drag) = self.split.resize.as_mut() else {
-            return false;
-        };
-        if drag.frame != frame {
-            self.cancel_resize(cx);
-            return false;
-        }
-        let delta = (frame.coordinate(position) - drag.origin) / scale(frame.rem);
-        let next = frame.limit(drag.baseline + f32::from(delta));
-        if next != drag.preview {
-            drag.preview = next;
-            cx.notify();
-        }
-        cx.stop_propagation();
-        true
+    fn resize(&mut self) -> &mut Option<Resize<Frame>> {
+        &mut self.split.resize
     }
-
-    fn cancel_resize(&mut self, cx: &mut Context<Self>) -> bool {
-        let changed = self.split.resize.take().is_some();
-        if changed {
-            cx.notify();
-        }
-        changed
+    fn split_frame(&self, _: (), window: &Window, _: &App) -> Frame {
+        self.split.frame(window)
+    }
+    fn extent(&self, _: (), frame: Frame) -> f32 {
+        self.split.extent(frame)
+    }
+    fn limit(_: (), frame: Frame, extent: f32) -> f32 {
+        frame.limit(extent)
+    }
+    fn commit(&mut self, _: (), frame: Frame, extent: f32, cx: &mut Context<Self>) {
+        self.split.commit(frame, extent, cx);
     }
 }

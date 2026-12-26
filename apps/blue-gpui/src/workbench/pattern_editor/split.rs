@@ -1,15 +1,14 @@
 //! Controlled split sizing for PatternObject's vertical (`pattern-object.layers`)
 //! and horizontal (`pattern-object.score`) panes.
 use super::PatternEditor;
+use crate::workbench::geometry::splitter::{DIVIDER, Editor, Handle, Resize};
 use crate::{
-    style::{palette, scale, unit},
+    style::{scale, unit},
     window_layout::{self, SplitKey},
 };
 use gpui_kit::{base::ElementExt, *};
 use std::{cell::Cell, rc::Rc};
 
-pub(super) const LAYERS_DIVIDER: f32 = 10.;
-pub(super) const SCORE_DIVIDER: f32 = 6.;
 const DEFAULT_SIZE: f32 = 200.;
 const MIN_LAYERS_FIRST: f32 = 60.;
 const MIN_LAYERS_SECOND: f32 = 50.;
@@ -32,24 +31,10 @@ impl SplitAxis {
         }
     }
 
-    fn divider(self) -> f32 {
-        match self {
-            Self::Layers => LAYERS_DIVIDER,
-            Self::Score => SCORE_DIVIDER,
-        }
-    }
-
     fn mins(self) -> (f32, f32) {
         match self {
             Self::Layers => (MIN_LAYERS_FIRST, MIN_LAYERS_SECOND),
             Self::Score => (MIN_SCORE_FIRST, MIN_SCORE_SECOND),
-        }
-    }
-
-    fn coordinate(self, position: Point<Pixels>) -> Pixels {
-        match self {
-            Self::Layers => position.y,
-            Self::Score => position.x,
         }
     }
 }
@@ -75,19 +60,10 @@ impl Frame {
             SplitAxis::Layers => self.bounds.size.height,
             SplitAxis::Score => self.bounds.size.width,
         };
-        let free = (f32::from(total / scale(self.rem)) - axis.divider()).max(0.);
+        let free = (f32::from(total / scale(self.rem)) - DIVIDER).max(0.);
         let (min_first, min_second) = axis.mins();
         crate::workbench::geometry::first_pane(extent, free, min_first, min_second)
     }
-}
-
-struct Resize {
-    axis: SplitAxis,
-    frame: Frame,
-    origin: Pixels,
-    baseline: f32,
-    preview: f32,
-    _guards: [Subscription; 3],
 }
 
 pub(super) struct Splits {
@@ -97,7 +73,7 @@ pub(super) struct Splits {
     score_focus: FocusHandle,
     layers_height: f32,
     score_width: f32,
-    resize: Option<Resize>,
+    resize: Option<Resize<Frame, SplitAxis>>,
 }
 
 impl Splits {
@@ -178,7 +154,7 @@ impl Splits {
     fn extent(&self, axis: SplitAxis, frame: Frame) -> f32 {
         self.resize
             .as_ref()
-            .filter(|drag| drag.axis == axis && drag.frame == frame)
+            .filter(|drag| drag.key == axis && drag.frame == frame)
             .map_or_else(
                 || frame.limit(axis, self.committed(axis)),
                 |drag| drag.preview,
@@ -212,10 +188,10 @@ impl Splits {
                 cx.defer(move |cx| {
                     let _ = view.update(cx, |this, cx| {
                         if this.splits.resize.as_ref().is_some_and(|drag| {
-                            drag.axis == SplitAxis::Layers
+                            drag.key == SplitAxis::Layers
                                 && Some(drag.frame) != this.splits.layers_frame.get()
                         }) {
-                            this.cancel_split(cx);
+                            this.cancel_resize(cx);
                         }
                         cx.notify();
                     });
@@ -224,7 +200,7 @@ impl Splits {
             .child(first.h(unit(extent)).flex_none().min_h_0())
             .child(self.handle(SplitAxis::Layers, extent, cx))
             .child(second.flex_1().min_h_0())
-            .child(Self::mouse_capture(cx))
+            .child(PatternEditor::capture(cx))
     }
 
     pub(super) fn score_container(
@@ -254,10 +230,10 @@ impl Splits {
                 cx.defer(move |cx| {
                     let _ = view.update(cx, |this, cx| {
                         if this.splits.resize.as_ref().is_some_and(|drag| {
-                            drag.axis == SplitAxis::Score
+                            drag.key == SplitAxis::Score
                                 && Some(drag.frame) != this.splits.score_frame.get()
                         }) {
-                            this.cancel_split(cx);
+                            this.cancel_resize(cx);
                         }
                         cx.notify();
                     });
@@ -286,194 +262,43 @@ impl Splits {
                 false,
             ),
         };
-        let base = div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .role(Role::Splitter)
-            .aria_label(label)
-            .aria_value(format!("{extent:.0} pixels"))
-            .track_focus(self.focus(axis))
-            .tab_index(0)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(palette::SIDEBAR))
-            .hover(|style| style.bg(rgb(palette::BUTTON)))
-            .focus_visible(|style| style.bg(rgb(palette::BUTTON_HOVER)));
-        let base = if vertical {
-            base.h(unit(LAYERS_DIVIDER))
-                .w_full()
-                .cursor_row_resize()
-                .child(div().w(unit(40.)).h(px(1.)).bg(rgba(palette::DIVIDER)))
-        } else {
-            base.w(unit(SCORE_DIVIDER))
-                .h_full()
-                .cursor_ew_resize()
-                .child(div().w(px(1.)).h(unit(40.)).bg(rgba(palette::DIVIDER)))
-        };
-        base.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                this.press_split(axis, event.position, window, cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
-            let delta = match (axis, event.keystroke.key.as_str()) {
-                (SplitAxis::Layers, "up") | (SplitAxis::Score, "left") => -step,
-                (SplitAxis::Layers, "down") | (SplitAxis::Score, "right") => step,
-                (_, "home") => f32::NEG_INFINITY,
-                (_, "end") => f32::INFINITY,
-                _ => return,
-            };
-            cx.stop_propagation();
-            this.cancel_split(cx);
-            let frame = this.splits.frame(axis, window);
-            let current = this.splits.extent(axis, frame);
-            let next = frame.limit(axis, current + delta);
-            if next != current {
-                this.splits.commit(axis, next, cx);
-                cx.notify();
-            }
-        }))
-    }
 
-    fn mouse_capture(cx: &Context<PatternEditor>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let move_view = view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && move_view
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).splits.resize.is_some())
-                    {
-                        let _ = move_view.update(cx, |this, cx| {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                this.move_split(event.position, window, cx);
-                            } else {
-                                this.cancel_split(cx);
-                            }
-                        });
-                    }
-                });
-                let release_view = view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && event.button == MouseButton::Left
-                        && release_view
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).splits.resize.is_some())
-                    {
-                        let _ = release_view.update(cx, |this, cx| {
-                            if this.move_split(event.position, window, cx)
-                                && let Some(drag) = this.splits.resize.take()
-                            {
-                                if drag.preview != drag.baseline {
-                                    this.splits.commit(drag.axis, drag.preview, cx);
-                                }
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-                let exit_view = view.clone();
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = exit_view.update(cx, |this, cx| this.cancel_split(cx));
-                    }
-                });
+        PatternEditor::handle(
+            Handle {
+                id,
+                label,
+                focus: self.focus(axis),
+                extent,
+                stacked: vertical,
+                dragging: self.resize.as_ref().is_some_and(|drag| drag.key == axis),
+                key: axis,
             },
+            cx,
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size(px(0.))
     }
 }
 
-impl PatternEditor {
-    fn press_split(
-        &mut self,
-        axis: SplitAxis,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+impl Editor<Frame, SplitAxis> for PatternEditor {
+    fn resizing(&self) -> bool {
+        self.splits.resize.is_some()
+    }
+    fn resize(&mut self) -> &mut Option<Resize<Frame, SplitAxis>> {
+        &mut self.splits.resize
+    }
+    fn split_frame(&self, key: SplitAxis, window: &Window, _: &App) -> Frame {
+        self.splits.frame(key, window)
+    }
+    fn extent(&self, key: SplitAxis, frame: Frame) -> f32 {
+        self.splits.extent(key, frame)
+    }
+    fn limit(key: SplitAxis, frame: Frame, extent: f32) -> f32 {
+        frame.limit(key, extent)
+    }
+    fn commit(&mut self, key: SplitAxis, _: Frame, extent: f32, cx: &mut Context<Self>) {
+        self.splits.commit(key, extent, cx);
+    }
+    fn prepare_resize(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
         self.cancel(cx);
-        let frame = self.splits.frame(axis, window);
-        let baseline = self.splits.extent(axis, frame);
-        let focus = self.splits.focus(axis).clone();
-        window.focus(&focus, cx);
-        let view = cx.weak_entity();
-        let host = frame.host;
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape"
-                && window.window_handle() == host
-                && view
-                    .update(cx, |this, cx| this.cancel_split(cx))
-                    .unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        });
-        let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.cancel_split(cx);
-        });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.cancel_split(cx);
-            }
-        });
-        self.splits.resize = Some(Resize {
-            axis,
-            frame,
-            origin: axis.coordinate(position),
-            baseline,
-            preview: baseline,
-            _guards: [escape, blur, activation],
-        });
-        cx.notify();
-    }
-
-    fn move_split(
-        &mut self,
-        position: Point<Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(axis) = self.splits.resize.as_ref().map(|d| d.axis) else {
-            return false;
-        };
-        let frame = self.splits.frame(axis, window);
-        let Some(drag) = self.splits.resize.as_mut() else {
-            return false;
-        };
-        if drag.frame != frame {
-            self.cancel_split(cx);
-            return false;
-        }
-        let delta = (axis.coordinate(position) - drag.origin) / scale(frame.rem);
-        let next = frame.limit(axis, drag.baseline + f32::from(delta));
-        if next != drag.preview {
-            drag.preview = next;
-            cx.notify();
-        }
-        cx.stop_propagation();
         true
-    }
-
-    fn cancel_split(&mut self, cx: &mut Context<Self>) -> bool {
-        let changed = self.splits.cancel();
-        if changed {
-            cx.notify();
-        }
-        changed
     }
 }
