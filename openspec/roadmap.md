@@ -450,6 +450,19 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **219c. [Embedded CSD SoundObjects](specs/project-xml/evidence.md#phase-219c-embedded-csd-soundobjects).** Preserve Electron payloads with their timing and references and diagnose unsupported compilation.
 - **219d. [Migration audit disposition](specs/project-xml/evidence.md#phase-219d-migration-audit).** The [loader inventory](specs/project-xml/loader-inventory.md) closes 210b. Keep the [affected release gates](specs/project-xml/migration-audit.md#audit-disposition) open, including #770 rollback, legacy precision and non-unity volume.
 
+### Migration follow-through
+
+- **220. [Review triage](specs/rust-development/review-followups.md).** Map all 21 reported open findings to an existing check, policy decision or testable follow-up. Keep measurements tied to their original revision.
+- **221. BSB exchange.** Check the #770 envelope and small positive fonts through both applications' data readers, copies and saves. Preserve the original attachment and keep older-reader limitations visible.
+- **222. Mixer volume.** Recreate the historical TypeScript writer, preserve the independent channel scalar through XML and history and demonstrate unchanged gain.
+- **223. Early automation.** Characterize the former precision modes. Migrate owner-bound controls only when their authored values and meaning can be established. Reject ambiguous inputs before replacement.
+- **224. Nested library XML.** Check the supported Java SoundObject folder aliases and strict root and leaf boundaries through import, current export, rollback and reimport.
+- **225. Migration limits.** Recheck reference identity and ambiguous aliases, historic timing sentinels and numeric boundaries. Record permitted conversions and the remaining incompatible cases separately from project generation or playback.
+
+### Desktop follow-ups
+
+Use the [source recheck and acceptance cases](specs/rust-development/review-followups.md) to scope independent OpenSpec changes. Start with 230 recovery and example repair, 231 Windows qualification in parallel, 232 measured playback and edit responsiveness, 233 draft and shutdown behavior, 234 diagnostics, 235 Output and visual checks, then 236 ownership and maintainability. Preserve the existing [release decision](specs/rust-development/migration-readiness.md#phase-215c-release-gates).
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
