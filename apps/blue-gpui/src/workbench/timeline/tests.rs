@@ -1,3 +1,4 @@
+mod add_layer;
 mod audio_gestures;
 mod breadcrumbs;
 mod file_drops;
@@ -69,6 +70,10 @@ fn open_group(view: &mut VisualTestContext, id: &'static str) {
 
 fn double_click(view: &mut VisualTestContext, id: &'static str) {
     let position = view.debug_bounds(id).unwrap().center();
+    double_click_at(view, position);
+}
+
+fn double_click_at(view: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
     let modifiers = Modifiers::default();
     view.simulate_event(gpui::MouseDownEvent {
         button: gpui::MouseButton::Left,

@@ -290,6 +290,83 @@ impl Timeline {
         }
     }
 
+    pub(super) fn group_spacers(
+        &self,
+        index: usize,
+        editable: bool,
+        paint: &ScorePaint<'_>,
+        cx: &Context<Self>,
+    ) -> (Div, Stateful<Div>) {
+        use gpui_kit::component::{Icon, IconName};
+
+        let group = &self.groups[index];
+        let id = SharedString::from(format!("timeline-add-layer-{index}"));
+        let spacer = || div().flex_none().w_full().h(unit(36.));
+        let add = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .id(SharedString::from(group.key.to_opaque_id()))
+            .debug_selector(move || format!("timeline-add-layer-{index}"))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .text_color(rgb(palette::MUTED))
+            .when(group.layers.is_empty(), |el| {
+                el.child("No layers in this group.")
+            })
+            .when_some(self.structure_scope(true, paint, cx), |el, scope| {
+                let edit = StructureEdit::AddLayer {
+                    group: group.key.to_opaque_id(),
+                    index: group.layers.len(),
+                };
+                let generation = self.structure_generation;
+                el.group(id.clone())
+                    .cursor_pointer()
+                    .aria_label("Double-click to add a layer")
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Double-click to add a layer").build(window, cx)
+                    })
+                    .hover(|style| style.bg(rgb(palette::SURFACE)))
+                    .child(
+                        div()
+                            .invisible()
+                            .group_hover(id, |style| style.visible())
+                            .child(Icon::new(IconName::Plus).size(unit(14.))),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2
+                            && this.audio_gesture.is_none()
+                            && this.timing_rows.drag_axis().is_none()
+                            && this.structure_popup.is_none()
+                        {
+                            this.choose_structure(&scope, generation, edit.clone(), window, cx);
+                        }
+                    }))
+            });
+        let header = spacer()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(rgba(palette::DIVIDER))
+            .child(add)
+            .children(self.group_processor_control(group, editable, cx));
+        // Only the header appends. The matching canvas gap keeps blank-area selection.
+        let canvas = self.background_input(
+            spacer()
+                .id(("timeline-group-gap", index))
+                .debug_selector(move || format!("timeline-group-gap-{index}"))
+                .border_t_1()
+                .border_color(rgba(palette::DIVIDER)),
+            paint.axis,
+            None,
+            paint.layout,
+            cx,
+        );
+        (header, canvas)
+    }
+
     pub(super) fn library_drop_target(
         &self,
         el: Stateful<Div>,

@@ -1684,6 +1684,7 @@ impl Render for Timeline {
                 .when(show_group, |el| {
                     el.child(
                         div()
+                            .debug_selector(move || format!("timeline-group-banner-{g}"))
                             .h(rems(ROW))
                             .flex_none()
                             .bg(rgb(palette::SURFACE))
@@ -1692,22 +1693,11 @@ impl Render for Timeline {
                             .px_2()
                             .truncate()
                             .text_color(rgb(palette::LAYER_TEXT))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(unit(4.))
-                                    .child(div().flex_1().min_w_0().truncate().child(
-                                        if section.name.is_empty() {
-                                            label.to_owned()
-                                        } else {
-                                            format!("{label}  ·  {}", section.name)
-                                        },
-                                    ))
-                                    .children((!nested).then(|| &self.groups[g]).and_then(
-                                        |group| self.group_processor_control(group, editable, cx),
-                                    )),
-                            ),
+                            .child(if section.name.is_empty() {
+                                label.to_owned()
+                            } else {
+                                format!("{label}  ·  {}", section.name)
+                            }),
                     )
                 });
             let mut right_group =
@@ -1723,7 +1713,7 @@ impl Render for Timeline {
                                 .bg(rgb(palette::SURFACE)),
                         )
                     });
-            if section.layers.is_empty() {
+            if nested && section.layers.is_empty() {
                 left_group = left_group.child(
                     div()
                         .h(rems(ROW))
@@ -1749,6 +1739,11 @@ impl Render for Timeline {
                     left_group = left_group.child(left_row);
                     right_group = right_group.child(right_row);
                 }
+            }
+            if !nested {
+                let (header, canvas) = self.group_spacers(g, editable, &paint, cx);
+                left_group = left_group.child(header);
+                right_group = right_group.child(canvas);
             }
             left_body = left_body.child(left_group);
             body = body.child(right_group);

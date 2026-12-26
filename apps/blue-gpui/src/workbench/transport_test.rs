@@ -830,9 +830,10 @@ fn score_layout_and_transport_reflow_at_matched_viewports(cx: &mut TestAppContex
         let ctx = format!("{width}x{height}@{zoom_percent}%");
 
         assert!(
-            view.debug_bounds(group_processor_id).is_none(),
+            view.debug_bounds("timeline-group-banner-0").is_none(),
             "{ctx}: default root Score banner should be suppressed without note processors"
         );
+        assert!(view.debug_bounds(group_processor_id).is_some());
         let primary = view
             .debug_bounds("timeline-ruler")
             .unwrap_or_else(|| panic!("{ctx}: missing timeline-ruler"));
@@ -1030,7 +1031,8 @@ fn score_group_banner_tracks_processor_edits_and_history(cx: &mut TestAppContext
         unreachable!()
     };
     let selector: &'static str = Box::leak(format!("group-note-processors-{id}").into_boxed_str());
-    assert!(view.debug_bounds(selector).is_none());
+    assert!(view.debug_bounds(selector).is_some());
+    assert!(view.debug_bounds("timeline-group-banner-0").is_none());
     view.update(|window, cx| {
         project.update(cx, |project, cx| {
             let patch = project.history().unwrap().document().note_processor_patch(
@@ -1060,7 +1062,11 @@ fn score_group_banner_tracks_processor_edits_and_history(cx: &mut TestAppContext
             });
         });
         view.run_until_parked();
-        assert_eq!(view.debug_bounds(selector).is_some(), visible);
+        assert!(view.debug_bounds(selector).is_some());
+        assert_eq!(
+            view.debug_bounds("timeline-group-banner-0").is_some(),
+            visible
+        );
     }
 }
 

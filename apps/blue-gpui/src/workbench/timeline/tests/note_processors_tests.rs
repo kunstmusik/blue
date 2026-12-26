@@ -597,3 +597,68 @@ fn processor_line_and_time_warp_fields_keep_order_and_reject_invalid_pairs(
         ]
     );
 }
+
+#[gpui::test]
+fn layer_and_group_buttons_edit_independent_chains(cx: &mut TestAppContext) {
+    let (dir, _, project, mut view) = setup(cx, TARGETS);
+    let targets = |doc: &blue_data::project::ProjectDocument| {
+        let groups = doc.keyed_score_timeline();
+        let group = &groups[0];
+        assert_eq!(group.layers.len(), 1);
+        (group.key.to_opaque_id(), group.layers[0].key.to_opaque_id())
+    };
+    let chains = |doc: &blue_data::project::ProjectDocument| {
+        let (group, layer) = targets(doc);
+        (
+            doc.note_processor_chain(&NoteProcessorTarget::Group { target: group })
+                .unwrap(),
+            doc.note_processor_chain(&NoteProcessorTarget::Layer { target: layer })
+                .unwrap(),
+            doc.note_processor_chain(&NoteProcessorTarget::Score)
+                .unwrap(),
+        )
+    };
+    let state = |cx: &App| chains(project.read(cx).history().unwrap().document());
+    let (group, layer) = cx.read(|cx| targets(project.read(cx).history().unwrap().document()));
+    click(
+        &mut view,
+        Box::leak(format!("group-note-processors-{group}").into_boxed_str()),
+    );
+    click_add(&mut view, NoteProcessorKind::Retrograde);
+    click(&mut view, "processors-save");
+    let group_only = cx.read(state);
+    assert_eq!(
+        group_only,
+        (vec![NoteProcessor::Retrograde], vec![], vec![])
+    );
+    click(
+        &mut view,
+        Box::leak(format!("layer-note-processors-{layer}").into_boxed_str()),
+    );
+    click_add(&mut view, NoteProcessorKind::Add);
+    replace_field(&mut view, "processor-pfield", "4");
+    replace_field(&mut view, "processor-value", "12");
+    click(&mut view, "processors-save");
+    let both = cx.read(state);
+    assert_eq!(
+        both,
+        (
+            vec![NoteProcessor::Retrograde],
+            vec![NoteProcessor::Add {
+                field: 4,
+                value: 12.
+            }],
+            vec![]
+        )
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), group_only);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), both);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = crate::project::ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(chains(reopened.history().unwrap().document()), both);
+}

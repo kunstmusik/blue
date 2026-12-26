@@ -1963,3 +1963,11 @@ The Root label and disclosure share one target. A compact Score Manager gear rep
 Independent review found disabled ancestor actions below root. Corrected the navigation dispatch independently of root-only transport commands. The breadcrumb test traverses two nested levels. The transport and timeline suites check constrained controls and scrolling.
 
 Verified together for Phases 196–198 on macOS arm64 with `pnpm rust:ui:verify` (1,832 passed, 110 ignored, Clippy and build), strict OpenSpec checks and whitespace checks. Compared the integrated Score against Electron with the same sine project at 1200×768 / 100% and 900×650 / 120%. The captures cover resting geometry. Headless interactions are separate from physical pointer and keyboard qualification. Original desktop changes only, with no new dependencies, assets or Node service.
+
+## Phase 197 Group spacers and processor targeting
+
+The left spacer after the last layer is a double-click target for one new layer in its own editable root group. Empty groups retain the target. The canvas spacer preserves row alignment. The group N button is now reachable even when the optional group banner is absent. The default group in the paired Score captures shows this independent control below its layer.
+
+Independent review called for a real chain edit through each button. The headless test opens both dialogs, saves distinct layer and group processors, checks the root chain and exercises history and file reload. Spacer tests cover single versus double click, stable keys through undo/redo, empty groups, protected modes and separate processor activation. This does not add nested structural editing.
+
+Verified together for Phases 196–198 on macOS arm64 with `pnpm rust:ui:verify` (1,832 passed, 110 ignored, Clippy and build), strict OpenSpec checks and whitespace checks. Compared the integrated Score against Electron with the same sine project at 1200×768 / 100% and 900×650 / 120%. The captures cover resting geometry. Headless interactions are separate from physical pointer and keyboard qualification. Original desktop changes only, with no new dependencies, assets or Node service.
