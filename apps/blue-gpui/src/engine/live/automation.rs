@@ -83,7 +83,7 @@ impl Delivery {
                 } else {
                     "It is saved and is heard on the next Play."
                 };
-                queue.lock().notice = Some(format!(
+                queue.desired()?.notice = Some(format!(
                     "Automation edit at revision {revision} was deferred. {when} {reason}"
                 ));
             }

@@ -1257,6 +1257,7 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
                 result,
                 meter_layout: None,
                 host_channels: Some(Default::default()),
+                live: None,
                 shared_score: None,
                 mixer: None,
             };

@@ -297,7 +297,13 @@ impl From<&str> for LauncherError {
 }
 
 impl Handle {
-    fn check_refresh(&self) -> Result<(), &'static str> {
+    pub(super) fn check_health(&self) -> Result<(), &'static str> {
+        if self.published.is_poisoned()
+            || self.live_ready.is_poisoned()
+            || self.unheard.is_poisoned()
+        {
+            return Err("Clip playback coordination failed. Start playback again.");
+        }
         self.refresher.as_ref().map_or(Ok(()), ClipRefresher::check)
     }
 
@@ -308,7 +314,7 @@ impl Handle {
         if self.latest.run != play.run || self.latest.score_refused.is_none() {
             return None;
         }
-        if self.published.is_poisoned() || self.check_refresh().is_err() {
+        if self.check_health().is_err() {
             play.recall.recall();
             self.for_play = None;
             return None;
@@ -340,7 +346,7 @@ impl Handle {
         document: &ProjectDocument,
         command: LauncherCommand,
     ) -> Result<u64, String> {
-        self.check_refresh()?;
+        self.check_health()?;
         if self.latest.ordinary {
             return Err("Score is using ordinary playback in this run.".into());
         }
@@ -376,6 +382,7 @@ impl Handle {
     }
 
     fn enqueue(&mut self, command: LauncherCommand) -> Result<u64, String> {
+        self.check_health()?;
         if matches!(&command, LauncherCommand::Audition(_)) {
             if !self.latest.powered || !self.latest.supports_shared_audition {
                 return Err("Shared in-engine audition is unavailable.".into());
@@ -620,7 +627,10 @@ impl Player {
         }
         let run = self.server.as_ref().ok_or(AUDITION_BUSY)?;
         let launcher = run.launcher.as_ref().ok_or(AUDITION_BUSY)?;
-        launcher.check_refresh()?;
+        launcher.check_health()?;
+        if let Some(live) = &self.live {
+            live.queue().check()?;
+        }
         let token = Arc::new(AtomicBool::new(false));
         let (reply, response) = sync_channel(1);
         launcher
@@ -917,7 +927,7 @@ impl Player {
                 command,
                 observed_run: 0,
             };
-            handle.check_refresh()?;
+            handle.check_health()?;
             (handle.requests.try_send(job))
                 .map_err(|_| "The Clip performance could not be restarted.")?;
             handle.transport_request = Some(request);
@@ -1158,6 +1168,9 @@ impl Player {
             .ok_or("There is no Clip performance.")?;
         if handle.latest.run != owner {
             return Err("The Clip performance was replaced.".into());
+        }
+        if let Some(live) = &self.live {
+            live.queue().check()?;
         }
         let id = handle.queue(document, command)?;
         if let Some(worker) = &run.worker {
@@ -1438,10 +1451,12 @@ impl Startup {
                         }
                     };
                 let mut meters = meters.map(|pass| Pass::new(pass, observation.clone()));
-                let mut live_delivery = live_bundle.map(|(plan, state, queue)| {
-                    hand_over.publish(plan.clone(), state, queue.clone());
-                    (plan, queue, crate::engine::live::Delivery::default())
-                });
+                let mut live_delivery = if let Some((plan, state, queue)) = live_bundle {
+                    hand_over.publish(plan.clone(), state, queue.clone())?;
+                    Some((plan, queue, crate::engine::live::Delivery::default()))
+                } else {
+                    None
+                };
                 let port = published
                     .lock()
                     .map_err(|_| "Input observation failed.")?
@@ -1832,16 +1847,24 @@ impl HandOver {
         plan: Arc<EnginePlan>,
         state: EngineLiveState,
         queue: crate::engine::live::Queue,
-    ) {
-        let mut live = LiveReady::new_live_input(plan, state, queue);
+    ) -> Result<(), String> {
+        let mut live = LiveReady::new_live_input(plan, state, queue.clone());
         // Held meanwhile so the UI sees these controls with any later edit.
-        let Ok(mut ready) = self.ready.lock() else {
-            return;
-        };
-        if let Some(unheard) = self.unheard.lock().ok().and_then(|mut slot| slot.take()) {
+        let mut ready = self
+            .ready
+            .lock()
+            .map_err(|_| "Live control handoff failed.")?;
+        let held = self
+            .unheard
+            .lock()
+            .map_err(|_| "Held live edits unavailable.")?
+            .take();
+        if let Some(unheard) = held {
             live.catch_up(unheard);
         }
+        queue.check()?;
         *ready = Some(live);
+        Ok(())
     }
 }
 
@@ -1967,13 +1990,15 @@ fn perform(
         None
     };
     // Hand the UI the running controls. Edits made since the compile follow.
-    let mut live = controls.map(|controls| {
+    let mut live = if let Some(controls) = controls {
         let plan = plan.unwrap_or(controls.plan);
         controls
             .hand_over
-            .publish(plan.clone(), controls.state, queue.clone());
-        (plan, crate::engine::live::Delivery::default())
-    });
+            .publish(plan.clone(), controls.state, queue.clone())?;
+        Some((plan, crate::engine::live::Delivery::default()))
+    } else {
+        None
+    };
     let mut failed = FailedEffects::default();
     let mut reports: VecDeque<Report> = VecDeque::new();
     let mut first = true;
@@ -1995,6 +2020,7 @@ fn perform(
         if let Some(channel) = &refresh_channel {
             channel.check()?;
         }
+        queue.check()?;
         let mut state = match session.clips_state() {
             Ok(state) => state,
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
@@ -2051,6 +2077,7 @@ fn perform(
                     let score = candidate.score.clone();
                     // Planning can overlap a new edit. Never retry a fenced
                     // revision after it has been superseded.
+                    queue.check()?;
                     match channel
                         .try_publish(&prepared, || session.publish_clips_revision(score, None))?
                     {
@@ -2142,6 +2169,7 @@ fn perform(
         if let Some(channel) = &refresh_channel {
             channel.check()?;
         }
+        queue.check()?;
         match next_command(
             pending,
             &mut launches,
@@ -2150,6 +2178,10 @@ fn perform(
             &status,
         )? {
             Dispatch::Ready(job) => {
+                queue.check()?;
+                if cancelled.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 if let Some(channel) = &refresh_channel {
                     channel.check()?;
                 }
@@ -2218,6 +2250,7 @@ fn perform(
                     push_report(&mut reports, Report::failed(job.id, reason.into()))?;
                     continue;
                 }
+                queue.check()?;
                 if job.recall.as_ref().is_some_and(|recall| !recall.send()) {
                     let mut report = Report::applied(job.id);
                     report.result.code = ClipResultCode::Cancelled;
@@ -2795,7 +2828,7 @@ mod tests {
         refuse_score(&handle.published, "no events").unwrap();
         refuse_job(&handle.published, &mut VecDeque::new(), job, "no events").unwrap();
         handle.refresh();
-        assert!(handle.check_refresh().is_ok());
+        assert!(handle.check_health().is_ok());
         handle.refresher.as_ref().unwrap().fail();
         assert!(handle.take_fallback().is_none());
         assert!(recall.recall());
@@ -3462,7 +3495,8 @@ mod tests {
             ready: ready.clone(),
             unheard: unheard.unheard.clone(),
         }
-        .publish(Arc::new(plan), state, queue.clone());
+        .publish(Arc::new(plan), state, queue.clone())
+        .unwrap();
         assert!(queue.has_pending());
         player.adopt_live_input();
         assert_eq!(written(&mut player), [-3.]);
@@ -3821,6 +3855,13 @@ mod tests {
             .command_clips_for(&doc, current_owner, launch())
             .unwrap();
         assert_eq!(pending.try_recv().unwrap().id, current);
+        player.enable_preview_test(&doc);
+        let error = player.live.as_ref().unwrap().queue().fail();
+        assert_eq!(
+            player.command_clips_for(&doc, current_owner, launch()),
+            Err(error)
+        );
+        assert!(matches!(pending.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]

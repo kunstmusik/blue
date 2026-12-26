@@ -3,7 +3,6 @@ use super::{OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pa
 use blue_host::engine::{EngineError, EngineSession, Lifecycle, ScheduledTransport, StopReason};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
-    sync::mpsc::TryRecvError,
     thread,
     time::Duration,
 };
@@ -25,6 +24,7 @@ pub(super) fn perform(
     if cancelled.load(Ordering::Acquire) {
         return Ok(());
     }
+    reporting.check_health()?;
     let mut snapshot = session
         .play_stock()
         .map_err(|error| failed(error.to_string()))?;
@@ -37,6 +37,7 @@ pub(super) fn perform(
     let mut paused = false;
     let mut frozen_elapsed = None;
     loop {
+        reporting.check_health()?;
         if cancelled.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -98,8 +99,8 @@ pub(super) fn perform(
             _ => return Err(failed("The transport is no longer playing.".into())),
         }
         if let Some((rx, published)) = pause {
-            match rx.try_recv() {
-                Ok(OrdinaryPauseCommand::Pause) if !paused => match session.pause_stock() {
+            match reporting.next_pause(rx)? {
+                Some(OrdinaryPauseCommand::Pause) if !paused => match session.pause_stock() {
                     Ok(next) => {
                         paused = next.transport == ScheduledTransport::Paused;
                         snapshot = next;
@@ -112,7 +113,7 @@ pub(super) fn perform(
                     }
                     Err(error) => return Err(failed(error.to_string())),
                 },
-                Ok(OrdinaryPauseCommand::Resume) if paused => match session.resume_stock() {
+                Some(OrdinaryPauseCommand::Resume) if paused => match session.resume_stock() {
                     Ok(next) => {
                         paused = next.transport == ScheduledTransport::Paused;
                         snapshot = next;
@@ -125,8 +126,8 @@ pub(super) fn perform(
                     }
                     Err(error) => return Err(failed(error.to_string())),
                 },
-                Ok(_) => finish_pause_state(published, paused),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+                Some(_) => finish_pause_state(published, paused),
+                None => {}
             }
         }
         thread::park_timeout(Duration::from_millis(16));

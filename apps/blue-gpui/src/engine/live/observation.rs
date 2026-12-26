@@ -46,7 +46,7 @@ impl Player {
         {
             return None;
         }
-        let mut desired = live.queue.lock();
+        let mut desired = live.queue.desired().ok()?;
         if desired.epoch != live.epoch {
             return None;
         }
@@ -128,7 +128,9 @@ impl Queue {
         read: impl FnOnce(u64, &[String]) -> Option<Vec<Option<f64>>>,
     ) {
         let Some(pass) = native_pass else {
-            self.lock().readback = None;
+            if let Ok(mut desired) = self.desired() {
+                desired.readback = None;
+            }
             return;
         };
         if now < *due {
@@ -136,7 +138,9 @@ impl Queue {
         }
         *due = now + INTERVAL;
         let (token, channels) = {
-            let mut desired = self.lock();
+            let Ok(mut desired) = self.desired() else {
+                return;
+            };
             let Some(active) = &desired.readback else {
                 return;
             };
@@ -152,7 +156,8 @@ impl Queue {
         let values = read(pass, &channels).filter(|values| {
             values.len() == channels.len() && values.iter().flatten().all(|v| v.is_finite())
         });
-        if let Some(active) = &mut self.lock().readback
+        if let Ok(mut desired) = self.desired()
+            && let Some(active) = &mut desired.readback
             && token.ptr_eq(&active.token)
             && token.strong_count() != 0
         {

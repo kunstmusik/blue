@@ -222,7 +222,9 @@ impl Player {
                 Err(reason) => Phase::NeedsPlay(format!("{reason} {PLAY_AGAIN}"), Mark::Plan(plan)),
                 Ok(None) => Phase::Applied,
                 Ok(Some(replacement)) => {
-                    live.queue().post_machine(replacement);
+                    if let Err(reason) = live.queue().post_machine(replacement) {
+                        return self.fail_live(reason);
+                    }
                     Phase::Sending(plan)
                 }
             },
@@ -237,7 +239,11 @@ impl Player {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        for (replacement, report) in live.queue().take_machine_reports() {
+        let reports = match live.queue().take_machine_reports() {
+            Ok(reports) => reports,
+            Err(reason) => return self.fail_live(reason),
+        };
+        for (replacement, report) in reports {
             let target = replacement.target();
             if let Report::Reverted(good, reason) = &report {
                 live.plan = Arc::new(live.plan.with_code_of(good));
@@ -276,27 +282,36 @@ impl Player {
 }
 
 impl super::live::Queue {
-    pub(super) fn serve_machines(&self) {
-        self.machine_mail(|mail| mail.serves = true);
+    pub(super) fn serve_machines(&self) -> Result<(), String> {
+        self.machine_mail(|mail| mail.serves = true)
     }
 
     fn serves_machines(&self) -> bool {
-        self.machine_mail(|mail| mail.serves)
+        self.machine_mail(|mail| mail.serves).unwrap_or(false)
     }
 
-    fn post_machine(&self, job: MachineReplacement) {
-        self.machine_mail(|mail| mail.jobs.push_back(Box::new(job)));
+    fn post_machine(&self, job: MachineReplacement) -> Result<(), String> {
+        self.machine_mail(|mail| mail.jobs.push_back(Box::new(job)))
     }
 
     fn next_machine(&self) -> Option<Box<MachineReplacement>> {
+        // No command can leave an unavailable queue. The worker checks
+        // the terminal state after each delivery step.
         self.machine_mail(|mail| mail.jobs.pop_front())
+            .ok()
+            .flatten()
     }
 
     fn report_machine(&self, job: Box<MachineReplacement>, report: Report) {
-        self.machine_mail(|mail| mail.reports.push((job, report)));
+        if self
+            .machine_mail(|mail| mail.reports.push((job, report)))
+            .is_err()
+        {
+            self.fail();
+        }
     }
 
-    fn take_machine_reports(&self) -> Vec<(Box<MachineReplacement>, Report)> {
+    fn take_machine_reports(&self) -> Result<Vec<(Box<MachineReplacement>, Report)>, String> {
         self.machine_mail(|mail| std::mem::take(&mut mail.reports))
     }
 }
@@ -307,7 +322,12 @@ impl Player {
     pub(crate) fn enable_apply_test(&mut self, document: &ProjectDocument) {
         self.enable_preview_test(document);
         self.install_test_ordinary_run(false);
-        self.live.as_ref().unwrap().queue().serve_machines();
+        self.live
+            .as_ref()
+            .unwrap()
+            .queue()
+            .serve_machines()
+            .unwrap();
     }
 
     /// Answer the oldest request as the engine would, with `report` following
@@ -758,7 +778,7 @@ mod tests {
         assert!(sender.sent.is_some(), "the helper's count stays in use");
         // Told once.
         sender.observe(b"", &mut base, &queue);
-        assert!(queue.take_machine_reports().is_empty());
+        assert!(queue.take_machine_reports().unwrap().is_empty());
 
         sender.observe(report.as_bytes(), &mut base, &queue);
         pass.player.take_machine_reports();

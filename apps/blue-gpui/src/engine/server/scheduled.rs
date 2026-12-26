@@ -15,7 +15,6 @@ use std::{
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
-        mpsc::TryRecvError,
     },
     thread,
     time::Duration,
@@ -57,14 +56,16 @@ impl Schedule {
 
     #[cfg(test)]
     pub(super) fn observe_grid(&self, doc: &ProjectDocument) -> bool {
-        self.lock().observe(doc)
+        self.lock().unwrap().observe(doc)
     }
 
     /// Whether the worker would take this document's instrument code. The
     /// engine can still refuse it later.
     pub(super) fn accepts(&self, document: &ProjectDocument) -> bool {
         let (plan, metering) = {
-            let state = self.lock();
+            let Ok(state) = self.lock() else {
+                return false;
+            };
             (state.plan.clone(), state.metering)
         };
         plan.is_some_and(|plan| {
@@ -80,57 +81,68 @@ impl Schedule {
 
     #[cfg(test)]
     pub(super) fn set_plan(&self, plan: Option<LiveOrchestraPlan>) {
-        self.lock().plan = plan.map(Arc::new);
+        self.lock().unwrap().plan = plan.map(Arc::new);
     }
 
     pub(super) fn catch_up(&self, doc: &ProjectDocument) {
-        let mut state = self.lock();
+        let Ok(mut state) = self.lock() else {
+            return;
+        };
         if state.document == doc.document_id() && state.observed < doc.revision() {
             state.cancel_track();
             state.observed = doc.revision();
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, String> {
+        self.0
+            .lock()
+            .map_err(|_| "Scheduled Score lost its playback state. Play again.".to_owned())
+    }
+
+    /// UI queries can report unavailable, but the owner must retire this pass.
+    pub(super) fn check_health(&self) -> Result<(), String> {
+        self.lock().map(drop)
     }
 
     pub(super) fn active(&self) -> bool {
-        self.lock().active
+        self.lock().is_ok_and(|state| state.active)
     }
 
     /// Stand in for a worker that observed the transport playing.
     #[cfg(test)]
     pub(super) fn activate(&self) {
-        self.lock().active = true;
+        self.lock().unwrap().active = true;
     }
 
     #[cfg(test)]
     pub(super) fn serve(&self, orchestra: bool) {
-        let mut state = self.lock();
+        let mut state = self.lock().unwrap();
         state.active = true;
         state.orchestra = orchestra;
     }
 
     #[cfg(test)]
     pub(super) fn pending(&self) -> usize {
-        self.lock().pending.len()
+        self.lock().unwrap().pending.len()
     }
 
     /// The queued note moves, as a worker would take them.
     #[cfg(test)]
     pub(super) fn take_moves(&self) -> Vec<ProjectDocument> {
-        let pending = std::mem::take(&mut self.lock().pending);
+        let pending = std::mem::take(&mut self.lock().unwrap().pending);
         pending.into_iter().map(|(_, document)| document).collect()
     }
 
     #[cfg(test)]
     pub(super) fn metering(&self) -> bool {
-        self.lock().metering
+        self.lock().unwrap().metering
     }
 
     pub(super) fn take_notice(&self) -> bool {
-        let mut state = self.lock();
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
         std::mem::take(&mut state.reveal) | std::mem::take(&mut state.orchestra_reveal)
     }
 
@@ -140,7 +152,7 @@ impl Schedule {
         kind: LiveEdit,
         log: &Log,
     ) -> Result<(), String> {
-        let mut state = self.lock();
+        let mut state = self.lock()?;
         if state.plan.as_ref().and_then(|p| p.track_owner()).is_some() {
             return Err("Track edits require explicit Apply or replay.".into());
         }
@@ -201,9 +213,12 @@ impl Schedule {
         let mut paused = false;
         let mut delivery = crate::engine::live::Delivery::default();
         while !cancelled.load(Ordering::Acquire) {
+            self.check_health()?;
+            reporting.check_health()?;
             if let Some((rx, published)) = pause {
-                match rx.try_recv() {
-                    Ok(OrdinaryPauseCommand::Pause) if !paused => match session.pause_scheduled() {
+                match reporting.next_pause(rx)? {
+                    Some(OrdinaryPauseCommand::Pause) if !paused => match session.pause_scheduled()
+                    {
                         Ok(next) => {
                             if !next.output.is_empty() {
                                 capture(next.output.as_slice(), (*log).clone());
@@ -226,7 +241,7 @@ impl Schedule {
                             ));
                         }
                     },
-                    Ok(OrdinaryPauseCommand::Resume) if paused => {
+                    Some(OrdinaryPauseCommand::Resume) if paused => {
                         match session.resume_scheduled() {
                             Ok(next) => {
                                 if !next.output.is_empty() {
@@ -251,8 +266,8 @@ impl Schedule {
                             }
                         }
                     }
-                    Ok(_) => finish_pause_state(published, paused),
-                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+                    Some(_) => finish_pause_state(published, paused),
+                    None => {}
                 }
             }
             let snapshot = session.scheduled_state().map_err(|e| {
@@ -267,7 +282,7 @@ impl Schedule {
                     set_pause_available(published, false);
                 }
                 reporting.queue.finish_pass()?;
-                let mut state = self.lock();
+                let mut state = self.lock()?;
                 state.active = false;
                 if !state.pending.is_empty() {
                     return Err("Score ended before pending edits were applied. Play again.".into());
@@ -296,7 +311,7 @@ impl Schedule {
                 .ok_or("Invalid shared Score frame")? as f64
                 / snapshot.sample_rate;
             let next = {
-                let mut state = self.lock();
+                let mut state = self.lock()?;
                 if !state.active {
                     state.active = true;
                     state.orchestra = orchestra.is_some();
@@ -338,23 +353,30 @@ impl Schedule {
                 .elapsed = Some(elapsed);
             // Every edit older than the move popped above reaches the engine
             // before its publication. A newer one may too.
+            self.check_health()?;
+            reporting.check_health()?;
             reporting.flush_edits(&mut delivery, &mut session)?;
             if !paused
                 && orchestra.is_some_and(|plan| plan.track_owner().is_some())
-                && self.publish_track(&mut session, cancelled, log)?
+                && self.publish_track(&mut session, cancelled, &reporting)?
             {
                 continue;
             }
             if let Some((kind, document)) = next {
                 if kind == LiveEdit::Orchestra {
-                    let desired = self.lock().desired_body.clone();
+                    let (desired, metering) = {
+                        let state = self.lock()?;
+                        (state.desired_body.clone(), state.metering)
+                    };
                     if desired.load(Ordering::Acquire) != document.revision() {
                         continue;
                     }
-                    let prepared = document.prepare_live_orchestra_with(self.lock().metering);
+                    let prepared = document.prepare_live_orchestra_with(metering);
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
+                    self.check_health()?;
+                    reporting.check_health()?;
                     let result = prepared
                         .map_err(|e| DeliveryError::InvalidInput(e.to_string()))
                         .and_then(|candidate| {
@@ -363,12 +385,12 @@ impl Schedule {
                     if matches!(result, Err(DeliveryError::Unresolved(_)))
                         || desired.load(Ordering::Acquire) == document.revision()
                     {
-                        self.lock()
+                        self.lock()?
                             .complete_orchestra(log, document.revision(), result)?;
                     }
                     continue;
                 }
-                let metering = self.lock().metering;
+                let metering = self.lock()?.metering;
                 let prepare = |document: &ProjectDocument| {
                     let score = match orchestra {
                         Some(plan) => plan.note_move_score(document),
@@ -392,7 +414,7 @@ impl Schedule {
                     Ok(score) => score,
                     Err(error) => {
                         let reason = DeliveryError::InvalidInput(error.to_string());
-                        self.lock().complete(log, revision, Err(reason))?;
+                        self.lock()?.complete(log, revision, Err(reason))?;
                         continue;
                     }
                 };
@@ -400,8 +422,10 @@ impl Schedule {
                 if cancelled.load(Ordering::Acquire) {
                     break;
                 }
+                self.check_health()?;
+                reporting.check_health()?;
                 let result = session.publish_scheduled(last.clone());
-                let mut state = self.lock();
+                let mut state = self.lock()?;
                 state.complete(log, revision, result)?;
                 applied = state.applied;
             } else {
@@ -524,6 +548,64 @@ mod tests {
     use blue_host::engine::{EngineError, ScheduledApplied};
 
     #[test]
+    fn poisoned_schedule_retires_queued_work_and_cannot_affect_replay() {
+        use crate::engine::{MachineApplyStatus, Player};
+        use blue_data::project::{ClipsEdit, ProjectOperation};
+
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml("<blueData/>", "grid.blue", "grid").ok);
+        let schedule = Schedule::new(doc.document_id(), doc.revision(), false);
+        schedule.activate();
+        let mut player = Player::default();
+        player.set_test_pass(0.5);
+        let run = player.server.as_mut().unwrap();
+        run.schedule = Some(schedule.clone());
+        let token = run.token();
+        let edit = doc.clips_patch(ClipsEdit::CreateScene {});
+        doc.submit(ProjectOperation::Clips(edit)).unwrap().unwrap();
+        schedule
+            .submit(&doc, LiveEdit::ScheduledNoteMove, &player.log)
+            .unwrap();
+        assert_eq!(schedule.pending(), 1);
+        let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut state = schedule.lock().unwrap();
+            state.reveal = true;
+            panic!("injected scheduled coordination failure");
+        }));
+        assert!(fault.is_err());
+        let error = schedule.check_health().unwrap_err();
+        assert!(!schedule.active());
+        assert!(!schedule.accepts(&doc));
+        assert!(!schedule.take_notice());
+        schedule.catch_up(&doc);
+        assert_eq!(
+            schedule.submit(&doc, LiveEdit::ScheduledNoteMove, &player.log),
+            Err(error)
+        );
+        assert!(player.track_apply_run().is_none());
+        assert_eq!(
+            player.track_apply_status(&doc, "track"),
+            MachineApplyStatus::Unavailable
+        );
+        player.apply_track_body(&doc, "track");
+        player.cancel_track_apply("track");
+        player.poll_test_server();
+        assert!(token.load(Ordering::Acquire));
+        assert!(player.server.is_none());
+        assert!(player.failed);
+
+        let replay = Schedule::new(doc.document_id(), doc.revision(), false);
+        replay.activate();
+        player.set_test_pass(0.0);
+        player.server.as_mut().unwrap().schedule = Some(replay.clone());
+        assert!(schedule.check_health().is_err());
+        player.poll_test_server();
+        assert!(player.server.is_some());
+        assert!(replay.active());
+        assert_eq!(replay.pending(), 0);
+    }
+
+    #[test]
     fn dormant_edits_advance_only_the_document_before_and_during_play() {
         use blue_data::project::{ClipsEdit, ProjectOperation};
         let mut doc = ProjectDocument::default();
@@ -533,16 +615,16 @@ mod tests {
         let change = doc.submit(ProjectOperation::Clips(edit)).unwrap().unwrap();
         assert!(schedule.observe_grid(&doc));
         assert!(!schedule.observe_grid(&doc));
-        schedule.lock().active = true;
+        schedule.activate();
         let undo = doc.replay(&change.inverse).unwrap();
         assert!(schedule.observe_grid(&doc));
-        assert!(schedule.lock().pending.is_empty());
+        assert_eq!(schedule.pending(), 0);
         doc.replay(&undo.inverse).unwrap();
         // The next audible snapshot may follow two unpublished revisions.
         schedule
             .submit(&doc, LiveEdit::ScheduledNoteMove, &Log::default())
             .unwrap();
-        assert_eq!(schedule.lock().pending.len(), 1);
+        assert_eq!(schedule.pending(), 1);
         assert!(
             schedule
                 .submit(&doc, LiveEdit::ScheduledNoteMove, &Log::default())
@@ -556,10 +638,12 @@ mod tests {
         let log = Log::default();
         schedule
             .lock()
+            .unwrap()
             .complete_orchestra(&log, 2, Err(DeliveryError::Rejected("body refused".into())))
             .unwrap();
         schedule
             .lock()
+            .unwrap()
             .complete(
                 &log,
                 3,

@@ -1877,6 +1877,7 @@ impl Workbench {
                 .spawn(async move { snapshot.compile_with_runtime(cancelled, jobs, &preparation) });
             cx.spawn_in(window, async move |shell, cx| {
                 let mut completion = worker.await;
+                let live = completion.live.take();
                 let candidate = completion.shared_score.take();
                 let mixer = completion.mixer.take();
                 // A detached panel also reads the shell. Resolving the
@@ -1903,7 +1904,6 @@ impl Workbench {
                             window,
                             cx,
                             |player, plan, scope, meters, cx| {
-                                let live = plan.live_state(&compiled).ok();
                                 let launches = compiled.has_launch_items();
                                 if launches {
                                     player.start_score_with_clips(

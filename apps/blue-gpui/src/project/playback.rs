@@ -1,8 +1,8 @@
 //! One explicit Play request owns its document, host access and render range.
 use crate::engine::{MeterLayout, MeterStrip, meter_layout_supported};
 use blue_data::project::{
-    CsdOptions, EnginePlan, MeterBindingMap, MeterChannelKind, MixerChannelKind, ProjectDocument,
-    ScheduledScore, StockScore, TransportPatch,
+    CsdOptions, EngineLiveState, EnginePlan, LiveControlError, MeterBindingMap, MeterChannelKind,
+    MixerChannelKind, ProjectDocument, ScheduledScore, StockScore, TransportPatch,
 };
 use blue_host::{Options, PreparedTrackMedia, TrackMediaPreparationError, engine::EngineError};
 use std::{
@@ -54,6 +54,7 @@ pub(crate) struct PlaybackCompletion {
     pub(crate) result: Result<Arc<EnginePlan>, String>,
     pub(crate) meter_layout: Option<MeterLayout>,
     pub(crate) host_channels: Option<HashMap<String, u32>>,
+    pub(crate) live: Option<EngineLiveState>,
     pub(crate) shared_score: Option<SharedScore>,
     pub(crate) mixer: Option<crate::engine::MixerStartup>,
 }
@@ -150,6 +151,7 @@ impl PlaybackSnapshot {
             result: Err("Playback worker interrupted".into()),
             meter_layout: None,
             host_channels: host.as_ref().map(|_| HashMap::new()),
+            live: None,
             shared_score: None,
             mixer: None,
         };
@@ -171,6 +173,9 @@ impl PlaybackSnapshot {
         let plan = plan.map_err(crate::script_permission::app_wording);
         completion.result = plan.and_then(|plan| {
             let plan = Arc::new(plan);
+            // Qualify once, before choosing between ordinary, looping and
+            // shared playback. Clips must inherit this same decision.
+            completion.live = initial_bindings(plan.live_state(&document))?;
             if emit_metering {
                 completion.meter_layout = Some(
                     plan.playback
@@ -190,6 +195,10 @@ impl PlaybackSnapshot {
                     host_granted,
                     runtime,
                     emit_metering,
+                    completion
+                        .live
+                        .as_ref()
+                        .is_some_and(EngineLiveState::requires_ordinary_writer),
                 )?;
             }
             if !completion.scope.looping()
@@ -199,11 +208,21 @@ impl PlaybackSnapshot {
                 && !host.cancelled.load(Ordering::Acquire)
             {
                 use crate::engine::MixerStartup;
-                completion.mixer = MixerStartup::prepare(&document, &plan);
+                completion.mixer = MixerStartup::try_prepare(&document, &plan)?;
             }
             Ok(plan)
         });
         completion
+    }
+}
+
+fn initial_bindings(
+    result: Result<EngineLiveState, LiveControlError>,
+) -> Result<Option<EngineLiveState>, String> {
+    match result {
+        Ok(state) => Ok(Some(state)),
+        Err(error @ LiveControlError::StateUnavailable) => Err(error.to_string()),
+        Err(_) => Ok(None),
     }
 }
 
@@ -216,12 +235,10 @@ fn prepare_shared_score(
     host_granted: bool,
     runtime: &crate::engine::runtime::Runtime,
     metering: bool,
+    writes: bool,
 ) -> Result<Option<SharedScore>, String> {
     // A live Orchestra takes no control writes. Writable controls use the
     // plain scheduled Score.
-    let writes = plan
-        .live_state(document)
-        .is_ok_and(|state| state.requires_ordinary_writer());
     if !writes && let Ok(orchestra) = document.prepare_live_orchestra_with(metering) {
         return Ok(Some(SharedScore::Scheduled(
             orchestra.score().clone(),
@@ -324,6 +341,16 @@ pub(crate) fn meter_layout(
 mod tests {
     use super::*;
 
+    #[test]
+    fn untrusted_initial_bindings_cannot_select_a_fallback() {
+        assert!(initial_bindings(Err(LiveControlError::StateUnavailable)).is_err());
+        assert!(
+            initial_bindings(Err(LiveControlError::Unsupported))
+                .unwrap()
+                .is_none()
+        );
+    }
+
     const SCHEDULED: &str = include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue");
 
     fn prepare(xml: &str, host: Option<blue_host::Options>) -> PlaybackCompletion {
@@ -363,13 +390,21 @@ mod tests {
                 .unwrap(),
         );
         assert!(matches!(
-            prepare_shared_score(&doc, &plan, &options, true, &Default::default(), false),
+            prepare_shared_score(
+                &doc,
+                &plan,
+                &options,
+                true,
+                &Default::default(),
+                false,
+                false
+            ),
             Ok(Some(SharedScore::TrackMedia(..)))
         ));
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("b.wav", &link).unwrap();
         assert!(
-            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default(), false),Err(message) if message.contains("changed between"))
+            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default(), false, false),Err(message) if message.contains("changed between"))
         );
         // If the new recording also violates reader eligibility, an
         // Ineligible result would play the stale ordinary plan.
@@ -384,7 +419,7 @@ mod tests {
             Err(TrackMediaPreparationError::Ineligible(_))
         ));
         assert!(
-            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default(), false),Err(message) if message.contains("changed between"))
+            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default(), false, false),Err(message) if message.contains("changed between"))
         );
     }
 

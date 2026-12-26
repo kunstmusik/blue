@@ -3,7 +3,6 @@ use super::{OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pa
 use blue_host::engine::{EngineError, EngineSession, ScheduledTransport};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
-    sync::mpsc::TryRecvError,
     thread,
     time::Duration,
 };
@@ -26,9 +25,10 @@ pub(super) fn perform(
     let mut activated = false;
     let mut delivery = crate::engine::live::Delivery::default();
     while !cancelled.load(Ordering::Acquire) {
+        reporting.check_health()?;
         if let Some((rx, published)) = pause {
-            match rx.try_recv() {
-                Ok(OrdinaryPauseCommand::Pause) if !paused => match session.pause_track_media() {
+            match reporting.next_pause(rx)? {
+                Some(OrdinaryPauseCommand::Pause) if !paused => match session.pause_track_media() {
                     Ok(next) => {
                         if !next.output.is_empty() {
                             capture(next.output.as_slice(), log.clone());
@@ -47,27 +47,29 @@ pub(super) fn perform(
                     }
                     Err(error) => return Err(failed(error.to_string())),
                 },
-                Ok(OrdinaryPauseCommand::Resume) if paused => match session.resume_track_media() {
-                    Ok(next) => {
-                        if !next.output.is_empty() {
-                            capture(next.output.as_slice(), log.clone());
+                Some(OrdinaryPauseCommand::Resume) if paused => {
+                    match session.resume_track_media() {
+                        Ok(next) => {
+                            if !next.output.is_empty() {
+                                capture(next.output.as_slice(), log.clone());
+                            }
+                            reporting.publish_meters(next.meters, next.meters_unavailable);
+                            paused = next.transport == ScheduledTransport::Paused;
+                            finish_pause_state(published, paused);
+                            if next.transport == ScheduledTransport::Completed {
+                                set_pause_available(published, false);
+                            }
                         }
-                        reporting.publish_meters(next.meters, next.meters_unavailable);
-                        paused = next.transport == ScheduledTransport::Paused;
-                        finish_pause_state(published, paused);
-                        if next.transport == ScheduledTransport::Completed {
-                            set_pause_available(published, false);
+                        Err(EngineError::InvalidInput(msg))
+                        | Err(EngineError::Rejected { message: msg, .. }) => {
+                            finish_pause_state(published, paused);
+                            capture(format!("{msg}\n").as_bytes(), log.clone());
                         }
+                        Err(error) => return Err(failed(error.to_string())),
                     }
-                    Err(EngineError::InvalidInput(msg))
-                    | Err(EngineError::Rejected { message: msg, .. }) => {
-                        finish_pause_state(published, paused);
-                        capture(format!("{msg}\n").as_bytes(), log.clone());
-                    }
-                    Err(error) => return Err(failed(error.to_string())),
-                },
-                Ok(_) => finish_pause_state(published, paused),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+                }
+                Some(_) => finish_pause_state(published, paused),
+                None => {}
             }
         }
         let mut snapshot = session

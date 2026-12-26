@@ -4,7 +4,7 @@
 use super::{MeterLayout, Player};
 use blue_data::project::{EngineAutomationValue, EngineLiveUpdate};
 use blue_data::project::{
-    EngineLiveState, EngineManualValue, EnginePlan, LiveEdit, ProjectDocument,
+    EngineLiveState, EngineManualValue, EnginePlan, LiveControlError, LiveEdit, ProjectDocument,
 };
 use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
 
@@ -26,7 +26,10 @@ enum Pending {
 }
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 type Target = (String, String, f64);
@@ -129,14 +132,45 @@ struct Desired {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Queue(Arc<Mutex<Desired>>);
+pub(super) struct Queue(Arc<Mutex<Desired>>, Arc<AtomicBool>);
+
+const UNAVAILABLE: &str = "Live playback state is unavailable. Start playback again.";
 
 impl Queue {
+    // One latch per pass. Never consult the poisoned payload, even to
+    // recover a notice, a readback sample or a seemingly harmless default.
+    pub(super) fn fail(&self) -> String {
+        self.1.store(true, Ordering::Release);
+        UNAVAILABLE.into()
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.1.load(Ordering::Acquire) || self.0.is_poisoned() {
+            Err(self.fail())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn desired(&self) -> Result<std::sync::MutexGuard<'_, Desired>, String> {
+        let guard = self.0.lock().map_err(|_| self.fail())?;
+        self.check()?;
+        Ok(guard)
+    }
+
+    fn projection<T>(&self, result: Result<T, LiveControlError>) -> Result<T, LiveControlError> {
+        result.inspect_err(|error| {
+            if matches!(error, LiveControlError::StateUnavailable) {
+                self.fail();
+            }
+        })
+    }
+
     pub(super) fn machine_mail<R>(
         &self,
         use_mail: impl FnOnce(&mut machine_apply::Mail) -> R,
-    ) -> R {
-        use_mail(&mut self.lock().machine)
+    ) -> Result<R, String> {
+        Ok(use_mail(&mut self.desired()?.machine))
     }
 
     #[cfg(test)]
@@ -147,7 +181,7 @@ impl Queue {
     // Revoke this pass before teardown can block. Edits still queued are
     // committed project values, which the next pass starts from.
     pub(super) fn finish_pass(&self) -> Result<(), String> {
-        let mut desired = self.lock();
+        let mut desired = self.desired()?;
         desired.readback = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
@@ -159,23 +193,29 @@ impl Queue {
     }
 
     pub(super) fn left_out(&self, plan: Arc<EnginePlan>) {
-        self.lock().left_out = Some(plan);
+        if let Ok(mut desired) = self.desired() {
+            desired.left_out = Some(plan);
+        }
     }
 
     pub(super) fn notify(&self, notice: &str) {
-        self.lock().notice = Some(notice.into());
+        if let Ok(mut desired) = self.desired() {
+            desired.notice = Some(notice.into());
+        }
     }
 
     pub(super) fn take_notice(&self) -> Option<String> {
-        self.lock().notice.take()
+        self.desired().ok()?.notice.take()
     }
 
     pub(super) fn has_pending(&self) -> bool {
-        !self.lock().pending.is_empty()
+        !self
+            .desired()
+            .is_ok_and(|desired| desired.pending.is_empty())
     }
 
     pub(super) fn take_applied_routed(&self) -> Option<RoutedValues> {
-        self.lock().applied_routed.take()
+        self.desired().ok()?.applied_routed.take()
     }
 
     #[cfg(test)]
@@ -189,8 +229,9 @@ impl Queue {
         );
     }
 
+    #[cfg(test)]
     fn lock(&self) -> std::sync::MutexGuard<'_, Desired> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.desired().unwrap()
     }
 }
 
@@ -279,7 +320,10 @@ impl Live {
             .take()
             .filter(|_| waiting)
             .and_then(|(layout, _)| {
-                let state = layout.live_state(&self.plan, doc).ok()?;
+                let state = self
+                    .queue
+                    .projection(layout.live_state(&self.plan, doc))
+                    .ok()?;
                 Some((layout, Arc::new(state)))
             });
     }
@@ -292,14 +336,20 @@ impl Live {
     /// Returns whether this edit raised one.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> bool {
         let mut earlier = {
-            let mut desired = self.queue.lock();
+            let Ok(mut desired) = self.queue.desired() else {
+                return false;
+            };
             desired.readback = None;
             desired.notice.take()
         };
-        if let Err(reason) = self.try_commit(doc, kind) {
+        if let Err(reason) = self.try_commit(doc, kind)
+            && self.queue.check().is_ok()
+        {
             self.defer(doc, &reason);
         }
-        let mut desired = self.queue.lock();
+        let Ok(mut desired) = self.queue.desired() else {
+            return false;
+        };
         // Undone back to what was compiled, nothing waits any more.
         // Some deferred notices go on to give their reason.
         let deferred = |notice: &str| notice.starts_with(DEFERRED);
@@ -324,10 +374,10 @@ impl Live {
         doc: &ProjectDocument,
         routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
     ) -> Result<EngineLiveState, blue_data::project::LiveControlError> {
-        match routing {
+        self.queue.projection(match routing {
             Some(layout) => layout.installed_controls(&self.plan, doc),
             None => self.plan.running_state(doc),
-        }
+        })
     }
 
     /// Advance the document fence past an edit that has no write. Nothing is
@@ -338,8 +388,14 @@ impl Live {
         }
         let routing = self.queue.routing();
         let next = self.project(doc, routing.as_deref());
+        if self.queue.check().is_err() {
+            return;
+        }
         self.bindings_current = next.is_ok();
         self.refresh_routed(doc, routing.is_none());
+        if self.queue.check().is_err() {
+            return;
+        }
         let state = self.state.at_revision(doc.revision());
         // The notice below covers this edit, so a later one needn't repeat it.
         self.state = Arc::new(match &next {
@@ -347,13 +403,16 @@ impl Live {
             Err(_) => state,
         });
         self.revision = doc.revision();
-        let mut desired = self.queue.lock();
+        let Ok(mut desired) = self.queue.desired() else {
+            return;
+        };
         desired.changed |= desired.preview.take().is_some();
         desired.notice = Some(format!("{DEFERRED} {reason}"));
     }
 
     fn try_commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
         let routing = self.queue.routing_or_remember(doc, kind);
+        self.queue.check()?;
         let waiting = routing.is_none();
         let mixer_only = match kind {
             LiveEdit::MixerEffects | LiveEdit::MixerRouting => true,
@@ -377,19 +436,22 @@ impl Live {
             .map_err(|e| e.to_string())?;
         // What this edit changed decides the notice and the automation group.
         // What is written follows from all that the pass still lacks.
-        let change = self.state.update_to(&next).map_err(|e| e.to_string())?;
+        let change = self
+            .queue
+            .projection(self.state.update_to(&next))
+            .map_err(|e| e.to_string())?;
         let owners = self
-            .state
-            .changed_automation_ids(&next)
+            .queue
+            .projection(self.state.changed_automation_ids(&next))
             .map_err(|e| e.to_string())?;
         let automation = (!owners.is_empty()).then(|| {
             let proposal = self
-                .state
-                .automation_updates_to(&next)
+                .queue
+                .projection(self.state.automation_updates_to(&next))
                 .map_err(|e| e.to_string());
             (owners, proposal)
         });
-        let serves = self.queue.lock().machine.serves;
+        let serves = self.queue.desired()?.machine.serves;
         let waiting_code: Vec<_> = if serves {
             (self.plan.pending_machines(doc).into_iter())
                 .filter_map(|target| {
@@ -402,12 +464,15 @@ impl Live {
         };
         // Whether this edit left a Machine with code it didn't have waiting.
         let offers = waiting_code.iter().any(|code| !self.offered.contains(code));
-        let sounding = self.queue.lock().left_out.clone();
+        let sounding = self.queue.desired()?.left_out.clone();
         let left_out = sounding
             .as_deref()
             .unwrap_or(&self.plan)
             .switches_on_left_out(&self.state, &next);
-        let (mut delta, conveyed) = self.conveyed.advance_to(&next).map_err(|e| e.to_string())?;
+        let (mut delta, conveyed) = self
+            .queue
+            .projection(self.conveyed.advance_to(&next))
+            .map_err(|e| e.to_string())?;
         // Only this edit's knobs are worth a word, not all that stay unsaid.
         delta.curved = change.curved;
         self.refresh_routed(doc, waiting);
@@ -415,9 +480,9 @@ impl Live {
         let republish = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
         let routes = (routing.as_deref())
             .filter(|_| republish)
-            .and_then(|layout| mixer::routes(layout, doc));
-        let rack = mixer::rack(doc);
-        let mut desired = self.queue.lock();
+            .and_then(|layout| mixer::routes(&self.queue, layout, doc));
+        let rack = mixer::rack(&self.queue, doc);
+        let mut desired = self.queue.desired()?;
         // The next loop pass takes the same queue.
         self.epoch = desired.epoch;
         let mut edits = Vec::new();
@@ -515,11 +580,13 @@ fn merge_values(desired: &mut Desired, edits: &mut Vec<Pending>) -> bool {
 pub(crate) struct Preview {
     identity: Arc<()>,
     queue: Weak<Mutex<Desired>>,
+    failed: Arc<AtomicBool>,
     state: Arc<EngineLiveState>,
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
 }
 
 fn resolve(
+    queue: &Queue,
     state: &EngineLiveState,
     routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
     targets: Vec<Target>,
@@ -531,12 +598,17 @@ fn resolve(
     let mut routed = RoutedValues::new();
     for (owner, id, value) in targets {
         if let Some(token) = routing.and_then(|startup| startup.send_token(&owner)) {
-            let value = state.send_preview(&owner, &id, value).ok()?;
+            let value = queue
+                .projection(state.send_preview(&owner, &id, value))
+                .ok()?;
             if routed.insert(token, value).is_some() {
                 return None;
             }
         } else {
-            for value in state.preview_values(&owner, &id, value).ok()? {
+            for value in queue
+                .projection(state.preview_values(&owner, &id, value))
+                .ok()?
+            {
                 if values.insert(value.channel.clone(), value).is_some() {
                     return None;
                 }
@@ -551,10 +623,14 @@ impl Preview {
         let Some(queue) = self.queue.upgrade() else {
             return false;
         };
-        let Some((values, routed)) = resolve(&self.state, self.routing.as_deref(), targets) else {
+        let queue = Queue(queue, self.failed.clone());
+        let Some((values, routed)) = resolve(&queue, &self.state, self.routing.as_deref(), targets)
+        else {
             return false;
         };
-        let mut desired = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(mut desired) = queue.desired() else {
+            return false;
+        };
         let Some(current) = desired.preview.as_mut() else {
             return false;
         };
@@ -576,7 +652,10 @@ impl Drop for Preview {
         let Some(queue) = self.queue.upgrade() else {
             return;
         };
-        let mut desired = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let queue = Queue(queue, self.failed.clone());
+        let Ok(mut desired) = queue.desired() else {
+            return;
+        };
         if desired
             .preview
             .as_ref()
@@ -613,9 +692,9 @@ impl Player {
             Some((_, routed)) if routing.is_some() => routed,
             _ => &live.state,
         };
-        let (values, routed) = resolve(state, routing.as_deref(), targets)?;
+        let (values, routed) = resolve(&live.queue, state, routing.as_deref(), targets)?;
         let identity = Arc::new(());
-        let mut desired = live.queue.lock();
+        let mut desired = live.queue.desired().ok()?;
         if desired.epoch != live.epoch {
             return None;
         }
@@ -628,14 +707,24 @@ impl Player {
         Some(Preview {
             identity,
             queue: Arc::downgrade(&live.queue.0),
+            failed: live.queue.1.clone(),
             state: state.clone(),
             routing,
         })
     }
 
-    /// Bring a pass in step with an edit, undo or redo. No edit stops one:
-    /// what it cannot take is saved, heard at the next Play and told once,
-    /// and this returns that notice. Only `None` stops playback.
+    fn retire_unavailable_live(&mut self) -> bool {
+        if let Some(live) = &self.live
+            && let Err(reason) = live.queue.check()
+        {
+            self.fail_live(reason);
+            return true;
+        }
+        false
+    }
+
+    /// Unsupported edits wait for the next Play. An untrusted run stops
+    /// without reverting the edit, undo or redo that exposed the fault.
     pub(crate) fn reconcile(
         &mut self,
         edit: Option<(&ProjectDocument, LiveEdit)>,
@@ -644,6 +733,9 @@ impl Player {
             self.stop();
             return None;
         };
+        if self.retire_unavailable_live() {
+            return None;
+        }
         // A Score being prepared takes it once it has started.
         if self.keeps_edits() {
             self.keep_edit(kind);
@@ -663,6 +755,7 @@ impl Player {
                 && live.live_input
             {
                 live.advance(document);
+                self.retire_unavailable_live();
             }
             return None;
         }
@@ -679,6 +772,9 @@ impl Player {
                 && matches!(self.submit_scheduled_edit(document, kind), Some(Ok(())))
             {
                 return Some(UNCONFIRMED);
+            }
+            if self.failed {
+                return None;
             }
             kind = LiveEdit::Compiled;
         }
@@ -698,6 +794,7 @@ impl Player {
             live.catch_up(unheard);
         }
         self.live = Some(live);
+        self.retire_unavailable_live();
     }
 
     fn apply_edit(&mut self, document: &ProjectDocument, kind: LiveEdit) -> Option<&'static str> {
@@ -735,6 +832,9 @@ impl Player {
             if let Some(live) = self.live.as_mut() {
                 live.advance(document);
             }
+            if self.retire_unavailable_live() {
+                return None;
+            }
             if let Some((true, _)) = clips {
                 self.advance_live_input_revision(document, (!current).then_some(false));
             }
@@ -761,6 +861,9 @@ impl Player {
             }
             None => false,
         };
+        if self.retire_unavailable_live() {
+            return None;
+        }
         match clips {
             Some((true, _)) => {
                 let deferred = needs_replay(kind) || missed;
@@ -1041,12 +1144,22 @@ impl Delivery {
         queue: &Queue,
         mut send: impl FnMut(Write) -> Result<(), DeliveryError>,
     ) -> Result<(), String> {
+        // A fault during a write invalidates its receipt. Do not restore,
+        // retry or dispatch another batch on the same pass.
+        let mut send = |write| {
+            queue.delivery_check()?;
+            let result = send(write);
+            if !matches!(result, Err(DeliveryError::Unresolved(_))) {
+                queue.delivery_check()?;
+            }
+            result
+        };
         // A gate opening must never overtake attenuation and a gain increase
         // must never overtake a mute. Only transient pointer motion coalesces.
         // Limit each poll to the work already queued at its beginning.
-        let count = queue.lock().pending.len();
+        let count = queue.desired()?.pending.len();
         for _ in 0..count {
-            let Some(edit) = queue.lock().pending.pop_front() else {
+            let Some(edit) = queue.desired()?.pending.pop_front() else {
                 break;
             };
             let mut edit = match edit {
@@ -1077,10 +1190,10 @@ impl Delivery {
             let unheard = |channel: &String| !self.lane(plan, channel).0;
             // The next Play may refuse that curve too, so promise nothing.
             if edit.curved.iter().any(unheard) {
-                queue.lock().notice = Some(SILENT_CURVE.into());
+                queue.desired()?.notice = Some(SILENT_CURVE.into());
             }
             if edit.values.len() != count {
-                queue.lock().notice = Some(DEFERRED.into());
+                queue.desired()?.notice = Some(DEFERRED.into());
             }
             let mut again = std::mem::take(&mut self.declined);
             again.retain(|channel, _| !self.lane(plan, channel).0);
@@ -1114,7 +1227,7 @@ impl Delivery {
             }
         }
         let preview = {
-            let mut desired = queue.lock();
+            let mut desired = queue.desired()?;
             if !desired.pending.is_empty() {
                 return Ok(());
             }
@@ -1138,7 +1251,7 @@ impl Delivery {
         if self.apply(plan, queue, sounding, &mut send)?.is_empty() {
             self.stalled = 0;
         } else {
-            let mut desired = queue.lock();
+            let mut desired = queue.desired()?;
             let current = desired.preview.as_ref().map(|p| p.identity.clone());
             match (identity.as_ref(), current) {
                 // Drop the refused gesture and restore on the next drain.
@@ -1170,7 +1283,7 @@ impl Delivery {
         let opens = current.is_none_or(|old| vector.iter().zip(old).any(|(new, old)| *new > old));
         self.wanted_gates = None;
         if self.held_back && opens {
-            queue.lock().notice = Some(
+            queue.desired()?.notice = Some(
                 "A mute or solo waits for a level that the engine declined. It applies once a level lands.".into(),
             );
             self.wanted_gates = Some(vector);
@@ -1180,7 +1293,7 @@ impl Delivery {
             Ok(()) => self.gates = Some(vector),
             Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
             Err(error) => {
-                queue.lock().notice = Some(declined_notice(&error));
+                queue.desired()?.notice = Some(declined_notice(&error));
                 self.wanted_gates = Some(vector);
             }
         }
@@ -1241,7 +1354,7 @@ impl Delivery {
         }
         if let Some(error) = refused_preview {
             self.refused = Some(0);
-            let mut desired = queue.lock();
+            let mut desired = queue.desired()?;
             // A cancel or newer gesture may have replaced the refused one mid-write.
             if let Some(identity) = identity
                 && desired
@@ -1262,7 +1375,7 @@ impl Delivery {
             };
             self.refused = Some(stalled);
             if stalled == RESTORE_LIMIT {
-                queue.lock().notice = Some(format!(
+                queue.desired()?.notice = Some(format!(
                     "Blue could not restore a Send level. {error} The sounding Send level can differ from the project until the next Play."
                 ));
             }
@@ -1314,7 +1427,7 @@ impl Delivery {
                         continue;
                     }
                     Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
-                    Err(error) => queue.lock().notice = Some(declined_notice(&error)),
+                    Err(error) => queue.desired()?.notice = Some(declined_notice(&error)),
                 }
             }
             declined.extend(batch.iter().map(|(channel, _)| channel.clone()));
@@ -1330,7 +1443,7 @@ impl Delivery {
         self.drain(plan, queue, |write| {
             // A route revision cannot be seeded into the next pass.
             if matches!(write, Write::Routing(_)) {
-                queue.lock().notice = Some(DEFERRED.into());
+                queue.notify(DEFERRED);
             }
             Ok(())
         })
@@ -1470,6 +1583,120 @@ mod tests {
             values: Values::new(),
             routed: sends.iter().copied().collect(),
         }
+    }
+
+    fn poison(queue: &Queue) {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = queue.0.lock().unwrap();
+                panic!("interrupted desired update");
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn observation_failure_revokes_a_held_preview_without_undoing_the_edit() {
+        let (mut doc, mut player) = project();
+        let saved = doc.project().unwrap().save_xml();
+        let live = player.live.as_ref().unwrap();
+        let plan = live.plan.clone();
+        let worker = live.queue();
+        player.install_test_ordinary_run(true).unwrap();
+        let target = targets(&plan, 0.).remove(0).0;
+        let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target,
+            level: -12.,
+        });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        let edited = doc.project().unwrap().save_xml();
+        assert_ne!(edited, saved);
+        let preview = player
+            .preview(&plan.document, doc.revision(), targets(&plan, -20.))
+            .unwrap();
+        let old = player.server.as_ref().unwrap().current.clone();
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _guard = old.lock().unwrap();
+                panic!("injected worker observation failure");
+            })
+            .is_err()
+        );
+        player.poll_test_server();
+        assert!(player.failed && worker.check().is_err());
+        assert!(!preview.update(targets(&plan, -14.)));
+        assert_eq!(doc.project().unwrap().save_xml(), edited);
+        let undo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+        doc.replay(&undo.inverse).unwrap();
+        assert_eq!(doc.project().unwrap().save_xml(), edited);
+        player.enable_preview_test(&doc);
+        assert!(player.live.as_ref().unwrap().queue().check().is_ok());
+        assert!(!preview.update(targets(&plan, -11.)));
+    }
+
+    #[test]
+    fn interrupted_queue_revokes_preview_machine_mail_and_loop_reuse() {
+        let (_, player) = project();
+        let live = player.live.as_ref().unwrap();
+        let queue = live.queue();
+        let plan = &live.plan;
+        let preview = player
+            .preview(&plan.document, plan.revision, targets(plan, -8.))
+            .unwrap();
+        poison(&queue);
+        assert!(!preview.update(targets(plan, -15.)));
+        drop(preview);
+        assert!(
+            queue
+                .machine_mail::<()>(|_| panic!("untrusted machine input"))
+                .is_err()
+        );
+        assert!(queue.finish_pass().is_err());
+        assert!(queue.take_notice().is_none());
+        assert!(Queue::default().check().is_ok());
+    }
+
+    #[test]
+    fn unavailable_projection_does_not_become_a_deferred_edit() {
+        let (doc, mut player) = project();
+        let live = player.live.as_mut().unwrap();
+        let queue = live.queue();
+        assert!(
+            queue
+                .projection::<()>(Err(LiveControlError::StateUnavailable))
+                .is_err()
+        );
+        assert!(!live.commit(&doc, LiveEdit::Compiled));
+        assert!(queue.check().is_err());
+        assert!(queue.take_notice().is_none());
+        assert!(player.retire_unavailable_live());
+        assert!(player.live.is_none());
+    }
+
+    #[test]
+    fn interrupted_receipt_stops_before_the_second_send_and_never_replays_the_first() {
+        let (plan, queue, mut delivery) = routed();
+        gesture(&queue, &[(1, 0.4), (2, 0.7)]);
+        let mut writes = 0;
+        assert!(
+            delivery
+                .drain(&plan, &queue, |write| {
+                    assert!(matches!(write, Write::RoutingControl(..)));
+                    writes += 1;
+                    poison(&queue);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(writes, 1);
+        assert!(
+            delivery
+                .drain(&plan, &queue, |_| panic!("duplicate delivery"))
+                .is_err()
+        );
+        assert!(delivery.settle(&plan, &queue).is_err());
     }
 
     fn gesture(queue: &Queue, sends: &[(u16, f64)]) {

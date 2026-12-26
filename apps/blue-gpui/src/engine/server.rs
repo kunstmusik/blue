@@ -86,7 +86,7 @@ pub(super) struct Run {
     launcher: Option<launcher::Handle>,
     pause: Option<PauseHandle>,
     cancelled: Arc<AtomicBool>,
-    current: Arc<Mutex<Observation>>,
+    pub(super) current: Arc<Mutex<Observation>>,
     worker: Option<thread::JoinHandle<Result<(), String>>>,
     pub(super) latest: Observation,
 }
@@ -134,12 +134,29 @@ pub(super) struct Reporting<'a> {
 }
 
 impl Reporting<'_> {
+    fn check_health(&self) -> Result<(), String> {
+        self.queue.check()?;
+        if self.current.is_poisoned() || self.pause.is_some_and(|(_, state)| state.is_poisoned()) {
+            return Err(self.queue.fail());
+        }
+        Ok(())
+    }
+
+    fn next_pause(
+        &self,
+        requests: &std::sync::mpsc::Receiver<OrdinaryPauseCommand>,
+    ) -> Result<Option<OrdinaryPauseCommand>, String> {
+        self.check_health()?;
+        Ok(requests.try_recv().ok())
+    }
+
     /// Deliver the committed edits and previews queued for this shared pass.
     pub fn flush_edits(
         &self,
         delivery: &mut live::Delivery,
         session: &mut EngineSession,
     ) -> Result<(), String> {
+        self.check_health()?;
         delivery
             .flush(self.plan, self.queue, session, self.log)
             .map_err(|e| {
@@ -181,6 +198,32 @@ pub(super) fn publish_meters(
 }
 
 impl Run {
+    // Read the entire observation or discard the run. A poisoned snapshot
+    // cannot supply elapsed time, a live epoch or pause authority.
+    fn observe(&mut self) -> Result<(), String> {
+        let current = self
+            .current
+            .lock()
+            .map_err(|_| "Playback observation failed.")?
+            .clone();
+        if let Some(schedule) = &self.schedule {
+            schedule.check_health()?;
+        }
+        if let Some(pause) = &mut self.pause {
+            pause.latest = *pause
+                .published
+                .lock()
+                .map_err(|_| "Playback transport observation failed.")?;
+        }
+        if let Some(launcher) = &mut self.launcher {
+            launcher.check_health()?;
+            launcher.refresh();
+            launcher.check_health()?;
+        }
+        self.latest = current;
+        Ok(())
+    }
+
     /// Follow several revisions at once.
     pub(super) fn catch_up(&self, doc: &blue_data::project::ProjectDocument) {
         if let Some(schedule) = &self.schedule {
@@ -375,10 +418,14 @@ fn spawn_worker(
     perform: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> io::Result<thread::JoinHandle<Result<(), String>>> {
     thread::Builder::new().name(name.into()).spawn(move || {
-        let _exclusive = generation
+        let exclusive = generation
             .lock()
             .map_err(|_| "Previous playback worker failed")?;
-        perform()
+        // Keep the generation fence through session teardown, then let
+        // join report the panic without poisoning the next Play's fence.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(perform));
+        drop(exclusive);
+        outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     })
 }
 
@@ -488,6 +535,10 @@ impl Request {
         // The end of the engine output already in the console.
         let mut shown = Vec::new();
         while !cancelled.load(Ordering::Acquire) {
+            self.queue.check()?;
+            if let Some(SharedRequest::Scheduled(_, schedule, _)) = &self.shared {
+                schedule.check_health()?;
+            }
             let endpoint = Endpoint::open(&self.runtime, &cancelled, null_capture)?;
             let configure = || {
                 let config = endpoint.configure(
@@ -522,6 +573,7 @@ impl Request {
             };
             let config = configure();
             let mut verified_media = None;
+            self.queue.check()?;
             if let Some(mut shared) = self.shared.take() {
                 let reporting = Reporting {
                     pause: pause.as_ref(),
@@ -542,7 +594,8 @@ impl Request {
                     None => EngineSession::start_scheduled(config, score, pass),
                 };
                 let admission = match &mut shared {
-                    SharedRequest::Scheduled(score, _, orchestra) => {
+                    SharedRequest::Scheduled(score, schedule, orchestra) => {
+                        schedule.check_health()?;
                         if let Some(plan) = orchestra {
                             match EngineSession::start_live_orchestra(
                                 configure_shared(),
@@ -552,6 +605,8 @@ impl Request {
                                 Err(EngineError::UnsupportedCapability(_))
                                     if !cancelled.load(Ordering::Acquire) =>
                                 {
+                                    schedule.check_health()?;
+                                    self.queue.check()?;
                                     *orchestra = None;
                                     scheduled(config, score)
                                 }
@@ -605,6 +660,10 @@ impl Request {
                     Err(EngineError::UnsupportedCapability(reason))
                         if !cancelled.load(Ordering::Acquire) =>
                     {
+                        if let SharedRequest::Scheduled(_, schedule, _) = &shared {
+                            schedule.check_health()?;
+                        }
+                        self.queue.check()?;
                         // The host has reaped the rejected candidate before
                         // returning and has published no shared revision.
                         capture(
@@ -636,7 +695,7 @@ impl Request {
             let mut mixer = self.mixer.take();
             let qualified = if let Some(startup) = &mut mixer {
                 let admit = |startup: &mut MixerStartup| {
-                    startup.admit(|layout| match layout {
+                    startup.admit(&self.queue, &cancelled, |layout| match layout {
                         MixerStartup::Effects(layout) => {
                             EngineSession::start_live_mixer(configure(), &base, layout, pass)
                         }
@@ -654,6 +713,7 @@ impl Request {
                     let mut retry = startup.clone();
                     retry.leave_out(&plan);
                     // The first diagnostic may name an effect that is off.
+                    self.queue.check()?;
                     admission = admit(&mut retry);
                     if admission.is_ok() {
                         *startup = retry;
@@ -685,8 +745,10 @@ impl Request {
             } else {
                 None
             };
+            self.queue.check()?;
             let started = qualified.map_or_else(
                 || {
+                    self.queue.before_start(&cancelled)?;
                     let error = match EngineSession::start_plan(config, &self.plan, pass) {
                         Ok(session) => return Ok(session),
                         Err(error) => error,
@@ -698,6 +760,7 @@ impl Request {
                         && compile_rejected(&error)
                         && let Some(plan) = self.plan.without_closed_effects()
                     {
+                        self.queue.before_start(&cancelled)?;
                         let session = EngineSession::start_plan(configure(), &plan, pass)?;
                         report_left_out(plan, &mut self.plan, &self.queue, &self.log);
                         base = self.plan.clone();
@@ -707,6 +770,7 @@ impl Request {
                 },
                 Ok,
             );
+            self.queue.check()?;
             let mut session = match started {
                 Ok(session) => session,
                 Err(EngineError::UnsupportedCapability(capability))
@@ -734,6 +798,7 @@ impl Request {
                         reason.push_str(line.trim());
                     }
                     machines.revert(&self.queue, &good, &reason);
+                    self.queue.check()?;
                     base = good.clone();
                     self.plan = Arc::new(delivery.repeat(&base)?);
                     continue;
@@ -747,7 +812,7 @@ impl Request {
             good = base.clone();
             machines.started();
             if base.engine_helper().is_some() {
-                self.queue.serve_machines();
+                self.queue.serve_machines()?;
             }
             let mut observation_due = Instant::now();
             let mut failed = FailedEffects::default();
@@ -778,6 +843,7 @@ impl Request {
                     shown.drain(..shown.len().saturating_sub(SHOWN_TAIL));
                 }
                 failed.count += machines.observe(&state.output, &mut base, &self.queue);
+                self.queue.check()?;
                 if let Some(meters) = &self.meters {
                     if state.meters_unavailable {
                         meters.invalidate();
@@ -822,6 +888,7 @@ impl Request {
                     format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
                 })?;
                 machines.send(&base, &self.queue, &mut session);
+                self.queue.check()?;
                 if cancelled.load(Ordering::Acquire) {
                     return Ok(());
                 }
@@ -843,6 +910,7 @@ impl Request {
                         }
                     },
                 );
+                self.queue.check()?;
                 thread::park_timeout(Duration::from_millis(16));
             }
             if cancelled.load(Ordering::Acquire) {
@@ -852,6 +920,7 @@ impl Request {
                 session.stop().map_err(|e| e.to_string())?;
             }
             machines.end_pass(&self.queue, &cancelled);
+            self.queue.check()?;
             if !self.looping {
                 return Ok(());
             }
@@ -1224,6 +1293,10 @@ impl Player {
             // Control edits continue from the revision of the move.
             if let Some(live) = &mut self.live {
                 live.advance(doc);
+                if let Err(error) = live.queue().check() {
+                    self.fail_live(error.clone());
+                    return Some(Err(error));
+                }
             }
             self.refresh_messages();
         }
@@ -1249,7 +1322,16 @@ impl Player {
         if self.clips_status().is_some() {
             return Err("Use Launcher controls for this performance.".into());
         }
+        if let Some(live) = &self.live {
+            live.queue().check()?;
+        }
         let server = self.server.as_mut().ok_or("There is no active playback.")?;
+        if let Some(schedule) = &server.schedule {
+            schedule.check_health()?;
+        }
+        if server.current.is_poisoned() {
+            return Err("Playback observation failed.".into());
+        }
         let pause = server
             .pause
             .as_mut()
@@ -1292,6 +1374,24 @@ impl Player {
         Ok(())
     }
 
+    pub(super) fn fail_live(&mut self, reason: String) {
+        let score = self.score_token();
+        if let Some(live) = &self.live {
+            live.queue().fail();
+        }
+        if let Some(run) = &mut self.server {
+            run.cancelled.store(true, Ordering::Release);
+            if let Some(handle) = &mut run.launcher
+                && let Some((pending, _)) = handle.take_live_ready()
+            {
+                pending.queue().fail();
+            }
+        }
+        self.stop();
+        self.fail(reason);
+        self.failed_score = score;
+    }
+
     pub(super) fn poll_server(&mut self) {
         let Some(run) = self.server.as_mut() else {
             return;
@@ -1300,18 +1400,8 @@ impl Player {
             .worker
             .as_ref()
             .is_some_and(thread::JoinHandle::is_finished);
-        run.latest = run
-            .current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(pause) = &mut run.pause
-            && let Ok(state) = pause.published.lock()
-        {
-            pause.latest = *state;
-        }
-        if let Some(launcher) = &mut run.launcher {
-            launcher.refresh();
+        if let Err(reason) = run.observe() {
+            return self.fail_live(reason);
         }
         if let Some((_, waiting, was_waiting)) = self.take_clip_notice_update() {
             if waiting {
@@ -1323,6 +1413,11 @@ impl Player {
             }
         }
         self.adopt_live_input();
+        if let Some(live) = &self.live
+            && let Err(reason) = live.queue().check()
+        {
+            return self.fail_live(reason);
+        }
         self.take_machine_reports();
         let Some(run) = self.server.as_mut() else {
             return;
@@ -1682,6 +1777,16 @@ mod tests {
                 .expect("realtime audio without capture should be refused")
                 .as_str(),
             "Refusing to open a real audio device in a test without capture_path."
+        );
+    }
+
+    #[test]
+    fn unavailable_live_state_blocks_start_before_engine_discovery() {
+        let request = playback(FIXED);
+        let reason = request.queue.fail();
+        assert_eq!(
+            request.perform(Arc::default(), None, Arc::default()),
+            Err(reason)
         );
     }
 

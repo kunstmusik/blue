@@ -122,10 +122,10 @@ impl Schedule {
         &self,
         session: &mut EngineSession,
         cancelled: &AtomicBool,
-        log: &Log,
+        reporting: &Reporting<'_>,
     ) -> Result<bool, String> {
         let (doc, token, metering) = {
-            let mut state = self.lock();
+            let mut state = self.lock()?;
             let Some(doc) = state.track.queued.take() else {
                 return Ok(false);
             };
@@ -138,6 +138,8 @@ impl Schedule {
         if cancelled.load(Ordering::Acquire) || token.load(Ordering::Acquire) != doc.revision() {
             return Ok(true);
         }
+        self.check_health()?;
+        reporting.check_health()?;
         let mut body = String::new();
         let result = prepared
             .map_err(|e| DeliveryError::InvalidInput(e.to_string()))
@@ -145,7 +147,8 @@ impl Schedule {
                 body = candidate.authored_body().to_owned();
                 session.replace_orchestra_with_base(candidate, token.clone())
             });
-        self.lock().complete_track(&token, body, result, log)?;
+        self.lock()?
+            .complete_track(&token, body, result, reporting.log)?;
         Ok(true)
     }
 }
@@ -160,7 +163,7 @@ impl Player {
         run.schedule.as_ref()
     }
     pub(crate) fn track_apply_run(&self) -> Option<Arc<AtomicBool>> {
-        let state = self.track_schedule()?.lock();
+        let state = self.track_schedule()?.lock().ok()?;
         state.plan.as_ref()?.track_owner()?;
         state.active.then(|| self.server.as_ref().unwrap().token())
     }
@@ -168,7 +171,9 @@ impl Player {
         let Some(schedule) = self.track_schedule() else {
             return Status::Unavailable;
         };
-        let state = schedule.lock();
+        let Ok(state) = schedule.lock() else {
+            return Status::Unavailable;
+        };
         if !state.track_matches(doc, track) {
             return Status::Unavailable;
         }
@@ -201,7 +206,9 @@ impl Player {
         let Some(schedule) = self.track_schedule() else {
             return;
         };
-        let mut state = schedule.lock();
+        let Ok(mut state) = schedule.lock() else {
+            return;
+        };
         if !state.track_matches(doc, track) || state.track.desired.is_some() {
             return;
         }
@@ -212,7 +219,9 @@ impl Player {
     }
     pub(crate) fn cancel_track_apply(&mut self, track: &str) {
         if let Some(schedule) = self.server.as_ref().and_then(|r| r.schedule.as_ref()) {
-            let mut state = schedule.lock();
+            let Ok(mut state) = schedule.lock() else {
+                return;
+            };
             if state
                 .plan
                 .as_ref()
@@ -228,6 +237,7 @@ impl Player {
         self.track_schedule()
             .unwrap()
             .lock()
+            .unwrap()
             .track
             .desired
             .clone()
@@ -236,7 +246,7 @@ impl Player {
 
     #[cfg(test)]
     pub(crate) fn reject_test_track_apply(&self, token: &Arc<AtomicU32>, reason: &str) {
-        let mut state = self.track_schedule().unwrap().lock();
+        let mut state = self.track_schedule().unwrap().lock().unwrap();
         if state
             .track
             .desired
@@ -276,6 +286,27 @@ mod tests {
         state
             .complete_track(&token, body.into(), Ok((receipt, base)), &Log::default())
             .unwrap();
+    }
+
+    #[test]
+    fn cancelled_track_receipt_cannot_hide_uncertain_delivery_or_complete_a_retry() {
+        let mut state = State::default();
+        let old = Arc::new(AtomicU32::new(state.observed));
+        state.track.desired = Some(old.clone());
+        state.cancel_track();
+        let retry = Arc::new(AtomicU32::new(state.observed));
+        state.track.desired = Some(retry.clone());
+        let error = state
+            .complete_track(
+                &old,
+                String::new(),
+                Err(DeliveryError::Unresolved(EngineError::Timeout("apply"))),
+                &Log::default(),
+            )
+            .unwrap_err();
+        assert!(error.contains("could not be confirmed"));
+        assert!(state.track.receipt.is_none());
+        assert!(Arc::ptr_eq(state.track.desired.as_ref().unwrap(), &retry));
     }
 
     #[test]

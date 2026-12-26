@@ -206,3 +206,143 @@ fn two_projects_retire_every_run_without_adopting_delayed_replies(cx: &mut TestA
             .all(|player| player.upgrade().is_none())
     );
 }
+
+#[test]
+fn observation_fault_retires_only_its_pass_and_ignores_late_updates() {
+    for transport in [false, true] {
+        let mut player = Player::default();
+        let (_, pause) = player.install_test_ordinary_run(true).unwrap();
+        let run = player.server.as_ref().unwrap();
+        let cancelled = run.token();
+        let old = run.current.clone();
+        let fault = std::panic::catch_unwind(|| {
+            if transport {
+                let _guard = pause.lock().unwrap();
+                panic!("fault in Pause");
+            }
+            let mut state = old.lock().unwrap();
+            state.elapsed = Some(19.0);
+            panic!("fault in playback observation");
+        });
+        assert!(fault.is_err());
+        player.poll_server();
+        assert!(player.failed && player.server.is_none());
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(player.elapsed().is_none());
+        assert!(player.failure().unwrap().contains("observation failed"));
+        let (_, next) = player.install_test_ordinary_run(true).unwrap();
+        player
+            .server
+            .as_ref()
+            .unwrap()
+            .current
+            .lock()
+            .unwrap()
+            .elapsed = Some(1.5);
+        if transport {
+            old.lock().unwrap().elapsed = Some(88.0);
+        } else {
+            finish_pause_state(&pause, true);
+        }
+        player.poll_server();
+        assert_eq!(player.position, Some(1.5));
+        assert!(!next.lock().unwrap().paused);
+        assert!(
+            !player
+                .server
+                .as_ref()
+                .unwrap()
+                .token()
+                .load(Ordering::Acquire)
+        );
+        player.stop();
+    }
+}
+
+#[test]
+fn failed_live_queue_cannot_pause_or_target_the_next_score() {
+    let mut document = blue_data::project::ProjectDocument::default();
+    assert!(
+        document
+            .load_xml(test_support::SINE, "score.blue", "retire")
+            .ok
+    );
+    let saved = document.project().unwrap().save_xml();
+    let mut player = Player::default();
+    player.enable_preview_test(&document);
+    let (requests, _) = player.install_test_ordinary_run(true).unwrap();
+    let run = player.ordinary_pause_status().unwrap().run;
+    let queue = player.live.as_ref().unwrap().queue();
+    let fault = queue.fail();
+    assert_eq!(
+        player.command_ordinary_pause(run, OrdinaryPauseCommand::Pause),
+        Err(fault.clone())
+    );
+    assert!(requests.try_recv().is_err());
+    player.poll_server();
+    assert_eq!(player.failure(), Some(fault.as_str()));
+    assert!(player.live.is_none() && player.server.is_none());
+    assert_eq!(document.project().unwrap().save_xml(), saved);
+    player.enable_preview_test(&document);
+    let _next = player.install_test_ordinary_run(true).unwrap();
+    queue.notify("stale");
+    player.poll_server();
+    assert!(player.live.as_ref().unwrap().queue().check().is_ok());
+    assert!(!player.messages().contains("stale"));
+}
+
+#[test]
+fn worker_unwind_releases_the_generation_for_an_already_waiting_replay() {
+    let generation = Arc::new(Mutex::new(()));
+    let (ready, started) = mpsc::channel();
+    let (release, retire) = mpsc::channel();
+    let first = spawn_worker("failed-pass", generation.clone(), move || {
+        ready.send(()).unwrap();
+        retire.recv().unwrap();
+        panic!("injected performance failure");
+    })
+    .unwrap();
+    started.recv().unwrap();
+    let replay = spawn_worker("fresh-pass", generation.clone(), || Ok(())).unwrap();
+    assert!(!replay.is_finished());
+    release.send(()).unwrap();
+    assert!(first.join().is_err());
+    replay.join().unwrap().unwrap();
+    assert!(generation.try_lock().is_ok());
+}
+
+#[test]
+fn queued_pause_cannot_be_consumed_after_a_reporting_fault() {
+    let mut doc = blue_data::project::ProjectDocument::default();
+    assert!(doc.load_xml(test_support::SINE, "score.blue", "queued").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    for transport in [false, true] {
+        let (handle, pause) = pause_channel(1);
+        let queue = live::Queue::default();
+        let current = Mutex::default();
+        let reporting = Reporting {
+            pause: Some(&pause),
+            current: &current,
+            meters: None,
+            log: &Log::default(),
+            plan: &plan,
+            queue: &queue,
+        };
+        handle.requests.send(OrdinaryPauseCommand::Pause).unwrap();
+        reporting.check_health().unwrap();
+        if transport {
+            assert!(
+                std::panic::catch_unwind(|| {
+                    let _guard = pause.1.lock().unwrap();
+                    panic!("injected pause failure");
+                })
+                .is_err()
+            );
+        } else {
+            queue.fail();
+        }
+        assert!(reporting.next_pause(&pause.0).is_err());
+        assert!(queue.check().is_err());
+        assert_eq!(pause.0.try_recv().unwrap(), OrdinaryPauseCommand::Pause);
+    }
+}
