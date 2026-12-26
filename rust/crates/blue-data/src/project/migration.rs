@@ -1,5 +1,6 @@
 //! Project-wide XML upgrades. Moved elements retain their original diagnostic paths.
 mod audio_layers;
+mod panning;
 use super::timing;
 use super::xml::{Element, Issue, Result};
 
@@ -146,6 +147,9 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
             "Keep one unambiguous value.",
         ));
     }
+    if before([2, 3, 0]) {
+        upgrade_pattern_layers(&mut score)?;
+    }
     let mut old = root.take("timeContext");
     let mut current = score.take("timeContext");
     for context in old.iter_mut().chain(current.iter_mut()) {
@@ -167,6 +171,7 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
     }
     timing::migrate_tempo(root, &mut score)?;
     audio_layers::migrate(&mut score, root)?;
+    panning::migrate(root, &mut score, warnings)?;
     root.children.extend([props, score]);
     timing::prepare_states(root, warnings)?;
     root.shape(&["version"], SECTIONS, &[])
@@ -252,20 +257,37 @@ fn upgrade_full_scale(root: &mut Element) -> Result<()> {
     let Some(orc) = global.children.iter_mut().find(|c| c.name == "globalOrc") else {
         return Ok(());
     };
+    let source = orc.text()?;
+    if !source.contains("0dbfs") {
+        return Ok(());
+    }
+    // The shared Csound mask preserves byte offsets and newlines across
+    // block comments, quotes and extended strings. Never emit the mask.
+    let active = super::opcode::active_code_with_spans(source, |_, _| {});
     let mut old = None;
-    let mut lines = Vec::new();
-    for line in orc.text()?.split('\n') {
-        let code = line
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .split("//")
-            .next()
-            .unwrap_or("");
-        if let Some(value) = code
-            .trim_start()
-            .strip_prefix("0dbfs")
-            .and_then(|s| s.trim_start().strip_prefix('='))
+    // Character references can retain a CR even after XML normalization.
+    // Keep each surviving line's original separator, including mixed CRLF.
+    let mut retained = String::new();
+    let mut separator = "";
+    let mut start = 0;
+    let mut directive = false;
+    loop {
+        let length = source[start..]
+            .find(['\r', '\n'])
+            .unwrap_or(source.len() - start);
+        let end = start + length;
+        let line = &source[start..end];
+        let code = &active[start..end];
+        let mut keep = Some(line);
+        if code.trim_start().starts_with('#') {
+            directive = true;
+        }
+
+        if line.trim_start().starts_with("0dbfs")
+            && let Some(value) = code
+                .trim_start()
+                .strip_prefix("0dbfs")
+                .and_then(|s| s.trim_start().strip_prefix('='))
         {
             let value = value.trim();
             if value.is_empty() || old.is_some_and(|v| v != value) {
@@ -277,15 +299,56 @@ fn upgrade_full_scale(root: &mut Element) -> Result<()> {
                     "Keep a single nonempty 0dbfs setting.",
                 ));
             }
+            if directive {
+                return Err(orc.issue(
+                    "conflict", Some("0dbfs"), None,
+                    "A preprocessor directive precedes a historical 0dbfs assignment.",
+                    "Move the unconditional setting before directives or convert it in a compatible editor.",
+                ));
+            }
+            // Keep the historical whole-line grammar. A masked prefix or
+            // embedded span cannot be dropped or folded into a property.
+            let end = code.trim_end().len();
+            let tail = line[end..].trim_start();
+            if line[..end] != code[..end]
+                || !(tail.is_empty()
+                    || tail.starts_with(';')
+                    || tail.starts_with("//")
+                    || tail.starts_with("/*"))
+            {
+                return Err(orc.issue(
+                    "conflict",
+                    Some("0dbfs"),
+                    None,
+                    "Cannot isolate a historical 0dbfs assignment from surrounding Csound text.",
+                    "Place the assignment on its own line outside comments and strings.",
+                ));
+            }
+            // Never orphan the closing delimiter of a trailing block.
+            keep = tail.starts_with("/*").then_some(&line[end..]);
             old = Some(value);
-        } else {
-            lines.push(line);
+        }
+        if let Some(text) = keep {
+            retained.push_str(separator);
+            retained.push_str(text);
+        }
+        if end == source.len() {
+            break;
+        }
+        start = end
+            + if source[end..].starts_with("\r\n") {
+                2
+            } else {
+                1
+            };
+        if keep.is_some() {
+            separator = &source[end..start];
         }
     }
     let Some(value) = old.map(str::to_owned) else {
         return Ok(());
     };
-    orc.content = lines.join("\n");
+    orc.content = retained;
     let path = orc.path.clone();
     let mut props = root
         .take("projectProperties")
@@ -327,5 +390,48 @@ fn upgrade_full_scale(root: &mut Element) -> Result<()> {
         }
     }
     root.children.push(props);
+    Ok(())
+}
+
+// The 2.3 beta writer placed rows directly inside patternsLayerGroup.
+// Validate the destination before moving any rows into it.
+fn upgrade_pattern_layers(score: &mut Element) -> Result<()> {
+    for group in score
+        .children
+        .iter_mut()
+        .filter(|n| n.name == "patternsLayerGroup")
+    {
+        if let Some(second) = group.many("patternLayers").nth(1) {
+            return Err(second.issue(
+                "cardinality",
+                Some("patternLayers"),
+                None,
+                "Duplicate pattern layer container.",
+                "Keep one patternLayers container.",
+            ));
+        }
+        if group.one("patternLayer").is_none() {
+            continue;
+        }
+        let mut layers = group
+            .take("patternLayers")
+            .unwrap_or_else(|| Element::container("patternLayers", group.path.clone()));
+        if !layers.children.is_empty() {
+            return Err(group.issue(
+                "conflict",
+                None,
+                None,
+                "Direct beta pattern layers compete with a populated current container.",
+                "Choose one unambiguous pattern layer sequence.",
+            ));
+        }
+        layers.shape(&[], &[], &[])?;
+        let (rows, others) = std::mem::take(&mut group.children)
+            .into_iter()
+            .partition(|n| n.name == "patternLayer");
+        layers.children = rows;
+        group.children = others;
+        group.children.push(layers);
+    }
     Ok(())
 }

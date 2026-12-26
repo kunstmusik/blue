@@ -46,6 +46,8 @@ mod instrument_udos;
 mod ladspa;
 mod layers;
 mod legacy_audio_layers;
+mod legacy_panning;
+mod legacy_patterns;
 mod library_instrument_automation;
 mod library_instruments_effects;
 mod line_editing;

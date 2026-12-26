@@ -132,6 +132,29 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
       '<globalOrcSco><globalOrc>  ; keep\n  0dbfs = 1 ; historical\n0dbfs=1 // repeated\n gkValue init 5\n</globalOrc></globalOrcSco><score>',
     );
   add('migrate historical full scale', old);
+  // Pin the live TS bug on the exact historical input. Rust gets that
+  // same input but must match the complete XML of the intended state.
+  const withCode = (code) => old.replace(/<globalOrc>[^<]*/, '<globalOrc>' + code);
+  const block = '/*\n0dbfs = 2\n*/';
+  for (const [caseName, original, tsBody, retained, active] of [
+    ['comment', block, '/*\n*/', block, false],
+    ['literal', 'Sx = {{\n0dbfs = 2\n}}', 'Sx = {{\n}}', 'Sx = {{\n0dbfs = 2\n}}', false],
+    ['real and commented', block + '\n0dbfs=1 ; real', null, block, true],
+  ]) {
+    const expected = withCode(retained).replace('2.1.9', '2.1.10');
+    add('historical full scale ' + caseName, withCode(original), {
+      compile: null,
+      historicalFullScale: {
+        tsBody,
+        expected: active
+          ? expected.replace(
+              '<projectProperties>',
+              '<projectProperties><useZeroDbFS>true</useZeroDbFS><diskUseZeroDbFS>true</diskUseZeroDbFS>',
+            )
+          : expected,
+      },
+    });
+  }
   bad('contradictory historical full scale', old.replace('0dbfs=1', '0dbfs=2'));
   bad(
     'disabled historical full scale',

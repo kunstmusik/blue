@@ -10,6 +10,7 @@ import { lineCases } from './lines9.mjs';
 import { objectCases } from './objects7.mjs';
 import { widgetCases } from './widgets7.mjs';
 import { processorCases7 } from './processors7.mjs';
+import { panningCases } from './panning.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
@@ -560,6 +561,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       csdIncludes = [],
       controlledHeap = false,
       patternOracle,
+      historicalFullScale,
     } = {},
   ) {
     if (
@@ -570,7 +572,25 @@ export function projectSuite(matches, prefixes = new Map()) {
       assert.ok(xml !== sparse && xml !== canonical, 'Fixture was unchanged for ' + name);
     }
     const prefix = prefixes.get(name) ?? 'param-' + randomUUID();
-    const report = readProjectXml(xml, { kind: 'project', label: name });
+    const source = { kind: 'project', label: name };
+    let report = readProjectXml(xml, source);
+    if (historicalFullScale) {
+      const { tsBody, expected } = historicalFullScale;
+      if (tsBody === null) {
+        assert.equal(report.ok, false, name);
+        assert.equal(report.diagnostics.at(-1).code, 'conflict', name);
+      } else {
+        assert.equal(report.ok, true, name);
+        assert.equal(report.value.getGlobalOrcSco().getGlobalOrc(), tsBody, name);
+        const props = report.value.getProjectProperties();
+        assert.deepEqual(
+          [props.useZeroDbFS, props.diskUseZeroDbFS, props.zeroDbFS, props.diskZeroDbFS],
+          [true, true, '2', '2'],
+          name,
+        );
+      }
+      report = readProjectXml(expected, source);
+    }
     assert.equal(report.ok, !reject, name + ' ' + JSON.stringify(report.diagnostics));
     const playback = !!compile && compile !== 'invalidEdit';
     const runtime = runtimeNames.has(name);
@@ -1069,6 +1089,7 @@ add('historical live object without ID', canonical.replace('<null/>', '<liveObje
   missingLiveId: true,
 });
 historicalCases({ add, sparse });
+panningCases({ add, sparse, canonical });
 family = 'score';
 const launcherStudy = readFileSync(
   new URL('../crates/blue-host/tests/fixtures/clips-launcher.blue', import.meta.url),

@@ -44,6 +44,26 @@ export function historicalCases({ add, sparse }) {
     test('PianoRoll scale ' + name, sparse.replace('</soundLayer>', xml + '</soundLayer>'), reject);
   }
   const score = (data) => sparse.replace('<score>', '<score>' + data);
+  const rows =
+    '<patternLayer name="First" solo="true"><patternData>0101</patternData></patternLayer><patternLayer name="Second" muted="true"/>';
+  for (const [version, wrapper, reject] of [
+    ['2.2.9', ''],
+    ['2.3.0_beta1', '<patternLayers/>'],
+    ['2.3.0_dev', ''],
+    ['2.3.0', '', true],
+    ['2.3.1_beta1', '', true],
+    ['2.2.0', '<patternLayers/><patternLayers/>', true],
+    ['2.2.0', '<patternLayers><patternLayer/></patternLayers>', true],
+    ['2.2.0', '<patternLayers extra="x"/>', true],
+  ]) {
+    const input = sparse
+      .replace(
+        '  </score>',
+        '<patternsLayerGroup>' + wrapper + rows + '</patternsLayerGroup>  </score>',
+      )
+      .replace('2.10.1', version);
+    test('direct pattern layers ' + version + ' ' + wrapper, input, reject);
+  }
   const poly = (data) => sparse.replace('<startTime ', data + '<startTime ');
   const tempo =
     '<tempo><enabled>false</enabled><visible>true</visible><line min="60" max="180"><points>0,0.25 4,0.5</points></line></tempo>';

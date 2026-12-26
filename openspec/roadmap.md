@@ -408,7 +408,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 - **210b. [Project loading and migration audit](changes/audit-project-loading-and-migrations/proposal.md).** Gate release on the [Java and TypeScript migration crosswalk](specs/project-xml/migration-audit.md), historical regressions and reviewed fixes beyond the bundled corpus.
 
-- **210c–e. Migration fixes.** Verify [project upgrades](changes/migrate-patterns-panning-and-full-scale/proposal.md), [reusable resource aliases](changes/restore-processor-and-polyobject-aliases/proposal.md) and [processor payloads](changes/retain-historical-processor-values/proposal.md) independently.
+- **210c–e. Migration fixes.** Verify [project upgrades](specs/project-xml/evidence.md#phase-210c-project-upgrades), [reusable resource aliases](changes/restore-processor-and-polyobject-aliases/proposal.md) and [processor payloads](changes/retain-historical-processor-values/proposal.md) independently.
 
 - **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate. See [211a Two-way authored composition exchange](changes/exchange-authored-composition/proposal.md), [211b Exchanged composition audio](changes/compare-exchanged-composition-audio/proposal.md).
 

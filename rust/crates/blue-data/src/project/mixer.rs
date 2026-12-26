@@ -41,7 +41,7 @@ const METER_PROFILES: [&str; 5] = [
     "k12-rms-peak",
 ];
 const DEFAULT_PAN_LAW_DB: f64 = -3.0;
-const PAN_LAWS_DB: [f64; 4] = [0.0, DEFAULT_PAN_LAW_DB, -4.5, -6.0];
+pub(super) const PAN_LAWS_DB: [f64; 4] = [0.0, DEFAULT_PAN_LAW_DB, -4.5, -6.0];
 
 const LISTS: [(&str, &str); 2] = [("channels", "Orchestra"), ("subChannels", "SubChannels")];
 
