@@ -859,9 +859,7 @@ credential and copy the configuration again.
 
 While OSC is on, any device on your network can start and stop playback and
 move the saved start position, which marks the project as changed. Each such
-message adds its own undo step. OSC has no password and listens for UDP on every IPv4 interface. It accepts only
-the Score and Blue Live messages listed in Settings, and drops them while no
-project is open.
+message adds its own undo step. OSC has no password and listens for UDP on every IPv4 interface. It matches the seven Score and Blue Live address prefixes listed in Settings in order, including addresses with additional trailing text. Matching is case-sensitive. Supported arguments are validated and ignored. Messages without an open project are dropped.
 
 MCP listens on the loopback address only. Its access key is kept in the system
 credential store, never in Blue's settings. Without a store, the key lasts until
