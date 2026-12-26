@@ -1,12 +1,15 @@
 //! Tab and title-bar menus capture a specific group. A callback for an old
 //! menu cannot operate on whichever tab happens to have focus later.
 use super::{Pane, Workbench, locations::locate};
-use crate::menus::bounded_popup;
+use crate::{menus::bounded_popup, style::unit};
 use gpui_kit::{
     component::{
+        IconName, Sizable,
+        button::{Button, ButtonVariants},
         dock::*,
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
     },
+    prelude::FluentBuilder,
     *,
 };
 
@@ -39,6 +42,35 @@ impl Target {
             && (!group
                 || super::origin::Origin::capture(area, self.panel)
                     .is_some_and(|o| o.peers == self.peers))
+    }
+
+    fn can_close_tab(&self, area: &DockArea) -> bool {
+        self.applies(area, false) && allows_close(area, self.edge, self.host.is_some())
+    }
+
+    fn close_tab(&self, window: &mut Window, cx: &mut App) {
+        if let Some(host) = self.host {
+            if window.window_handle() == host {
+                self.dispatch_from_child(host, Command::Close(false), cx);
+            }
+            return;
+        }
+        _ = self.owner.update(cx, |owner, cx| {
+            if !Workbench::owns_window(window, cx)
+                || !self.can_close_tab(owner.area.read(cx))
+                || !owner.settle_frame_change(window, cx)
+                || !self.can_close_tab(owner.area.read(cx))
+            {
+                return;
+            }
+            let Some(pane) = owner.pane_by_id(self.panel) else {
+                return;
+            };
+            owner.locations.remember(owner.area.read(cx));
+            owner
+                .area
+                .update(cx, |area, cx| area.remove_panel(pane, window, cx));
+        });
     }
 
     fn dispatch_from_child(&self, host: AnyWindowHandle, command: Command, cx: &mut App) {
@@ -175,6 +207,23 @@ impl Target {
     }
 }
 
+// A detached frame may close its last tab. The main editor must
+// retain a center unless its dock explicitly permits an empty one.
+fn allows_close(area: &DockArea, edge: DockPlacement, floating: bool) -> bool {
+    !area.is_locked()
+        && (floating || !area.is_zoomed())
+        && match edge {
+            DockPlacement::Center => {
+                floating
+                    || area.is_center_emptiable()
+                    || area
+                        .layout(edge)
+                        .is_some_and(|tree| tree.panels().nth(1).is_some())
+            }
+            _ => area.is_dock_open(edge),
+        }
+}
+
 impl Pane {
     fn target(&self, panel: PanelId, cx: &App) -> Option<Target> {
         let owner = self.owner.upgrade()?;
@@ -185,7 +234,7 @@ impl Pane {
         let slot = origin.slot;
         let center = slot.placement == DockPlacement::Center && !area.is_center_emptiable();
         let count = area.layout(slot.placement)?.panels().count();
-        if self.key == super::registry::PanelKey::Source || (host.is_none() && area.is_locked()) {
+        if !self.key.closable() || (host.is_none() && area.is_locked()) {
             return None;
         }
         let group_allowed = (!center || count > origin.peers.len())
@@ -219,14 +268,64 @@ impl Pane {
 
     pub(super) fn tab_title(&self, cx: &Context<Self>) -> AnyElement {
         let title = self.title;
-        if self.key == super::registry::PanelKey::Source {
+        if !self.key.closable() {
             return title.into_any_element();
         }
         let pane = cx.weak_entity();
+        let group = self.key.name();
+        // Only resolve menu commands and sibling policies on click.
+        let panel = cx.entity_id().into();
+        let close = self.owner.upgrade().and_then(|owner| {
+            let shell = owner.read(cx);
+            let host = shell.frames.host(panel);
+            let area = host.as_ref().map_or(&shell.area, |(_, area)| area).read(cx);
+            let slot = locate(area, panel)?;
+            allows_close(area, slot.placement, host.is_some())
+                .then_some((slot, host.map(|(handle, _)| handle)))
+        });
         div()
             .id(("dock-tab", cx.entity_id()))
             .debug_selector(move || format!("blue-tab-{title}"))
             .child(title)
+            .when_some(close, |tab, (slot, host)| {
+                let pane = pane.clone();
+                // Kit already pads each side by 0.75rem. Extend hover into
+                // that inset and reserve the same space around the label.
+                tab.group(group)
+                    .flex()
+                    .items_center()
+                    .mx(rems(-0.75))
+                    .px(unit(24.))
+                    .h_full()
+                    .child(
+                        div()
+                            .absolute()
+                            .right(unit(2.))
+                            .invisible()
+                            .group_hover(group, |style| style.visible())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new(("close-panel", cx.entity_id()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tab_stop(false)
+                                    .accessibility_label(format!("Close {title}"))
+                                    .debug_selector(move || format!("blue-close-tab-{title}"))
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(pane) = pane.upgrade()
+                                            && let Some(target) = pane.read(cx).target(panel, cx)
+                                            && target.host == host
+                                            && target.node == slot.node
+                                            && target.edge == slot.placement
+                                        {
+                                            target.close_tab(window, cx);
+                                        }
+                                    }),
+                            ),
+                    )
+            })
             .context_menu(move |menu, window, cx| {
                 let Some(view) = pane.upgrade() else {
                     return menu;
@@ -299,6 +398,171 @@ mod tests {
         self as gpui, Modifiers, MouseButton, TestAppContext, base::test_support::snapshots,
         component::Theme, px, size, test::TestWindowExt,
     };
+
+    #[gpui::test]
+    fn hover_close_stays_balanced_and_closes_only_the_inactive_tab(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        crate::test_support::open_editor_and_output(&mut view);
+        let mods = Modifiers::default();
+        let output = view.debug_bounds("blue-tab-Output").unwrap();
+        let editor = view.debug_bounds("blue-tab-Score Object Editor").unwrap();
+        let button = "blue-close-tab-Output";
+        assert!(view.debug_bounds(button).is_none());
+        // The first four pixels belong to the bottom dock resize handle.
+        // Approach above the button itself, within the tab's hit region.
+        let top = gpui::point(output.center().x, output.top() + px(4.));
+        view.simulate_mouse_move(top, None, mods);
+        view.run_until_parked();
+        let close = view.debug_bounds(button).unwrap();
+        assert!(output.contains(&close.center()));
+        assert!(top.y < close.top());
+        assert_eq!(view.debug_bounds("blue-tab-Output"), Some(output));
+        assert_eq!(
+            view.debug_bounds("blue-tab-Score Object Editor"),
+            Some(editor)
+        );
+        view.simulate_mouse_move(editor.center(), None, mods);
+        view.run_until_parked();
+        assert!(view.debug_bounds(button).is_none());
+        assert_eq!(view.debug_bounds("blue-tab-Output"), Some(output));
+        view.simulate_mouse_move(close.center(), None, mods);
+        view.run_until_parked();
+        view.simulate_click(close.center(), mods);
+        view.run_until_parked();
+        assert!(view.debug_bounds("blue-tab-Output").is_none());
+        assert!(view.debug_bounds("blue-tab-Score Object Editor").is_some());
+        view.update(|_, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!()
+            };
+            assert!(!project.read(cx).history().unwrap().dirty());
+        });
+        view.dispatch_action(crate::ShowOutput);
+        view.run_until_parked();
+        assert!(view.debug_bounds("blue-tab-Output").is_some());
+    }
+
+    #[gpui::test]
+    fn dragging_from_close_does_not_move_select_or_close_the_tab(cx: &mut TestAppContext) {
+        use crate::workbench::{locations::selected, registry::PanelKey};
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        crate::test_support::open_editor_and_output(&mut view);
+        let mods = Modifiers::default();
+        let output = view.debug_bounds("blue-tab-Output").unwrap();
+        view.simulate_mouse_move(output.center(), None, mods);
+        view.run_until_parked();
+        let press = view.debug_bounds("blue-close-tab-Output").unwrap().center();
+        view.simulate_mouse_move(press, None, mods);
+        view.simulate_mouse_down(press, MouseButton::Left, mods);
+        view.simulate_mouse_move(output.center(), MouseButton::Left, mods);
+        view.update(|_, cx| assert!(!cx.has_active_drag()));
+        view.simulate_mouse_up(output.center(), MouseButton::Left, mods);
+        view.run_until_parked();
+        assert_eq!(view.debug_bounds("blue-tab-Output"), Some(output));
+        view.update(|_, cx| {
+            let shell = shell.read(cx);
+            let pane = shell.pane_for(PanelKey::ScoreEditor, cx).unwrap();
+            assert!(selected(shell.area.read(cx), pane.entity_id().into()));
+        });
+    }
+
+    #[gpui::test]
+    fn fullscreen_blocks_hover_and_stale_close_until_restore(cx: &mut TestAppContext) {
+        use crate::workbench::registry::PanelKey;
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        crate::test_support::open_editor_and_output(&mut view);
+        let (area, target) = view.update(|window, cx| {
+            let shell = shell.read(cx);
+            let pane = shell.pane_for(PanelKey::Output, cx).unwrap();
+            let target = pane.read(cx).target(pane.entity_id().into(), cx).unwrap();
+            let area = shell.area.clone();
+            area.update(cx, |area, cx| area.set_zoomed_in(target.node, window, cx));
+            (area, target)
+        });
+        view.run_until_parked();
+        for zoomed in [true, false] {
+            let at = view.debug_bounds("blue-tab-Output").unwrap().center();
+            view.simulate_mouse_move(at, None, Modifiers::default());
+            view.run_until_parked();
+            assert_eq!(view.debug_bounds("blue-close-tab-Output").is_none(), zoomed);
+            if zoomed {
+                view.update(|window, cx| {
+                    target.close_tab(window, cx);
+                    assert!(area.read(cx).panel(target.panel).is_some());
+                    area.update(cx, |area, cx| area.set_zoomed_out(window, cx));
+                });
+                view.run_until_parked();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn hover_close_retires_the_last_floating_tab_only(cx: &mut TestAppContext) {
+        use crate::workbench::registry::PanelKey;
+        use gpui_kit::VisualTestContext;
+        let (_dir, shell, mut main) = open_score(cx, SINE, true);
+        main.dispatch_action(crate::ShowOutput);
+        main.run_until_parked();
+        let id = main.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                let id = owner
+                    .pane_for(PanelKey::Output, cx)
+                    .unwrap()
+                    .entity_id()
+                    .into();
+                owner.float_panels(id, false, window, cx);
+                id
+            })
+        });
+        main.run_until_parked();
+        let host = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+        let mut child = VisualTestContext::from_window(host, cx);
+        let at = child.debug_bounds("blue-tab-Output").unwrap().center();
+        child.simulate_mouse_move(at, None, Modifiers::default());
+        child.run_until_parked();
+        let close = child.debug_bounds("blue-close-tab-Output").unwrap();
+        child.simulate_click(close.center(), Modifiers::default());
+        main.run_until_parked();
+        cx.read(|cx| {
+            assert!(shell.read(cx).frames.host(id).is_none());
+            assert_eq!(cx.windows().len(), 1);
+        });
+        assert!(main.debug_bounds("blue-tab-Score").is_some());
+    }
+
+    #[gpui::test]
+    fn tab_close_respects_pending_project_close_and_cancel(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        crate::test_support::open_editor_and_output(&mut view);
+        let draft = view.update(|window, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!()
+            };
+            let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+            draft.update(cx, |state, cx| state.set_value("unsaved draft", window, cx));
+            draft
+        });
+        view.run_until_parked();
+        view.dispatch_action(crate::CloseWindow);
+        view.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        let at = view
+            .debug_bounds("blue-tab-Score Object Editor")
+            .unwrap()
+            .center();
+        view.simulate_mouse_move(at, None, Modifiers::default());
+        view.run_until_parked();
+        let close = view
+            .debug_bounds("blue-close-tab-Score Object Editor")
+            .unwrap();
+        view.simulate_click(close.center(), Modifiers::default());
+        view.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        view.run_until_parked();
+        assert!(view.debug_bounds("blue-tab-Score Object Editor").is_some());
+        view.update(|_, cx| assert_eq!(draft.read(cx).value().as_ref(), "unsaved draft"));
+    }
 
     #[gpui::test]
     fn zoomed_tab_menu_reveals_last_command_and_allows_escape(cx: &mut TestAppContext) {
