@@ -1087,6 +1087,65 @@ mod tests {
     }
 
     #[test]
+    fn height_batch_is_stored_only_and_survives_a_save_conflict() {
+        use blue_data::project::{LayerEdit, LayerHeightUpdate, LiveEdit};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("layers.blue");
+        let copy = dir.path().join("copy.blue");
+        fs::write(
+            &file,
+            include_str!("../../../../rust/fixtures/score-layer-context.blue"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
+        let original = xml(&session);
+        let doc = session.document().unwrap();
+        let rows = &doc.keyed_score_timeline()[0].layers;
+        let updates = rows
+            .iter()
+            .take(2)
+            .enumerate()
+            .map(|(i, row)| LayerHeightUpdate {
+                target: row.key.to_opaque_id(),
+                height: 55 + i as i64,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(updates.len(), 2);
+        let patch = doc.layer_patch(updates[0].target.clone(), LayerEdit::SetHeights { updates });
+        let edit = Edit::Operation(ProjectOperation::Layer(patch), "Resize Layers", None);
+        fs::write(&file, "newer content").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let reconcile = |change: Option<(&blue_data::project::ProjectDocument, LiveEdit)>| {
+            assert!(matches!(change, Some((_, LiveEdit::Stored))));
+            calls.set(calls.get() + 1);
+        };
+        let result = session
+            .execute_with_playback(edit, Some(Save::Existing), reconcile)
+            .unwrap();
+        assert!(result.publication.is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "newer content");
+        assert!(session.history().unwrap().dirty());
+        assert_eq!(
+            session.history().unwrap().undo_label(),
+            Some("Resize Layers")
+        );
+        let edited = xml(&session);
+        assert_ne!(edited, original);
+        session
+            .execute_with_playback(Edit::Undo, None, reconcile)
+            .unwrap();
+        assert_eq!(xml(&session), original);
+        assert!(!session.history().unwrap().dirty());
+        let saved = session
+            .execute_with_playback(Edit::Redo, Some(Save::New(&copy)), reconcile)
+            .unwrap();
+        assert_eq!(saved.publication.unwrap(), Publication::Retargeted);
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(xml(&ProjectSession::open(copy, true, None, None)), edited);
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
     fn remove_layers_reconciles_playback_and_survives_branch_and_save_conflict() {
         use blue_data::project::StructureEdit;
         let dir = tempfile::tempdir().unwrap();

@@ -2006,3 +2006,31 @@ passed all 102 explicitly selected silent desktop engine tests serially
 render workflows and three mixer cases previously rejected by the device
 guard. The macOS desktop suite with the concurrent layer work passed 1,856
 tests with 110 ignored. No audible or hardware claim.
+
+## Phase 199b Layer heights
+
+Compared Electron’s layer headers, height menus and group controls with the
+GPUI Score using the layer-context fixture with Lower at 57 logical pixels.
+On macOS, simulated the selected range and opened menus in running Electron
+and the GPUI capture harness at 1200×768 / 100% and 900×650 / 120%, scale 2.
+Both show the selected rows, mixed-height state, presets, custom value and
+reset, with the constrained popup opening above. GPUI retains a separate
+group banner and disables some multi-row insertion actions Electron hides.
+These comparisons cover the dark theme and menu geometry. Focus and input
+behavior were checked through simulated events, not physical input.
+
+The height handle previews independent clamping. Tests cover stale hosts,
+lost focus, Escape, the overlap floor, preserving typed or composing
+values, Pattern ranges, arrows, Shift, Home/End and opening the menu
+without transport. Wheel arbitration checks macOS and non-macOS modifier
+rules including precise pinch and active drag. The save-conflict session
+test observes only stored changes on edit, undo and redo and reloads a new
+copy without overwriting an external file.
+
+Independent review led to tighter draft, fixed-row, drag and wheel guards.
+The macOS desktop check passed 1,856 tests (110 ignored), both Clippy
+passes and build. The additional save-conflict test passed separately.
+Workspace tests, portable verification, lint, OpenSpec and whitespace
+checks cover this batch. Original work in the existing GPL scope, no new
+dependencies, Node services or distribution changes. Physical trackpads,
+detached native menus and Windows/Linux presentation remain unverified.

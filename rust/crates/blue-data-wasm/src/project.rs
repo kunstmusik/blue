@@ -465,7 +465,7 @@ impl Project {
         Ok(serde_json::to_string(&self.0.score_layer_targets())?)
     }
 
-    /// Change one layer property at the patch revision. Return whether it changed.
+    /// Change layer properties or a group height default at the patch revision. Return whether it changed.
     #[wasm_bindgen(js_name=applyLayer)]
     pub fn apply_layer(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Layer(serde_json::from_str(patch)?);

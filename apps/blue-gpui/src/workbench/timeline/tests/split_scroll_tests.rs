@@ -1,6 +1,37 @@
 use super::*;
 use gpui::{MouseButton::Left, ScrollDelta};
 
+#[test]
+fn wheel_gestures_belong_to_the_same_command_over_rows_and_empty_space() {
+    use super::super::{
+        ScoreWheel::{Height, Scroll, Zoom},
+        score_wheel,
+    };
+
+    let mut event = gpui::ScrollEvent {
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        ..Default::default()
+    };
+    assert_eq!(score_wheel(&event, false), Height);
+    assert_eq!(score_wheel(&event, true), Zoom);
+    event.delta = ScrollDelta::Pixels(point(px(0.), px(-49.)));
+    assert_eq!(score_wheel(&event, false), Zoom);
+    event.delta = ScrollDelta::Pixels(point(px(0.), px(-50.)));
+    assert_eq!(score_wheel(&event, false), Height);
+    event.modifiers.platform = true;
+    assert_eq!(score_wheel(&event, true), Height);
+    event.modifiers.shift = true;
+    assert_eq!(score_wheel(&event, false), Scroll);
+    assert_eq!(score_wheel(&event, true), Scroll);
+    event.modifiers.alt = true;
+    assert_eq!(score_wheel(&event, true), Zoom);
+    assert_eq!(score_wheel(&event, false), Zoom);
+}
+
 fn tall_score_xml() -> String {
     let end = TARGETS.rfind("</soundLayer>").unwrap() + "</soundLayer>".len();
     format!(

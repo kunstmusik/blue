@@ -856,6 +856,14 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       const [layer] = group.layers;
       const [object] = layer.objects;
       const { document, revision } = project.patch(null, {});
+      for (const target of [group.key, object.key]) {
+        project.applyLayer({
+          document,
+          revision,
+          target,
+          op: { type: 'setDefaultHeight', index: 2 },
+        });
+      }
       const ops: StructureEdit[] = [
         { type: 'createPianoRoll', layer: layer.key, start: 0 },
         { type: 'createPatternObject', layer: layer.key, start: 1.25 },
@@ -924,6 +932,17 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyLayer({ ...patch, op: { type: 'applyColorToAllClips' } });
       // @ts-expect-error Propagation uses the current layer color
       project.applyLayer({ ...patch, op: { type: 'applyColorToAllClips', color: 123 } });
+      project.applyLayer({
+        ...patch,
+        op: { type: 'setHeights', updates: [{ target: id, height }] },
+      });
+      project.applyLayer({ ...patch, op: { type: 'resetHeights', layers: [id] } });
+      // @ts-expect-error A batch update requires named fields
+      project.applyLayer({ ...patch, op: { type: 'setHeights', updates: [[id, height]] } });
+      // @ts-expect-error A reset requires layer keys
+      project.applyLayer({ ...patch, op: { type: 'resetHeights', layers: [1] } });
+      // @ts-expect-error The group default uses a preset index
+      project.applyLayer({ ...patch, op: { type: 'setDefaultHeight', height } });
       // @ts-expect-error the height must be in logical pixels
       project.applyLayer({ ...patch, op: { type: 'setHeight', height: '44' } });
       // @ts-expect-error layer operations cannot restore history records

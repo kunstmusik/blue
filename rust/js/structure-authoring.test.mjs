@@ -53,9 +53,37 @@ test(
     apply({ type: 'moveGroup', group: group.key, index: 0 });
     assert.equal(project.keyedScoreTimeline()[0].layers[0].objects[0].key, poly.key);
     const children = () => project.keyedScoreTimeline()[0].layers[0].objects[0].layers;
+    const editHeight = (target, op) => project.applyLayer({ ...patch(op), target });
+    const preset = { type: 'setDefaultHeight', index: 8 };
+    assert.equal(editHeight(poly.key, preset), true);
+    assert.equal(editHeight(poly.key, preset), false);
+    assert.equal(children()[0].height, child.height);
     apply({ type: 'addLayer', group: poly.key, index: 0 });
     const [inserted] = children();
     assert.notEqual(inserted.key, child.key);
+    assert.equal(inserted.height, 198);
+    const updates = [
+      { target: child.key, height: 55 },
+      { target: inserted.key, height: 660 },
+    ];
+    const batch = { type: 'setHeights', updates };
+    const staleHeights = { ...patch(batch), target: child.key };
+    assert.throws(() => editHeight(extraLayer.key, batch));
+    assert.equal(editHeight(inserted.key, batch), true);
+    assert.throws(() => project.applyLayer(staleHeights), /stale/i);
+    assert.equal(editHeight(child.key, batch), false);
+    assert.deepEqual(
+      children().map((row) => row.height),
+      [660, 55],
+    );
+    assert.equal(
+      editHeight(child.key, { type: 'resetHeights', layers: [child.key, inserted.key] }),
+      true,
+    );
+    assert.deepEqual(
+      children().map((row) => row.height),
+      [198, 198],
+    );
     apply({ type: 'moveLayer', layer: child.key, index: 0 });
     assert.deepEqual(
       children().map((row) => row.key),
@@ -74,6 +102,7 @@ test(
     assert.throws(() => project.applyStructure(patch({ ...remove, removeEmptyGroups: true })));
     apply(remove);
     const beforeRejected = project.patch(null, {});
+    assert.throws(() => editHeight(child.key, batch));
     assert.throws(() =>
       project.applyStructure(patch({ ...remove, layers: [child.key, inserted.key] })),
     );

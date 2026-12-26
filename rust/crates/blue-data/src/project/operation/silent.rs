@@ -38,6 +38,9 @@ impl UndoOperation {
             } => match edit {
                 LayerEdit::Rename { .. }
                 | LayerEdit::SetHeight { .. }
+                | LayerEdit::SetHeights { .. }
+                | LayerEdit::ResetHeights { .. }
+                | LayerEdit::SetDefaultHeight { .. }
                 | LayerEdit::ResetHeight
                 | LayerEdit::SetColor { .. }
                 | LayerEdit::ApplyColorToAllClips => true,

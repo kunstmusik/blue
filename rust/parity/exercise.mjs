@@ -433,6 +433,23 @@ function exerciseLayers(handle, edits, reload) {
   expectError(() => apply({ ...patch, op: { ...op, history: true } }));
   expectError(() => apply({ ...patch, history: true }));
   expectError(() => apply({ ...patch, op: { type: 'setHeight', height: 22.5 } }));
+  const groups = JSON.parse(handle.keyedScoreTimeline());
+  for (const update of [
+    [target, 55],
+    { target, height: 55, extra: true },
+    { target, height: 22.5 },
+  ]) {
+    expectError(() => apply({ ...patch, op: { type: 'setHeights', updates: [update] } }));
+  }
+  expectError(() => apply({ ...patch, op: { type: 'resetHeights', layers: [target], extra: 1 } }));
+  expectError(() =>
+    apply({
+      ...patch,
+      target: groups[0].key,
+      op: { type: 'setDefaultHeight', index: 1, extra: 1 },
+    }),
+  );
+  expectError(() => apply({ ...patch, op: { type: 'restoreHeights', layers: [target] } }));
   expectError(() => apply({ ...patch, op: { type: 'setColor', color: 4294967296 } }));
   expectError(() => apply({ ...patch, target: JSON.parse(targets)[0].id }));
   if (save() !== before.xml || handle.revision() !== revision)
@@ -441,8 +458,16 @@ function exerciseLayers(handle, edits, reload) {
   const steps = edits.map(({ path, op, code, rejected }) => {
     const current = handle.revision();
     const previous = save();
-    const { id } = before.layers.find((layer) => layer.path.join('/') === path.join('/'));
-    let patch = { document, revision: current, target: id, op };
+    const rowId = (slots) =>
+      before.layers.find((layer) => layer.path.join('/') === slots.join('/')).id;
+    const id = path.length === 1 ? groups[path[0]].key : rowId(path);
+    if (op?.type === 'setHeights')
+      op = {
+        ...op,
+        updates: op.updates.map(({ target, height }) => ({ target: rowId(target), height })),
+      };
+    if (op?.type === 'resetHeights') op = { ...op, layers: op.layers.map(rowId) };
+    const patch = { document, revision: current, target: id, op };
     let submit = () => apply(patch);
     if (code) {
       const [text, comment] = code;

@@ -1,8 +1,9 @@
 //! Header menus share the canvas popup's owner, revision and dismissal checks.
 //! The selected range belongs to the press. An outside press never selects it.
-use super::super::layer_controls::{DraftKind, LayerScope, MIN_HEIGHT};
+mod heights;
 use super::*;
 use blue_data::project::LayerEdit;
+use heights::Heights;
 
 #[derive(Clone)]
 pub(super) struct Menu {
@@ -214,7 +215,8 @@ impl Menu {
         };
         if !s.placement_mode() || section.kind == "nested" && !section.placement_enabled {
             return if layer.default_height.is_some() {
-                self.heights(menu, &scope, layer.height, section.kind == "tracks")
+                Heights::single(&scope, layer.height, section.kind == "tracks")
+                    .items(self, menu, window, cx)
             } else {
                 menu
             };
@@ -302,52 +304,28 @@ impl Menu {
             .item(self.edit("Push Up", selection.push(&sections, false)))
             .item(self.edit("Push Down", selection.push(&sections, true)))
             .separator();
-        let height = layer.height;
-        let track = section.kind == "tracks";
         if pattern {
             menu = menu.item(source_item("Properties")).separator();
-        } else if layer.default_height.is_some() {
+        } else if let Some(default) = layer.default_height {
             let guard = self.clone();
-            let target = scope.clone();
-            menu = menu.submenu("Layer Height", window, cx, move |menu, _, _| {
-                guard.heights(menu, &target, height, track)
+            let single = Heights::single(&scope, layer.height, section.kind == "tracks");
+            let selected = Heights::selected(self, &scope, &sections);
+            let group = Heights::group(self, &scope, section, group, default);
+            menu = menu.submenu("Layer Height", window, cx, move |menu, w, cx| {
+                let menu = single.submenu(&guard, menu, "This Layer", w, cx);
+                let menu = match &selected {
+                    Ok(rows) => rows.submenu(&guard, menu, rows.caption(), w, cx),
+                    Err(reason) => menu.item(
+                        PopupMenuItem::new(format!("Selected Layers · {reason}")).disabled(true),
+                    ),
+                };
+                group.submenu(&guard, menu, "This Layer Group", w, cx)
             });
         }
         menu.item(self.item(
             command("Apply Layer Color to All Clips"),
             move |s, _, cx| s.commit_layer(&scope, LayerEdit::ApplyColorToAllClips, cx),
         ))
-    }
-
-    fn heights(
-        &self,
-        mut menu: PopupMenu,
-        scope: &LayerScope,
-        current: u64,
-        track: bool,
-    ) -> PopupMenu {
-        let item = |item, edit: LayerEdit| {
-            let target = scope.clone();
-            self.item(item, move |s, _, cx| {
-                s.commit_layer(&target, edit.clone(), cx)
-            })
-        };
-        for step in 1..=if track { 10 } else { 9 } {
-            let height = step * MIN_HEIGHT;
-            menu = menu.item(item(
-                PopupMenuItem::new(format!("{height}px")).checked(height as u64 == current),
-                LayerEdit::SetHeight { height },
-            ));
-        }
-        let target = scope.clone();
-        menu.separator()
-            .item(self.item(command("Set Custom Height…"), move |s, w, cx| {
-                s.start_layer_draft(&target, DraftKind::Height, w, cx)
-            }))
-            .item(item(
-                command("Reset Height to Default"),
-                LayerEdit::ResetHeight,
-            ))
     }
 }
 

@@ -927,12 +927,16 @@ export type LayerEdit =
   | { type: 'setSolo'; solo: boolean }
   | { type: 'setHeight'; height: number }
   | { type: 'resetHeight' }
+  | { type: 'setHeights'; updates: { target: string; height: number }[] }
+  | { type: 'resetHeights'; layers: string[] }
+  | { type: 'setDefaultHeight'; index: number }
   | { type: 'applyColorToAllClips' }
   | { type: 'setColor'; color: number };
 
 export interface LayerPatch {
   document: string;
   revision: number;
+  /** Member layer key for batches. SetDefaultHeight uses a group or PolyObject placement key. */
   target: string;
   op: LayerEdit;
 }

@@ -331,7 +331,7 @@ impl Timeline {
             .child(panel)
     }
 
-    fn header_draft_valid(&self, cx: &App) -> bool {
+    pub(in crate::workbench) fn header_draft_valid(&self, cx: &App) -> bool {
         let Some(LayerActivity {
             mode: LayerMode::Draft { kind, input, .. },
             ..
@@ -339,12 +339,13 @@ impl Timeline {
         else {
             return true;
         };
-        let value = input.read(cx).value();
+        let input = input.read(cx);
+        if input.is_composing() {
+            return false;
+        }
+        let value = input.value();
         match kind {
-            DraftKind::Height => value
-                .trim()
-                .parse::<i64>()
-                .is_ok_and(|height| (MIN_HEIGHT..=MAX_HEIGHT).contains(&height)),
+            DraftKind::Height => parse_height(&value).is_some(),
             DraftKind::Name => !value.trim().is_empty(),
             DraftKind::Color => true,
         }

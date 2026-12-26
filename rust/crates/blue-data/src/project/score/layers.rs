@@ -12,11 +12,20 @@ use crate::project::{
     instrument::{GenericInstrument, new_track_instrument, track_instrument_copy},
     mixer::Channel,
     opcode::{OpcodeList, guard_removed_track_opcodes},
-    operation::{named, named_patch},
+    operation::{named, named_list, named_patch},
     valid_text,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, ops::ControlFlow, sync::Arc};
+
+mod heights;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerHeightUpdate {
+    pub target: String,
+    pub height: i64,
+}
 
 const MIN_HEIGHT: i64 = 22;
 const MAX_HEIGHT: i64 = 660;
@@ -39,6 +48,18 @@ pub enum LayerEdit {
     },
     #[serde(deserialize_with = "empty_edit")]
     ResetHeight,
+    /// The patch target must belong to the same selection.
+    SetHeights {
+        #[serde(deserialize_with = "named_list")]
+        updates: Vec<LayerHeightUpdate>,
+    },
+    ResetHeights {
+        layers: Vec<String>,
+    },
+    /// Target a root group or a nested PolyObject placement.
+    SetDefaultHeight {
+        index: i64,
+    },
     SetColor {
         color: i64,
     },
@@ -89,6 +110,9 @@ impl LayerEdit {
             Self::SetSolo { solo: false } => "Unsolo Layer",
             Self::SetHeight { .. } => "Set Layer Height",
             Self::ResetHeight => "Reset Layer Height",
+            Self::SetHeights { .. } => "Set Layer Heights",
+            Self::ResetHeights { .. } => "Reset Layer Heights",
+            Self::SetDefaultHeight { .. } => "Change Default Layer Height",
             Self::SetColor { .. } => "Set Layer Color",
             Self::ApplyColorToAllClips => "Apply Layer Color to All Clips",
             Self::SetInstrument { .. } => "Assign Track Instrument",
@@ -306,6 +330,29 @@ impl ProjectDocument {
         action: &mut LayerAction,
     ) -> Result<Option<ChangeKind>, EditError> {
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        match action {
+            LayerAction::Edit(LayerEdit::SetDefaultHeight { .. })
+            | LayerAction::Restore(LayerValue::DefaultHeight(_)) => {
+                return heights::swap_default(
+                    &mut project.score,
+                    &self.identities,
+                    &self.document,
+                    target,
+                    action,
+                );
+            }
+            LayerAction::Edit(LayerEdit::SetHeights { .. } | LayerEdit::ResetHeights { .. })
+            | LayerAction::Restore(LayerValue::Heights(_)) => {
+                return heights::swap_batch(
+                    &mut project.score,
+                    &self.identities,
+                    &self.document,
+                    target,
+                    action,
+                );
+            }
+            _ => {}
+        }
         let key = target
             .strip_prefix("layer:")
             .and_then(|id| target_key(&self.document, id))
@@ -544,6 +591,8 @@ pub(in crate::project) enum LayerValue {
     Muted(bool),
     Solo(bool),
     Height(i64, Option<i64>),
+    Heights(Vec<heights::StoredHeight>),
+    DefaultHeight(i64),
     Color(i64),
     ItemColors(Vec<(usize, i32)>),
     Instrument(Box<TrackSlot>),
@@ -632,7 +681,10 @@ impl<'a> LayerFields<'a> {
                 }
                 LayerValue::Color(color)
             }
-            LayerEdit::ApplyColorToAllClips
+            LayerEdit::SetHeights { .. }
+            | LayerEdit::ResetHeights { .. }
+            | LayerEdit::SetDefaultHeight { .. }
+            | LayerEdit::ApplyColorToAllClips
             | LayerEdit::SetInstrument { .. }
             | LayerEdit::NewInstrument { .. }
             | LayerEdit::ClearInstrument => return Err(EditError::InvalidLayerTarget),
@@ -689,7 +741,10 @@ impl<'a> LayerFields<'a> {
             LayerValue::Color(value) => {
                 Some(LayerValue::Color(std::mem::replace(self.color, value)))
             }
-            LayerValue::ItemColors(_) | LayerValue::Instrument(_) => {
+            LayerValue::Heights(_)
+            | LayerValue::DefaultHeight(_)
+            | LayerValue::ItemColors(_)
+            | LayerValue::Instrument(_) => {
                 return Err(EditError::InvalidLayerTarget);
             }
         })

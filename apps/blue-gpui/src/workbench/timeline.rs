@@ -371,6 +371,7 @@ pub(super) struct Timeline {
     layer_more: Option<LayerKey>,
     layer_selection: layer_selection::LayerSelection,
     layer_focus: FocusHandle,
+    resize_focus: Option<(LayerKey, FocusHandle)>,
     automation: AutomationUi,
     curves: CurveDisplay,
     multi: MultiLine,
@@ -412,6 +413,32 @@ fn score_follow_change(
 enum PressTarget {
     Geometry,
     LayerControl,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScoreWheel {
+    Height,
+    Zoom,
+    Scroll,
+}
+
+// A coarse Ctrl wheel on Windows/Linux belongs to height even over a spacer.
+// A small precise Ctrl delta can instead be a trackpad pinch.
+fn score_wheel(event: &ScrollEvent, mac: bool) -> ScoreWheel {
+    let mods = event.modifiers;
+    let height = if mac {
+        mods.platform
+    } else {
+        mods.control
+            && (!event.delta.precise() || event.delta.pixel_delta(px(60.)).y.abs() >= px(50.))
+    };
+    if height && !mods.alt && !mods.shift {
+        ScoreWheel::Height
+    } else if mods.alt || (mods.control && !mods.shift) {
+        ScoreWheel::Zoom
+    } else {
+        ScoreWheel::Scroll
+    }
 }
 
 impl Timeline {
@@ -617,6 +644,7 @@ impl Timeline {
             layer_more: None,
             layer_selection: Default::default(),
             layer_focus: cx.focus_handle().tab_stop(true),
+            resize_focus: None,
             automation,
             curves,
             multi: MultiLine::default(),
@@ -1116,6 +1144,12 @@ impl Timeline {
         let hovers_files = section.kind == "tracks" && self.path.is_empty() && scope.is_some();
         let hover_layer = layer.key.to_opaque_id();
         let row_focus = |row: Stateful<Div>, target: &Option<FocusedTarget>| {
+            let row = row.when_some(self.scope_for_layer(layer, cx), |row, scope| {
+                let track = section.kind == "tracks";
+                row.on_scroll(
+                    cx.listener(move |s, event, w, cx| s.layer_wheel(&scope, track, event, w, cx)),
+                )
+            });
             row.when_some(target.clone(), |row, target| {
                 row.capture_any_mouse_down(cx.listener(
                     move |timeline, event: &MouseDownEvent, window, cx| {
@@ -1383,7 +1417,11 @@ impl Timeline {
     }
 
     fn wheel_zoom(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !event.modifiers.alt {
+        let gesture = score_wheel(event, cfg!(target_os = "macos"));
+        if self.layer_resizing() || gesture != ScoreWheel::Zoom {
+            if self.layer_resizing() || gesture == ScoreWheel::Height {
+                cx.stop_propagation();
+            }
             self.wheel_zoom = px(0.);
             return;
         }
@@ -1651,7 +1689,13 @@ impl Render for Timeline {
             ));
         }
 
-        let mut left_body = div().w_full().min_h_full().flex().flex_col().flex_none();
+        let mut left_body = div()
+            .on_scroll(cx.listener(Self::wheel_zoom))
+            .w_full()
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .flex_none();
         let mut body = div()
             .on_scroll(cx.listener(Self::wheel_zoom))
             .relative()

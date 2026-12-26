@@ -99,7 +99,8 @@ pub use score::jmask::editing::{
     JMaskMask, JMaskParameter, JMaskProbability, JMaskQuantizer, JMaskTable, JMaskTablePoint,
 };
 pub use score::layers::{
-    LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget, TrackInstrumentKind,
+    LayerEdit, LayerHeightUpdate, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget,
+    TrackInstrumentKind,
 };
 pub use score::line_editing::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};
 pub use score::machine::editing::{

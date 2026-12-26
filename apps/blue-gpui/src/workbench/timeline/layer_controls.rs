@@ -3,7 +3,7 @@
 //! the project editor owns every durable publication.
 use super::*;
 use crate::color_picker::{ColorChosen, ColorPicker, parse_hex};
-use blue_data::project::{LayerEdit, LayerKey, LayerPatch};
+use blue_data::project::{LayerEdit, LayerHeightUpdate, LayerKey, LayerPatch};
 use gpui_kit::component::input::{InputEvent, InputState};
 
 pub(super) const MIN_HEIGHT: i64 = 22;
@@ -23,6 +23,35 @@ pub(super) struct LayerScope {
     path: Vec<PlacementKey>,
 }
 
+/// The field stays on the clicked row, even if the batch targets other rows.
+#[derive(Clone)]
+pub(super) struct HeightBatch {
+    pub(super) rows: Rc<[String]>,
+    pub(super) current: Option<u64>,
+    pub(super) selection: Rc<HashSet<LayerKey>>,
+    pub(super) host: AnyWindowHandle,
+}
+
+impl HeightBatch {
+    pub(super) fn edit(&self, height: Option<i64>) -> LayerEdit {
+        match height {
+            Some(height) => LayerEdit::SetHeights {
+                updates: self
+                    .rows
+                    .iter()
+                    .map(|target| LayerHeightUpdate {
+                        target: target.clone(),
+                        height,
+                    })
+                    .collect(),
+            },
+            None => LayerEdit::ResetHeights {
+                layers: self.rows.to_vec(),
+            },
+        }
+    }
+}
+
 pub(super) struct LayerActivity {
     scope: LayerScope,
     mode: LayerMode,
@@ -35,14 +64,16 @@ enum LayerMode {
         input: Entity<InputState>,
         _events: Subscription,
         color: Option<ColorDraft>,
+        batch: Option<Box<HeightBatch>>,
     },
     Resize {
         space: DragSpace,
         viewport: Bounds<Pixels>,
         scroll: Point<Pixels>,
         origin: Pixels,
-        edge: ResizeEdge,
-        preview: u64,
+        edges: HashMap<LayerKey, ResizeEdge>,
+        delta: f32,
+        focus: FocusHandle,
         _guard: DragGuard,
     },
 }
@@ -69,6 +100,17 @@ pub(super) enum DraftKind {
     Height,
 }
 
+fn parse_height(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|height| (MIN_HEIGHT..=MAX_HEIGHT).contains(height))
+}
+
 impl DraftKind {
     fn edit(self, value: &str, layer: &TimelineLayer) -> Option<LayerEdit> {
         let value = value.trim();
@@ -81,9 +123,8 @@ impl DraftKind {
                 (color != display_color(layer)).then_some(set_color(color))
             }
             Self::Height => {
-                let height: i64 = value.parse().ok()?;
-                ((MIN_HEIGHT..=MAX_HEIGHT).contains(&height) && height as u64 != layer.height)
-                    .then_some(LayerEdit::SetHeight { height })
+                let height = parse_height(value)?;
+                (height as u64 != layer.height).then_some(LayerEdit::SetHeight { height })
             }
             _ => None,
         }
@@ -162,7 +203,11 @@ impl Timeline {
     pub(in crate::workbench) fn layer_draft_patch(&self, cx: &App) -> Option<LayerPatch> {
         let activity = self.layer_activity.as_ref()?;
         let LayerMode::Draft {
-            kind, input, color, ..
+            kind,
+            input,
+            color,
+            batch,
+            ..
         } = &activity.mode
         else {
             return None;
@@ -174,6 +219,17 @@ impl Timeline {
             return None;
         }
         let layer = self.layer_in_scope(&activity.scope, cx)?;
+        if input.read(cx).is_composing() {
+            return None;
+        }
+        if let Some(batch) = batch {
+            if batch.selection.as_ref() != &self.layer_selection.keys {
+                return None;
+            }
+            let height = parse_height(&input.read(cx).value())?;
+            let doc = self.project.read(cx).history()?.document();
+            return Some(doc.layer_patch(batch.rows.first()?.clone(), batch.edit(Some(height))));
+        }
         let op = kind.edit(input.read(cx).value().as_ref(), layer)?;
         self.layer_patch(&activity.scope, op, cx)
     }
@@ -229,7 +285,9 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_marker_rename_on_click(window, cx) || self.settle_layer_on_press(window, cx)
+        !self.header_draft_valid(cx)
+            || self.settle_marker_rename_on_click(window, cx)
+            || self.settle_layer_on_press(window, cx)
     }
 
     fn prepare_layer_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -271,6 +329,38 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_layer_field(scope, kind, None, window, cx)
+    }
+
+    pub(super) fn height_host_changed(
+        &mut self,
+        host: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layer_resizing() {
+            self.cancel_layer_activity(cx);
+            return;
+        }
+        if let Some(LayerActivity {
+            mode: LayerMode::Draft {
+                batch: Some(batch), ..
+            },
+            ..
+        }) = &self.layer_activity
+            && Some(batch.host) != host
+        {
+            self.cancel_layer_activity(cx);
+        }
+    }
+
+    pub(super) fn open_layer_field(
+        &mut self,
+        scope: &LayerScope,
+        kind: DraftKind,
+        batch: Option<HeightBatch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.inline_draft_blocked(cx) || !self.prepare_layer_input(window, cx) {
             return;
         }
@@ -283,7 +373,10 @@ impl Timeline {
         let value = match kind {
             DraftKind::Name => layer.name.clone(),
             DraftKind::Color => format!("#{:06x}", display_color(layer)),
-            DraftKind::Height => layer.height.to_string(),
+            DraftKind::Height => batch.as_ref().map_or_else(
+                || layer.height.to_string(),
+                |targets| targets.current.map(|h| h.to_string()).unwrap_or_default(),
+            ),
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
         let events = crate::workbench::listeners::listen(
@@ -295,19 +388,17 @@ impl Timeline {
                 if !(enter || matches!(event, InputEvent::Blur) && kind != DraftKind::Color) {
                     return;
                 }
-                if s.layer_activity.as_ref().is_some_and(|activity| {
-                matches!(&activity.mode, LayerMode::Draft { input: active, .. } if active == input)
-            }) {
+                if !s.layer_activity.as_ref().is_some_and(|activity| {
+                    matches!(&activity.mode, LayerMode::Draft { input: active, .. } if active == input)
+                }) || !s.header_draft_valid(cx) {return;}
                 let patch = s.layer_draft_patch(cx);
-                // Keep an invalid color/height entry open on Enter for correction.
-                if enter && patch.is_none() && kind != DraftKind::Name {
+                if enter && patch.is_none() && kind == DraftKind::Color {
                     return;
                 }
                 s.finish_layer_activity(window, cx);
                 if let Some(patch) = patch {
                     cx.emit(ProjectOperation::Layer(patch));
                 }
-            }
             },
         );
         let color = if kind == DraftKind::Color {
@@ -348,6 +439,7 @@ impl Timeline {
                 input: input.clone(),
                 _events: events,
                 color,
+                batch: batch.map(Box::new),
             },
             _escape: self.layer_escape(window, cx),
         });
@@ -405,6 +497,12 @@ impl Timeline {
         if self.layer_activity.as_ref().is_some_and(|activity| {
             self.layer_in_scope(&activity.scope, cx).is_none()
                 || match &activity.mode {
+                    LayerMode::Draft {
+                        batch: Some(batch), ..
+                    } => {
+                        batch.selection.as_ref() != &self.layer_selection.keys
+                            || batch.host != window.window_handle()
+                    }
                     LayerMode::Draft { color, .. } => color
                         .as_ref()
                         .is_some_and(|draft| draft.placement != self.picker_placement(window)),
@@ -412,11 +510,13 @@ impl Timeline {
                         space,
                         viewport,
                         scroll,
+                        focus,
                         ..
                     } => {
                         let rem = window.rem_size();
                         let header = self.header_width(window);
-                        !self.placement_focus.is_focused(window)
+                        !focus.is_focused(window)
+                            || !self.curve_host(window, cx)
                             || !space.matches(rem, header)
                             || *viewport != self.scroll.bounds()
                             || *scroll != self.scroll.offset()

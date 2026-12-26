@@ -96,6 +96,7 @@ impl Timeline {
             self.structure_generation += 1;
         }
         self.audio_picker.host_changed(host);
+        self.height_host_changed(host, cx);
         if self
             .audio_gesture
             .as_ref()
@@ -583,7 +584,31 @@ impl Timeline {
         // Capture before a focusable name can take focus from an inline
         // field. Consuming the bubble alone comes too late to prevent blur.
         let header = matches!(target, StructureMenu::Header(_) | StructureMenu::Spacer(_));
-        el.when(header, |el| {
+        let keyboard = request.clone();
+        el.when_some(
+            match &target {
+                StructureMenu::Header(key) => Some(key.clone()),
+                _ => None,
+            },
+            |el, key| {
+                el.capture_action(cx.listener(
+                    move |s, _: &gpui_kit::component::menu::ShowContextMenu, _, cx| {
+                        if s.layer_activity.is_none()
+                            && !s.inline_draft_blocked(cx)
+                            && s.structure_popup.is_none()
+                        {
+                            s.structure_generation += 1;
+                            keyboard.set(Some((
+                                s.structure_generation,
+                                Choices::Header(key.clone()),
+                                Some(Rc::new(s.layer_selection.keys.clone())),
+                            )));
+                        }
+                    },
+                ))
+            },
+        )
+        .when(header, |el| {
             el.capture_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Right
                     && (s.layer_activity.is_some()

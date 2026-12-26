@@ -133,7 +133,7 @@ fn header_press_keeps_invalid_height_then_applies_correction(cx: &mut TestAppCon
     view.simulate_mouse_down(at, MouseButton::Right, mods);
     view.simulate_mouse_up(at, MouseButton::Right, mods);
     view.run_until_parked();
-    view.simulate_keystrokes("up up right up up enter");
+    view.simulate_keystrokes("up up right right up up enter");
     view.run_until_parked();
     view.simulate_input("9999");
     let other = view.debug_bounds(SECOND).unwrap().center();

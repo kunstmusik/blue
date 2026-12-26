@@ -728,3 +728,19 @@ Independent review found a Track ordering bug when both a caller and the Track p
 The [portable context tests](../../../rust/crates/blue-data/tests/score_layout/context.rs), [Track dependency tests](../../../rust/crates/blue-data/tests/instrument_channels.rs), [desktop conflict test](../../../apps/blue-gpui/src/project/session.rs) and public wire probes check rejection, replay, empty owners, exact keys, redo preservation, branch-after-undo and file conflict. The desktop test observes the stop callback on structural edits and replay. It protects an externally changed file and reopens a separately saved copy. This is lifecycle evidence, with no physical audio claim.
 
 `pnpm rust:verify` passed. Native, Node WASM and Chromium WASM each passed 743 project XML, 516 CSD and 270 resource comparisons plus 38 host CSD comparisons. Counts are suite totals. New cases in [structure20](../../../rust/parity/structure20.mjs) and [layers21](../../../rust/parity/layers21.mjs) exercise nested changes and immediate colors against TypeScript, including equal RGB with different stored alpha. No project XML schema, runtime service or dependency changes.
+
+## Phase 199b Reversible layer heights
+
+SetHeights and ResetHeights resolve unique row keys in the same container
+and require the anchor in the batch. SetDefaultHeight targets a group or
+nested PolyObject. A bad final row or preset rejects the full operation.
+Private inverses preserve both height index and optional custom value,
+including historical representations. Tests cover mixed presets, custom
+limits, future rows, explicit reset, unchanged and rejected operations,
+exact XML restoration, stable targets and redo.
+
+The public adapter and TypeScript checks cover private payload rejection,
+invalid shapes and live reference height changes. Portable verification
+passed with 744 XML and 517 generation cases per native, Node WASM and
+Chromium WASM target. The [desktop checks](../desktop-workbench/evidence.md#phase-199b-layer-heights)
+also exercise history, stored-only playback reconciliation and save conflict.

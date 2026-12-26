@@ -30,6 +30,158 @@ fn begin_resize(view: &mut VisualTestContext, distance: f32) -> Point<Pixels> {
     to
 }
 
+fn paired_rows() -> String {
+    TARGETS.replace(
+        "<soundLayer name=\"Layer 1\">",
+        r#"<soundLayer name="First"/><soundLayer name="Layer 1" heightIndex="2">"#,
+    )
+}
+
+fn heights(project: &Entity<ProjectEditor>, cx: &App) -> Vec<u64> {
+    project
+        .read(cx)
+        .history()
+        .unwrap()
+        .document()
+        .keyed_score_timeline()[0]
+        .layers
+        .iter()
+        .map(|layer| layer.height)
+        .collect()
+}
+
+fn wheel(view: &mut VisualTestContext, point: Point<Pixels>, delta: f32) {
+    view.simulate_event(gpui::ScrollEvent {
+        position: point,
+        modifiers: Modifiers {
+            platform: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., delta)),
+        ..Default::default()
+    });
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn selected_resize_reverses_clamps_and_commits_one_batch(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &paired_rows());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let read = |cx: &App| heights(&project, cx);
+    click(&mut view, NAME);
+    view.simulate_keystrokes("shift-down");
+    view.run_until_parked();
+    assert_eq!(cx.read(read), [22, 66]);
+    let start = view.debug_bounds(RESIZE).unwrap().center();
+    let mut to = begin_resize(&mut view, 20.);
+    let second = "timeline-layer-0-1";
+    assert_eq!(view.debug_bounds(second).unwrap().size.height, px(86.));
+    assert_eq!(
+        view.debug_bounds("timeline-lane-0-1").unwrap().size.height,
+        px(85.)
+    );
+    wheel(&mut view, to, -1.);
+    view.simulate_event(gpui::ScrollEvent {
+        position: to,
+        modifiers: Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+        delta: gpui::ScrollDelta::Lines(point(0., 1.)),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 0);
+    assert_eq!(cx.read(read), [22, 66]);
+    to = start - point(px(0.), px(12.));
+    view.simulate_mouse_move(to, Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(ROW).unwrap().size.height, px(22.));
+    assert_eq!(view.debug_bounds(second).unwrap().size.height, px(54.));
+    view.simulate_mouse_up(to, Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(read), [22, 54]);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(read), [22, 66]);
+    let to = begin_resize(&mut view, 20.);
+    view.simulate_mouse_up(to, Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(read), [42, 86]);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(read), [22, 66]);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn blur_restores_selected_rows_and_late_release_cannot_commit(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, &paired_rows());
+    click(&mut view, NAME);
+    view.simulate_keystrokes("shift-down");
+    view.run_until_parked();
+    let header = view.debug_bounds("timeline-layer-0-1").unwrap();
+    let lane = view.debug_bounds("timeline-lane-0-1").unwrap();
+    let to = begin_resize(&mut view, 20.);
+    assert_ne!(view.debug_bounds("timeline-layer-0-1").unwrap(), header);
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    view.simulate_mouse_up(to, Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds("timeline-layer-0-1").unwrap(), header);
+    assert_eq!(view.debug_bounds("timeline-lane-0-1").unwrap(), lane);
+    assert_eq!(cx.read(|cx| heights(&project, cx)), [22, 66]);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn focused_height_handle_keys_and_wheel_only_change_the_hit_row(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &paired_rows());
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    click(&mut view, NAME);
+    view.simulate_keystrokes("shift-down");
+    view.run_until_parked();
+    click(&mut view, RESIZE);
+    let read = |cx: &App| heights(&project, cx);
+    for (key, expected) in [
+        ("down", 23),
+        ("shift-down", 33),
+        ("up", 32),
+        ("shift-up", 22),
+        ("end", 660),
+        ("home", 22),
+        ("down", 23),
+    ] {
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        assert_eq!(cx.read(read), [expected, 66], "{key}");
+    }
+    let header = view.debug_bounds(NAME).unwrap().center();
+    wheel(&mut view, header, -1.);
+    assert_eq!(cx.read(read), [44, 66]);
+    let lane = view.debug_bounds("timeline-lane-0-1").unwrap();
+    let hit = point(lane.left() + px(30.), lane.center().y);
+    assert!(cx.read(|cx| timeline.read(cx).scroll.bounds().contains(&hit)));
+    view.simulate_mouse_move(hit, None, Modifiers::default());
+    wheel(&mut view, hit, 1.);
+    assert_eq!(cx.read(read), [44, 44]);
+    assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 0);
+    for (key, menu, expected) in [
+        ("enter", "up up right right up enter", 22),
+        ("space", "up up right right down enter", 44),
+    ] {
+        click(&mut view, RESIZE);
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        view.simulate_keystrokes(menu);
+        view.run_until_parked();
+        assert_eq!(cx.read(read), [expected, 44], "{key}");
+    }
+}
+
 #[gpui::test]
 fn row_resize_previews_in_both_columns_and_commits_once_at_app_zoom(cx: &mut TestAppContext) {
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
@@ -166,11 +318,11 @@ fn header_height_menu_applies_presets_and_group_default(cx: &mut TestAppContext)
     };
 
     open(&mut view);
-    view.simulate_keystrokes("up up right down enter");
+    view.simulate_keystrokes("up up right right down enter");
     view.run_until_parked();
     assert_eq!(cx.read(height), 44);
     open(&mut view);
-    view.simulate_keystrokes("up up right up enter");
+    view.simulate_keystrokes("up up right right up enter");
     view.run_until_parked();
     assert_eq!(cx.read(height), default);
     view.dispatch_action(crate::UndoProject);
@@ -315,6 +467,17 @@ fn overlapping_phrases_retain_a_readable_lane_without_writing_extra_height(
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 
     let initial = view.debug_bounds(ROW).unwrap().size.height;
+    click(&mut view, RESIZE);
+    for (key, expected) in [("down", 23), ("home", 22)] {
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        assert_eq!(cx.read(|cx| row(&project, cx).height), expected);
+        assert_eq!(view.debug_bounds(ROW).unwrap().size.height, initial);
+    }
+    for _ in 0..2 {
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+    }
     for delta in [-10., 10.] {
         let to = begin_resize(&mut view, delta);
         let displayed = view.debug_bounds(ROW).unwrap().size.height;
@@ -381,4 +544,43 @@ fn mute_click_applies_an_inline_name_and_targets_the_same_layer(cx: &mut TestApp
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(cx.read(|cx| row(&project, cx)), original);
+}
+
+#[gpui::test]
+fn height_host_round_trip_before_redraw_revokes_release(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &paired_rows());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let to = begin_resize(&mut view, 20.);
+    view.update(|w, cx| {
+        timeline.update(cx, |s, cx| {
+            assert!(s.layer_resizing());
+            s.structure_host_changed(None, cx);
+            s.structure_host_changed(Some(w.window_handle()), cx);
+            assert!(!s.layer_resizing());
+        })
+    });
+    view.simulate_mouse_up(to, Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| heights(&project, cx)), [22, 66]);
+}
+
+#[gpui::test]
+fn height_drag_cannot_split_fixed_selection_in_automation_mode(cx: &mut TestAppContext) {
+    let xml=TARGETS.replace("  </score>", r#"<patternsLayerGroup name="Parts"><patternBeatsLength>4</patternBeatsLength>
+        <patternLayers><patternLayer name="Fixed"><soundObject type="GenericScore"/><patternData>11</patternData></patternLayer></patternLayers></patternsLayerGroup></score>"#);
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    click(&mut view, NAME);
+    view.simulate_keystrokes("shift-down");
+    view.run_until_parked();
+    click(&mut view, "score-mode-single-line");
+    assert_eq!(
+        cx.read(|cx| timeline.read(cx).layer_selection.keys.len()),
+        2
+    );
+    let to = begin_resize(&mut view, 22.);
+    assert!(!cx.read(|cx| timeline.read(cx).layer_resizing()));
+    view.simulate_mouse_up(to, Left, Modifiers::default());
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }

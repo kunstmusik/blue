@@ -917,9 +917,16 @@ for new phrases. To recolor existing items, right-click the row and use
 or the single Pattern source. It leaves nested contents and other selected
 rows alone. If any required item cannot change, the entire edit is refused.
 
-Drag the bottom of a sound or track header to resize the row. Right-click
-for presets, custom height or the group default. Heights range from 22 to
-660 logical pixels. Overlapping phrases can expand the visible row without
+Drag the bottom of a selected Sound or Track header to resize the selected
+rows together. Each row stops independently at 22 or 660 logical pixels.
+A selection containing a fixed Pattern row cannot resize as a group.
+Right-click for presets, a custom height or a reset. **Change Default for
+New Layers** leaves existing rows alone until you choose **Apply Default
+to Group**.
+
+With a handle focused, use Up or Down for one pixel, Shift for ten, Home
+or End for the limits, and Enter or Space to open the menu. These keys
+and Cmd+wheel on macOS or Ctrl+wheel elsewhere resize just the hit row. Overlapping phrases can expand the visible row without
 changing its saved height. Pattern rows have no height control. Escape
 cancels an active drag or unfinished input.
 

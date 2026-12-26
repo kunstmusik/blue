@@ -111,7 +111,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.warn_pending_manager_rename(window, cx) {
+        if self.warn_pending_manager_rename(window, cx)
+            || self
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| !timeline.read(cx).header_draft_valid(cx))
+        {
             return false;
         }
         if !self.settle_editor_drafts(window, cx) {

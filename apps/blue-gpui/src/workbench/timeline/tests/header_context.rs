@@ -380,3 +380,148 @@ fn spacer_does_not_discard_blank_name_or_composition(cx: &mut TestAppContext) {
         field.update(cx, |input, cx| input.unmark_text(w, cx));
     });
 }
+
+fn mixed_heights() -> String {
+    TARGETS.replace("<soundLayer name=\"Layer 1\">",r#"<soundLayer name="Twin" heightIndex="1"/><soundLayer name="Twin" customHeight="53"/><soundLayer name="Twin" heightIndex="2">"#)
+}
+
+#[gpui::test]
+fn height_selection_on_an_outside_row_keeps_both_targets_and_one_inverse(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &mixed_heights());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let heights = |cx: &App| {
+        timeline.read(cx).groups[0]
+            .layers
+            .iter()
+            .map(|row| row.height)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cx.read(heights), vec![44, 53, 66]);
+    click(&mut view, TOP);
+    view.simulate_keystrokes("shift-down");
+    view.run_until_parked();
+    let keys = cx.read(|cx| timeline.read(cx).layer_selection.keys.clone());
+    assert_eq!(keys.len(), 2);
+    menu(&mut view, "timeline-layer-name-0-2");
+    view.simulate_keystrokes("up up right down right down down down enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(heights), vec![88, 88, 66]);
+    assert_eq!(
+        cx.read(|cx| timeline.read(cx).layer_selection.keys.clone()),
+        keys
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(heights), vec![44, 53, 66]);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    menu(&mut view, "timeline-layer-name-0-2");
+    view.simulate_keystrokes("up up right down right up up enter");
+    view.run_until_parked();
+    view.simulate_input("55.5");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(cx.read(|cx| timeline.read(cx).layer_renaming()));
+    assert_eq!(cx.read(heights), vec![44, 53, 66]);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("66");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(heights), vec![66, 66, 66]);
+}
+
+#[gpui::test]
+fn change_default_only_updates_new_rows_until_applied(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &mixed_heights());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let heights = |cx: &App| {
+        timeline.read(cx).groups[0]
+            .layers
+            .iter()
+            .map(|row| row.height)
+            .collect::<Vec<_>>()
+    };
+    menu(&mut view, TOP);
+    view.simulate_keystrokes("up up right up right up up right down down down enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(heights), vec![44, 53, 66]);
+    assert_eq!(
+        cx.read(|cx| timeline.read(cx).groups[0].layers[0].default_height),
+        Some(88)
+    );
+    menu(&mut view, TOP);
+    click(&mut view, "score-header-Add Layer Above");
+    assert_eq!(cx.read(heights), vec![88, 44, 53, 66]);
+    menu(&mut view, TOP);
+    view.simulate_keystrokes("up up right up right up enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(heights), vec![88; 4]);
+    for _ in 0..3 {
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+    }
+    assert_eq!(cx.read(heights), vec![44, 53, 66]);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn height_batch_input_survives_grip_save_and_ime(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let (_dir, shell, project, mut view) = setup(cx, &mixed_heights());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    click(&mut view, TOP);
+    view.simulate_keystrokes("shift-down");
+    view.run_until_parked();
+    menu(&mut view, TOP);
+    view.simulate_keystrokes("up up right down right up up enter");
+    view.run_until_parked();
+    let field = cx.read(|cx| {
+        let s = timeline.read(cx);
+        s.draft_input(
+            &s.groups[0].layers[0],
+            super::super::layer_controls::DraftKind::Height,
+        )
+        .unwrap()
+        .clone()
+    });
+    view.update(|w, cx| {
+        field.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "55", None, w, cx)
+        })
+    });
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    click(&mut view, "timeline-layer-resize-0-1");
+    click(&mut view, SECOND_ROW);
+    view.update(|w, cx| {
+        assert!(field.read(cx).is_composing());
+        assert!(field.focus_handle(cx).is_focused(w));
+        field.update(cx, |input, cx| input.unmark_text(w, cx));
+    });
+    for value in ["+55", "55"] {
+        view.update(|w, cx| field.update(cx, |input, cx| input.set_value(value, w, cx)));
+        click(&mut view, "timeline-layer-resize-0-1");
+        if value == "+55" {
+            view.simulate_keystrokes("enter");
+            view.run_until_parked();
+        }
+        cx.read(|cx| {
+            assert!(timeline.read(cx).layer_renaming());
+            assert_eq!(field.read(cx).value().as_ref(), value);
+            assert!(!project.read(cx).history().unwrap().dirty());
+        });
+    }
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| timeline.read(cx).groups[0]
+            .layers
+            .iter()
+            .map(|r| r.height)
+            .collect::<Vec<_>>()),
+        vec![55, 55, 66]
+    );
+}

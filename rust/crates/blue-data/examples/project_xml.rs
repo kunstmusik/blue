@@ -130,7 +130,7 @@ struct AutomationPlaybackCase {
 #[derive(Deserialize)]
 struct LayerStep {
     path: Vec<usize>,
-    op: Option<LayerEdit>,
+    op: Option<Value>,
     /// An edit of the Track instrument's code and comment.
     code: Option<[String; 2]>,
     rejected: bool,
@@ -435,14 +435,45 @@ fn exercise_layers(
             code,
             rejected,
         } = step;
-        let id = layers
-            .iter()
-            .find(|layer| layer.path == path)
-            .unwrap()
-            .id
-            .clone();
+        let row_id = |path: &[usize]| {
+            layers
+                .iter()
+                .find(|layer| layer.path == path)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let id = match path.as_slice() {
+            [group] => doc.keyed_score_timeline()[*group].key.to_opaque_id(),
+            _ => row_id(&path),
+        };
+        let previous_state = doc.history_state();
+        let mut check_replay = steps.is_empty();
         let operation = match (op, code) {
-            (Some(op), None) => ProjectOperation::Layer(doc.layer_patch(id, op)),
+            (Some(mut op), None) => {
+                let resolve = |path: &mut Value| {
+                    let slots = serde_json::from_value::<Vec<usize>>(path.take()).unwrap();
+                    *path = json!(row_id(&slots));
+                };
+                if let Some(updates) = op.get_mut("updates") {
+                    for update in updates.as_array_mut().unwrap() {
+                        resolve(&mut update["target"]);
+                    }
+                }
+                if let Some(rows) = op.get_mut("layers") {
+                    for row in rows.as_array_mut().unwrap() {
+                        resolve(row);
+                    }
+                }
+                let edit: LayerEdit = serde_json::from_value(op).unwrap();
+                check_replay |= matches!(
+                    edit,
+                    LayerEdit::SetHeights { .. }
+                        | LayerEdit::ResetHeights { .. }
+                        | LayerEdit::SetDefaultHeight { .. }
+                );
+                ProjectOperation::Layer(doc.layer_patch(id, edit))
+            }
             (None, Some([text, comment])) => ProjectOperation::Text(doc.patch(
                 None,
                 ProjectEdit {
@@ -465,15 +496,18 @@ fn exercise_layers(
             false
         } else if let Some(change) = outcome.unwrap() {
             assert!(doc.submit(operation).is_err());
-            if steps.is_empty() {
+            assert_eq!(doc.revision(), revision + 1);
+            if check_replay {
                 let committed = layer_snapshot(doc);
                 let redo = doc.replay(&change.inverse).unwrap();
-                assert_eq!(layer_snapshot(doc), before);
+                assert_eq!(doc.history_state(), previous_state);
+                assert_eq!(doc.project().unwrap().save_xml(), previous);
+                if steps.is_empty() {
+                    assert_eq!(layer_snapshot(doc), before);
+                }
                 doc.replay(&redo.inverse).unwrap();
                 assert_eq!(layer_snapshot(doc), committed);
                 assert_eq!(doc.revision(), revision + 3);
-            } else {
-                assert_eq!(doc.revision(), revision + 1);
             }
             true
         } else {
@@ -483,6 +517,7 @@ fn exercise_layers(
             assert_eq!(doc.revision(), revision);
         }
         let mut snapshot = layer_snapshot(doc);
+        assert_eq!(doc.history_state() != previous_state, changed);
         assert_eq!(snapshot["xml"] != previous, changed);
         assert_eq!(doc.score_targets(), targets);
         assert!(

@@ -6,6 +6,7 @@ const {
   PatternsLayerGroup,
   PolyObject,
   TrackLayer,
+  isValidCustomHeight,
   normalizeLayerColor,
   resolveGroupDefaultHeight,
 } = referenceRequire('index.js');
@@ -82,6 +83,38 @@ export function layerCases({ add, canonical, replace }) {
       ],
     },
   );
+
+  const resize = (a, b, rejected = false, second = event) =>
+    step(
+      sound,
+      {
+        type: 'setHeights',
+        updates: [
+          { target: sound, height: a },
+          { target: second, height: b },
+        ],
+      },
+      all,
+      rejected,
+    );
+  const reset = { type: 'resetHeights', layers: [sound, event] };
+  add('layer height batches and group defaults preserve custom and preset heights', mixed, {
+    timeline: true,
+    layerSteps: [
+      resize(55, 660),
+      resize(55, 660),
+      resize(22, 21, true),
+      resize(22, 661, true),
+      resize(22, 44, true, patternRow),
+      resize(220, 220),
+      resize(22, 198),
+      step([0], { type: 'setDefaultHeight', index: 8 }),
+      step([1], { type: 'setDefaultHeight', index: 9 }),
+      step(event, reset),
+      step(sound, reset),
+      resize(55, 220),
+    ],
+  });
 
   const propagate = { type: 'applyColorToAllClips' };
   // The inner layer stores raw RGB. The same opaque item color must not
@@ -264,6 +297,29 @@ function applyReference(project, { path, op, code }) {
   let group = score[path[0]];
   for (let depth = 1; depth < path.length - 1; depth += 2) {
     group = group[path[depth]][path[depth + 1]];
+  }
+  if (op?.type === 'setDefaultHeight') {
+    group.setDefaultHeightIndex(op.index);
+    return;
+  }
+  if (op?.type === 'setHeights' || op?.type === 'resetHeights') {
+    // Resolve all root rows before applying any update, including a fixed final row.
+    const requested = op.updates ?? op.layers.map((target) => ({ target }));
+    const changes = requested.map(({ target: [owner, slot], height }) => {
+      const parent = score[owner];
+      assert.ok(!(parent instanceof PatternsLayerGroup));
+      const row = parent[slot];
+      const value =
+        height ??
+        resolveGroupDefaultHeight(
+          parent.getDefaultHeightIndex(),
+          row instanceof TrackLayer ? 'track' : 'soundLayer',
+        );
+      assert.ok(isValidCustomHeight(value));
+      return { row, value };
+    });
+    for (const { row, value } of changes) row.setExplicitHeight(value);
+    return;
   }
   const layer = group[path.at(-1)];
   if (code) {
