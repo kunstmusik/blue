@@ -9,6 +9,7 @@ import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
 import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mjs';
 import { combinedCases, combinedFailures, assertCombinedSave } from './combined.mjs';
+import { checkWriterStability } from './save-stability.mjs';
 import { checkWidgetStability } from './widget-stability.mjs';
 import { checkEmbeddedCsdTiming } from './retained-objects.mjs';
 import { checkRhinoClasses } from './legacy-scripts.mjs';
@@ -483,9 +484,11 @@ async function inventory(page) {
     checkProjectVersions,
     checkRhinoClasses,
     checkWidgetStability,
+    checkWriterStability,
     checkEmbeddedCsdTiming,
+    inspectMixerEnabled,
   ]) {
-    const cases = await check({ page, inspect, rust, readProjectXml });
+    const cases = await check({ page, inspect, rust, readProjectXml, Project });
     execFileSync(native, ['--replacements'], {
       input: JSON.stringify([cases.initial, cases.invalid]),
     });
@@ -493,7 +496,6 @@ async function inventory(page) {
     if (page) await page.evaluate(assertAtomicMigration, cases);
   }
   await inspectAudioLayers(page);
-  await inspectMixerEnabled({ page, rust, readProjectXml, Project, assertAtomicMigration });
   await inspectHistoricalReferences(page);
   await inspectJavaEnvelope(page);
   // A historical TypeScript writer emitted two PianoRoll scales. Keep this

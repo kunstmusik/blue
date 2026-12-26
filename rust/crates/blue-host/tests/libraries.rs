@@ -1101,3 +1101,205 @@ fn share_enforces_redirects_category_validation_terms_401_and_reconciliation_fen
 
     client.close().unwrap();
 }
+
+mod fixtures {
+    pub mod historical_resources;
+}
+
+mod historical_resources {
+    use super::*;
+    use blue_data::project::ResourceKind;
+    use fixtures::historical_resources::{EFFECT, ROLL, SYNTH, UDO, canonical};
+
+    fn check_saved_item(profile: &Profile, id: &str, kind: ResourceKind, original: &str) {
+        let (mut client, before) = Client::open(profile, Arc::default()).unwrap();
+        let node = client.get_node(id).unwrap();
+        let payload = client.get_item_payload(id).unwrap();
+        assert_eq!(payload.support_status, SupportStatus::Supported);
+        assert_eq!(payload.payload_xml, original);
+        let xml = canonical(&payload.payload_xml, kind);
+        assert_ne!(xml, original);
+        assert!(!xml.contains("bsbParameterList"));
+        match kind {
+            ResourceKind::Instrument => {
+                assert!(!xml.contains("uniqueNameManager"));
+                assert!(xml.contains("<parameterList/>"));
+                assert!(xml.contains("<name>Keys</name>"));
+            }
+            ResourceKind::Effect => {
+                assert!(xml.contains("<parameterList>"));
+                assert!(xml.contains(r#"uniqueId="level-id""#));
+                assert!(xml.contains(r#"value="0.75""#));
+                assert!(xml.contains("<code>  aout1 = ain1  </code>"));
+            }
+            ResourceKind::SoundObject => assert!(xml.contains("<timeUnit>6</timeUnit>")),
+            ResourceKind::Udo => {
+                assert!(xml.contains("<style>CLASSIC</style>"));
+                assert!(xml.contains("<opcodeName>Invert</opcodeName>"));
+                assert!(xml.contains("<outTypes>a</outTypes>"));
+                assert!(xml.contains("<inTypes>a</inTypes>"));
+                assert!(xml.contains("<codeBody>  aIn xin\n\txout -aIn\n </codeBody>"));
+            }
+            ResourceKind::Preset => unreachable!(),
+        }
+        let saved = client
+            .update_item(id, node.revision, &node.display_name, &xml)
+            .unwrap();
+        let committed = client.get_snapshot().unwrap();
+        assert_eq!(saved.revision, node.revision + 1);
+        assert_eq!(committed.content_revision, before.content_revision + 1);
+        let persisted = client.get_item_payload(id).unwrap();
+        assert_eq!(persisted.support_status, SupportStatus::Supported);
+        assert_eq!(persisted.payload_xml, xml);
+        assert_eq!(persisted.raw_hash, payload.canonical_content_hash);
+        assert_eq!(
+            persisted.canonical_content_hash,
+            payload.canonical_content_hash
+        );
+
+        let truncated = &xml[..xml.rfind("</").unwrap()];
+        assert!(matches!(
+            client.update_item(id, saved.revision, "Invalid replacement", truncated),
+            Err(Error::Rejected(message)) if message.contains("Invalid XML")
+        ));
+        assert_eq!(client.get_snapshot().unwrap(), committed);
+        client.close().unwrap();
+
+        let (mut reopened, snapshot) = Client::open(profile, Arc::default()).unwrap();
+        assert_eq!(snapshot, committed);
+        assert_eq!(reopened.get_node(id).unwrap(), saved);
+        let restored = reopened.get_item_payload(id).unwrap();
+        assert_eq!(restored, persisted);
+        assert_eq!(canonical(&restored.payload_xml, kind), xml);
+        reopened.close().unwrap();
+    }
+
+    #[test]
+    fn library_save_defaults_missing_udo_style_and_preserves_code_whitespace() {
+        let temp = TempProfile::new();
+        let profile = temp.paths();
+        let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
+        let root = client.get_root(LibraryType::Udo).unwrap();
+        let node = client
+            .create_item(LibraryType::Udo, &root.id, "Invert", UDO)
+            .unwrap();
+        client.close().unwrap();
+        check_saved_item(&profile, &node.id, ResourceKind::Udo, UDO);
+    }
+
+    #[test]
+    fn raw_library_update_archives_well_formed_conflicts_for_exact_export() {
+        let temp = TempProfile::new();
+        let profile = temp.paths();
+        let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
+        let root = client.get_root(LibraryType::Effect).unwrap();
+        let item = client
+            .create_item(LibraryType::Effect, &root.id, "Level", EFFECT)
+            .unwrap();
+        let before = client.get_snapshot().unwrap();
+        // Unlike typed Blue Share imports, the raw store accepts an unsupported
+        // but structurally intact resource for recovery by exact export.
+        let conflict = EFFECT.replace("</effect>", "<parameterList/></effect>");
+        let archived = client
+            .update_item(&item.id, item.revision, "Archive", &conflict)
+            .unwrap();
+        assert_eq!(archived.revision, item.revision + 1);
+        client.close().unwrap();
+
+        let (mut reopened, snapshot) = Client::open(&profile, Arc::default()).unwrap();
+        assert_eq!(snapshot.content_revision, before.content_revision + 1);
+        assert_eq!(reopened.get_node(&item.id).unwrap(), archived);
+        let payload = reopened.get_item_payload(&item.id).unwrap();
+        assert_eq!(payload.support_status, SupportStatus::Unsupported);
+        assert_eq!(payload.payload_xml, conflict);
+        assert_eq!(payload.raw_hash, payload.canonical_content_hash);
+        let path = temp.0.join("archive.xml");
+        let preview = reopened
+            .preview_export(ExportScope::Current(LibraryType::Effect), &path)
+            .unwrap();
+        reopened.apply_export(&preview.preview_token).unwrap();
+        assert!(fs::read_to_string(path).unwrap().contains(&conflict));
+        reopened.close().unwrap();
+    }
+
+    #[test]
+    fn startup_preserves_legacy_synth_until_explicit_save() {
+        let temp = TempProfile::new();
+        let profile = temp.paths();
+        fs::create_dir(&profile.legacy).unwrap();
+        let source = profile.legacy.join("userInstrumentLibrary.xml");
+        let library = format!(
+            r#"<instrumentLibrary><instrumentCategory categoryName="Root" isRoot="true">{SYNTH}</instrumentCategory></instrumentLibrary>"#
+        );
+        fs::write(&source, &library).unwrap();
+        let (mut client, snapshot) = Client::open(&profile, Arc::default()).unwrap();
+        assert_eq!(snapshot.item_counts.instrument, 1);
+        let root = client.get_root(LibraryType::Instrument).unwrap();
+        let items = client.list_children(&root.id).unwrap();
+        assert_eq!(items.len(), 1);
+        client.close().unwrap();
+        check_saved_item(&profile, &items[0].id, ResourceKind::Instrument, SYNTH);
+        assert_eq!(fs::read_to_string(source).unwrap(), library);
+    }
+
+    #[test]
+    fn share_import_validates_legacy_resources_before_library_publication() {
+        for (kind, resource, blue_type, original, invalid) in [
+            (
+                ShareKind::Instrument,
+                ResourceKind::Instrument,
+                Some("blue.orchestra.BlueSynthBuilder"),
+                SYNTH,
+                SYNTH.replace("<bsbParameterList/>", "<bsbParameterList/><parameterList/>"),
+            ),
+            (
+                ShareKind::Effect,
+                ResourceKind::Effect,
+                None,
+                EFFECT,
+                EFFECT.replace("</effect>", "<parameterList/></effect>"),
+            ),
+            (
+                ShareKind::SoundObject,
+                ResourceKind::SoundObject,
+                Some("blue.soundObject.PianoRoll"),
+                ROLL,
+                ROLL.replace(">6<", ">0<"),
+            ),
+        ] {
+            let server = LoopbackServer::start(move |req| {
+                let route = serde_json::to_value(kind).unwrap();
+                let prefix = format!("/api/blueshare/v1/{}/resources/", route.as_str().unwrap());
+                let id = req
+                    .target
+                    .strip_prefix(&prefix)
+                    .unwrap()
+                    .parse::<u32>()
+                    .unwrap();
+                let mut detail = summary_json(id, "Legacy", "2026-01-01T00:00:00.000Z");
+                detail["kind"] = route;
+                detail["blueType"] = json!(blue_type);
+                detail["xml"] = json!(if id == 1 { original } else { invalid.as_str() });
+                Reply::Json(200, detail, vec![])
+            });
+            let temp = TempProfile::new();
+            let (mut client, profile) = open_share_client(&temp, &server.origin);
+            let import = |id| ShareRequest::Import {
+                key: ShareKey { kind, id },
+            };
+            let ShareResponse::Imported(item) = client.share(import(1)).unwrap().unwrap() else {
+                panic!("Expected a historical {kind:?} import");
+            };
+            let node = client.get_node(&item.node_id).unwrap();
+            let snapshot = client.get_snapshot().unwrap();
+            assert_eq!(snapshot.content_revision, item.content_revision);
+            let error = client.share(import(2)).unwrap().unwrap_err();
+            assert_eq!(error.code, "validation_failed");
+            assert_eq!(error.outcome, Some(ShareOutcome::Rejected));
+            assert_eq!(client.get_snapshot().unwrap(), snapshot);
+            assert_eq!(client.get_node(&item.node_id).unwrap(), node);
+            client.close().unwrap();
+            check_saved_item(&profile, &item.node_id, resource, original);
+        }
+    }
+}

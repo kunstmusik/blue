@@ -427,3 +427,38 @@ fn enabling_an_orphaned_parameter_cannot_silently_change_its_widget() {
     );
     assert_eq!(d.project().unwrap().save_xml(), before);
 }
+
+#[test]
+fn assigning_an_empty_lane_requires_a_stable_seed() {
+    for fixed in [1.04, 1.06] {
+        let mut doc = load(&with_linked_track().replace(
+            r#"max="1" value="0.4" bdresolution="0.10""#,
+            &format!(r#"max="1.08" value="{fixed}" bdresolution="0.1""#),
+        ));
+        let p = parameter(&doc, "track-control");
+        assert!(p.eligible && p.points.is_empty());
+        assert_eq!(p.fixed, fixed);
+        let before = doc.project().unwrap().save_xml();
+        let revision = doc.revision();
+        let op = doc.automation_patch(
+            p.track.unwrap(),
+            AutomationEdit::Assign {
+                owner: p.owner,
+                id: p.id.clone(),
+                enable: true,
+            },
+        );
+        let result = doc.submit(ProjectOperation::Automation(op));
+        if fixed == 1.06 {
+            assert_eq!(result.unwrap_err(), EditError::InvalidAutomationTarget);
+            assert_eq!(doc.revision(), revision);
+        } else {
+            let change = result.unwrap().unwrap();
+            assert_eq!(parameter(&doc, &p.id).points, [(0., 1.)]);
+            let saved = doc.project().unwrap().checked_save_xml().unwrap();
+            assert_eq!(load(&saved).project().unwrap().save_xml(), saved);
+            doc.replay(&change.inverse).unwrap();
+        }
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+    }
+}

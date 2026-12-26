@@ -167,6 +167,12 @@ impl Resolution {
         }
     }
 
+    // A final partial grid interval can snap past max. Reloading the
+    // canonical v2 Line would then clamp that point a second time.
+    pub fn is_stable_line_value(&self, value: f64, min: f64, max: f64) -> bool {
+        value.is_finite() && self.normalize_line_value(value, min, max) == value
+    }
+
     pub fn quantize(&self, value: f64, floor: bool) -> f64 {
         self.checked_quantize(value, floor).unwrap_or(value)
     }

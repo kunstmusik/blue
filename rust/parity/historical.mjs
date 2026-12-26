@@ -29,7 +29,19 @@ const scaleCases = [
   reject,
 ]);
 
+// Detached Java source comparison at 3ca3f405. Include the binding ID,
+// fixed value and two authored points when converting the legacy list.
+const legacyEffect =
+  '<effect><name>Gain</name><code>  aout1 = ain1  </code><bsbParameterList>' +
+  '<parameter uniqueId="level-id" name="level" label="db" min="0" max="1" value="0.75" automationEnabled="true" resolution="0.25">' +
+  '<line name="" version="2" min="0" max="1" bdresolution="0.25">' +
+  '<linePoint x="0" y="0.25"/><linePoint x="1" y="0.75"/></line>' +
+  '</parameter></bsbParameterList></effect>';
+
 export const historicalResources = [
+  ['effect', legacyEffect],
+  ['effect', '<effect><parameterList/><bsbParameterList/></effect>', true],
+  ['effect', '<effect><bsbParameterList/><parameterList/></effect>', true],
   ['soundObject', group],
   ['soundObject', group.replace('<timeUnit>', '<timeState/><timeUnit>'), true],
   ['soundObject', group.replace('>5<', '>-1<'), true],

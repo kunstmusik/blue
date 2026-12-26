@@ -790,3 +790,65 @@ fn xy_keyboard_gesture_never_samples_the_opposite_lane() {
         doc.replay(&redo.inverse).unwrap();
     }
 }
+
+#[test]
+fn machine_automation_refuses_unstable_snaps_without_consuming_redo() {
+    use blue_data::project::{BsbEdit, EditError, MachineEdit};
+
+    let voice = machine("0")
+        .replace(r#"max="1""#, r#"max="0.98""#)
+        .replace(
+            r#"value="0.25" automationEnabled"#,
+            r#"value="0.25" bdresolution="0.1" automationEnabled"#,
+        )
+        .replace(
+            "<value>0.25",
+            "<bdresolution>0.01</bdresolution><value>0.25",
+        );
+    for phase_edit in [true, false] {
+        let mut doc = load(&layer(&voice));
+        let key = &targets(&doc)[0];
+        let original = doc.machine_sound(key).unwrap();
+        let lane = &original.parameters[0];
+        let operation = |value| {
+            if phase_edit {
+                MachineEdit::Bsb {
+                    edit: Box::new(BsbEdit::SetValue {
+                        widget: "slider".into(),
+                        value,
+                    }),
+                    phase: Some(0.5),
+                }
+            } else {
+                let mut points = lane.points.clone();
+                points[1].y = value;
+                MachineEdit::SetAutomation {
+                    parameter: lane.id.clone(),
+                    enabled: true,
+                    curve: lane.curve.clone(),
+                    resolution: lane.resolution.clone(),
+                    points,
+                }
+            }
+        };
+        let change = edit(&mut doc, key, operation(0.94)).unwrap().unwrap();
+        let after = doc.machine_sound(key).unwrap();
+        assert_eq!(after.parameters[0].points[1].y, 0.9);
+        let xml = doc.project().unwrap().checked_save_xml().unwrap();
+        let reopened = load(&xml);
+        assert_eq!(
+            reopened.machine_sound(&targets(&reopened)[0]).unwrap(),
+            after
+        );
+        let undo = doc.replay(&change.inverse).unwrap();
+        let revision = doc.revision();
+        assert_eq!(
+            edit(&mut doc, key, operation(0.96)).unwrap_err(),
+            EditError::InvalidMachineAutomation
+        );
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.machine_sound(key).unwrap(), original);
+        doc.replay(&undo.inverse).unwrap();
+        assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), xml);
+    }
+}

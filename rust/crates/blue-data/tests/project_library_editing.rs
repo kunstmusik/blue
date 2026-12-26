@@ -548,24 +548,33 @@ fn linked_placements_count_their_containing_poly_objects_in_reference_depth() {
 }
 
 #[test]
-fn detached_machine_preserves_fractional_font_and_rejects_unreadable_project_encoding() {
+fn machine_preserves_tiny_positive_fonts_and_rejects_zero_sizes() {
     let interface = r#"<graphicInterface>
         <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" version="2">
           <font><size>0.25</size></font>
         </bsbObject>
         </graphicInterface>"#;
-    let tiny_font = format!(r#"<soundObject type="Sound">{interface}</soundObject>"#);
+    let tiny_font = format!(
+        r#"<soundObject type="blue.soundObject.Machine">
+            <outputMode>AUDIO</outputMode>
+            <instrument type="blue.orchestra.BlueSynthBuilder">{interface}</instrument>
+            <scoreGeneration mode="SCRIPT" languageType="PYTHON">
+                <code></code><noteText></noteText><commandLine></commandLine>
+            </scoreGeneration>
+            <comment></comment>
+          </soundObject>"#
+    );
     let mut document = load(SINE);
     let layer = document.editable_score_layers()[0].id.clone();
     let initial = save(&document);
     let revision = document.revision();
     for edit in [
         SelectionEdit::AddShared {
-            xml: tiny_font.clone(),
+            xml: tiny_font.replace("0.25", "0.0"),
         },
         SelectionEdit::InsertSoundObject {
-            xml: tiny_font,
-            layer,
+            xml: tiny_font.replace("0.25", "0.0"),
+            layer: layer.clone(),
             start: 5.,
         },
     ] {
@@ -577,16 +586,23 @@ fn detached_machine_preserves_fractional_font_and_rejects_unreadable_project_enc
     assert_eq!(document.revision(), revision);
     assert_eq!(save(&document), initial);
 
-    let loaded = format!(
-        r#"<soundObject type="blue.soundObject.Machine" objRefId="historical">
-            <outputMode>AUDIO</outputMode>
-            <instrument type="blue.orchestra.BlueSynthBuilder">{interface}</instrument>
-            <scoreGeneration mode="SCRIPT" languageType="PYTHON">
-                <code></code><noteText></noteText><commandLine></commandLine>
-            </scoreGeneration>
-            <comment></comment>
-          </soundObject>"#
-    );
+    let change = apply(
+        &mut document,
+        SelectionEdit::InsertSoundObject {
+            xml: tiny_font.clone(),
+            layer,
+            start: 5.,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let inserted = save(&document);
+    assert!(inserted.contains("<size>0.25</size>"));
+    assert_eq!(save(&load(&inserted)), inserted);
+    document.replay(&change.inverse).unwrap();
+    assert_eq!(save(&document), initial);
+
+    let loaded = tiny_font.replace("<soundObject ", r#"<soundObject objRefId="historical" "#);
     let fixture = SINE.replacen(
         "\n  <score>",
         &format!("\n  <soundObjectLibrary>{loaded}</soundObjectLibrary>\n  <score>"),
@@ -597,4 +613,7 @@ fn detached_machine_preserves_fractional_font_and_rejects_unreadable_project_enc
         .detached_project_sound_object_xml("historical")
         .unwrap();
     assert!(detached.contains("<size>0.25</size>"));
+    let saved = save(&document);
+    assert!(saved.contains("<size>0.25</size>"));
+    assert_eq!(save(&load(&saved)), saved);
 }

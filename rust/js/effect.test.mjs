@@ -176,8 +176,8 @@ test(
     });
     assert.match(effect.effectXml.trimEnd(), /^<effect>[\s\S]*<\/effect>$/);
     assert.match(effect.effectXml, /<opcodeName>PreScale<\/opcodeName>/);
-    const tinyFont = effect.effectXml.replace('<size>12.0</size>', '<size>0.25</size>');
-    assert.notEqual(tinyFont, effect.effectXml);
+    const zeroFont = effect.effectXml.replace('<size>12.0</size>', '<size>0.0</size>');
+    assert.notEqual(zeroFont, effect.effectXml);
     const altered = doc.copyEffect(first);
     altered.channelTargets.pop();
     assert.deepEqual(doc.copyEffect(first), effect);
@@ -214,8 +214,7 @@ test(
         Object.values(effect),
         { ...effect, version: 2 },
         { ...effect, effectXml: '<effect/>' },
-        // A fractional font that rounds to zero cannot survive the project writer.
-        { ...effect, effectXml: tinyFont },
+        { ...effect, effectXml: zeroFont },
         { ...effect, effectXml: effect.effectXml.replace('<enabled>true</enabled>', '<unknown/>') },
         { ...effect, channelTargets: [] },
         { ...effect, channelTargets: [['Bus', bus]] },
@@ -280,7 +279,8 @@ test(
     assert.ok(changeGain(pasted.id, 0.875));
     assert.ok(apply({ ...paste, after: null }));
     const [, , pastedAgain] = channel('submix').pre;
-    assert.ok(apply({ ...paste, after: pasted.id }));
+    const tinyFont = effect.effectXml.replace('<size>12.0</size>', '<size>0.25</size>');
+    assert.ok(apply({ ...paste, after: pasted.id, effect: { ...effect, effectXml: tinyFont } }));
     const [, preceding, middle, trailing] = channel('submix').pre;
     assert.equal(preceding.id, pasted.id);
     assert.equal(trailing.id, pastedAgain.id);
@@ -296,6 +296,7 @@ test(
     );
 
     const saved = doc.saveXml();
+    assert.equal(saved.split('<size>0.25</size>').length - 1, 1);
     const csd = await doc.compile();
     const disk = await doc.compile({ disk: true });
     assert.notEqual(csd, unchangedCsd);

@@ -229,7 +229,7 @@ impl AutomationParameter {
         } else {
             clamped
         };
-        if resolution.normalize_line_value(snapped, self.min, self.max) != snapped {
+        if !resolution.is_stable_line_value(snapped, self.min, self.max) {
             return Err(Invalid);
         }
         Ok(snapped)

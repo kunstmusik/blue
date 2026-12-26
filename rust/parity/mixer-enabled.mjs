@@ -3,13 +3,7 @@ import { readFileSync } from 'node:fs';
 
 // eb38945f1 and 9a56ed36af wrote an attribute. Current Electron rejects
 // that attribute, so compare the migration with the equivalent child form.
-export async function inspectMixerEnabled({
-  page,
-  rust,
-  readProjectXml,
-  Project,
-  assertAtomicMigration,
-}) {
+export async function inspectMixerEnabled({ page, rust, readProjectXml, Project }) {
   const tracks = readFileSync(
     new URL('../fixtures/mixer-track-audio.blue', import.meta.url),
     'utf8',
@@ -27,6 +21,14 @@ export async function inspectMixerEnabled({
         rightBound="false" endPointsLinked="false"/>
     </parameter></channel>`;
   const early = wrap('true', master);
+  // A non-unity multiplier cannot be discarded or folded into an automated dB level.
+  const automated = master
+    .replace('<level>0</level>', '<level>-3</level>')
+    .replace('automationEnabled="false" value="0.0"', 'automationEnabled="true" value="-3.0"')
+    .replace(
+      'endPointsLinked="false"/>',
+      'endPointsLinked="false"><linePoint x="0" y="-3"/><linePoint x="1" y="-6"/></line>',
+    );
   const model = new Project();
   try {
     for (const value of ['true', 'false']) {
@@ -37,6 +39,7 @@ export async function inspectMixerEnabled({
           `<channelList list="channels"/><channelList list="subChannels"/>${master}<extraRenderTime>0</extraRenderTime>`,
         ),
         wrap(value, child(value)),
+        wrap(value, automated),
         tracks.replace('<mixer ', `<mixer enabled="${value}" `).replace(child('true'), ''),
       ];
       for (const source of cases) {
@@ -53,6 +56,10 @@ export async function inspectMixerEnabled({
         const canonical = model.saveXml();
         assert.match(canonical, new RegExp(`<mixer[^>]*>\\s*${child(value)}`));
         assert.doesNotMatch(canonical, /<mixer[^>]* enabled=/);
+        if (source.includes(automated)) {
+          assert.match(canonical, /<linePoint x="1.0" y="-6.0"/);
+          assert.ok(canonical.includes('uniqueId="early-level"'));
+        }
         if (source.includes('mono-track')) {
           assert.match(canonical, /association="mono-track"/);
           assert.match(canonical, /association="stereo-track"/);
@@ -78,6 +85,7 @@ export async function inspectMixerEnabled({
     model.free();
   }
   const invalid = [
+    wrap('true', automated).replace('<volume>1</volume>', '<volume>0.5</volume>'),
     early.replace('<volume>1</volume>', '<volume>0.5</volume>'),
     early.replace('<level>0</level>', ''),
     early.replace(' enabled="true"', ''),
@@ -104,7 +112,42 @@ export async function inspectMixerEnabled({
     assert.equal(report.diagnostics.at(-1).path, '/blueData/mixer[1]/' + member);
     invalid.push(xml);
   }
-  const cases = { initial: tracks, invalid };
-  await assertAtomicMigration(cases, Project);
-  if (page) await page.evaluate(assertAtomicMigration, cases);
+  // TS 0ecaf5ad3 serialized a different quantizer as child elements.
+  // The current engines cannot infer an equivalent mode from these values.
+  for (const [attribute, fields, member] of [
+    [
+      '',
+      '<resolution>0.2</resolution><resolutionScale>1</resolutionScale><highPrecision>false</highPrecision>',
+      'resolution',
+    ],
+    [
+      ' bdresolution="0.25"',
+      '<resolutionScale>1</resolutionScale><highPrecision>false</highPrecision>',
+      'resolutionScale',
+    ],
+    [
+      '',
+      '<highPrecision>true</highPrecision><highPrecision>false</highPrecision>',
+      'highPrecision',
+    ],
+  ]) {
+    const xml =
+      '<blueData><mixer><channel><name>Master</name>' +
+      '<parameter name="Volume" curve="LINEAR" enabled="true"' +
+      attribute +
+      '>' +
+      fields +
+      '<points><point time="0" value="-1"/><point time="1" value="0"/></points>' +
+      '</parameter></channel></mixer></blueData>';
+    for (const report of [readProjectXml(xml), (await rust(xml, undefined, page)).report]) {
+      assert.equal(report.ok, false);
+      assert.equal(report.diagnostics.at(-1).code, 'member');
+      assert.equal(
+        report.diagnostics.at(-1).path,
+        '/blueData/mixer[1]/channel[1]/parameter[1]/' + member + '[1]',
+      );
+    }
+    invalid.push(xml);
+  }
+  return { initial: tracks, invalid };
 }

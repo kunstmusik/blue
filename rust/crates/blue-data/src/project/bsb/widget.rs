@@ -73,9 +73,9 @@ impl Font {
     fn write(&self, w: &mut Writer) {
         w.open("font", &[]);
         w.leaf("name", &self.name);
-        // Keep legacy fractional sizes in a detached transfer. Project XML
-        // retains the existing Java-compatible font representation.
-        let size = if w.preserve_font_size {
+        // Keep integral project sizes where possible. Rounding an accepted
+        // positive size to zero would make the saved project unreadable.
+        let size = if w.preserve_font_size || self.size < 0.5 {
             self.size
         } else {
             self.size.round()

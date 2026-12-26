@@ -406,7 +406,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 - **210. Project inventory.** Refresh the 77-original, 134-path XML and generation checks. Keep host-free digests stable. Record each remaining host blocker, unrun case and next authorized check. Never execute bundled scripts through an inventory scan. See [210 Digest-matched project evidence](specs/rust-development/evidence.md#phase-210-bundled-project-evidence).
 
-- **210b. [Project loading and migration audit](changes/audit-project-loading-and-migrations/proposal.md).** Gate release on the [Java and TypeScript migration crosswalk](specs/project-xml/migration-audit.md), historical regressions and reviewed fixes beyond the bundled corpus.
+- **210b. [Project loading and migration audit](specs/project-xml/migration-audit.md#audit-disposition).** Gate release on the [Java and TypeScript migration crosswalk](specs/project-xml/migration-audit.md), historical regressions and reviewed fixes beyond the bundled corpus.
 
 - **210c–e. Migration fixes.** Verify [project upgrades](specs/project-xml/evidence.md#phase-210c-project-upgrades), [reusable resource aliases](specs/project-xml/evidence.md#phase-210d-resource-aliases) and [processor payloads](specs/project-xml/evidence.md#phase-210e-processor-payloads) independently.
 
@@ -448,7 +448,7 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **219a. [Ordered XML upgrades](specs/project-xml/evidence.md#phase-219a-ordered-xml-upgrades).** Pin the project file version independently of generator metadata and exercise release boundaries against the live Electron reader.
 - **219b. [Historical classes and widgets](specs/project-xml/evidence.md#phase-219b-historical-script-classes-and-widgets).** Recover the two Java Rhino aliases and verify reusable BSB fields and stable slider reloads.
 - **219c. [Embedded CSD SoundObjects](specs/project-xml/evidence.md#phase-219c-embedded-csd-soundobjects).** Preserve Electron payloads with their timing and references and diagnose unsupported compilation.
-- **219d. Migration audit disposition.** Close the 210b crosswalk with library, Blue Share, project and standalone evidence. Keep incompatible or unverified files visible in the release decision.
+- **219d. [Migration audit disposition](specs/project-xml/evidence.md#phase-219d-migration-audit).** The [loader inventory](specs/project-xml/loader-inventory.md) closes 210b. Keep the [affected release gates](specs/project-xml/migration-audit.md#audit-disposition) open, including #770 rollback, legacy precision and non-unity volume.
 
 ### Parallel platform work
 

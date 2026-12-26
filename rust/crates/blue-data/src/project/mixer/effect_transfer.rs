@@ -241,8 +241,8 @@ impl Effect {
     }
 
     fn validate_saved_effect(&self) -> Result<(), EditError> {
-        // Validate the normal project encoding as well as the higher-precision
-        // clipboard encoding. A legacy fractional font can round to zero on save.
+        // Verify the project encoding separately from the clipboard, which
+        // preserves fractional font sizes even when the project rounds them.
         let xml = self.canonical_xml();
         let reopened = Self::read_checked_effect(&xml)?;
         if reopened.canonical_xml() != xml {

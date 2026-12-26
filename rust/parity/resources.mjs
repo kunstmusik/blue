@@ -6,6 +6,7 @@ import { payloadResources } from './payload.mjs';
 import { polyResources } from './poly.mjs';
 import { historicalResources } from './historical.mjs';
 import { rhinoResources, electronScriptXml } from './legacy-scripts.mjs';
+import { writerCases, writerResources, verifyWriterResource } from './save-stability.mjs';
 import { selectResources } from './selection.mjs';
 // Resource entry points accept one item at a time. Provenance never selects
 // a more permissive parser, even with a resource from an older library.
@@ -139,6 +140,7 @@ const inputs = [
   ...bankResources,
   ...jmaskResources,
   ...rhinoResources,
+  ...writerResources,
 ];
 
 export function resourceSuite(matches) {
@@ -167,7 +169,7 @@ export function resourceSuite(matches) {
     }
     const value = reference(source, legacy ? electronScriptXml(xml) : xml);
     assert.equal(value.ok, !reject, label + ' ' + JSON.stringify(value.diagnostics));
-    if (value.ok) {
+    if (value.ok && !writerCases.has(xml)) {
       const reopen = reference(source, value.xml);
       for (const d of reopen.diagnostics)
         assert.ok(['P-TIME-STATE-HISTORICAL-RULER', 'SL-H06'].includes(d.code));
@@ -184,7 +186,11 @@ export function resourceSuite(matches) {
   function verifyResources(host, results) {
     assert.equal(results.length, resources.length);
     for (const [i, actual] of results.entries()) {
-      const { source } = resources[i];
+      const { source, xml } = resources[i];
+      if (writerCases.has(xml)) {
+        verifyWriterResource(xml, expected[i], (text) => reference(source, text), actual);
+        continue;
+      }
       assert.deepEqual(actual, expected[i], host + ' ' + source.label);
       if (actual.ok) {
         const { reopen, ...loaded } = actual;

@@ -512,7 +512,10 @@ impl Machine {
                             _ => unreachable!("only short lanes need initial points"),
                         }
                     }
-                    if next.iter().any(|(_, y)| !y.is_finite()) {
+                    if next
+                        .iter()
+                        .any(|&(_, y)| !resolution.is_stable_line_value(y, min, max))
+                    {
                         return Err(EditError::InvalidMachineAutomation);
                     }
                     (next != automation.points).then_some(next)

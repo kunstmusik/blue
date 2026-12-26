@@ -360,3 +360,41 @@ fn score_clipboard_preserves_fractional_machine_font_sizes() {
         .unwrap();
     assert!(copied.entries[0].xml.contains("<size>14.75</size>"));
 }
+
+#[test]
+fn bsb_machine_paste_normalizes_private_endpoints_before_publication() {
+    let mut doc = load(SCORE);
+    let layer = doc.keyed_score_timeline()[0].layers[0].key.to_opaque_id();
+    let paste = |fixed| {
+        SelectionEdit::PasteBsbAsMachine {
+        clipboard: InstrumentClipboard::from_library_xml(&format!(
+            r#"<instrument type="blue.orchestra.BlueSynthBuilder">
+                <parameterList><parameter name="gain" uniqueId="gain-id" min="0" max="1.08" value="{fixed}" bdresolution="0.1"/></parameterList>
+            </instrument>"#
+        )).unwrap(),
+        layer: layer.clone(),
+        start: 1.,
+    }
+    };
+    let before = save(&doc);
+    let change = submit(&mut doc, paste(1.04)).unwrap();
+    let machine = doc.machine_sound(added(&change)).unwrap();
+    let lane = &machine.parameters[0];
+    assert_eq!(lane.value, 1.04);
+    assert_eq!(
+        lane.points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
+        [(0., 1.), (1., 1.)]
+    );
+    let saved = save(&doc);
+    assert_eq!(save(&load(&saved)), saved);
+    let undo = doc.replay(&change.inverse).unwrap();
+    let revision = doc.revision();
+    assert_eq!(
+        submit(&mut doc, paste(1.06)).unwrap_err(),
+        EditError::InvalidMachineAutomation
+    );
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(save(&doc), before);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(save(&doc), saved);
+}

@@ -382,15 +382,16 @@ impl AutomationSnapshot {
                     if p.points.is_empty() {
                         // Apply the XML reader's snap now so save/reopen cannot change the sound.
                         let mut value = p.manual.unwrap_or(p.fixed).clamp(p.min, p.max);
-                        if value > p.min && value < p.max {
-                            let resolution =
-                                super::mixer::Resolution::decimal(&p.resolution).ok_or(Invalid)?;
-                            if resolution.value > 0.0 {
-                                value = resolution
-                                    .checked_quantize(value - p.min, false)
-                                    .ok_or(Invalid)?
-                                    + p.min;
-                            }
+                        let resolution =
+                            super::mixer::Resolution::decimal(&p.resolution).ok_or(Invalid)?;
+                        if resolution.value > 0.0 && value > p.min && value < p.max {
+                            value = resolution
+                                .checked_quantize(value - p.min, false)
+                                .ok_or(Invalid)?
+                                + p.min;
+                        }
+                        if !resolution.is_stable_line_value(value, p.min, p.max) {
+                            return Err(Invalid);
                         }
                         p.points.push((0., value));
                     }

@@ -1,9 +1,20 @@
 //! Native half of rust/parity/library-interop.mjs. Ordinary Cargo tests need no Node installation.
 #![cfg(feature = "unified-library")]
 
-use blue_host::libraries::{Client, Error, ItemPayload, LibraryType, Profile, RecoveryAction};
+mod fixtures {
+    pub mod historical_resources;
+}
+
+use blue_data::project::ResourceKind;
+use blue_host::libraries::{
+    Client, Error, ItemPayload, LibraryType, Profile, RecoveryAction, SupportStatus,
+};
+use fixtures::historical_resources::{EFFECT, ROLL, SYNTH, UDO, canonical};
+use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     io::{self, Write},
     path::PathBuf,
     sync::Arc,
@@ -143,5 +154,51 @@ fn read_import() {
     assert_eq!(snapshot.item_counts.instrument, 1);
     assert!(snapshot.migration_warning.is_none());
     check_instrument(&mut client, 0, "Nested Synth", "nested synth");
+    client.close().unwrap();
+}
+
+const HISTORICAL: [(LibraryType, ResourceKind, &str); 4] = [
+    (LibraryType::Instrument, ResourceKind::Instrument, SYNTH),
+    (LibraryType::Effect, ResourceKind::Effect, EFFECT),
+    (LibraryType::SoundObject, ResourceKind::SoundObject, ROLL),
+    (LibraryType::Udo, ResourceKind::Udo, UDO),
+];
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn store_historical_items() {
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 0);
+    for (library, _, xml) in HISTORICAL {
+        let root = client.get_root(library).unwrap();
+        let node = client
+            .create_item(library, &root.id, "Legacy", xml)
+            .unwrap();
+        assert_eq!(client.get_item_payload(&node.id).unwrap().payload_xml, xml);
+    }
+    client.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn reopen_historical_items() {
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 2 * HISTORICAL.len() as u64);
+    for (library, kind, original) in HISTORICAL {
+        let root = client.get_root(library).unwrap();
+        let items = client.list_children(&root.id).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].revision, 2);
+        let payload = client.get_item_payload(&items[0].id).unwrap();
+        assert_eq!(payload.support_status, SupportStatus::Supported);
+        assert_eq!(payload.payload_xml, canonical(original, kind));
+        assert_eq!(canonical(&payload.payload_xml, kind), payload.payload_xml);
+        let mut hash = String::with_capacity(64);
+        for byte in Sha256::digest(payload.payload_xml.as_bytes()) {
+            write!(hash, "{byte:02x}").unwrap();
+        }
+        assert_eq!(payload.raw_hash, hash);
+        assert_eq!(payload.canonical_content_hash, payload.raw_hash);
+    }
     client.close().unwrap();
 }

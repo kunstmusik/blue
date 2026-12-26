@@ -65,9 +65,15 @@ impl InstrumentClipboard {
         )?;
         rekey_parameter_ids(project, &mut builder.parameters, seed);
         for parameter in &mut builder.parameters {
+            let (min, max) = parameter.control().bounds;
             let automation = &mut parameter.automation;
+            let (_, resolution) = automation.stored_curve();
+            let seed = resolution.normalize_line_value(automation.fixed, min, max);
+            if !resolution.is_stable_line_value(seed, min, max) {
+                return Err(EditError::InvalidMachineAutomation);
+            }
             automation.enabled = false;
-            automation.points = vec![(0., automation.fixed), (1., automation.fixed)];
+            automation.points = vec![(0., seed), (1., seed)];
         }
         builder
             .interface
@@ -180,7 +186,6 @@ pub(super) fn prepare_assignment(
         )?;
 
         // Qualify the normal project encoding as well as detached XML.
-        // Project XML may round a legacy fractional font down to zero.
         let mut writer = Writer::default();
         assignment.instrument.write(&mut writer);
         read(&writer.finish(), false)?;

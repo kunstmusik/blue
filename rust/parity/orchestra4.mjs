@@ -118,10 +118,16 @@ export function orchestraCases({ add, canonical, sparse, rejectSubset }) {
     'disabled project with retained effects',
     chain('pre', effect('MODERN', 'Inactive')).replace('<enabled>true', '<enabled>false'),
   );
-  rejectSubset(
-    'competing effect parameter lists',
-    chain('pre', '<effect><parameterList/><bsbParameterList/></effect>'),
-  );
+  for (const lists of [
+    '<parameterList/><bsbParameterList/>',
+    '<bsbParameterList/><parameterList/>',
+  ]) {
+    add(
+      'competing effect parameter lists ' + lists,
+      chain('pre', '<effect>' + lists + '</effect>'),
+      { reject: true },
+    );
+  }
 
   const group = routed.replace(
     /<channelList listName="Orchestra" list="channels">([\s\S]*?)<\/channelList>/,

@@ -80,9 +80,9 @@ pub(super) fn transform(
     }
 
     if next.first() != Some(&first)
-        || next.iter().any(|&(_, y)| {
-            !y.is_finite() || resolution.normalize_line_value(y, parameter.min, parameter.max) != y
-        })
+        || next
+            .iter()
+            .any(|&(_, y)| !resolution.is_stable_line_value(y, parameter.min, parameter.max))
         || !outside_preserved(old, &next, &source, &destination, curve, resolution)
     {
         return Err(Invalid);

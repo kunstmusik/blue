@@ -712,3 +712,68 @@ fn structured_bsb_library_instrument_rejects_malformed_xml() {
     assert!(InstrumentClipboard::from_library_xml(&malformed).is_err());
     assert!(InstrumentClipboard::from_library_xml("<instrument><broken").is_err());
 }
+
+#[test]
+fn effect_automation_snap_must_survive_canonical_reload() {
+    let source = ResourceSource {
+        kind: ResourceKind::Effect,
+        origin: ResourceOrigin::Library,
+        label: "automation".into(),
+        id_prefix: "effect".into(),
+    };
+    let effect = |version: &str, points: &str| {
+        format!(
+            r#"<effect><bsbParameterList><parameter uniqueId="p" name="level" min="0" max="1.08" bdresolution="0.1" automationEnabled="true"><line min="0" max="1.08"{version}>{points}</line></parameter></bsbParameterList></effect>"#
+        )
+    };
+    let project = |fx: &str| STUDY.replacen("<effect>", &format!("{fx}<effect>"), 1);
+    let stable = effect(r#" version="2""#, r#"<linePoint x="0" y="1.04"/>"#);
+    let saved = read_resource_xml(&stable, &source)
+        .value
+        .unwrap()
+        .save_xml();
+    assert!(saved.contains(r#"y="1.0""#), "{saved}");
+    assert_eq!(
+        read_resource_xml(&saved, &source).value.unwrap().save_xml(),
+        saved
+    );
+    let mut document = load(&project(&stable));
+    let before = save(&document);
+    assert_eq!(save(&load(&before)), before);
+    let revision = document.revision();
+    for (version, points, path) in [
+        (
+            r#" version="2""#,
+            r#"<linePoint x="0" y="1.06"/>"#,
+            "linePoint",
+        ),
+        (
+            r#" version="1""#,
+            r#"<linePoint x="0" y="0.98"/>"#,
+            "linePoint",
+        ),
+        ("", "<points>0,0.98</points>", "points"),
+    ] {
+        let xml = effect(version, points);
+        let detached = read_resource_xml(&xml, &source);
+        assert!(detached.value.is_none(), "{xml}");
+        let report = document.load_xml(&project(&xml), "bad", "replacement");
+        for (result, root) in [
+            (detached.report, "/effect"),
+            (
+                report,
+                "/blueData/mixer[1]/channel[1]/effectsChain[1]/effect[1]",
+            ),
+        ] {
+            assert!(!result.ok, "{result:?}");
+            let issue = &result.diagnostics.last().unwrap().issue;
+            assert_eq!(issue.code, "unsupported");
+            assert_eq!(
+                issue.path,
+                format!("{root}/bsbParameterList[1]/parameter[1]/line[1]/{path}[1]")
+            );
+        }
+        assert_eq!(document.revision(), revision);
+        assert_eq!(save(&document), before);
+    }
+}

@@ -171,14 +171,23 @@ impl Effect {
                 .transpose()
                 .map(|n| n.unwrap_or(2))
         };
-        if node.one("parameterList").is_some() && node.one("bsbParameterList").is_some() {
-            return Err(node.unsupported("competing parameter lists"));
-        }
         let mut parameters = Vec::new();
-        if let Some(list) = node
-            .one("parameterList")
-            .or_else(|| node.one("bsbParameterList"))
-        {
+        let mut lists = node
+            .children
+            .iter()
+            .filter(|child| matches!(child.name.as_str(), "parameterList" | "bsbParameterList"));
+        if let Some(list) = lists.next() {
+            // Match the first authored representation in Electron's diagnostic.
+            // Duplicate spellings were already rejected by the shape check.
+            if lists.next().is_some() {
+                return Err(list.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Competing parameter list representations.",
+                    "Keep one supported parameter list.",
+                ));
+            }
             list.shape(&[], &["parameter"], &["parameter"])?;
             for item in list.many("parameter") {
                 parameters.push(Parameter::read(item, "")?);

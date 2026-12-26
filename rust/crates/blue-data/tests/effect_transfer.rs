@@ -505,9 +505,9 @@ fn cut_preserves_snapshots_and_fresh_bindings_respect_orphaned_lanes() {
 }
 
 #[test]
-fn transfers_reject_fonts_that_would_make_project_xml_unreadable() {
+fn transfers_and_checked_saves_keep_small_positive_fonts() {
     let group = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">"#;
-    for invalid in [
+    for input in [
         STUDY.replacen(group, &format!("{group}<font><size>0.25</size></font>"), 1),
         STUDY.replacen(
             "<label>Master Pre</label>",
@@ -515,20 +515,30 @@ fn transfers_reject_fonts_that_would_make_project_xml_unreadable() {
             1,
         ),
     ] {
-        let mut document = load(&invalid);
+        let mut document = load(&input);
+        let before = save(&document);
+        let font = "<size>0.25</size>";
+        assert_eq!(before.matches(font).count(), 1);
+        assert_eq!(save(&load(&before)), before);
         let master = channel(&document, "Master");
         let target = entries(&document, &master, MixerTap::Pre)[0].clone();
-        assert_eq!(
-            document.copy_effect(&target).unwrap_err(),
-            EditError::InvalidEffectTransfer
-        );
-        assert_rejected(
-            &mut document,
-            MixerEdit::DuplicateEffect { target },
-            EditError::InvalidEffectTransfer,
-        );
+        let copy = document.copy_effect(&target).unwrap();
+        assert!(wire(&copy)["effectXml"].as_str().unwrap().contains(font));
+        let change = submit(&mut document, MixerEdit::DuplicateEffect { target })
+            .unwrap()
+            .unwrap();
+        let after = save(&document);
+        assert_eq!(after.matches(font).count(), 2);
+        assert_eq!(save(&load(&after)), after);
+        let redo = document.replay(&change.inverse).unwrap();
+        assert_eq!(save(&document), before);
+        document.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&document), after);
     }
+}
 
+#[test]
+fn transfers_reject_zero_size_fonts_without_disturbing_redo() {
     let mut document = load(STUDY);
     let master = channel(&document, "Master");
     let bus = channel(&document, "Bus");
@@ -548,7 +558,7 @@ fn transfers_reject_fonts_that_would_make_project_xml_unreadable() {
     let resource = raw["effectXml"].as_str().unwrap();
     for (offset, _) in resource.match_indices(normal_size) {
         let mut invalid = resource.to_owned();
-        invalid.replace_range(offset..offset + normal_size.len(), "<size>0.25</size>");
+        invalid.replace_range(offset..offset + normal_size.len(), "<size>0.0</size>");
         let mut effect = raw.clone();
         effect["effectXml"] = json!(invalid);
         let attempt = json!({

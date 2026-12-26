@@ -290,7 +290,7 @@ impl<'p> ParameterDefault<'p> {
                     || !(self.min..=self.max).contains(&y)
                     // Legacy points are absolute and unsnapped. A v2 Line
                     // normalizes on reload, so only migrate a lossless value.
-                    || automation.resolution.normalize_line_value(y, self.min, self.max) != y
+                    || !automation.resolution.is_stable_line_value(y, self.min, self.max)
                 {
                     return Err(point.unsupported("historical point"));
                 }
@@ -327,7 +327,7 @@ impl<'p> ParameterDefault<'p> {
                 return Err(line.unsupported("named automation Line"));
             }
             let relative = line.attr("version").is_none() || line.attr_int("version", 1, 2)? == 1;
-            let mut append = |x: f64, mut y: f64| -> Result<()> {
+            let mut append = |source: &Element, x: f64, mut y: f64| -> Result<()> {
                 if !x.is_finite()
                     || !y.is_finite()
                     || automation.points.last().is_some_and(|p| p.0 > x)
@@ -340,11 +340,13 @@ impl<'p> ParameterDefault<'p> {
                     }
                     y = self.min + y * (self.max - self.min);
                 }
-                y = automation
-                    .resolution
-                    .normalize_line_value(y, self.min, self.max);
+                let resolution = &automation.resolution;
+                y = resolution.normalize_line_value(y, self.min, self.max);
                 if !y.is_finite() {
                     return Err(line.unsupported("nonfinite resolution snap"));
+                }
+                if !resolution.is_stable_line_value(y, self.min, self.max) {
+                    return Err(source.unsupported("automation point that changes on reload"));
                 }
                 automation.points.push((x, y));
                 Ok(())
@@ -358,6 +360,7 @@ impl<'p> ParameterDefault<'p> {
                         .split_once(',')
                         .ok_or_else(|| points.unsupported("coordinate pair"))?;
                     append(
+                        points,
                         x.parse().map_err(|_| points.unsupported("x coordinate"))?,
                         y.parse().map_err(|_| points.unsupported("y coordinate"))?,
                     )?;
@@ -365,7 +368,7 @@ impl<'p> ParameterDefault<'p> {
             }
             for point in line.many("linePoint") {
                 point.shape(&["x", "y"], &[], &[])?;
-                append(point.attr_number("x")?, point.attr_number("y")?)?;
+                append(point, point.attr_number("x")?, point.attr_number("y")?)?;
             }
             // Historical BSB parameters could repeat their control name on a
             // right-bounded v2 Line. The parameter owns the binding. Blue 3

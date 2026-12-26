@@ -118,11 +118,9 @@ impl EditContext<'_> {
                 if let Some(phase) = self.phase {
                     // A control has its own resolution. The stored envelope can
                     // use a different one and must already match XML reload.
-                    let value = automation
-                        .stored_curve()
-                        .1
-                        .normalize_line_value(next, min, max);
-                    if !value.is_finite() {
+                    let (_, resolution) = automation.stored_curve();
+                    let value = resolution.normalize_line_value(next, min, max);
+                    if !resolution.is_stable_line_value(value, min, max) {
                         return Err(EditError::InvalidMachineAutomation);
                     }
                     let points = &mut automation.points;

@@ -13,3 +13,8 @@ Project compatibility evidence SHALL map each historical upgrade and reusable lo
 
 - **WHEN** a project mixes graph upgrades with historical standalone content
 - **THEN** test graph ordering, shared class normalization, identity and reference preservation, failure atomicity and repeat-save stability independently of playback.
+
+#### Scenario: Reference output cannot reopen unchanged
+
+- **WHEN** a positive widget font would round to zero or an automation Line point would change again on reload
+- **THEN** preserve the exact positive size and refuse an unstable automation conversion at its source before publication. A rejected edit or replacement leaves the active project and history intact.

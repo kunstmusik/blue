@@ -1,6 +1,7 @@
 // Live comparison only. No repository worker or test executable ships with the desktop.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -67,7 +68,7 @@ try {
       contents: `
     export { UnifiedLibraryRepositoryClient } from './${library}/repository-client';
     export { openUnifiedLibraryRepository } from './${library}/startup';
-    export { classifyLibraryPayload, parseRawXmlDocument, readProjectXml } from '@blue/data';
+    export { classifyLibraryPayload, parseRawXmlDocument, readProjectXml, readResourceXml } from '@blue/data';
   `,
       resolveDir: root,
       loader: 'ts',
@@ -82,6 +83,7 @@ try {
   await electronFirst(electron);
   await rustFirst(electron);
   await legacy(electron);
+  await historicalResources(electron);
   await migration(electron);
   await unknown(electron);
   console.log('Live Electron ↔ Rust SQLite comparison passed');
@@ -146,6 +148,10 @@ async function checkPayload(electron, client, id, index, displayName) {
   assert.equal(node.revision, index + 1);
   const stored = await client.getItemPayload(id);
   assert.equal(stored.nodeId, id);
+  checkClassification(stored, expected);
+}
+
+function checkClassification(stored, expected) {
   for (const key of [
     'payloadXml',
     'embeddedName',
@@ -155,6 +161,8 @@ async function checkPayload(electron, client, id, index, displayName) {
     'rawHash',
     'canonicalContentHash',
     'supportStatus',
+    'supportMessage',
+    'supportReasonCode',
     'preview',
     'dependencies',
   ]) {
@@ -284,6 +292,48 @@ async function legacy(electron) {
       'completed',
     );
   }
+}
+
+// Rust stores original class-local forms. Electron checks the persisted
+// classification and saves each resource through its current typed writer.
+async function historicalResources(electron) {
+  const paths = profile();
+  run(paths, 'store_historical_items');
+  const client = await open(electron, paths);
+  try {
+    const kinds = ['instrument', 'effect', 'soundObject', 'udo'];
+    assert.equal((await client.getSnapshot()).contentRevision, kinds.length);
+    for (const kind of kinds) {
+      const items = await client.listChildren((await client.getRoot(kind)).id);
+      assert.equal(items.length, 1);
+      const [node] = items;
+      assert.equal(node.revision, 1);
+      const stored = await client.getItemPayload(node.id);
+      checkClassification(stored, payload(electron, kind, stored.payloadXml));
+      const loaded = electron.readResourceXml(kind, stored.payloadXml, {
+        kind: 'library',
+        label: node.displayName,
+      });
+      assert.ok(loaded.ok, JSON.stringify(loaded.diagnostics));
+      const canonical = loaded.value.saveAsXML().toXml();
+      assert.notEqual(canonical, stored.payloadXml);
+      // Classification hashes the raw root without the writer's trailing newline.
+      // Compare canonical forms, then mirror editor-session-service.ts's user
+      // library save, which hashes the entire draft with SHA-256 for both fields.
+      const classified = payload(electron, kind, canonical);
+      assert.equal(classified.canonicalContentHash, stored.canonicalContentHash);
+      const hash = createHash('sha256').update(canonical, 'utf8').digest('hex');
+      await client.updateItem(node.id, node.revision, node.displayName, {
+        ...stored,
+        payloadXml: canonical,
+        rawHash: hash,
+        canonicalContentHash: hash,
+      });
+    }
+  } finally {
+    await client.close();
+  }
+  run(paths, 'reopen_historical_items');
 }
 
 async function migration(electron) {
