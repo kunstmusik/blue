@@ -5,7 +5,7 @@ Managed Blue Engine transport in `blue-host` and `apps/blue-gpui` currently targ
 ## What Changes
 
 - Add `EngineTransport` (`PlatformDefault`, `UnixIpc`, `LoopbackTcp`) to `EngineConfig` (default `PlatformDefault`: `UnixIpc` on macOS/Linux, `LoopbackTcp` on Windows; `LoopbackTcp` selectable on Unix for cross-platform real-engine qualification).
-- Enable `blue-host::engine` managed transport and `zmq.rs` dynamic `libzmq 4.3.5` loading on Windows via Win32 `LoadLibraryW`/`GetProcAddress`/`FreeLibrary` (`kernel32`) and `BCryptGenRandom` (`bcrypt`) with zero new crates.
+- Enable `blue-host::engine` managed transport and `zmq.rs` dynamic `libzmq 4.3.5` loading on Windows via Win32 `LoadLibraryExW`/`GetProcAddress`/`FreeLibrary` (`kernel32`) and `BCryptGenRandom` (`bcrypt`) with zero new crates.
 - Implement loopback-only (`127.0.0.1`) ephemeral TCP port-pair allocation, readiness probing before non-reconnecting `zmq_connect`, `Request::LaunchName` launch-name matching, non-blocking Windows stdout/stderr diagnostic draining (`CREATE_NO_WINDOW`), clean and forced child teardown, and private Track media staging on Windows.
 - Enable Windows managed transport discovery and `libzmq` DLL discovery in `apps/blue-gpui/src/engine/server.rs`.
 

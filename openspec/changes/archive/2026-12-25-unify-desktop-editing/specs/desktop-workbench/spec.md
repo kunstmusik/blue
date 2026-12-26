@@ -33,3 +33,9 @@ The desktop SHALL distinguish touching Score objects from overlaps, maintain vis
 
 - **WHEN** the user focuses a split between editor panes
 - **THEN** the resize affordance is visible and keyboard adjustment respects the editor limits
+
+#### Scenario: Fresh Score without a selected phrase
+
+- **WHEN** the initial or reset layout has no GenericScore target
+- **THEN** the bottom edge shows the Mixer and Output rail without an additional collapsed editor strip
+- **AND** the Score Object Editor can reopen in its remembered area when requested

@@ -24,3 +24,7 @@ Compound changes may cost an extra copy. Keep the ordinary single-edit path inex
 ## Constitution and license review
 
 Original Rust and tests in the existing GPL-3.0-or-later desktop scope. No new runtime, build or packaging dependencies, platform services, assets, borrowed code or license changes. Keep project history and host boundaries intact.
+
+## Visual follow-up
+
+On macOS at 2× scale, the matched 150% capture exposed a clipped Kit tab strip above the Mixer and Output rail. Keep the editor registered with a remembered origin and remove its otherwise empty dock when constructing the default layout. Restored user layouts still own their dock choices.
