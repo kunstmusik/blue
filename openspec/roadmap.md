@@ -400,6 +400,12 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 #### Composition compatibility
 
+- **209d. Release blocker [#770](https://github.com/kunstmusik/blue/issues/770).** Restore [legacy Audio Layer Groups](changes/migrate-legacy-audio-layer-groups/proposal.md). Verify the original through canonical reload without executing it.
+
+- **209e. [Java BSB point order](changes/retain-java-bsb-line-point-order/proposal.md).** Retain signed segments with a warning. Keep edits, presets and clipboard validation strict.
+
+- **210b. [Project loading and migration audit](changes/audit-project-loading-and-migrations/proposal.md).** Gate release on the [Java and TypeScript migration crosswalk](specs/project-xml/migration-audit.md), historical regressions and reviewed fixes beyond the bundled corpus.
+
 - **210. Project inventory.** Refresh the 77-original, 134-path XML and generation checks. Keep host-free digests stable. Record each remaining host blocker, unrun case and next authorized check. Never execute bundled scripts through an inventory scan. See [210 Digest-matched project evidence](changes/refresh-bundled-project-evidence/proposal.md).
 - **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate. See [211a Two-way authored composition exchange](changes/exchange-authored-composition/proposal.md), [211b Exchanged composition audio](changes/compare-exchanged-composition-audio/proposal.md).
 

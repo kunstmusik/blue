@@ -1,0 +1,16 @@
+## Implementation
+
+- [ ] 1.1 Inventory every TypeScript and Java project upgrader and class-local historical loader across project, disk, library, Blue Share and standalone resources. Record revisions, fixture provenance, field defaults and upgrade order.
+- [ ] 1.2 Exercise omitted, preview and boundary versions, combined migrations, alias conflicts, timing, references, automation, mixer, instruments, effects, Score and media. Compare typed values and diagnostics before and after canonical reload with both references where applicable.
+- [ ] 1.3 Fix confirmed gaps in independently reviewed slices with native and both WASM regressions. Prove atomic refusal and preservation of unknown or ambiguous input in the source. Track every remaining blocker by owner and next check.
+- [ ] 1.4 Recheck #770 and every reviewed failure by digest alongside the full corpus, without host execution. Publish unresolved losses and independent release disposition before recommending cutover.
+
+- [ ] 1.5 Trace unresolved references in nested PolyObjects and Frozen originals back to the exact source reference, including migrated Tracks. Verify both direct and nested paths.
+- [ ] 1.6 Verify the seven baseline gaps in the crosswalk including beta Pattern groups, old Audio Layers, panning, processors, named chains, PolyObject fields and commented 0dbfs settings. Review the signed BSB envelope exception separately.
+
+## Delivery
+
+- [ ] 2.1 Checks — Run focused tests, `pnpm rust:verify`, `pnpm spec:check` and `git diff --check`. Separate native, Node WASM and Chromium results and note any unrun platform checks.
+- [ ] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
+- [ ] 2.3 Review — Obtain independent adversarial review of loss, references, atomicity, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
+- [ ] 2.4 Evidence — Update `openspec/specs/project-xml/evidence.md`, electron-parity.md and the roadmap with results and limits. Run `pnpm spec:ready audit-project-loading-and-migrations` before archive.
