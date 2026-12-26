@@ -162,13 +162,20 @@ fn pattern_source_menu_follows_its_identity_after_reorder(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn clicked_color_skips_descendants_and_other_selected_layers(cx: &mut TestAppContext) {
+fn clicked_color_includes_frozen_wrapper_but_skips_descendants_and_other_selected_layers(
+    cx: &mut TestAppContext,
+) {
     let xml = TARGETS.replace("<name>Nested</name>", "<name>Nested</name><backgroundColor>-5</backgroundColor>")
-        .replace(r#"<soundLayer name="Layer 1">"#,r#"<soundLayer name="Adjacent"><soundObject type="GenericScore"/></soundLayer><soundLayer name="Layer 1"><backgroundColor>-42</backgroundColor>"#);
+        .replace(r#"<soundLayer name="Layer 1">"#,r#"<soundLayer name="Adjacent"><soundObject type="GenericScore"/></soundLayer><soundLayer name="Layer 1"><backgroundColor>-42</backgroundColor>
+            <soundObject type="FrozenSoundObject"><backgroundColor>-8</backgroundColor>
+              <numChannels>2</numChannels><frozenWaveFileName>freeze.wav</frozenWaveFileName>
+              <soundObject type="GenericScore"><backgroundColor>-9</backgroundColor></soundObject>
+            </soundObject>"#);
     let (_dir, shell, project, mut view) = setup(cx, &xml);
     let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
     let state = |cx: &App| timeline.read(cx).groups[0].layers.clone();
     let before = cx.read(state);
+    assert_eq!(before[1].objects[0].color, -8);
     click(&mut view, TOP);
     view.simulate_keystrokes("shift-down");
     view.run_until_parked();
@@ -183,6 +190,9 @@ fn clicked_color_skips_descendants_and_other_selected_layers(cx: &mut TestAppCon
     view.run_until_parked();
     assert_eq!(cx.read(state), before);
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), expected);
 }
 
 #[gpui::test]

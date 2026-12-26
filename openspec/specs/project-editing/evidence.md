@@ -785,3 +785,18 @@ with 752 XML and 520 CSD cases each, 270 standalone resources and 38
 host CSD comparisons each. All 77 unique originals across 134 paths
 loaded before and after canonical reload. Generated notes do not prove
 audible playback. Original code in the existing license scopes.
+
+## Phase 202b Frozen wrapper color
+
+Only the direct Frozen item's background bypasses the general object
+properties check during layer color preflight. The existing sparse inverse
+retains private source data and IDs. Native tests cover undo, redo,
+reopen and Unfreeze with differing original and wrapper colors. The
+muted layer fixture compares matching and differing wrappers with live
+TypeScript. A final incompatible Instance still rejects the whole edit in
+Rust and WASM, deliberately stricter than the reference.
+
+On macOS pnpm rust:verify passed 754 XML and 522 CSD cases on each of
+native Rust, Node WASM and Chromium WASM. All 77 originals across 134
+paths loaded and reopened. See the [offline render](../desktop-workbench/evidence.md#phase-202b-frozen-wrapper-color)
+for the separate WAV check. Original edits in existing license scopes.

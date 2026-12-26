@@ -265,6 +265,8 @@ fn unsupported_final_item_rejects_all_colors_and_keeps_redo() {
     let mut doc = load(&XML.replace("      </soundLayer>\n    </soundObject>",r#"
       <soundObject type="FrozenSoundObject"><numChannels>2</numChannels><backgroundColor>-8</backgroundColor>
         <frozenWaveFileName>freeze.wav</frozenWaveFileName><soundObject type="GenericScore"/></soundObject>
+      <soundObject type="Instance"><backgroundColor>-9</backgroundColor>
+        <soundObjectReference soundObjectLibraryID="null"/></soundObject>
       </soundLayer>
     </soundObject>"#));
     let original = doc.keyed_score_timeline();

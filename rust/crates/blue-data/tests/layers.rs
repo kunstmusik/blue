@@ -901,3 +901,73 @@ fn a_track_refuses_other_instrument_kinds_rows_and_revisions_unchanged() {
 mod heights;
 
 mod pattern_cells;
+
+#[test]
+fn frozen_layer_color_replays_only_outer_items_and_unfreezes_the_original() {
+    let wrapper = |color| {
+        format!(
+            r#"<soundObject type="FrozenSoundObject">
+        <backgroundColor>{color}</backgroundColor><numChannels>2</numChannels>
+        <frozenWaveFileName>freeze.wav</frozenWaveFileName>
+        <soundObject type="GenericScore"><backgroundColor>-9</backgroundColor>
+         <score>i1 0 1 770 0.2</score></soundObject></soundObject>"#
+        )
+    };
+    let source = include_str!("../../../fixtures/sine.blue").replace(
+        r#"<soundLayer name="Layer 1">"#,
+        &format!(
+            r#"<soundLayer name="Layer 1" muted="true"><backgroundColor>1193046</backgroundColor>
+            {}{}"#,
+            wrapper(-8),
+            wrapper(-15584170)
+        ),
+    );
+    let mut doc = load(&source);
+    let row = &doc.score_layer_targets()[0];
+    let before = save(&doc);
+    let original = doc.keyed_score_timeline();
+    let target = original[0].layers[0].objects[0].key.to_opaque_id();
+    assert_eq!(
+        doc.object_properties(&target).unwrap_err(),
+        EditError::UnsupportedObjectProperties
+    );
+    let change = submit(&mut doc, row, LayerEdit::ApplyColorToAllClips);
+    let colored = save(&doc);
+    let mut expected = original.clone();
+    for item in &mut expected[0].layers[0].objects {
+        item.color = -15584170;
+    }
+    assert_eq!(doc.keyed_score_timeline(), expected);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), original);
+    assert_eq!(save(&doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), colored);
+    let revision = doc.revision();
+    assert!(
+        doc.submit(operation(&doc, row, LayerEdit::ApplyColorToAllClips))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(doc.revision(), revision);
+
+    let mut reopened = load(&colored);
+    assert_eq!(save(&reopened), colored);
+    let frozen = reopened.keyed_score_timeline();
+    let first = &frozen[0].layers[0].objects[0];
+    assert_eq!(first.color, -15584170);
+    let change = reopened
+        .submit(reopened.unfreeze_operation(first.key.to_opaque_id()))
+        .unwrap()
+        .unwrap();
+    let restored = reopened.keyed_score_timeline();
+    assert_eq!(restored[0].layers[0].objects[0].key, first.key);
+    assert_eq!(restored[0].layers[0].objects[0].color, -9);
+    assert_eq!(
+        restored[0].layers[0].objects[1..],
+        frozen[0].layers[0].objects[1..]
+    );
+    assert_eq!(reopened.score_targets()[0].text, "i1 0 1 770 0.2");
+    reopened.replay(&change.inverse).unwrap();
+    assert_eq!(save(&reopened), colored);
+}

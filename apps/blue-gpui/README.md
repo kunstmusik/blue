@@ -914,7 +914,8 @@ Choose the color square to pick a preset, adjust hue, saturation and
 lightness or enter a hex color such as `#4477AA`. This changes the default
 for new phrases. To recolor existing items, right-click the row and use
 **Apply Layer Color to All Clips**. This changes immediate items on that row
-or the single Pattern source. It leaves nested contents and other selected
+or the single Pattern source. For frozen items it changes the visible clip only.
+Unfreeze restores the original color. It leaves nested contents and other selected
 rows alone. If any required item cannot change, the entire edit is refused.
 
 Drag the bottom of a selected Sound or Track header to resize the selected

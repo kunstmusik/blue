@@ -669,7 +669,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let mut doc = ProjectDocument::default();
-        assert!(doc.load_xml(SINE, "freeze.blue", "test").ok);
+        let source = SINE
+            .replace(
+                r#"<soundLayer name="Layer 1">"#,
+                r#"<soundLayer name="Layer 1"><backgroundColor>-42</backgroundColor>"#,
+            )
+            .replace(
+                "<name>Sine Phrase</name>",
+                "<name>Sine Phrase</name><backgroundColor>-9</backgroundColor>",
+            );
+        assert!(doc.load_xml(&source, "freeze.blue", "test").ok);
+        let original = doc.project().unwrap().checked_save_xml().unwrap();
         let target = doc.keyed_score_timeline()[0].layers[0].objects[0]
             .key
             .to_opaque_id();
@@ -698,9 +708,15 @@ mod tests {
             )
             .unwrap();
         doc.submit(operation).unwrap();
+        let bytes = fs::read(&clip).unwrap();
+        let row = doc.score_layer_targets()[0].id.clone();
+        let patch = doc.layer_patch(row, blue_data::project::LayerEdit::ApplyColorToAllClips);
+        doc.submit(ProjectOperation::Layer(patch)).unwrap().unwrap();
         let xml = doc.project().unwrap().checked_save_xml().unwrap();
         assert!(doc.load_xml(&xml, "freeze.blue", "reopen").ok);
 
+        let frozen = &doc.keyed_score_timeline()[0].layers[0].objects[0];
+        assert_eq!(frozen.color, -42);
         let host = blue_host::Options {
             audio_root: Some(root.clone()),
             ..Default::default()
@@ -720,6 +736,11 @@ mod tests {
         assert_eq!(audio.channels, 2);
         assert!(audio.frames.abs_diff(metadata.frames) <= 1);
         let replay = staged.publish(job.cancellation()).unwrap();
+        doc.submit(doc.unfreeze_operation(frozen.key.to_opaque_id()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), original);
+        assert_eq!(fs::read(&clip).unwrap(), bytes);
         for file in [clip, replay] {
             let (rate, pcm) = crate::test_support::stereo_pcm16(&fs::read(file).unwrap());
             assert_eq!(rate, 44_100);

@@ -65,6 +65,8 @@ const {
   Tables,
   readProjectXml,
   AudioClip,
+  FrozenSoundObject,
+  Instance,
   GenericScore,
   GenericInstrument,
   BlueSynthBuilder,
@@ -119,6 +121,14 @@ function instrumentReference(project) {
     }));
 }
 
+const timelineKinds = Object.entries({
+  GenericScore,
+  PolyObject,
+  PianoRoll,
+  PatternObject,
+  FrozenSoundObject,
+  Instance,
+});
 function timelineReference(score) {
   const context = score.getTimeContext();
   const targets = [];
@@ -126,18 +136,11 @@ function timelineReference(score) {
     const name = item.getName();
     const generic = item instanceof GenericScore;
     const container = item instanceof PolyObject;
-    assert.ok(generic || container || item instanceof PianoRoll || item instanceof PatternObject);
+    const kind = timelineKinds.find(([, type]) => item instanceof type)?.[0];
+    assert.ok(kind);
     return {
       name,
-      kind:
-        'blue.soundObject.' +
-        (generic
-          ? 'GenericScore'
-          : container
-            ? 'PolyObject'
-            : item instanceof PianoRoll
-              ? 'PianoRoll'
-              : 'PatternObject'),
+      kind: 'blue.soundObject.' + kind,
       startBeat: item.getStartTime().toBeats(context),
       durationBeats: item.getSubjectiveDuration().toBeats(context),
       color: item.getBackgroundColor() | 0,

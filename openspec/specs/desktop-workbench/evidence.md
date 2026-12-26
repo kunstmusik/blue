@@ -2148,3 +2148,27 @@ on reveal. The desktop suite passed 1,889 tests with 110 ignored, both
 Clippy checks and build. Reran the late-request case with an extra reply
 during deletion. See [source editing](../project-editing/evidence.md#phase-202a-pattern-row-sources)
 for wire checks. No added dependencies, Node service or packaging changes.
+
+## Phase 202b Frozen wrapper color
+
+Compared the running Electron and GPUI Score in dark 1200×768 / 100%
+and 900×650 / 120% on macOS at scale 2. Used the same Upper and Lower
+Sound layers. Apply Layer Color to All Clips ends both context menus,
+after Layer Height. The ordinary phrase takes Upper’s blue and Lower
+stays gray. GPUI also paints the stored blue on the Frozen bar. Electron
+uses fixed pale shading and a waveform in FrozenSoundObjectBar.tsx even
+when the XML changes. Retain the visible authored color in Rust. The
+Frozen waveform overlay remains open. Offscreen GPUI menu activation
+was simulated.
+
+The clicked-header test covers a multiselection and a nested object.
+The opt-in managed_freeze_and_frozen_playback_render_valid_waves check
+passed using the local Blue Engine. It rendered the sine fixture to a
+temporary stereo 44.1 kHz WAV, applied the layer color, reopened and
+rendered from the frozen file. The frame counts agreed within one.
+Unfreeze restored the canonical XML and the frozen file was byte
+identical. This checks offline PCM, not hardware playback. Desktop
+verification passed 1,889 tests with 110 ignored, both Clippy checks
+and build. [Model evidence](../project-editing/evidence.md#phase-202b-frozen-wrapper-color)
+covers replay and wire comparisons. Independent review confirmed
+the wrapper boundary. Dependencies, notices and Node use are unchanged.

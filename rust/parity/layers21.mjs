@@ -163,6 +163,36 @@ export function layerCases({ add, canonical, replace, rejectSubset }) {
   });
 
   const propagate = { type: 'applyColorToAllClips' };
+  const frozen = (color) =>
+    object(
+      'FrozenSoundObject',
+      '<backgroundColor>' +
+        color +
+        '</backgroundColor><numChannels>2</numChannels>' +
+        '<frozenWaveFileName>freeze0.wav</frozenWaveFileName>' +
+        phrase(550).replace('<score>', '<backgroundColor>-9</backgroundColor><score>'),
+    );
+  const frozenRow = (last = '') =>
+    place(
+      '</soundLayer><soundLayer name="Frozen" muted="true"><backgroundColor>1193046</backgroundColor>' +
+        phrase(510) +
+        frozen(-8) +
+        frozen(-15584170) +
+        last,
+    );
+  const colorFrozen = step([0, 1], propagate, [660]);
+  add('layer frozen wrapper color and equal sibling', frozenRow(), {
+    timeline: true,
+    layerSteps: [colorFrozen, colorFrozen],
+  });
+  add(
+    'layer frozen wrapper before unsupported Instance',
+    frozenRow(object('Instance', '<soundObjectReference soundObjectLibraryID="null"/>')),
+    {
+      timeline: true,
+      layerSteps: [{ ...colorFrozen, rejected: true, instanceRefusal: true }],
+    },
+  );
   // The inner layer stores raw RGB. The same opaque item color must not
   // rewrite XML or create a history entry.
   add(
@@ -470,7 +500,18 @@ export function layerReference(project, edits, reload, timelineReference) {
   const before = capture(project, timelineReference);
   let previous = before;
   const steps = edits.map((edit) => {
-    if (edit.rejected)
+    if (edit.instanceRefusal) {
+      // Electron also recolors Instances. Prove the divergence on a copy,
+      // retaining the unchanged snapshot for the Rust and WASM refusal.
+      assert.ok(edit.rejected);
+      const copy = reload(previous.xml);
+      const layer = copy.getScore()[edit.path[0]][edit.path[1]];
+      const instance = layer.at(-1);
+      const color = normalizeLayerColor(layer.getBackgroundColor());
+      assert.notEqual(normalizeLayerColor(instance.getBackgroundColor()), color);
+      applyReference(copy, edit);
+      assert.equal(normalizeLayerColor(instance.getBackgroundColor()), color);
+    } else if (edit.rejected)
       assert.throws(() => applyReference(project, edit), undefined, JSON.stringify(edit));
     else applyReference(project, edit);
     const state = capture(project, timelineReference);

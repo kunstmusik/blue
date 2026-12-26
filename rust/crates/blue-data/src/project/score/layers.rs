@@ -473,7 +473,11 @@ fn swap_item_colors(
             let mut changes = Vec::new();
             for (slot, object) in objects.iter().enumerate() {
                 if opaque_color(i64::from(object.basic.background_color)) != color {
-                    super::object_properties::properties_kind(object)?;
+                    // Only the wrapper's own color is editable here. Its
+                    // saved original is private until Unfreeze.
+                    if !matches!(object.content, super::Content::Frozen { .. }) {
+                        super::object_properties::properties_kind(object)?;
+                    }
                     changes.push((slot, color));
                 }
             }
