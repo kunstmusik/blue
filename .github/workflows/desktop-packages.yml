@@ -92,6 +92,8 @@ jobs:
           node scripts/check-desktop-dependencies.mjs --bundle-contents "$bundle"
       - name: Prepare the verified Linux runtime
         if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash apps/blue-gpui/packaging/appimage-tools.sh
       - name: Build and verify installers
         env:

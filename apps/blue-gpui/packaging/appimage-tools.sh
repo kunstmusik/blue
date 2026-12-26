@@ -3,8 +3,16 @@
 set -euo pipefail
 work=$(mktemp -d "${RUNNER_TEMP:?}/blue-appimage.XXXXXXXX")
 fetch() {
-    curl --fail --location --silent --show-error --retry 3 --proto '=https' \
-        -H 'Accept: application/octet-stream' "$1" -o "$2"
+    echo "Fetching $1"
+    # Avoid the runner's shared anonymous API quota. Limit credentials to
+    # the GitHub API request, never the raw license or redirected assets.
+    local -a args=(--fail --location --silent --show-error --retry 3 --proto '=https'
+        -H 'Accept: application/octet-stream')
+    if [[ "$1" == https://api.github.com/repos/AppImage/* && -n ${GH_TOKEN:-} ]]; then
+        printf 'Authorization: Bearer %s\n' "$GH_TOKEN" | curl "${args[@]}" -H @- "$1" -o "$2"
+    else
+        curl "${args[@]}" "$1" -o "$2"
+    fi
     printf '%s  %s\n' "$3" "$2" | sha256sum --check
 }
 fetch https://api.github.com/repos/AppImage/appimagetool/releases/assets/715388534 \

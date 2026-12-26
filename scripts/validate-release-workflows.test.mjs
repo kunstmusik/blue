@@ -201,6 +201,14 @@ test('the target matrix, release payload and installer verification are required
   }
 });
 
+test('only the AppImage input step receives the read-only token for GitHub asset requests', () => {
+  const steps = packageJob(workflow(packages)).steps;
+  assert.deepEqual(
+    steps.filter((step) => step.env?.GH_TOKEN).map((step) => [step.run, step.env.GH_TOKEN]),
+    [['bash apps/blue-gpui/packaging/appimage-tools.sh', '${{ github.token }}']],
+  );
+});
+
 test('AppImage checks require only a successful Linux package and respect cancellation', () => {
   for (const change of [
     { needs: 'package' },
