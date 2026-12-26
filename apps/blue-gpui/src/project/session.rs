@@ -136,7 +136,7 @@ pub(crate) struct ProjectSession {
 }
 
 impl ProjectSession {
-    pub(super) fn open(
+    pub(crate) fn open(
         path: PathBuf,
         editable: bool,
         jar: Option<PathBuf>,

@@ -342,6 +342,15 @@ impl Workbench {
     }
 
     pub fn new(input: Input, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_startup(input, None, window, cx)
+    }
+
+    fn new_with_startup(
+        input: Input,
+        startup: Option<files::Startup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (area, skin) = DockSkin::dock_area("blue", None, window, cx);
         skin.set_panel_style(PanelStyle::TabBar, cx);
         let rails = cx.new(|_| presentation::Rails::default());
@@ -422,7 +431,7 @@ impl Workbench {
         let mut project_panels = None;
         let mut project_properties = None;
         let clips_modal = clips::ModalPresence::default();
-        missing_audio::on_open(&input, window, cx);
+        missing_audio::on_open(&input, startup, window, cx);
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window, cx);
@@ -2270,9 +2279,18 @@ impl Render for Workbench {
                 }),
             )
         })
-        .on_action(
-            cx.listener(|this, _: &crate::OpenProject, window, cx| this.open_project(window, cx)),
-        )
+        .on_action(cx.listener(|this, _: &crate::OpenProject, window, cx| {
+            this.open_project(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::OpenAnotherCopy, window, cx| {
+            this.open_project(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::PreviousProject, window, cx| {
+            this.cycle_project(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::NextProject, window, cx| {
+            this.cycle_project(true, window, cx);
+        }))
         .on_action(
             cx.listener(|this, action: &crate::OpenRecentProject, window, cx| {
                 this.open_recent_project(action.path.clone(), window, cx);

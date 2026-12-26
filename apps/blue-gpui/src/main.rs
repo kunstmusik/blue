@@ -50,6 +50,9 @@ gpui::actions!(
         ShowManual,
         NewProject,
         OpenProject,
+        OpenAnotherCopy,
+        PreviousProject,
+        NextProject,
         NoRecentProjects,
         ClearRecentProjects,
         OpenExample,
@@ -346,27 +349,12 @@ fn bind_actions(cx: &mut App) {
             if recents_action_blocked(cx) {
                 return;
             }
-            match workbench::files::project_path(path, false) {
-                Ok(path) => {
-                    let preview = project::ProjectEditor::open(path.clone(), true);
-                    if preview.history().is_some() {
-                        open_workbench(Input::from(preview), cx);
-                    } else {
-                        let message = format!(
-                            "Could not open {}.\n\n{}",
-                            path.display(),
-                            preview.diagnostics().join("\n")
-                        );
-                        if let Some(active) = cx.active_window() {
-                            let _ = active.update(cx, |_, window, cx| {
-                                recovery::failed_open(path, message, window, cx)
-                            });
-                        } else {
-                            alert_active_or_log(&message, cx);
-                        }
-                    }
-                }
-                Err(message) => alert_active_or_log(&message, cx),
+            if let Some(active) = cx.active_window() {
+                _ = active.update(cx, |_, window, cx| {
+                    workbench::files::open_projects(vec![path], false, window, cx)
+                });
+            } else {
+                alert_active_or_log("Open a Blue window before choosing a recent project.", cx);
             }
         });
     })
@@ -652,6 +640,13 @@ fn open_app_window<V: Render>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) {
+    open_app_window_task(cx, build).detach_and_log_err(cx);
+}
+
+fn open_app_window_task<V: Render>(
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<gpui::Result<(AnyWindowHandle, Entity<WindowContent>)>> {
     let saved = window_layout::window_entry(window_layout::WindowKey::Main, cx);
     let (window_bounds, display_id) = window_layout::bounds::restore_window_bounds(
         saved.as_ref(),
@@ -676,7 +671,6 @@ fn open_app_window<V: Render>(
         macos::guard(Some(cx.to_async()));
         tracked_document_content(view, window, cx)
     })
-    .detach_and_log_err(cx);
 }
 
 fn open_workbench(input: Input, cx: &mut App) {

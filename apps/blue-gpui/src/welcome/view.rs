@@ -120,7 +120,7 @@ impl Welcome {
                             211.5,
                             cx.theme(),
                             enabled,
-                            cx.listener(|this, _, window, cx| this.open_project(window, cx)),
+                            cx.listener(|this, _, window, cx| this.open_project(false, window, cx)),
                         )),
                 )
                 .children(list)

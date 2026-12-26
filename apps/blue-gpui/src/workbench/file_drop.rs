@@ -152,8 +152,8 @@ pub(super) fn receive_listed<V: 'static>(
     let entry = drag.0.clone();
     let is_project = has_extension(&entry.path, crate::file_dialog::PROJECT_OPEN_EXTENSIONS);
     let checked = cx.background_spawn(async move {
-        // A listed recovery copy must never become an ordinary project after
-        // canonicalization, even when its link still has the listed target.
+        // A listed link must never change between ordinary project and
+        // recovery copy semantics during canonicalization.
         let backup = crate::recovery::is_backup(&entry.path);
         if backup && !entry.path.symlink_metadata()?.is_file() {
             return Err(std::io::Error::other(
@@ -161,9 +161,9 @@ pub(super) fn receive_listed<V: 'static>(
             ));
         }
         let path = entry.revalidate()?;
-        if backup && !crate::recovery::is_backup(&path) {
+        if backup != crate::recovery::is_backup(&path) {
             return Err(std::io::Error::other(
-                "The recovery copy changed. Refresh the folder.",
+                "Choose the recovery copy directly from its folder.",
             ));
         }
         Ok(path)

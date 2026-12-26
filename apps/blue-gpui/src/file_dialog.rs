@@ -479,7 +479,7 @@ pub(crate) mod specs {
     };
 
     pub(crate) const PROJECT_OPEN: Spec = Spec {
-        kind: Kind::OpenFile,
+        kind: Kind::OpenFiles,
         title: "Open Blue Project",
         filters: &[Filter {
             name: "Blue Project or Recovery Copy",
@@ -1832,7 +1832,7 @@ fn prod_after_tests() {
             .detach();
             let recorded = recorded_dialogs(cx);
             assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].kind, Kind::OpenFile);
+            assert_eq!(recorded[0].kind, Kind::OpenFiles);
             assert_eq!(recorded[0].title, "Open Blue Project");
             assert_eq!(recorded[0].category, Category::Project);
             assert_eq!(recorded[0].filters[0].extensions, ["blue", "blue~"]);

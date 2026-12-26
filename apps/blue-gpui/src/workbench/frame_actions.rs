@@ -335,6 +335,9 @@ fn project_actions(
     let area = owner.area.read(cx);
     let mut actions: Vec<Box<dyn Action>> = vec![
         Box::new(OpenProject),
+        Box::new(crate::OpenAnotherCopy),
+        Box::new(crate::PreviousProject),
+        Box::new(crate::NextProject),
         Box::new(crate::OpenExample),
         Box::new(crate::ImportCsd),
         Box::new(crate::ImportOrcSco),

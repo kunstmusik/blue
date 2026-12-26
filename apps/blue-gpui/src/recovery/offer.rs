@@ -119,12 +119,13 @@ pub(crate) fn discover(
     window: &mut Window,
     cx: &mut App,
 ) {
-    discover_then(file, initiating, window, cx, |_, _| {});
+    discover_then(file, false, initiating, window, cx, |_, _| {});
 }
 
 /// Finish startup questions in order on the opening window.
 pub(crate) fn discover_then(
     file: Option<&Path>,
+    skip_sibling: bool,
     initiating: EntityId,
     window: &mut Window,
     cx: &mut App,
@@ -143,7 +144,7 @@ pub(crate) fn discover_then(
     }
     let startup = root.is_some();
     let project = file.map(Path::to_owned);
-    let file = project.clone();
+    let file = if skip_sibling { None } else { project.clone() };
     let task = cx
         .background_executor()
         .spawn(async move { discover_copies(root, file) });
@@ -163,15 +164,17 @@ pub(crate) fn discover_then(
     });
 }
 
-pub(crate) fn failed_open(file: PathBuf, message: String, window: &mut Window, cx: &mut App) {
-    check_backup(file, Some(message), window, cx);
-}
-
+#[cfg(test)]
 pub(crate) fn open_backup(file: PathBuf, window: &mut Window, cx: &mut App) {
-    check_backup(file, None, window, cx);
+    check_backup(file, None, window, cx).detach();
 }
 
-fn check_backup(file: PathBuf, failure: Option<String>, window: &mut Window, cx: &mut App) {
+pub(crate) fn check_backup(
+    file: PathBuf,
+    failure: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Task<()> {
     let owner = crate::window_content_id(window, cx);
     let task = cx.background_executor().spawn(async move {
         match Candidate::sibling(&file) {
@@ -186,28 +189,26 @@ fn check_backup(file: PathBuf, failure: Option<String>, window: &mut Window, cx:
             }
         }
     });
-    window
-        .spawn(cx, async move |cx| match task.await {
-            Ok(copy) => offer(vec![copy], false, owner, cx).await,
-            Err(message) => {
-                if let Ok(Some((_claim, prompt))) = cx.update(|window, cx| {
-                    let lease = super::question::claim(owner, window, cx)?;
-                    Some((
-                        lease,
-                        window.prompt(
-                            PromptLevel::Warning,
-                            "Blue project",
-                            Some(&message),
-                            &["OK"],
-                            cx,
-                        ),
-                    ))
-                }) {
-                    let _ = prompt.await;
-                }
+    window.spawn(cx, async move |cx| match task.await {
+        Ok(copy) => offer(vec![copy], false, owner, cx).await,
+        Err(message) => {
+            if let Ok(Some((_claim, prompt))) = cx.update(|window, cx| {
+                let lease = super::question::claim(owner, window, cx)?;
+                Some((
+                    lease,
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Blue project",
+                        Some(&message),
+                        &["OK"],
+                        cx,
+                    ),
+                ))
+            }) {
+                let _ = prompt.await;
             }
-        })
-        .detach();
+        }
+    })
 }
 
 async fn offer(

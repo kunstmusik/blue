@@ -88,7 +88,7 @@ The local macOS application bundle SHALL declare the existing Blue icon and carr
 
 ### Requirement: Workbench project files
 
-With no file, Blue SHALL show New Project, Open a .blue Project and any recent files. A successful choice opens in place. New and Open from a workbench MUST create independent windows. File menus and shortcuts SHALL support Save and Save As. First Save and Save As MUST use unused paths and retarget only on success. Cancellation, stale pickers, close and quit MUST protect edits. Java settings SHALL remain scoped to the original project.
+With no file, Blue SHALL show New Project, Open a .blue Project and any recent files. The first new editable project opens in place from Welcome. New and Open from a workbench MUST create independent windows for new projects. File menus and shortcuts SHALL support Save and Save As. First Save and Save As MUST use unused paths and retarget only on success. Cancellation, stale pickers, close and quit MUST protect edits. Java settings SHALL remain scoped to the original project.
 
 #### Scenario: First save
 
@@ -3318,7 +3318,7 @@ The application File menu SHALL include a `Recent Projects` submenu after `Rende
 #### Scenario: Opening a valid or stale recent project
 
 - **WHEN** a user selects a recent project from `File → Recent Projects`
-- **THEN** a valid editable project replaces `Welcome` in place or opens a new `Workbench` window and moves to the top, while a stale or invalid project shows an alert without opening a broken window or altering the list
+- **THEN** an already open project receives focus, a new valid editable project replaces `Welcome` in place or opens a new `Workbench` window and moves to the top, while a stale or invalid project shows an alert without opening a broken window or altering the list
 
 #### Scenario: Clearing recent projects and persistence failure
 
@@ -3715,7 +3715,7 @@ The workbench SHALL accept one file dragged from the File Manager or the operati
 #### Scenario: Project file
 
 - **WHEN** a `.blue` file is dropped on the workbench
-- **THEN** it opens in a new window without any script or audio grant and the current project is untouched
+- **THEN** Blue focuses the existing owner of that file or opens a new window without any script or audio grant and leaves current edits untouched
 
 ### Requirement: Script permission prompt
 
@@ -4940,3 +4940,38 @@ Program Settings SHALL accept a full user Python library folder or an empty valu
 
 - **WHEN** a user cancels the preference draft, cancels execution before initialization or supplies a missing folder
 - **THEN** cancellation preserves the saved preference or prevents launch respectively, and the missing folder produces an actionable diagnostic without creating it
+
+### Requirement: Multiple project navigation
+
+Blue SHALL accept multiple project selections from Welcome and File Open, resolve aliases by file identity, and expose Previous Project and Next Project for live project owners.
+
+#### Scenario: Another copy
+
+- **WHEN** the composer selects a file already open for editing
+- **THEN** ordinary Open focuses its owner and Open Another Copy instead permits an independent edit from disk with the usual conflict checks and no inherited grants
+
+#### Scenario: Recovery alias
+
+- **WHEN** an ordinary project selection or drop resolves to a .blue~ file
+- **THEN** reject it before normal activation and direct the composer to select the recovery file itself
+
+#### Scenario: Mixed selection
+
+- **WHEN** a selection includes valid projects, an invalid file and a recovery copy
+- **THEN** each selection receives its own result, recovery decisions and errors are presented in sequence, and a failed file does not prevent later opens
+
+#### Scenario: Consecutive startup questions
+
+- **WHEN** several selected projects require recovery or local audio permission
+- **THEN** await each window and its startup decisions before advancing and release the wait if the opened owner closes
+- **AND** a conflicting Open or Quit cannot replace an unanswered warning
+
+#### Scenario: Redirected project alias
+
+- **WHEN** a .blue symlink points elsewhere after opening
+- **THEN** the first editor retains the original checked target for recovery and Save, and opening the new target resolves independently
+
+#### Scenario: Project cycling
+
+- **WHEN** a composer cycles in either direction among projects with floating frames
+- **THEN** focus wraps through the main project windows only without replacing documents or changing drafts

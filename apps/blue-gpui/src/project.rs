@@ -193,6 +193,12 @@ impl ProjectEditor {
             .path()
             .filter(|_| self.history().is_some())
             .ok_or("Revert requires a saved, editable project.")?;
+        if path.is_symlink() {
+            return Err(format!(
+                "Could not revert {}. The project was replaced by a symbolic link.",
+                path.display()
+            ));
+        }
         let jar = self.session.launch_jar().map(Path::to_path_buf);
         // A withdrawn launch permission does not come back with Revert.
         let granted = self.session.grant(ScriptKind::Java) == Some(Grant::Launch);

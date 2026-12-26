@@ -74,7 +74,7 @@ impl Welcome {
         }
     }
 
-    fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_project(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.picking || !Self::accepts_action(window, cx) {
             return;
         }
@@ -92,7 +92,7 @@ impl Welcome {
                     }
                     welcome.picking = false;
                     match result {
-                        Ok(Some(path)) => Self::load_project(path, window, cx),
+                        Ok(Some(paths)) => files::open_projects(paths, copy, window, cx),
                         Ok(None) => {}
                         Err(message) => files::alert(&message, window, cx),
                     }
@@ -184,20 +184,7 @@ impl Welcome {
     }
 
     fn load_project(path: PathBuf, window: &mut Window, cx: &mut App) {
-        if crate::recovery::is_backup(&path) {
-            return crate::recovery::open_backup(path, window, cx);
-        }
-        let preview = ProjectEditor::open(path.clone(), true);
-        if preview.history().is_some() {
-            Self::enter_workbench(preview, window, cx);
-        } else {
-            let message = format!(
-                "Could not open {}.\n\n{}",
-                path.display(),
-                preview.diagnostics().join("\n")
-            );
-            crate::recovery::failed_open(path, message, window, cx);
-        }
+        files::open_projects(vec![path], false, window, cx);
     }
 
     fn enter_workbench(preview: ProjectEditor, window: &mut Window, cx: &mut App) {
@@ -225,7 +212,10 @@ impl Render for Welcome {
                 this.new_project(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenProject, window, cx| {
-                this.open_project(window, cx);
+                this.open_project(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenAnotherCopy, window, cx| {
+                this.open_project(true, window, cx);
             }))
             .on_action(cx.listener(|this, action: &OpenRecentProject, window, cx| {
                 this.open_recent(action.path.clone(), window, cx);

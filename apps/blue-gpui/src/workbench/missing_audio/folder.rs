@@ -78,6 +78,7 @@ impl Request {
 
 pub(in crate::workbench) fn on_open(
     input: &Input,
+    startup: Option<files::Startup>,
     window: &mut Window,
     cx: &mut Context<Workbench>,
 ) {
@@ -86,23 +87,31 @@ pub(in crate::workbench) fn on_open(
         _ => (None, None),
     };
     let owner = cx.weak_entity();
-    crate::recovery::discover_then(path, cx.entity_id(), window, cx, move |window, cx| {
-        let _ = owner.update(cx, |shell, cx| {
-            shell.audio_open_pending = false;
-            let Some(request) = request else { return };
-            if shell.picking {
-                return;
-            }
-            let Some(editor) = request.current(shell, window, cx) else {
-                return;
-            };
-            if editor.read(cx).track_audio_root().is_some() {
-                shell.discover_missing_audio(window, cx);
-            } else {
-                shell.offer_audio_folder(false, window, cx);
-            }
-        });
-    });
+    let skip_sibling = startup.as_ref().is_some_and(|startup| startup.skip_sibling);
+    crate::recovery::discover_then(
+        path,
+        skip_sibling,
+        cx.entity_id(),
+        window,
+        cx,
+        move |window, cx| {
+            let _ = owner.update(cx, |shell, cx| {
+                shell.audio_open_pending = false;
+                let Some(request) = request else { return };
+                if shell.picking {
+                    return;
+                }
+                let Some(editor) = request.current(shell, window, cx) else {
+                    return;
+                };
+                if editor.read(cx).track_audio_root().is_some() {
+                    shell.discover_missing_audio(window, cx);
+                } else {
+                    shell.ask_audio_folder(false, startup, window, cx);
+                }
+            });
+        },
+    );
 }
 
 fn check_folder(paths: Vec<PathBuf>) -> Result<PathBuf, String> {
@@ -122,6 +131,16 @@ impl Workbench {
     pub(super) fn offer_audio_folder(
         &mut self,
         manual: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_audio_folder(manual, None, window, cx);
+    }
+
+    fn ask_audio_folder(
+        &mut self,
+        manual: bool,
+        startup: Option<files::Startup>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -157,6 +176,7 @@ impl Workbench {
             cx,
         );
         cx.spawn_in(window, async move |owner, cx| {
+            let _startup = startup;
             let folder = if matches!(question.await, Ok(1)) {
                 request.pick(&owner, cx).await
             } else {

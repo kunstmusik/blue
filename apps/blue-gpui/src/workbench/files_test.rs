@@ -495,8 +495,18 @@ fn competing_windows_preserve_conflicting_edits_for_save_as(cx: &mut TestAppCont
     fs::write(&file, START).unwrap();
     let (first_shell, mut first_view) =
         open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
-    let (second_shell, mut second_view) =
-        open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    first_view.dispatch_action(crate::OpenAnotherCopy);
+    first_view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+    first_view.run_until_parked();
+    let second_window = cx.read(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|h| *h != first_shell.read(cx).main_window)
+            .unwrap()
+    });
+    let mut second_view = VisualTestContext::from_window(second_window, cx);
+    let second_shell = workbench(&mut second_view);
     let first = project(cx, &first_shell);
     let second = project(cx, &second_shell);
 
@@ -689,7 +699,7 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
     assert_eq!(cx.read(|cx| cx.windows().len()), 1);
     key(&mut view, "o");
     cx.simulate_path_prompt_response(|options| {
-        assert!(options.files && !options.directories && !options.multiple);
+        assert!(options.files && !options.directories && options.multiple);
         Some(vec![file.clone()])
     });
     view.run_until_parked();
@@ -939,7 +949,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
         assert!(recents::paths(cx).is_empty());
     });
 
-    let (trusted, _) = open(cx, cli(true));
+    let (trusted, mut trusted_view) = open(cx, cli(true));
     let trusted_project = project(cx, &trusted);
     cx.read(|cx| {
         assert!(trusted_project.read(cx).java_enabled());
@@ -950,6 +960,16 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     let mut welcome = open_welcome(cx);
     let bounds = welcome.debug_bounds("welcome-recent-0").unwrap();
     welcome.simulate_click(bounds.center(), Modifiers::default());
+    welcome.run_until_parked();
+    assert_eq!(workbench(&mut trusted_view), trusted);
+    assert_eq!(
+        cx.read(|cx| cx.active_window()),
+        Some(cx.read(|cx| trusted.read(cx).main_window))
+    );
+    assert!(welcome.debug_bounds("welcome-open").is_some());
+    welcome.update(|window, _| window.activate_window());
+    welcome.dispatch_action(crate::OpenAnotherCopy);
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
     welcome.run_until_parked();
     let reopened = workbench(&mut welcome);
     let reopened_project = project(cx, &reopened);
@@ -1912,4 +1932,225 @@ fn close_and_quit_leave_an_existing_in_window_prompt_alone(cx: &mut TestAppConte
         assert!(!editor.read(cx).prompt_active());
         assert!(editor.read(cx).pending(cx));
     });
+}
+
+#[gpui::test]
+fn multiple_projects_share_alias_ownership_and_continue_after_errors(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("one.blue");
+    let second = dir.path().join("two.blue");
+    let alias = dir.path().join("alias.blue");
+    let backup = dir.path().join("three.blue~");
+    let bad = dir.path().join("broken.blue");
+    for path in [&first, &second, &backup] {
+        fs::write(path, START).unwrap();
+    }
+    fs::hard_link(&first, &alias).unwrap();
+    fs::write(&bad, "<invalid>").unwrap();
+    let mut view = open_welcome(cx);
+    key(&mut view, "o");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.multiple);
+        Some(vec![
+            first.clone(),
+            bad,
+            alias.clone(),
+            backup.clone(),
+            second.clone(),
+            second.clone(),
+        ])
+    });
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("broken.blue"));
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("three.blue~"));
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(view.document_path().as_deref(), Some(first.as_path()));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    assert_eq!(fs::read_to_string(backup).unwrap(), START);
+    let primary = view.update(|w, _| w.window_handle());
+    let other = cx.read(|cx| cx.windows().into_iter().find(|h| *h != primary).unwrap());
+    let mut other_view = VisualTestContext::from_window(other, cx);
+    assert_eq!(
+        other_view.document_path().as_deref(),
+        Some(second.as_path())
+    );
+    other_view.update(|w, _| w.activate_window());
+    key(&mut other_view, "o");
+    cx.simulate_path_prompt_response(|_| Some(vec![alias.clone()]));
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.active_window()), Some(primary));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
+fn multiple_projects_recheck_ownership_after_a_recovery_question(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("one.blue");
+    let backup = dir.path().join("two.blue~");
+    fs::write(&file, START).unwrap();
+    fs::write(&backup, START).unwrap();
+    let mut welcome = open_welcome(cx);
+    key(&mut welcome, "o");
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone(), backup]));
+    welcome.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("two.blue~"));
+    let (owner, _) = open(cx, Input::from(ProjectEditor::open(file, true)));
+    cx.simulate_prompt_answer("Cancel");
+    welcome.run_until_parked();
+    assert!(welcome.debug_bounds("welcome-open").is_some());
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(cx.active_window(), Some(owner.read(cx).main_window));
+    });
+}
+
+fn newer_backup(file: &Path) {
+    fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    fs::write(file.with_extension("blue~"), START).unwrap();
+}
+
+#[gpui::test]
+fn multiple_projects_await_each_startup_and_reserve_native_warnings(cx: &mut TestAppContext) {
+    let (_, mut source) = launch(cx);
+    let root = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::recovery::install_test(root.path().join("private"), cx));
+    let one = root.path().join("one.blue");
+    let two = root.path().join("two.blue");
+    let bad = root.path().join("invalid.txt");
+    fs::write(&one, crate::test_support::TRACK_MEDIA.replace("</track>",r#"<audioClip><name>Clip</name><audioFile>missing.wav</audioFile><duration>1</duration></audioClip></track>"#)).unwrap();
+    fs::write(&two, START).unwrap();
+    newer_backup(&one);
+    newer_backup(&two);
+    source.update(|w, cx| {
+        super::files::open_projects(vec![one.clone(), two.clone(), bad], false, w, cx);
+        super::files::open_projects(vec![one], false, w, cx);
+    });
+    source.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    assert!(cx.pending_prompt().unwrap().1.contains("one.blue~"));
+    cx.simulate_prompt_answer("Cancel");
+    source.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "Allow this project to use local audio?"
+    );
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    cx.simulate_prompt_answer("Cancel");
+    source.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("two.blue~"));
+    cx.simulate_prompt_answer("Cancel");
+    source.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("invalid.txt"));
+    let shell = workbench(&mut source);
+    assert!(cx.read(|cx| shell.read(cx).frame_prompt_active(cx)));
+    source.dispatch_action(crate::OpenProject);
+    cx.update(Workbench::quit);
+    source.run_until_parked();
+    assert!(!cx.did_prompt_for_paths());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 3);
+    cx.simulate_prompt_answer("OK");
+    source.run_until_parked();
+    assert!(!cx.read(|cx| shell.read(cx).frame_prompt_active(cx)));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 3);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn multiple_projects_bind_a_symlink_to_its_checked_target(cx: &mut TestAppContext) {
+    let (_, mut source) = launch(cx);
+    let root = tempfile::tempdir().unwrap();
+    let one = root.path().join("one.blue");
+    let two = root.path().join("two.blue");
+    let link = root.path().join("link.blue");
+    fs::write(&one, START).unwrap();
+    fs::write(&two, START).unwrap();
+    newer_backup(&one);
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    cx.update(|cx| crate::recovery::install_test(root.path().join("private"), cx));
+    let initial = source.update(|w, cx| {
+        super::files::open_projects(vec![link.clone()], false, w, cx);
+        w.window_handle()
+    });
+    source.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("one.blue~"));
+    cx.simulate_prompt_answer("Cancel");
+    source.run_until_parked();
+    let opened = cx.read(|cx| cx.windows().into_iter().find(|h| *h != initial).unwrap());
+    let mut view = VisualTestContext::from_window(opened, cx);
+    assert_eq!(view.document_path(), Some(one.canonicalize().unwrap()));
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    source.update(|w, cx| super::files::open_projects(vec![link], false, w, cx));
+    source.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 3);
+    let editor = project(cx, &workbench(&mut view));
+    edit(&mut view, &editor, "i1 0 1 478");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(fs::read_to_string(one).unwrap().contains("i1 0 1 478"));
+    assert_eq!(fs::read_to_string(two).unwrap(), START);
+}
+
+#[gpui::test]
+fn multiple_projects_release_a_closed_window_without_waiting_for_a_reply(cx: &mut TestAppContext) {
+    let (_, mut source) = launch(cx);
+    let root = tempfile::tempdir().unwrap();
+    let one = root.path().join("one.blue");
+    let two = root.path().join("two.blue");
+    fs::write(&one, START).unwrap();
+    fs::write(&two, START).unwrap();
+    newer_backup(&one);
+    cx.update(|cx| crate::recovery::install_test(root.path().join("private"), cx));
+    let initial = source.update(|w, cx| {
+        super::files::open_projects(vec![one, two.clone()], false, w, cx);
+        w.window_handle()
+    });
+    source.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("one.blue~"));
+    let opened = cx.read(|cx| cx.windows().into_iter().find(|h| *h != initial).unwrap());
+    cx.update(|cx| opened.update(cx, |_, w, _| w.remove_window()).unwrap());
+    source.run_until_parked();
+    let second = cx.read(|cx| cx.windows().into_iter().find(|h| *h != initial).unwrap());
+    assert_eq!(
+        VisualTestContext::from_window(second, cx).document_path(),
+        Some(two)
+    );
+    source.update(|w, cx| {
+        super::files::open_projects(vec![root.path().join("one.blue")], false, w, cx);
+        w.remove_window();
+    });
+    source.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn revert_rejects_a_replacement_link_to_a_backup_without_discarding_edits(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = crate::test_support::open_score(cx, START, true);
+    let original = dir.path().join("score.blue");
+    let backup = dir.path().join("other.blue~");
+    fs::write(&backup, START).unwrap();
+    let editor = project(cx, &shell);
+    edit(&mut view, &editor, "i1 0 1 614");
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    fs::remove_file(&original).unwrap();
+    std::os::unix::fs::symlink(&backup, &original).unwrap();
+    cx.simulate_prompt_answer("Revert");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("symbolic link"));
+    assert_eq!(workbench(&mut view), shell);
+    assert!(cx.read(|cx| editor.read(cx).pending(cx)));
+    assert_eq!(fs::read_to_string(backup).unwrap(), START);
 }

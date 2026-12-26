@@ -135,7 +135,7 @@ fn welcome_picker_cancels_and_retries_after_rejected_choices(cx: &mut TestAppCon
     assert_welcome(&mut view, &welcome);
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|options| {
-        assert!(options.files && !options.directories && !options.multiple);
+        assert!(options.files && !options.directories && options.multiple);
         None
     });
     view.run_until_parked();

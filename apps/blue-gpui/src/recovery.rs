@@ -3,14 +3,14 @@
 mod cleanup;
 mod offer;
 mod question;
-pub(crate) use question::question_pending;
+pub(crate) use question::{claim as claim_question, question_pending};
 mod sidecar;
 mod store;
 #[cfg(test)]
 mod tests;
 use crate::project::ProjectEditor;
 use gpui_kit::{App, Context, Global, Task};
-pub(crate) use offer::{discover, discover_then, failed_open};
+pub(crate) use offer::{check_backup, discover, discover_then};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -19,6 +19,7 @@ use std::{
 };
 use store::Lease;
 
+#[cfg(test)]
 pub(crate) use offer::open_backup;
 pub(crate) use sidecar::is_backup;
 

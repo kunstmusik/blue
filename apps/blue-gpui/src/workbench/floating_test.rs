@@ -962,3 +962,28 @@ fn markers_keep_one_subscription_owner_across_reveal_float_and_close(cx: &mut Te
     cx.run_until_parked();
     assert!(editor.upgrade().is_none());
 }
+
+#[gpui::test]
+fn project_navigation_wraps_across_main_windows_from_a_detached_panel(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let (second, mut middle) = open(cx, Input::from(ProjectEditor::untitled()));
+    let (third, mut last) = open(cx, Input::from(ProjectEditor::untitled()));
+    let score = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
+    float(&shell, &mut main, score, false);
+    let mut child = detached(&shell, score, cx);
+    let active = |expected: &Entity<Workbench>| {
+        cx.read(|cx| assert_eq!(cx.active_window(), Some(expected.read(cx).main_window)))
+    };
+    child.dispatch_action(crate::PreviousProject);
+    child.run_until_parked();
+    active(&third);
+    last.dispatch_action(crate::NextProject);
+    last.run_until_parked();
+    active(&shell);
+    main.dispatch_action(crate::NextProject);
+    main.run_until_parked();
+    active(&second);
+    middle.dispatch_action(crate::PreviousProject);
+    middle.run_until_parked();
+    active(&shell);
+}

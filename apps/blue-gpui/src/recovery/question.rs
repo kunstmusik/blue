@@ -19,7 +19,7 @@ pub(crate) fn question_pending(key: EntityId, cx: &App) -> bool {
 
 /// Hold the lease through the answer and final identity check. Dropping a
 /// task also frees the slot, even when its window has already disappeared.
-pub(super) fn claim(owner: Option<EntityId>, window: &mut Window, cx: &mut App) -> Option<Rc<()>> {
+pub(crate) fn claim(owner: Option<EntityId>, window: &mut Window, cx: &mut App) -> Option<Rc<()>> {
     if owner != crate::window_content_id(window, cx)
         || window.has_active_prompt()
         || window.has_active_dialog(cx)

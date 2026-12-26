@@ -83,6 +83,8 @@ fn project_file_opens_a_window_from_any_target_and_a_broken_one_does_not(cx: &mu
     let (dir, shell, mut view) = test_support::open_score(cx, SINE, true);
     let other = dir.path().join("other.BLUE");
     fs::write(&other, SINE).unwrap();
+    let alias = dir.path().join("other-alias.blue");
+    fs::hard_link(&other, &alias).unwrap();
     let broken = dir.path().join("broken.blue");
     fs::write(&broken, "<blueData>").unwrap();
     let count = |cx: &mut TestAppContext| cx.update(|cx| cx.windows().len());
@@ -99,6 +101,13 @@ fn project_file_opens_a_window_from_any_target_and_a_broken_one_does_not(cx: &mu
     view.simulate_event(gpui_kit::FileDropEvent::Submit { position });
     view.run_until_parked();
     assert_eq!(count(cx), before + 1);
+    let initial = view.update(|window, _| {
+        window.activate_window();
+        window.window_handle()
+    });
+    drop_files(&mut view, "timeline-lane-0-0", &[alias]);
+    assert_eq!(count(cx), before + 1);
+    assert_ne!(cx.read(|cx| cx.active_window()), Some(initial));
     cx.read(|cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
             panic!()
@@ -649,4 +658,44 @@ fn a_recovery_question_reserves_its_project_until_the_reply(cx: &mut TestAppCont
     view.simulate_prompt_answer("Cancel");
     view.run_until_parked();
     assert!(!cx.read(|cx| shell.read(cx).frame_prompt_active(cx)));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn project_alias_cannot_open_a_recovery_copy_as_an_ordinary_project(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = test_support::open_score(cx, SINE, true);
+    let backup = dir.path().join("real.blue~");
+    let link = dir.path().join("alias.blue");
+    fs::write(&backup, SINE).unwrap();
+    std::os::unix::fs::symlink(&backup, &link).unwrap();
+    cx.update(|cx| crate::recents::install_at(dir.path().join("recents"), cx));
+    let before = cx.read(|cx| cx.windows());
+    for copy in [false, true] {
+        if copy {
+            view.dispatch_action(crate::OpenAnotherCopy);
+        } else {
+            view.dispatch_action(crate::OpenProject);
+        }
+        view.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![link.clone()]));
+        view.run_until_parked();
+        said(&mut view, cx, "points to a recovery copy");
+    }
+    drop_files(&mut view, "timeline-lane-0-0", std::slice::from_ref(&link));
+    said(&mut view, cx, "points to a recovery copy");
+    let drag = listed_file(&link);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            super::receive_listed(owner, &drag, None, window, cx, |_, _, _, _| {
+                panic!("recovery copy reached a panel")
+            });
+        });
+    });
+    view.run_until_parked();
+    said(&mut view, cx, "Choose the recovery copy directly");
+    cx.read(|cx| {
+        assert_eq!(cx.windows(), before);
+        assert!(crate::recents::paths(cx).is_empty());
+    });
+    assert_eq!(fs::read_to_string(&backup).unwrap(), SINE);
 }

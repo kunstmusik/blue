@@ -3,6 +3,9 @@ use super::{Command, Input, Playback, ProjectEditor, Workbench};
 
 mod close;
 mod examples;
+mod navigation;
+pub(super) use navigation::Startup;
+pub(crate) use navigation::open_projects;
 mod sources;
 use gpui_kit::{component::WindowExt, *};
 #[cfg(test)]
@@ -12,10 +15,11 @@ pub(crate) use sources::{
 pub(crate) use sources::{Prepared, Request, open_example, open_source};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 18] {
+fn items() -> [MenuItem; 22] {
     [
         MenuItem::action("New Project", crate::NewProject),
         MenuItem::action("Open for Editing…", crate::OpenProject),
+        MenuItem::action("Open Another Copy…", crate::OpenAnotherCopy),
         MenuItem::action("Open Example Project…", crate::OpenExample),
         MenuItem::action("Import CSD…", crate::ImportCsd),
         MenuItem::action("Import ORC/SCO…", crate::ImportOrcSco),
@@ -29,6 +33,9 @@ fn items() -> [MenuItem; 18] {
         MenuItem::action("Render to Disk", crate::RenderToDisk),
         MenuItem::action("Render to Disk and Play", crate::RenderAndPlay),
         MenuItem::action("Render to Disk and Open", crate::RenderAndOpen),
+        MenuItem::separator(),
+        MenuItem::action("Previous Project", crate::PreviousProject),
+        MenuItem::action("Next Project", crate::NextProject),
         MenuItem::separator(),
         MenuItem::action("Close Project", crate::CloseProject),
         MenuItem::action("Close Window", crate::CloseWindow),
@@ -61,7 +68,7 @@ fn recent_projects_menu(recents: &[PathBuf]) -> Menu {
 
 pub(crate) fn menu(recents: &[PathBuf]) -> Menu {
     let mut entries = Vec::from(items());
-    let recent_pos = 15;
+    let recent_pos = 16;
     entries.splice(
         recent_pos..recent_pos,
         [
@@ -111,7 +118,7 @@ pub(crate) fn pick_project(
     project_folder: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
-) -> impl Future<Output = Result<Option<PathBuf>, String>> + 'static {
+) -> impl Future<Output = Result<Option<Vec<PathBuf>>, String>> + 'static {
     let selection = crate::file_dialog::open_paths(
         crate::file_dialog::specs::PROJECT_OPEN
             .request()
@@ -119,14 +126,7 @@ pub(crate) fn pick_project(
         window,
         cx,
     );
-    async move {
-        selection
-            .await
-            .map_err(|e| e.to_string())?
-            .and_then(|mut paths| paths.pop())
-            .map(open_path)
-            .transpose()
-    }
+    async move { selection.await.map_err(|e| e.to_string()) }
 }
 
 pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
@@ -172,25 +172,7 @@ impl Workbench {
         {
             return;
         }
-        match open_path(path) {
-            Ok(path) if crate::recovery::is_backup(&path) => {
-                crate::recovery::open_backup(path, window, cx)
-            }
-            Ok(path) => {
-                let preview = ProjectEditor::open(path.clone(), true);
-                if preview.history().is_some() {
-                    crate::open_workbench(Input::from(preview), cx);
-                } else {
-                    let message = format!(
-                        "Could not open {}.\n\n{}",
-                        path.display(),
-                        preview.diagnostics().join("\n")
-                    );
-                    crate::recovery::failed_open(path, message, window, cx);
-                }
-            }
-            Err(message) => alert(&message, window, cx),
-        }
+        open_projects(vec![path], false, window, cx);
     }
 
     pub(super) fn clear_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -230,7 +212,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_project(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.picking
             || !Self::owns_window(window, cx)
             || self.frame_prompt_active(cx)
@@ -254,12 +236,7 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok(Some(path)) if crate::recovery::is_backup(&path) => {
-                        crate::recovery::open_backup(path, window, cx)
-                    }
-                    Ok(Some(path)) => {
-                        crate::open_workbench(Input::from(ProjectEditor::open(path, true)), cx)
-                    }
+                    Ok(Some(paths)) => open_projects(paths, copy, window, cx),
                     Ok(None) => {}
                     Err(e) => alert(&e, window, cx),
                 }
@@ -281,19 +258,7 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok(Some(path)) => {
-                        let preview = ProjectEditor::open(path.clone(), true);
-                        if preview.history().is_some() {
-                            crate::open_workbench(Input::from(preview), cx);
-                        } else {
-                            let message = format!(
-                                "Could not open {}.\n\n{}",
-                                path.display(),
-                                preview.diagnostics().join("\n")
-                            );
-                            crate::recovery::failed_open(path, message, window, cx);
-                        }
-                    }
+                    Ok(Some(path)) => open_projects(vec![path], false, window, cx),
                     Ok(None) => {}
                     Err(error) => alert(&error, window, cx),
                 }

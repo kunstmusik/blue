@@ -121,6 +121,13 @@ Launch without a path to see the welcome screen. Choose **New Project**,
 for editing in the same window. Opening a project here allows no scripts by itself.
 Cancelling the picker or choosing an unreadable file leaves the screen open.
 
+You can select several projects at once. Blue asks about recovery copies
+and reports errors one file at a time. A project that is already open for
+editing comes to the front. Use **File → Open Another Copy…** to edit a
+separate copy with independent undo. If one copy saves first, the other
+checks for a conflict. **File → Previous Project** and **Next Project**
+cycle through project windows and skip detached panels.
+
 **Recent Files** appears after the first successful editable open or save.
 It shows up to ten distinct project paths, newest first. Move over a row and
 choose **×** to remove it from the list. The file stays on disk. Read-only
