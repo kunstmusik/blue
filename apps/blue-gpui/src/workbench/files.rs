@@ -1,6 +1,7 @@
 //! Native menus, project paths and file pickers shared by document and welcome windows.
 use super::{Command, Input, Playback, ProjectEditor, Workbench};
 
+mod close;
 mod examples;
 mod sources;
 use gpui_kit::{component::WindowExt, *};
@@ -139,96 +140,6 @@ pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
 }
 
 impl Workbench {
-    // A window can have no focused descendant after a dock or menu transition.
-    // Quit visits the actual root of each Kit window without dispatching a key.
-    pub(crate) fn quit(cx: &mut App) {
-        let windows = cx.windows();
-        if windows.is_empty() {
-            super::offline::quit(cx);
-            return;
-        }
-        cx.defer(move |cx| {
-            for handle in windows {
-                _ = handle.update(cx, |root, window, cx| {
-                    let Ok(root) = root.downcast::<component::Root>() else {
-                        return;
-                    };
-                    let view = crate::window_content(root.read(cx), cx);
-                    if let Ok(shell) = view.clone().downcast::<Workbench>() {
-                        shell.update(cx, |s, cx| s.close(window, cx));
-                    } else if view.clone().downcast::<crate::welcome::Welcome>().is_ok() {
-                        window.remove_window();
-                    } else {
-                        crate::settings::request_close(view.clone(), window, cx);
-                        crate::about::request_close(view, window, cx);
-                    }
-                });
-            }
-        });
-    }
-
-    pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.clips_modal.active()
-            || self.warn_pending_manager_rename(window, cx)
-            || self.project_has_modal(window, cx)
-        {
-            return false;
-        }
-        if self.library_pending(cx) {
-            self.reveal_library_draft(window, cx);
-            return false;
-        }
-        if !self.settle_timeline_edits(window, cx) {
-            return false;
-        }
-        match &self.playback {
-            Playback::Project(p) => {
-                // All inline fields were settled before the prompt. A later
-                // buffer replacement must not be discarded with that reply.
-                let owner = cx.weak_entity();
-                p.update(cx, |p, cx| {
-                    p.should_close(window, cx, move |cx| {
-                        owner.upgrade().is_some_and(|w| {
-                            !Self::frame_has_modal(w.read(cx).control_frames(), cx)
-                                && !w.read(cx).clips_modal.active()
-                                && !w.read(cx).library_pending(cx)
-                                && !w.read(cx).opcode_draft(cx)
-                                && !w.read(cx).performance_dirty(cx)
-                                && !w.read(cx).auxiliary_draft(cx)
-                                && !w.read(cx).score_editor_draft(cx)
-                                && !w.read(cx).arrangement_editing(cx)
-                                && !w.read(cx).effect_editing(cx)
-                        })
-                    })
-                })
-            }
-            Playback::Editor(s, _) | Playback::SourceOnly(s) => {
-                s.update(cx, |s, cx| s.should_close(window, cx))
-            }
-        }
-    }
-
-    pub(super) fn can_close_project(&self) -> bool {
-        matches!(self.playback, Playback::Project(_))
-    }
-
-    pub(super) fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_close_project() && Self::owns_window(window, cx) {
-            if self.project_has_modal(window, cx) {
-                self.warn_pending_manager_rename(window, cx);
-                return;
-            }
-            window.activate_window();
-            self.close(window, cx);
-        }
-    }
-
-    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.should_close(window, cx) {
-            window.remove_window();
-        }
-    }
-
     pub(super) fn open_recent_project(
         &mut self,
         path: PathBuf,
@@ -515,6 +426,15 @@ impl Workbench {
     }
 
     pub(super) fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_save_as(None, window, cx);
+    }
+
+    fn pick_save_as(
+        &mut self,
+        close: Option<close::Intent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Playback::Project(project) = &self.playback else {
             return;
         };
@@ -594,9 +514,14 @@ impl Workbench {
                             && !shell.performance_dirty(cx)
                             && !shell.auxiliary_draft(cx)
                             && !shell.score_editor_draft(cx)
-                            && !shell.arrangement_editing(cx) =>
+                            && !shell.arrangement_editing(cx)
+                            && (close.is_none() || shell.close_ready(window, cx)) =>
                     {
-                        shell.project_command(Command::SaveAs(&path), window, cx)
+                        if shell.apply_project_command(Command::SaveAs(&path), window, cx)
+                            && let Some(intent) = close
+                        {
+                            shell.finish_close(intent, window, cx);
+                        }
                     }
                     Ok(Some(_)) => alert(
                         "The project changed while choosing a file. Save again.",

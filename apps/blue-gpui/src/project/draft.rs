@@ -12,10 +12,7 @@ use blue_data::project::{
     StructureChange,
 };
 use gpui_kit::{
-    component::{
-        WindowExt,
-        input::{EditorState, InputEvent, Rope, TabSize},
-    },
+    component::input::{EditorState, InputEvent, Rope, TabSize},
     *,
 };
 use std::collections::BTreeMap;
@@ -959,51 +956,6 @@ impl ProjectEditor {
                 })
                 .collect(),
         })
-    }
-
-    // The window owns the prompt. Coalesce close requests and never apply an
-    // answer to edits made after the prompt was opened.
-    pub fn should_close(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        panels_unchanged: impl FnOnce(&mut App) -> bool + 'static,
-    ) -> bool {
-        if self.prompt.is_some() {
-            return false;
-        }
-        if !self.pending(cx) && !self.history().is_some_and(|h| h.dirty()) {
-            return true;
-        }
-        let snapshot = self.begin_prompt(cx).unwrap();
-        let project = cx.weak_entity();
-        let owner = crate::window_content_id(window, cx);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Discard unsaved project changes?",
-            Some("Cancel to keep editing or save the project."),
-            &["Cancel", "Discard"],
-            cx,
-        );
-        window
-            .spawn(cx, async move |cx| {
-                let discard = matches!(answer.await, Ok(1));
-                let _ = cx.update(|window, cx| {
-                    let _ = project.update(cx, |p, cx| {
-                        if p.finish_prompt(snapshot, cx)
-                            && discard
-                            && owner == crate::window_content_id(window, cx)
-                            && !window.has_active_dialog(cx)
-                            && panels_unchanged(cx)
-                        {
-                            p.recovery.retire(cx);
-                            window.remove_window();
-                        }
-                    });
-                });
-            })
-            .detach();
-        false
     }
 }
 

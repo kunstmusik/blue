@@ -1432,7 +1432,7 @@ fn clean_project_close_and_quit_guard_an_active_marker_rename(cx: &mut TestAppCo
             cx.pending_prompt()
                 .unwrap()
                 .0
-                .contains("Discard unsaved project changes")
+                .contains("Save changes before proceeding")
         );
         cx.simulate_prompt_answer("Cancel");
         view.run_until_parked();

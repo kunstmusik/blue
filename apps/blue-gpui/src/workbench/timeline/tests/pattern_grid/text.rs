@@ -210,7 +210,7 @@ fn late_pattern_score_changes_invalidate_save_as_and_discard_replies(cx: &mut Te
     view.run_until_parked();
     assert!(cx.has_pending_prompt());
     change(&mut view, "i1 0 1 87 0.2");
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     view.run_until_parked();
     assert!(cx.read(|cx| shell.read(cx).pattern_draft(cx)));
     view.dispatch_action(crate::SaveProject);

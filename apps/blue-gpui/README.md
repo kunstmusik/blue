@@ -141,6 +141,7 @@ can change its share of the phrase while the overall length stays fixed.
 | Open for Editing | Cmd+O       | Ctrl+O            |
 | Save             | Cmd+S       | Ctrl+S            |
 | Save As          | Cmd+Shift+S | Ctrl+Shift+S      |
+| Close Project    | Cmd+Shift+W | Ctrl+Shift+W      |
 | Close Window     | Cmd+W       | Ctrl+W            |
 
 On macOS, use **File** in the system menu bar. On Windows and Linux, use
@@ -149,6 +150,12 @@ row collapses to **Menu**.
 From an open document, New and Open each create a separate window.
 Opening a positional `.blue` path from the command line remains read-only unless you add
 `--edit-project`. The File menu opens projects for editing without allowing any scripts.
+
+**Close Project** returns to Welcome if this is the last project. **Close
+Window** closes the window. When a project has edits, choose **Save**,
+**Don't Save** or **Cancel**. **Quit** asks about one project at a time,
+including edits in its detached panels. Cancelling or failing to save
+stops Quit. Projects already closed stay closed.
 
 The first Save and **Save As** require an unused filename. Blue adds `.blue` if
 you omit the extension. After success, ordinary **Save** updates that file.

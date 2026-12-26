@@ -351,7 +351,7 @@ fn a_cancelled_project_prompt_revokes_note_copy_and_menu_even_with_a_pending_dra
     view.run_until_parked();
     assert!(view.debug_bounds("piano-note-menu").is_some());
     view.update(|window, cx| {
-        let closing = project.update(cx, |project, cx| project.should_close(window, cx, |_| true));
+        let closing = shell.update(cx, |s, cx| s.should_close(window, cx));
         assert!(!closing);
     });
     view.run_until_parked();

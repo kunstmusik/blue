@@ -524,12 +524,24 @@ impl Render for WindowContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.view.clone();
         // The close button follows Close Window: a project asks first.
-        let close =
-            move |window: &mut Window, cx: &mut App| match view.clone().downcast::<Workbench>() {
-                Ok(shell) => shell.update(cx, |shell, cx| shell.close(window, cx)),
-                Err(_) => window.remove_window(),
-            };
+        let close = move |window: &mut Window, cx: &mut App| {
+            close_document_window(view.clone(), window, cx);
+        };
         window_frame::frame(self.view.clone(), close, window, cx)
+    }
+}
+
+// A titlebar callback may still refer to the previous rendered content.
+fn close_document_window(view: AnyView, window: &mut Window, cx: &mut App) {
+    if window_content_id(window, cx) != Some(view.entity_id()) {
+        return;
+    }
+    if let Ok(shell) = view.clone().downcast::<Workbench>() {
+        shell.update(cx, |shell, cx| shell.close(window, cx));
+    } else if let Ok(welcome) = view.downcast::<welcome::Welcome>()
+        && welcome.update(cx, |_, cx| welcome::Welcome::accepts_action(window, cx))
+    {
+        window.remove_window();
     }
 }
 
@@ -592,6 +604,18 @@ fn window_content(root: &gpui::component::Root, cx: &App) -> AnyView {
 }
 
 fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mut App) {
+    let next = cx.new(|cx| Workbench::new(Input::from(project), window, cx));
+    replace_document_content(next.into(), window, cx);
+}
+
+fn return_to_welcome(window: &mut Window, cx: &mut App) {
+    window.set_document_path(None);
+    window.set_window_edited(false);
+    let next = cx.new(|cx| welcome::Welcome::new(window, cx));
+    replace_document_content(next.into(), window, cx);
+}
+
+fn replace_document_content(next: AnyView, window: &mut Window, cx: &mut App) {
     let host = window
         .root::<gpui::component::Root>()
         .flatten()
@@ -603,9 +627,8 @@ fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mu
                 .ok()
         })
         .expect("document windows own a persistent content host");
-    let next = cx.new(|cx| Workbench::new(Input::from(project), window, cx));
     let retired = host.update(cx, |host, cx| {
-        let retired = std::mem::replace(&mut host.view, next.into());
+        let retired = std::mem::replace(&mut host.view, next);
         cx.notify();
         retired
     });

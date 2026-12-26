@@ -737,7 +737,7 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
             panic!()
         };
         let p = p.clone();
-        assert!(p.update(cx, |p, cx| p.should_close(window, cx, |_| true)));
+        assert!(shell.update(cx, |s, cx| s.should_close(window, cx)));
         let score = p.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |state, cx| {
             state.set_value("i1 0 2 660 0.25", window, cx)
@@ -748,9 +748,7 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(crate::QUIT_KEY);
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
-    cx.update(|window, cx| {
-        assert!(!preview.update(cx, |p, cx| p.should_close(window, cx, |_| true)))
-    });
+    cx.update(|window, cx| assert!(!shell.update(cx, |s, cx| s.should_close(window, cx))));
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
@@ -776,7 +774,7 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     cx.update(|_, cx| assert!(preview.read(cx).pending(cx)));
     assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
@@ -1405,18 +1403,18 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
     let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
     cx.run_until_parked();
     let (token, completion) = cx.update(|window, cx| {
-        let shell = shell.read(cx);
-        let super::Playback::Project(project) = &shell.playback else {
+        let owner = shell.read(cx);
+        let super::Playback::Project(project) = &owner.playback else {
             panic!("expected project");
         };
         let project = project.clone();
-        let player = shell.player.clone();
+        let player = owner.player.clone();
         let score = project.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |draft, cx| {
             draft.set_value("i1 0 1 550 0.2", window, cx)
         });
         assert!(project.read(cx).pending(cx));
-        assert!(!project.update(cx, |p, cx| p.should_close(window, cx, |_| true)));
+        assert!(!shell.update(cx, |s, cx| s.should_close(window, cx)));
         let token = player.update(cx, |player, _| player.prepare());
         let snapshot = project.read(cx).playback_snapshot().unwrap();
         let completion = snapshot.compile(token.clone(), Default::default());
@@ -1430,7 +1428,7 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
         });
     });
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {

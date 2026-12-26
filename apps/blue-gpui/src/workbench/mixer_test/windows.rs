@@ -266,7 +266,7 @@ fn effect_frame_follows_moved_entry_and_retires_on_removal_and_parent_close(
     main.dispatch_action(crate::CloseWindow);
     main.run_until_parked();
     assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.windows().is_empty()));
 }

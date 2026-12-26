@@ -263,7 +263,7 @@ fn child_close_reveals_the_same_draft_and_cancelled_parent_close_keeps_frames(
     main.dispatch_action(crate::CloseWindow);
     main.run_until_parked();
     assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| cx.windows().len()), 0);
 }
@@ -306,7 +306,7 @@ fn close_project_from_floating_code_keeps_other_project_and_honors_cancel(cx: &m
     });
     child.simulate_keystrokes(close_project);
     assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| cx.windows()), vec![other_window]);
 }
@@ -383,7 +383,7 @@ fn detached_modal_survives_parent_discard_reply_and_child_close(cx: &mut TestApp
     child.update(|window, cx| {
         window.open_dialog(cx, |dialog, _, _| dialog.title("Unsaved snippet"))
     });
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     main.dispatch_action(crate::CloseWindow);
     main.dispatch_action(crate::ResetLayout);

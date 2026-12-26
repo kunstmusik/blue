@@ -737,6 +737,7 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
     }
     view.update(|window, cx| window.blur(cx));
     view.run_until_parked();
+    let original = view.update(|window, _| window.window_handle());
     let mut opened = opened.unwrap();
     key(&mut opened, "q");
     assert!(cx.has_pending_prompt());
@@ -744,7 +745,8 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
     view.run_until_parked();
     cx.read(|cx| {
         assert!(p.read(cx).pending(cx));
-        assert_eq!(cx.windows().len(), 1);
+        // Unvisited windows survive cancellation, whatever the native order.
+        assert!(cx.windows().contains(&original));
     });
 }
 
@@ -962,7 +964,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
 }
 
 #[gpui::test]
-fn quit_from_welcome_closes_it_and_respects_other_windows_drafts(cx: &mut TestAppContext) {
+fn quit_from_welcome_stops_at_cancelled_project(cx: &mut TestAppContext) {
     let (p, mut editor) = launch(cx);
     edit(&mut editor, &p, "i1 0 2 523.25");
     let mut welcome = open_welcome(cx);
@@ -971,7 +973,7 @@ fn quit_from_welcome_closes_it_and_respects_other_windows_drafts(cx: &mut TestAp
     cx.simulate_prompt_answer("Cancel");
     editor.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(cx.windows().len(), 2);
         assert!(p.read(cx).pending(cx));
     });
     assert!(editor.window_title().unwrap().contains("Untitled"));
@@ -1506,15 +1508,21 @@ fn save_recovery_after_quit_with_a_detached_draft_and_a_competing_window(cx: &mu
 
     cx.update(Workbench::quit);
     cx.run_until_parked();
-    // One prompt per project, independent of root order or floating frames.
-    for _ in 0..2 {
-        assert_eq!(
-            cx.pending_prompt().unwrap().0,
-            "Discard unsaved project changes?"
-        );
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-    }
+    // Another close and repeated Quit cannot open a competing decision.
+    main.dispatch_action(crate::CloseWindow);
+    second.dispatch_action(crate::CloseWindow);
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "Save changes before proceeding?"
+    );
+    assert_ne!(
+        cx.read(|cx| local.read(cx).prompt_active()),
+        cx.read(|cx| peer.read(cx).prompt_active())
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
     assert_eq!(fs::read_to_string(&file).unwrap(), START);
     cx.read(|cx| {
@@ -1666,7 +1674,7 @@ fn recovery_retains_unsaved_score_on_failed_save_and_close_veto(cx: &mut TestApp
     assert_eq!(fs::read_to_string(&path).unwrap(), "other writer");
     view.dispatch_action(crate::CloseWindow);
     view.run_until_parked();
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     view.run_until_parked();
     assert_eq!(count(), 0);
     assert!(!backup.exists());
@@ -1741,5 +1749,167 @@ fn replacing_a_document_retires_the_old_owner_before_window_close(cx: &mut TestA
     assert!(cx.read(|cx| old.read(cx).retired));
     view.update(|window, cx| {
         assert_ne!(crate::window_content_id(window, cx), Some(old.entity_id()))
+    });
+}
+
+#[gpui::test]
+fn close_project_saves_last_owner_and_reuses_welcome(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.blue");
+    let (p, mut view) = launch(cx);
+    let old = workbench(&mut view);
+    edit(&mut view, &p, "i1 0 1 660");
+    for selection in [None, Some(path.clone())] {
+        view.dispatch_action(crate::CloseProject);
+        view.run_until_parked();
+        cx.simulate_prompt_answer("Save");
+        view.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        let cancelled = selection.is_none();
+        cx.simulate_new_path_selection(|_| selection);
+        view.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        if cancelled {
+            assert!(cx.read(|cx| p.read(cx).pending(cx)));
+            assert_eq!(old, workbench(&mut view));
+        }
+    }
+    assert!(fs::read_to_string(path).unwrap().contains("i1 0 1 660"));
+    assert_eq!(view.document_path(), None);
+    assert!(view.debug_bounds("welcome").is_some());
+    assert!(cx.read(|cx| old.read(cx).retired));
+    view.dispatch_action(crate::NewProject);
+    view.run_until_parked();
+    assert_ne!(workbench(&mut view), old);
+    view.dispatch_action(crate::CloseWindow);
+    view.run_until_parked();
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn quit_saves_one_owner_at_a_time_and_stops_on_conflict(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.blue");
+    fs::write(&path, START).unwrap();
+    let mut owners = Vec::new();
+    for text in ["i1 0 1 660", "i1 0 1 770", "i1 0 1 880"] {
+        let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(path.clone(), true)));
+        let editor = project(cx, &shell);
+        edit(&mut view, &editor, text);
+        owners.push((editor, text));
+    }
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    let mut disk = String::new();
+    for remaining in [3, 2] {
+        assert_eq!(cx.read(|cx| cx.windows().len()), remaining);
+        let prompted = cx.read(|cx| {
+            owners
+                .iter()
+                .filter(|(e, _)| e.read(cx).prompt_active())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(prompted.len(), 1);
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        if remaining == 3 {
+            disk = fs::read_to_string(&path).unwrap();
+            assert!(disk.contains(prompted[0].1));
+        } else {
+            assert!(cx.pending_prompt().unwrap().1.contains("changed on disk"));
+            assert!(cx.read(|cx| prompted[0].0.read(cx).history().unwrap().dirty()));
+        }
+    }
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), disk);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    assert!(!cx.has_pending_prompt());
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    for remaining in [1, 0] {
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), remaining);
+    }
+}
+
+#[gpui::test]
+fn quit_recovered_save_as_rejects_late_draft_and_invalid_input(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.blue");
+    let session = crate::project::ProjectSession::recovered(START.to_owned()).unwrap();
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::new(session)));
+    let editor = project(cx, &shell);
+    for expected in ["changed", "XML", ""] {
+        cx.update(Workbench::quit);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        if expected == "changed" {
+            edit(&mut view, &editor, "invalid\0character");
+        }
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        if !expected.is_empty() {
+            assert!(!path.exists());
+            assert!(cx.pending_prompt().unwrap().1.contains(expected));
+            cx.simulate_prompt_answer("OK");
+            cx.run_until_parked();
+            assert!(cx.read(|cx| editor.read(cx).pending(cx)));
+            if expected == "XML" {
+                edit(&mut view, &editor, "i1 0 1 770");
+            }
+        }
+    }
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    assert!(fs::read_to_string(path).unwrap().contains("i1 0 1 770"));
+}
+
+#[gpui::test]
+fn stale_clean_close_cannot_remove_an_edited_replacement(cx: &mut TestAppContext) {
+    let (_, mut view) = launch(cx);
+    let old = workbench(&mut view);
+    view.update(|window, cx| crate::replace_project(ProjectEditor::untitled(), window, cx));
+    view.run_until_parked();
+    let current = workbench(&mut view);
+    let editor = project(cx, &current);
+    edit(&mut view, &editor, "i1 0 1 770");
+    view.update(|window, cx| {
+        crate::close_document_window(old.clone().into(), window, cx);
+        old.update(cx, |shell, cx| shell.close(window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(workbench(&mut view), current);
+    assert!(cx.read(|cx| editor.read(cx).pending(cx)));
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn close_and_quit_leave_an_existing_in_window_prompt_alone(cx: &mut TestAppContext) {
+    let (editor, mut view) = launch(cx);
+    edit(&mut view, &editor, "i1 0 1 770");
+    let shell = workbench(&mut view);
+    let _answer = view.update(|window, cx| {
+        cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Pending recovery",
+            None,
+            &["Keep"],
+            cx,
+        );
+        shell.update(cx, |shell, cx| shell.close(window, cx));
+        answer
+    });
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    view.update(|window, cx| {
+        assert!(window.has_active_prompt());
+        assert!(!editor.read(cx).prompt_active());
+        assert!(editor.read(cx).pending(cx));
     });
 }

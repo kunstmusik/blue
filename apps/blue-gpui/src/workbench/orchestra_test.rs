@@ -322,7 +322,7 @@ fn late_picker_and_close_cannot_lose_a_new_instrument_edit(cx: &mut TestAppConte
     view.dispatch_action(crate::CloseWindow);
     view.run_until_parked();
     edit(&mut view, &p, "; third");
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't Save");
     view.run_until_parked();
     cx.read(|cx| {
         assert_eq!(cx.windows().len(), 1);
