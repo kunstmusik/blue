@@ -55,7 +55,14 @@ Use **Manage** to sign in for this app session. **Export** prepares a saved user
 
 In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the storage helper and can trigger migration. Opening Project SoundObjects alone does not start it.
 
-Use the user tree’s context menu to create a folder, rename, duplicate, move, reorder or delete an entry. Cut waits for Paste. Use **Save** in Library Item to write an edited resource to SQLite. **Revert** reloads its saved revision. Selecting another item keeps a dirty draft in this window. Use **Next Draft** to return to it. Project Save and Undo are independent of these operations. The XML tab shows the saved source.
+Use the user tree’s context menu to create a folder, rename, duplicate, move, reorder or delete an entry. Cut waits for Paste. Use **Save** in Library Item to write an edited resource to SQLite. **Revert** reloads its saved revision. Selecting another item keeps a dirty draft in this window. Use **Next Draft** to return to it.
+
+Before closing, reverting or quitting, Blue counts the current editor and
+any drafts parked in that project window. **Save All** saves them one at a
+time. A conflict stops the operation. Changes already saved stay saved.
+**Discard** drops these drafts even if you later cancel the separate project
+decision. **Cancel** on the library prompt keeps the drafts. Save shared
+project definitions in the project file after applying them. Project Save and Undo are independent of these operations. The XML tab shows the saved source.
 
 Copy a stored item and paste it into the corresponding UDO list, Orchestra arrangement, mixer chain or Score layer. You can also drag a loaded row onto the destination. Copy in the other direction to store an independent item. Cut in the user tree moves within that store. For shared SoundObjects, use **F4**. Paste into that panel to create a definition. Paste a definition into Score and choose **Copy Instance** to follow future edits or **Copy Independent** for a separate object. Project-bound dependencies can limit these choices. Saving an edited definition changes the project through Undo history. Save the project to persist it.
 

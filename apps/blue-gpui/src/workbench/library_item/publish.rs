@@ -21,11 +21,22 @@ impl Item {
     }
 
     pub(super) fn publish(&mut self, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = &self.draft else { return };
-        let Some(content) = self.content.as_ref() else {
-            return;
-        };
-        let Some(model) = &content.model else { return };
+        if let Some(task) = self.start_publish(reload, window, cx) {
+            task.detach();
+        }
+    }
+
+    // A shutdown pass awaits the acknowledged mount. Ordinary editor saves
+    // detach the same task and keep their existing independent lifetime.
+    pub(super) fn start_publish(
+        &mut self,
+        reload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Option<u64>>> {
+        let draft = self.draft.as_ref()?;
+        let content = self.content.as_ref()?;
+        let model = content.model.as_ref()?;
         // Undoing to the original text after Cancel still leaves a stale revision.
         let resolving_conflict = reload && self.has_library_conflict();
         if self.busy
@@ -33,21 +44,21 @@ impl Item {
             || draft.composing(cx)
             || (!resolving_conflict && !draft.dirty(cx))
         {
-            return;
+            return None;
         }
         let Some(node) = model.node.clone() else {
             self.publish_definition(reload, cx);
-            return;
+            return None;
         };
         if self.user.read(cx).exchange_pending() {
             self.notice = Some("Finish the library operation first.".into());
             cx.notify();
-            return;
+            return None;
         }
         let Some(source) = self.user.read(cx).source() else {
             self.notice = Some("Library storage is unavailable.".into());
             cx.notify();
-            return;
+            return None;
         };
         let submitted = draft.values(cx);
         let edits = submitted.clone();
@@ -128,29 +139,26 @@ impl Item {
                 warning: None,
             })
         });
-        cx.spawn(async move |this, cx| {
+        Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             cx.update(move |cx| {
-                let Some(this) = this.upgrade() else { return };
-                let Some(owner) = this.read(cx).owner.upgrade() else {
-                    return;
-                };
-                let Some(panels) = owner.read(cx).library_panels() else {
-                    return;
-                };
+                let this = this.upgrade()?;
+                let owner = this.read(cx).owner.upgrade()?;
+                let panels = owner.read(cx).library_panels()?;
                 if panels.item != this {
-                    return;
+                    return None;
                 }
                 let host = owner.read(cx).panel_window(panels.item_id, cx);
                 let visible = owner.read(cx).active_panel(panels.item_id, cx);
                 // Use the current host even if the tab moved or was hidden.
-                let _ = host.update(cx, |_, window, cx| {
+                host.update(cx, |_, window, cx| {
                     this.update(cx, |item, cx| {
                         item.busy = false;
                         if item.content.as_ref().is_none_or(|content| content.origin != origin) {
                             cx.notify();
-                            return;
+                            return None;
                         }
+                        let mut acknowledged = None;
                         match result {
                             Ok(saved) => {
                                 let current = item
@@ -165,8 +173,9 @@ impl Item {
                                             .into(),
                                     );
                                     cx.notify();
-                                    return;
+                                    return None;
                                 }
+                                let unchanged = item.request == request && current == submitted;
                                 let remaining = if current == submitted {
                                     Vec::new()
                                 } else {
@@ -174,6 +183,7 @@ impl Item {
                                 };
                                 item.notice = None;
                                 item.mount(saved, remaining, index, window, cx);
+                                if unchanged { acknowledged = Some(item.request); }
                                 item.user.update(cx, |u, cx| u.refresh_after_save(cx));
                             }
                             Err(error) => {
@@ -185,11 +195,11 @@ impl Item {
                             }
                         }
                         cx.notify();
-                    });
-                });
-            });
-        })
-        .detach();
+                        acknowledged
+                    })
+                }).ok().flatten()
+            })
+        }))
     }
 }
 
@@ -215,41 +225,6 @@ impl Workbench {
                 || item.dirty(cx)
                 || !item.parked.is_empty()
         })
-    }
-
-    pub(in crate::workbench) fn reveal_library_draft(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(panels) = self.library_panels() else {
-            return;
-        };
-        if panels.user.read(cx).exchange_writing() {
-            crate::workbench::files::alert(
-                "Wait for the library operation to finish before closing.",
-                window,
-                cx,
-            );
-            return;
-        }
-        self.show_panel(panels.item_id, window, cx);
-        self.in_panel_window(panels.item_id, window, cx, |window, cx| {
-            panels.item.update(cx, |item, cx| {
-                if !item.dirty(cx) {
-                    item.next_draft(window, cx);
-                }
-                item.notice = Some(
-                    if item.busy {
-                        "Wait for the library operation to finish before closing."
-                    } else {
-                        "Save or revert the library draft before closing."
-                    }
-                    .into(),
-                );
-                cx.notify();
-            });
-        });
     }
 
     pub(super) fn organize_library(

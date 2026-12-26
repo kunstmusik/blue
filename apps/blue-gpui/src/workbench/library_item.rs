@@ -7,6 +7,7 @@ mod draft;
 mod editing_tests;
 mod editor_view;
 mod publish;
+mod shutdown;
 #[cfg(test)]
 mod tests;
 mod view;

@@ -288,7 +288,7 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
 }
 
 #[gpui::test]
-fn library_retains_dirty_drafts_by_id_and_vetoes_close_until_reverted(cx: &mut TestAppContext) {
+fn library_retains_dirty_drafts_on_cancel_and_stale_discard(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
     let first = super::tests::user_node();
     let mut other = first.clone();
@@ -320,14 +320,27 @@ fn library_retains_dirty_drafts_by_id_and_vetoes_close_until_reverted(cx: &mut T
                 .any(|(_, v)| v == "first draft\tkeeps whitespace\n")
         );
     });
-    for still_dirty in [true, false] {
-        view.update(|window, cx| {
-            assert!(!shell.update(cx, |owner, cx| owner.should_close(window, cx)));
-            item.update(cx, |editor, cx| editor.revert(window, cx));
-            assert_eq!(shell.read(cx).library_pending(cx), still_dirty);
-        });
+    for answer in ["Cancel", "Discard"] {
+        view.dispatch_action(crate::CloseWindow);
         view.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            "2 Library editors have unsaved changes."
+        );
+        if answer == "Discard" {
+            comments(&item, &mut view, "changed while deciding");
+        }
+        cx.simulate_prompt_answer(answer);
+        view.run_until_parked();
+        assert!(cx.read(|cx| shell.read(cx).library_pending(cx)));
+        assert_eq!(cx.read(|cx| item.read(cx).parked.len()), 1);
     }
+    view.update(|window, cx| {
+        item.update(cx, |editor, cx| editor.revert(window, cx));
+        item.update(cx, |editor, cx| editor.next_draft(window, cx));
+        item.update(cx, |editor, cx| editor.revert(window, cx));
+        assert!(!shell.read(cx).library_pending(cx));
+    });
     cx.read(|cx| {
         let crate::workbench::Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
@@ -841,4 +854,407 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
         other_before
     );
     assert_eq!(client.get_node(&other.id).unwrap().revision, other.revision);
+}
+
+#[gpui::test]
+fn library_shutdown_saves_active_and_parked_once_and_stops_on_peer_conflict(
+    cx: &mut TestAppContext,
+) {
+    use blue_host::libraries::{Client, Profile};
+    for conflict in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::at(directory.path(), directory.path()).unwrap();
+        let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
+        let root = client.get_root(LibraryType::Udo).unwrap();
+        let first = client
+            .create_item(LibraryType::Udo, &root.id, "First", XML)
+            .unwrap();
+        let second = client
+            .create_item(LibraryType::Udo, &root.id, "Second", XML)
+            .unwrap();
+        let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+        let item = cx.read(|cx| shell.read(cx).library_panels().unwrap().item.clone());
+        view.update(|_, cx| {
+            item.read(cx)
+                .user
+                .clone()
+                .update(cx, |user, _| user.use_disposable(profile));
+        });
+        for (node, text) in [(&first, "parked"), (&second, "active")] {
+            view.update(|window, cx| {
+                shell.update(cx, |owner, cx| {
+                    owner.present_item(content(node.clone()), window, cx)
+                })
+            });
+            view.run_until_parked();
+            comments(&item, &mut view, text);
+        }
+        let panel = cx.read(|cx| shell.read(cx).library_panels().unwrap().item_id);
+        if conflict {
+            view.update(|window, cx| {
+                shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
+            });
+            view.run_until_parked();
+            view.update(|window, _| window.activate_window());
+            client
+                .update_item(
+                    &first.id,
+                    first.revision,
+                    "First",
+                    &XML.replace("original", "peer"),
+                )
+                .unwrap();
+        }
+        view.dispatch_action(crate::CloseProject);
+        view.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            "2 Library editors have unsaved changes."
+        );
+        cx.simulate_prompt_answer("Save All");
+        view.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            client.get_node(&second.id).unwrap().revision,
+            second.revision + 1
+        );
+        assert!(
+            client
+                .get_item_payload(&second.id)
+                .unwrap()
+                .payload_xml
+                .contains("active")
+        );
+        assert_eq!(
+            client.get_node(&first.id).unwrap().revision,
+            first.revision + 1
+        );
+        assert!(
+            client
+                .get_item_payload(&first.id)
+                .unwrap()
+                .payload_xml
+                .contains(if conflict { "peer" } else { "parked" })
+        );
+        cx.read(|cx| {
+            let editor = item.read(cx);
+            assert_eq!(shell.read(cx).retired, !conflict);
+            assert_eq!(editor.has_library_conflict(), conflict);
+            assert_eq!(editor.dirty(cx), conflict);
+            assert!(editor.parked.is_empty());
+            if conflict {
+                assert!(
+                    editor
+                        .draft
+                        .as_ref()
+                        .unwrap()
+                        .values(cx)
+                        .iter()
+                        .any(|(_, value)| value == "parked")
+                );
+            }
+        });
+        if conflict {
+            let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+            assert_eq!(cx.read(|cx| cx.active_window()), Some(host));
+            let mut child = VisualTestContext::from_window(host, cx);
+            child.run_until_parked();
+            click(&mut child, "library-item-conflict-cancel");
+            view.update(|window, cx| {
+                window.activate_window();
+                let crate::workbench::Playback::Project(project) = &shell.read(cx).playback else {
+                    panic!()
+                };
+                let input = project.read(cx).draft.as_ref().unwrap().score.clone();
+                input.update(cx, |editor, cx| editor.set_value("i1 0 2 660", window, cx));
+            });
+            view.run_until_parked();
+            view.dispatch_action(crate::CloseProject);
+            view.run_until_parked();
+            cx.simulate_prompt_answer("Discard");
+            view.run_until_parked();
+            assert_eq!(
+                cx.pending_prompt().unwrap().0,
+                "Save changes before proceeding?"
+            );
+            cx.simulate_prompt_answer("Cancel");
+            view.run_until_parked();
+            cx.read(|cx| {
+                assert!(!shell.read(cx).retired);
+                assert!(item.read(cx).content.is_none());
+                assert!(item.read(cx).draft.is_none());
+            });
+            assert_eq!(
+                client.get_node(&first.id).unwrap().revision,
+                first.revision + 1
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn library_shutdown_quit_visits_each_owner_and_stops_on_cancel(cx: &mut TestAppContext) {
+    use crate::workbench::Workbench;
+    let (_a, first, mut a) = test_support::open_score(cx, test_support::SINE, true);
+    let (_b, second, mut b) = test_support::open_score(cx, test_support::SINE, true);
+    for (shell, view) in [(&first, &mut a), (&second, &mut b)] {
+        let item = view.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                owner.present_item(content(super::tests::user_node()), window, cx);
+                owner.library_panels().unwrap().item.clone()
+            })
+        });
+        view.run_until_parked();
+        comments(&item, view, "unsaved");
+    }
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    cx.update(Workbench::quit);
+    cx.run_until_parked();
+    for action in ["Discard", "Cancel"] {
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            "1 Library editor has unsaved changes."
+        );
+        cx.simulate_prompt_answer(action);
+        cx.run_until_parked();
+    }
+    assert!(!cx.has_pending_prompt());
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 1);
+        assert_ne!(
+            first.read(cx).library_pending(cx),
+            second.read(cx).library_pending(cx)
+        );
+    });
+}
+
+#[gpui::test]
+fn library_shutdown_revert_waits_for_library_then_project_confirmation(cx: &mut TestAppContext) {
+    use crate::workbench::Playback;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let Playback::Project(project) = &owner.playback else {
+                panic!()
+            };
+            let input = project.read(cx).draft.as_ref().unwrap().score.clone();
+            input.update(cx, |editor, cx| editor.set_value("i1 0 2 660", window, cx));
+            owner.present_item(content(super::tests::user_node()), window, cx);
+            owner.library_panels().unwrap().item.clone()
+        })
+    });
+    view.run_until_parked();
+    comments(&item, &mut view, "unsaved");
+    view.update(|window, cx| {
+        item.update(cx, |i, _| i.busy = true);
+        shell.update(cx, |owner, cx| owner.revert_project(window, cx));
+    });
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("pending library"));
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    view.update(|_, cx| item.update(cx, |i, _| i.busy = false));
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "1 Library editor has unsaved changes."
+    );
+    cx.simulate_prompt_answer("Discard");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("revert"));
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(!shell.read(cx).library_pending(cx));
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        assert!(project.read(cx).pending(cx));
+    });
+}
+
+#[gpui::test]
+fn library_shutdown_shared_definitions_need_an_independent_file_decision(cx: &mut TestAppContext) {
+    use crate::workbench::Playback;
+    let xml = test_support::SINE.replacen("<score>",r#"<soundObjectLibrary>
+    <soundObject type="GenericScore" objRefId="first"><name>Row</name><score>i1 0 1 440</score></soundObject>
+    <soundObject type="GenericScore" objRefId="second"><name>Row</name><score>i1 0 1 440</score></soundObject>
+    </soundObjectLibrary><score>"#,1);
+    let (dir, shell, mut view) = test_support::open_score(cx, &xml, true);
+    let (project, item) = cx.read(|cx| {
+        let owner = shell.read(cx);
+        let Playback::Project(project) = &owner.playback else {
+            panic!()
+        };
+        (
+            project.clone(),
+            owner.library_panels().unwrap().item.clone(),
+        )
+    });
+    view.simulate_keystrokes("f4");
+    view.run_until_parked();
+    for (row, text) in [
+        ("project-sound-object-0", "i1 0 1 660"),
+        ("project-sound-object-1", "i1 0 1 880"),
+    ] {
+        click(&mut view, row);
+        view.update(|window, cx| {
+            let input = item.read(cx).draft.as_ref().unwrap().long[0].1.clone();
+            input.update(cx, |e, cx| e.set_value(text, window, cx));
+        });
+        view.run_until_parked();
+    }
+    let input = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
+    let original = cx.read(|cx| input.read(cx).text().to_string());
+    view.update(|window, cx| input.update(cx, |e, cx| e.set_value("i1 0 1 330", window, cx)));
+    view.run_until_parked();
+    view.dispatch_action(crate::CloseProject);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Save All");
+    view.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("pending project text")
+    );
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(project.read(cx).pending(cx));
+        assert!(!project.read(cx).history().unwrap().dirty());
+        assert_eq!(item.read(cx).parked.len(), 1);
+        assert!(item.read(cx).dirty(cx));
+    });
+    view.update(|window, cx| input.update(cx, |e, cx| e.set_value(original, window, cx)));
+    view.run_until_parked();
+    view.dispatch_action(crate::CloseProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "2 Library editors have unsaved changes."
+    );
+    cx.simulate_prompt_answer("Save All");
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "Save changes before proceeding?"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("score.blue")).unwrap(),
+        xml
+    );
+    cx.read(|cx| {
+        assert!(!shell.read(cx).library_pending(cx));
+        let history = project.read(cx).history().unwrap();
+        assert!(history.dirty());
+        for (id, frequency) in [("first", "660"), ("second", "880")] {
+            assert!(
+                history
+                    .document()
+                    .project_sound_object_xml(id)
+                    .unwrap()
+                    .contains(frequency)
+            );
+        }
+    });
+    for _ in 0..2 {
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+    }
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn library_shutdown_keeps_invalid_duration_and_marker_rename_before_prompt(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Modifiers, MouseButton::Left, MouseDownEvent, MouseUpEvent};
+    let xml = test_support::TARGETS.replacen(
+        "<score>",
+        r#"<markersList><marker name="Opening" time="1"/></markersList><score>"#,
+        1,
+    );
+    let (_dir, shell, mut view) = test_support::open_score(cx, &xml, true);
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(content(super::tests::user_node()), window, cx);
+            owner.library_panels().unwrap().item.clone()
+        })
+    });
+    view.run_until_parked();
+    comments(&item, &mut view, "keep me");
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    click(&mut view, "timeline-block-0-0-1");
+    click(&mut view, "score-properties-duration");
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    view.simulate_keystrokes(select_all);
+    view.simulate_input("0");
+    view.run_until_parked();
+    for marker in [false, true] {
+        if marker {
+            let position = view.debug_bounds("timeline-marker-0").unwrap().center();
+            let modifiers = Modifiers::default();
+            view.simulate_click(position, modifiers);
+            view.simulate_event(MouseDownEvent {
+                button: Left,
+                position,
+                modifiers,
+                click_count: 2,
+                first_mouse: false,
+            });
+            view.simulate_event(MouseUpEvent {
+                button: Left,
+                position,
+                modifiers,
+                click_count: 2,
+            });
+            view.run_until_parked();
+            view.simulate_keystrokes(select_all);
+            view.simulate_input("Verse");
+            view.run_until_parked();
+        }
+        assert!(cx.read(|cx| shell.read(cx).pending_score_field(cx)));
+        view.dispatch_action(crate::CloseProject);
+        view.run_until_parked();
+        assert!(
+            cx.pending_prompt()
+                .unwrap()
+                .1
+                .contains("pending project field")
+        );
+        cx.simulate_prompt_answer("OK");
+        view.run_until_parked();
+        cx.read(|cx| {
+            let owner = shell.read(cx);
+            assert!(item.read(cx).dirty(cx));
+            assert!(!owner.frame_prompt_active(cx));
+            if marker {
+                assert!(owner.timeline_renaming(cx));
+            } else {
+                assert!(owner.property_draft(cx));
+            }
+        });
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert!(!cx.read(|cx| shell.read(cx).pending_score_field(cx)));
+    }
+    view.dispatch_action(crate::CloseProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "1 Library editor has unsaved changes."
+    );
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert!(cx.read(|cx| item.read(cx).dirty(cx)));
 }

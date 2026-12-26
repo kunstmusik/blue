@@ -335,6 +335,10 @@ impl Workbench {
         {
             return;
         }
+        if self.library_pending(cx) {
+            self.resolve_library_drafts(window, cx, Self::revert_project);
+            return;
+        }
         if self.revert_blocked(cx) {
             alert(
                 "Finish other pending edits before reverting the project.",

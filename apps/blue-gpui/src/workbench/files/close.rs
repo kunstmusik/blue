@@ -159,7 +159,7 @@ impl Workbench {
         self.request_close(Intent::Window, window, cx)
     }
 
-    fn close_prompt_busy(&self, window: &Window, cx: &mut App) -> bool {
+    pub(in crate::workbench) fn close_prompt_busy(&self, window: &Window, cx: &mut App) -> bool {
         window.has_active_prompt()
             || self.script_prompt_open(cx)
             || self.control_frames().into_iter().any(|handle| {
@@ -187,7 +187,11 @@ impl Workbench {
             return false;
         }
         if self.library_pending(cx) {
-            self.reveal_library_draft(window, cx);
+            self.resolve_library_drafts(window, cx, move |owner, window, cx| {
+                if owner.request_close(intent, window, cx) {
+                    window.remove_window();
+                }
+            });
             return false;
         }
         if !self.settle_timeline_edits(window, cx) {

@@ -45,10 +45,20 @@ impl Item {
         cx.notify();
     }
     pub(super) fn publish_definition(&mut self, reload: bool, cx: &mut Context<Self>) {
+        if let Some(save) = self.prepare_definition(reload, cx) {
+            cx.emit(save);
+        }
+    }
+
+    pub(super) fn prepare_definition(
+        &mut self,
+        reload: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Save> {
         let (Some(content), Some(draft)) = (&self.content, &self.draft) else {
-            return;
+            return None;
         };
-        let Some(model) = &content.model else { return };
+        let model = content.model.as_ref()?;
         let values = draft.values(cx);
         let xml = if reload {
             None
@@ -58,16 +68,16 @@ impl Item {
                 Err(e) => {
                     self.notice = Some(e);
                     cx.notify();
-                    return;
+                    return None;
                 }
             }
         };
-        cx.emit(Save {
+        Some(Save {
             request: self.request,
             origin: content.origin.clone(),
             values,
             xml,
-        });
+        })
     }
     pub(in crate::workbench) fn pending_definition(
         &self,
@@ -187,7 +197,18 @@ impl Workbench {
                     id: id.clone(),
                     xml: xml.clone(),
                 }));
-            if !editor.can_set_range(cx) || !self.run_project_command(op.into(), window, cx) {
+            if !self.library_fields_ready(window, cx) {
+                return;
+            }
+            if !project.read(cx).can_set_range(cx) {
+                crate::workbench::files::alert(
+                    "Apply or discard pending project text before saving a shared definition. Your library edits are still open.",
+                    window,
+                    cx,
+                );
+                return;
+            }
+            if !self.run_project_command(op.into(), window, cx) {
                 return;
             }
         }
