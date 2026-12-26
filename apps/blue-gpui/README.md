@@ -128,6 +128,11 @@ separate copy with independent undo. If one copy saves first, the other
 checks for a conflict. **File → Previous Project** and **Next Project**
 cycle through project windows and skip detached panels.
 
+Set **Settings → General → Work Directory** to choose a default folder for
+Open and Save As. Use a full path, or leave it blank. The project’s own
+Save As suggestion, a recovery location and the current session’s last
+project folder take precedence. This setting does not authorize audio or scripts.
+
 **Recent Files** appears after the first successful editable open or save.
 It shows up to ten distinct project paths, newest first. Move over a row and
 choose **×** to remove it from the list. The file stays on disk. Read-only

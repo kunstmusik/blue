@@ -101,6 +101,8 @@ pub(crate) struct Defaults {
     pub osc: Control,
     #[serde(default, skip_serializing_if = "is_default")]
     pub mcp: Control,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub work_directory: String,
     #[serde(
         default = "default_manual_url",
         skip_serializing_if = "is_default_manual_url"
@@ -186,6 +188,7 @@ impl Default for Defaults {
             user_python_lib: String::new(),
             osc: Control::default(),
             mcp: Control::default(),
+            work_directory: String::new(),
             manual_url: default_manual_url(),
             read_opcode_help_from_manual: true,
             project: ProjectDefaults::default(),
@@ -335,6 +338,13 @@ impl Store {
         defaults.midi.validate()?;
         if !defaults.java_helper.is_empty() && !Path::new(&defaults.java_helper).is_absolute() {
             return Err("Choose the Java helper with its full path.".into());
+        }
+        if defaults.work_directory != self.defaults.work_directory
+            && !defaults.work_directory.is_empty()
+            && (!Path::new(&defaults.work_directory).is_absolute()
+                || defaults.work_directory.contains(['\n', '\r', '\0']))
+        {
+            return Err("Enter the full path to the Work Directory or leave it blank.".into());
         }
         if !defaults.user_python_lib.is_empty()
             && !Path::new(&defaults.user_python_lib).is_absolute()

@@ -218,6 +218,7 @@ struct Settings {
     section: Section,
     focus: FocusHandle,
     saved: Defaults,
+    work_directory: Entity<InputState>,
     manual_url: Entity<InputState>,
     read_opcode_help_from_manual: bool,
     author: Entity<InputState>,
@@ -244,6 +245,7 @@ struct Settings {
 impl Settings {
     fn new(saved: Defaults, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let author = input(&saved.author, window, cx);
+        let work_directory = input(&saved.work_directory, window, cx);
         let manual_url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(manual::DEFAULT_MANUAL_URL)
@@ -257,19 +259,25 @@ impl Settings {
         let midi = MidiFields::new(&saved.midi);
         let java_helper = input(&saved.java_helper, window, cx);
         let user_python_lib = input(&saved.user_python_lib, window, cx);
-        let mut inputs: Vec<_> = [&author, &java_helper, &user_python_lib, &manual_url]
-            .into_iter()
-            .chain(realtime.inputs())
-            .chain(disk.inputs())
-            .chain(output.inputs())
-            .map(|input| {
-                cx.subscribe_in(input, window, |settings, _, event, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        settings.changed(cx);
-                    }
-                })
+        let mut inputs: Vec<_> = [
+            &author,
+            &java_helper,
+            &user_python_lib,
+            &work_directory,
+            &manual_url,
+        ]
+        .into_iter()
+        .chain(realtime.inputs())
+        .chain(disk.inputs())
+        .chain(output.inputs())
+        .map(|input| {
+            cx.subscribe_in(input, window, |settings, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    settings.changed(cx);
+                }
             })
-            .collect();
+        })
+        .collect();
         inputs.extend(runtime.inputs().into_iter().map(|input| {
             cx.subscribe_in(input, window, |settings, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -333,6 +341,7 @@ impl Settings {
             runtime,
             midi,
             midi_import_sound_object: saved.midi_import_sound_object,
+            work_directory,
             manual_url,
             read_opcode_help_from_manual: saved.read_opcode_help_from_manual,
             controls,
@@ -361,6 +370,7 @@ impl Settings {
             // Control services apply at once, outside this draft.
             osc: self.saved.osc,
             mcp: self.saved.mcp,
+            work_directory: self.work_directory.read(cx).value().to_string(),
             manual_url: self.manual_url.read(cx).value().to_string(),
             read_opcode_help_from_manual: self.read_opcode_help_from_manual,
             project: self.project.clone(),
@@ -395,6 +405,7 @@ impl Settings {
             &self.author,
             &self.java_helper,
             &self.user_python_lib,
+            &self.work_directory,
             &self.manual_url,
         ]
         .into_iter()
@@ -414,6 +425,7 @@ impl Settings {
         let defaults = Defaults::default();
         match self.section {
             Section::General => {
+                reset_input(&self.work_directory, &defaults.work_directory, window, cx);
                 reset_input(&self.manual_url, &defaults.manual_url, window, cx);
                 self.read_opcode_help_from_manual = defaults.read_opcode_help_from_manual;
             }
@@ -466,6 +478,7 @@ impl Settings {
             window,
             cx,
         );
+        reset_input(&self.work_directory, &self.saved.work_directory, window, cx);
         reset_input(&self.manual_url, &self.saved.manual_url, window, cx);
         self.read_opcode_help_from_manual = self.saved.read_opcode_help_from_manual;
         self.changed(cx);

@@ -414,19 +414,14 @@ impl Workbench {
             return;
         };
         self.picking = true;
-        let directory = project
-            .read(cx)
-            .save_directory()
-            .map(PathBuf::from)
-            .or_else(std::env::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = project.read(cx).save_directory().map(PathBuf::from);
         let source = project.read(cx).source_directory();
         let executor = cx.background_executor().clone();
         let name = project.read(cx).save_name().to_owned();
         let selection = crate::file_dialog::save_path(
             crate::file_dialog::specs::PROJECT_SAVE
                 .request()
-                .starting_folder(Some(directory))
+                .starting_folder(directory)
                 .suggested_name(Some(&name)),
             window,
             cx,

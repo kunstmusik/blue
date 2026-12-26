@@ -181,6 +181,15 @@ impl Settings {
         match self.section {
             Section::General => panel
                 .child(text_field(
+                    "settings-work-directory",
+                    "Work Directory",
+                    &self.work_directory,
+                    400.,
+                ))
+                .child(div().text_color(rgb(palette::MUTED)).child(
+                    "Default folder for opening and saving Blue projects.",
+                ))
+                .child(text_field(
                     "settings-manual-url",
                     "Csound Manual URL",
                     &self.manual_url,

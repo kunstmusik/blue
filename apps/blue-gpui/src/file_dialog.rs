@@ -688,18 +688,59 @@ fn resolve_save_starting_folder(explicit: Option<&Path>) -> Option<PathBuf> {
     explicit.and_then(clean_existing_dir)
 }
 
-fn resolve_starting_folder(request: &Request<'_>, cx: &mut App) -> Option<PathBuf> {
-    match request.spec.kind {
-        Kind::SaveFile => resolve_save_starting_folder(request.starting_folder.as_deref()),
-        Kind::OpenFile | Kind::OpenFiles | Kind::OpenFolder => {
-            let last_used = get_last_folder(request.spec.category, cx);
-            resolve_open_starting_folder(
-                request.starting_folder.as_deref(),
-                last_used.as_deref(),
-                request.project_folder.as_deref(),
-            )
+/// Snapshot only the dialog hints here. A remembered directory may be on
+/// an offline volume, so the native picker resolves its path on a worker.
+fn starting_folder_resolver(
+    request: &Request<'_>,
+    cx: &mut App,
+) -> impl FnOnce() -> Option<PathBuf> + Send + 'static {
+    let spec = request.spec;
+    let explicit = request.starting_folder.clone();
+    let project = request.project_folder.clone();
+    let last = get_last_folder(spec.category, cx);
+    let preferred = (spec.category == Category::Project)
+        .then(|| PathBuf::from(crate::settings::current(cx).work_directory));
+    move || {
+        if spec == specs::PROJECT_AUDIO_FOLDER {
+            return explicit;
         }
+        let saving = spec.kind == Kind::SaveFile;
+        let specific = if saving {
+            resolve_save_starting_folder(explicit.as_deref())
+        } else {
+            resolve_open_starting_folder(explicit.as_deref(), last.as_deref(), project.as_deref())
+        };
+        let Some(preferred) = preferred else {
+            return specific;
+        };
+        specific
+            .or_else(|| {
+                if saving {
+                    last.as_deref().and_then(clean_existing_dir)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                if preferred.is_absolute() {
+                    clean_existing_dir(&preferred)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                if saving {
+                    std::env::home_dir().as_deref().and_then(clean_existing_dir)
+                } else {
+                    None
+                }
+            })
     }
+}
+
+#[cfg(test)]
+fn resolve_starting_folder(request: &Request<'_>, cx: &mut App) -> Option<PathBuf> {
+    starting_folder_resolver(request, cx)()
 }
 
 // ── Filter policy ─────────────────────────────────────────────────────────────
@@ -1026,15 +1067,12 @@ pub(crate) fn open_paths(
     // Project audio access is a session grant. Its owner validates the reply
     // on a worker. Never probe or remember an unaccepted path here.
     let remember = request.spec != specs::PROJECT_AUDIO_FOLDER;
-    let starting_folder = if remember {
-        resolve_starting_folder(&request, cx)
-    } else {
-        request.starting_folder.clone()
-    };
+    let resolve = starting_folder_resolver(&request, cx);
 
     #[cfg(test)]
     {
         let _ = window;
+        let starting_folder = resolve();
         record_request(&request, &starting_folder, cx);
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: matches!(kind, Kind::OpenFile | Kind::OpenFiles),
@@ -1059,6 +1097,10 @@ pub(crate) fn open_paths(
         cx.spawn(async move |cx| {
             #[cfg(target_os = "linux")]
             check_linux_dialog_backend()?;
+            let starting_folder = cx
+                .background_executor()
+                .spawn(async move { resolve() })
+                .await;
             // Borrow and build immediately before starting the panel so GPUI's
             // window borrow is released (gpui-kit#1352) while the handle is
             // guaranteed live when rfd retains it.
@@ -1099,11 +1141,12 @@ pub(crate) fn save_path(
 ) -> Task<Result<Option<PathBuf>>> {
     debug_assert!(matches!(request.spec.kind, Kind::SaveFile));
     let category = request.spec.category;
-    let starting_folder = resolve_starting_folder(&request, cx);
+    let resolve = starting_folder_resolver(&request, cx);
 
     #[cfg(test)]
     {
         let _ = window;
+        let starting_folder = resolve();
         record_request(&request, &starting_folder, cx);
         let directory = starting_folder.unwrap_or_default();
         let prompt = cx.prompt_for_new_path(&directory, request.suggested_name);
@@ -1126,6 +1169,10 @@ pub(crate) fn save_path(
         cx.spawn(async move |cx| {
             #[cfg(target_os = "linux")]
             check_linux_dialog_backend()?;
+            let starting_folder = cx
+                .background_executor()
+                .spawn(async move { resolve() })
+                .await;
             let Ok(dialog) = cx.update_window(window_handle, |_, window, _| {
                 build_rfd_dialog(spec, starting_folder, suggested_name.as_deref(), window)
             }) else {
@@ -1781,6 +1828,71 @@ fn prod_after_tests() {
                 violations.push(format!("{}:{}: {}", path.display(), index, line));
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn work_directory_is_only_a_project_dialog_fallback(cx: &mut gpui_kit::TestAppContext) {
+        crate::test_support::init(cx);
+        let temp = tempfile::tempdir().unwrap();
+        let directory = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            clean_existing_dir(&path).unwrap()
+        };
+        cx.update(|cx| crate::settings::install_at(temp.path().join("settings.json"), cx));
+        let preferred = directory("Preferred");
+        let session = directory("Session");
+        let source = directory("Original");
+        cx.update(|cx| {
+            let set = |path: &Path, cx: &mut App| {
+                crate::settings::save_control(
+                    |d| d.work_directory = path.to_str().unwrap().to_owned(),
+                    cx,
+                )
+                .unwrap();
+            };
+            let open = specs::PROJECT_OPEN.request();
+            let save = specs::PROJECT_SAVE.request();
+            set(&temp.path().join("absent"), cx);
+            assert_eq!(resolve_starting_folder(&open, cx), None);
+            assert_eq!(
+                resolve_starting_folder(&save, cx),
+                std::env::home_dir().as_deref().and_then(clean_existing_dir)
+            );
+            set(&preferred, cx);
+            assert_eq!(
+                resolve_starting_folder(&specs::EXAMPLE_OPEN.request(), cx),
+                None
+            );
+            for request in [&open, &save] {
+                assert_eq!(
+                    resolve_starting_folder(request, cx).as_ref(),
+                    Some(&preferred)
+                );
+            }
+            assert_eq!(
+                resolve_starting_folder(&open.clone().project_folder(Some(source.clone())), cx)
+                    .as_ref(),
+                Some(&source)
+            );
+            record_last_folder(
+                Category::Project,
+                Kind::OpenFiles,
+                &[session.join("piece.blue")],
+                cx,
+            );
+            for request in [open, save] {
+                assert_eq!(
+                    resolve_starting_folder(&request, cx).as_ref(),
+                    Some(&session)
+                );
+                let request = request.starting_folder(Some(source.clone()));
+                assert_eq!(
+                    resolve_starting_folder(&request, cx).as_ref(),
+                    Some(&source)
+                );
+            }
+        });
     }
 
     #[gpui_kit::test]

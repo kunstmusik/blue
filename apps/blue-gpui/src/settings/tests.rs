@@ -450,6 +450,74 @@ fn the_java_helper_is_explained_above_its_field_and_chosen_beside_it(cx: &mut Te
 }
 
 #[gpui::test]
+fn work_directory_is_validated_applied_reset_and_cancelled(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable;
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let preferred = dir.path().join("Blue projects");
+    let preferred = preferred.to_str().unwrap();
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-general");
+    click(&mut view, "settings-work-directory");
+    let field = view.debug_bounds("settings-work-directory").unwrap();
+    let manual = view.debug_bounds("settings-manual-url").unwrap();
+    assert!(field.bottom() <= manual.top());
+    assert_eq!(field.size, manual.size);
+    view.update(|window, cx| {
+        assert!(
+            settings
+                .read(cx)
+                .work_directory
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+    let enter = |text: &str, view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            let input = settings.read(cx).work_directory.clone();
+            input.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+            settings.update(cx, |_, cx| cx.notify());
+        });
+        view.run_until_parked();
+    };
+    enter("relative", &mut view);
+    click(&mut view, "settings-apply");
+    cx.read(|cx| {
+        assert!(
+            settings
+                .read(cx)
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("Work Directory")
+        );
+        assert!(current(cx).work_directory.is_empty());
+    });
+    enter(preferred, &mut view);
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    cx.read(|cx| assert_eq!(current(cx).work_directory, preferred));
+    click(&mut view, "settings-reset");
+    cx.read(|cx| assert!(settings.read(cx).draft(cx).work_directory.is_empty()));
+    click(&mut view, "settings-cancel");
+    cx.read(|cx| {
+        assert_eq!(settings.read(cx).draft(cx).work_directory, preferred);
+        assert_eq!(current(cx).work_directory, preferred);
+    });
+    let (mut view, _) = open(cx);
+    click(&mut view, "settings-general");
+    click(&mut view, "settings-reset");
+    click(&mut view, "settings-apply");
+    assert!(
+        !std::fs::read_to_string(path)
+            .unwrap()
+            .contains("work_directory")
+    );
+}
+
+#[gpui::test]
 fn the_manual_address_is_saved_only_when_valid(cx: &mut TestAppContext) {
     use super::{manual::DEFAULT_MANUAL_URL, manual_url};
     crate::test_support::init(cx);
