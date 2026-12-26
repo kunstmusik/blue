@@ -401,13 +401,8 @@ impl Score {
             groups.push(Self::authored_poly_group());
         }
         let mut historical_ids = HashMap::new();
-        let mut library = read_library(
-            root.one("soundObjectLibrary"),
-            &context,
-            &mut historical_ids,
-            warnings,
-        )?;
-        // Resolve by original ordinal only for entries lacking objRefId.
+        let mut library = read_library(root, &context, &mut historical_ids, warnings)?;
+        // Only unambiguous source ordinals may refer to an anonymous entry.
         // Persist the stable ID, so reordering a saved library is safe.
         if !historical_ids.is_empty() {
             for object in groups
@@ -654,18 +649,20 @@ impl Score {
 }
 
 fn read_library(
-    node: Option<&Element>,
+    root: &Element,
     context: &TimeContext,
     aliases: &mut HashMap<String, String>,
     warnings: &mut Vec<Issue>,
 ) -> Result<Vec<(String, Object)>> {
-    let Some(node) = node else { return Ok(vec![]) };
+    let Some(node) = root.one("soundObjectLibrary") else {
+        return Ok(vec![]);
+    };
     node.shape(&[], &["soundObject"], &["soundObject"])?;
-    let mut seen = HashSet::new();
+    let mut targets = HashMap::new();
     let mut next = 0;
-    for child in &node.children {
+    for (slot, child) in node.children.iter().enumerate() {
         if let Some(id) = child.attr("objRefId") {
-            if id.trim().is_empty() || !seen.insert(id) {
+            if id.trim().is_empty() || targets.insert(id.to_owned(), slot).is_some() {
                 return Err(child.issue(
                     "reference",
                     Some("@objRefId"),
@@ -684,36 +681,121 @@ fn read_library(
             }
         }
     }
-    node.children
-        .iter()
-        .enumerate()
-        .map(|(ordinal, n)| {
-            let id = if let Some(id) = n.attr("objRefId") {
-                id.to_owned()
-            } else {
-                let historical = ordinal.to_string();
-                if seen.contains(historical.as_str()) {
-                    return Err(n.issue(
-                        "reference",
-                        None,
-                        Some(&historical),
-                        "Historical library index conflicts with an explicit ID.",
-                        "Supply explicit nonconflicting library identities.",
-                    ));
+    let historical = targets.len() != node.children.len();
+    if historical {
+        register_ordinals(root, node, &mut targets)?;
+    }
+    let mut library = Vec::with_capacity(node.children.len());
+    for child in &node.children {
+        let id = if let Some(id) = child.attr("objRefId") {
+            id.to_owned()
+        } else {
+            loop {
+                let candidate = format!("lib_{next}");
+                next += 1;
+                if !targets.contains_key(&candidate) {
+                    break candidate;
                 }
-                let fresh = loop {
-                    let candidate = format!("lib_{next}");
-                    next += 1;
-                    if !seen.contains(candidate.as_str()) {
-                        break candidate;
-                    }
-                };
-                aliases.insert(historical, fresh.clone());
-                fresh
-            };
-            Ok((id, Object::read(n, false, true, context, warnings)?))
-        })
-        .collect()
+            }
+        };
+        library.push((id, Object::read(child, false, true, context, warnings)?));
+    }
+    if historical {
+        for (source, slot) in targets {
+            if node.children[slot].attr("objRefId").is_none() {
+                aliases.insert(source, library[slot].0.clone());
+            }
+        }
+    }
+    Ok(library)
+}
+
+// Electron numbers anonymous definitions by their physical position. Java
+// increments only for anonymous definitions and skipped qualified Instances.
+// Compare each reference against both readers before assigning any lib_N.
+fn register_ordinals(
+    root: &Element,
+    node: &Element,
+    targets: &mut HashMap<String, usize>,
+) -> Result<()> {
+    for (slot, child) in node.children.iter().enumerate() {
+        if child.attr("objRefId").is_none() && targets.insert(slot.to_string(), slot).is_some() {
+            return Err(child.issue(
+                "reference",
+                None,
+                Some(&slot.to_string()),
+                "Historical library index conflicts with an explicit ID.",
+                "Supply explicit nonconflicting library identities.",
+            ));
+        }
+    }
+    let mut java = HashMap::new();
+    let mut index = 0;
+    for (slot, child) in node.children.iter().enumerate() {
+        // Java resolves nested Instances while loading this definition,
+        // before registering it. A later explicit key can replace an ordinal
+        // without changing the object already linked to that nested Instance.
+        check_source_refs(child, targets, &java)?;
+        let explicit = child.attr("objRefId");
+        if child.attr("type") == Some("blue.soundObject.Instance") {
+            index += 1;
+        } else if let Some(id) = explicit {
+            java.insert(id.to_owned(), slot);
+        } else {
+            java.insert(index.to_string(), slot);
+            index += 1;
+        }
+    }
+    for section in ["score", "liveData", "clips"] {
+        if let Some(owner) = root.one(section) {
+            check_source_refs(owner, targets, &java)?;
+        }
+    }
+    // Keep Electron's complete index for forward references and add aliases
+    // that only Java recognizes. Conflicting uses were rejected above.
+    for (id, slot) in java {
+        targets.entry(id).or_insert(slot);
+    }
+    Ok(())
+}
+
+fn check_source_refs(
+    node: &Element,
+    targets: &HashMap<String, usize>,
+    java: &HashMap<String, usize>,
+) -> Result<()> {
+    if node.name == "soundObject"
+        && matches!(
+            node.attr("type"),
+            Some("Instance" | "blue.soundObject.Instance")
+        )
+        && let Some(field) = node.one("soundObjectReference")
+        && let Some(id) = field.attr("soundObjectLibraryID")
+        && id != "null"
+    {
+        let (message, recovery) = match (targets.get(id), java.get(id)) {
+            (Some(a), Some(b)) if a != b => (
+                "Java and Electron resolve this library reference to different definitions.",
+                "Assign distinct explicit object IDs and update the ambiguous reference.",
+            ),
+            (None, None) => (
+                "Unresolved library reference.",
+                "Use an existing object ID.",
+            ),
+            _ => return Ok(()),
+        };
+        return Err(field.issue(
+            "reference",
+            Some("@soundObjectLibraryID"),
+            Some(id),
+            message,
+            recovery,
+        ));
+    }
+    for child in &node.children {
+        check_source_refs(child, targets, java)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
-import { legacyAudioLayerCases } from './historical.mjs';
+import { historicalReferenceCases, legacyAudioLayerCases } from './historical.mjs';
 import { visitExamples } from './examples.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
 import { checkManifest, makeManifest } from './generation-policy.mjs';
@@ -136,16 +136,16 @@ async function inspect(xml, page, observeGeneration = false) {
 }
 
 // This callback also runs inside Chromium, without Node globals.
-async function assertAtomicAudioMigration({ initial, invalid }, Binding) {
+async function assertAtomicMigration({ initial, invalid }, Binding) {
   const Model = Binding ?? (await import('/blue_data_wasm.js')).Project;
   const model = new Model();
   try {
     if (!JSON.parse(model.loadXml(initial, 'initial', 'legacy')).ok)
-      throw new Error('Initial Audio Layer fixture failed');
+      throw new Error('Initial migration fixture failed');
     const saved = model.saveXml();
     for (const [index, xml] of invalid.entries()) {
       if (JSON.parse(model.loadXml(xml, 'invalid', 'legacy')).ok || model.saveXml() !== saved)
-        throw new Error('Malformed Audio Layer changed the project at case ' + index);
+        throw new Error('Rejected migration changed the project at case ' + index);
     }
   } finally {
     model.free();
@@ -190,8 +190,8 @@ async function inspectAudioLayers(page) {
     );
   }
   const cases = { initial, invalid };
-  await assertAtomicAudioMigration(cases, Project);
-  if (page) await page.evaluate(assertAtomicAudioMigration, cases);
+  await assertAtomicMigration(cases, Project);
+  if (page) await page.evaluate(assertAtomicMigration, cases);
   console.log('Historical Audio Layer XML:', valid.length, 'accepted,', invalid.length, 'rejected');
 }
 
@@ -232,6 +232,55 @@ async function retainedTraversal(xml, page, error, code, checkSave) {
   }
 }
 
+async function inspectHistoricalReferences(page) {
+  const { positive, physical, javaOnly, invalid } = historicalReferenceCases();
+  for (const xml of positive) {
+    const { original, canonical } = await inspect(xml, page);
+    assert.ok(original.ok && canonical.ok);
+  }
+
+  // The Java-only ordinal and the unique physical ordinal select the same
+  // definition. Cross-read the permanent IDs after migration.
+  const reference = readProjectXml(javaOnly);
+  assert.equal(reference.ok, false);
+  assert.equal(reference.diagnostics.at(-1).code, 'reference');
+  const model = new Project();
+  try {
+    assert.ok(JSON.parse(model.loadXml(javaOnly, 'example', 'corpus')).ok);
+    const saved = model.saveXml();
+    assert.ok(saved.includes('soundObjectLibraryID="lib_0"'));
+    const electronSave = () => readProjectXml(physical).value.saveToString();
+    assert.ok(equivalentSave(electronSave(), electronSave(), saved));
+    for (const source of [javaOnly, saved]) {
+      const { report } = await rust(source, undefined, page, false, saved);
+      assert.ok(report.ok);
+    }
+    assert.equal(readProjectXml(saved).value.saveToString(), saved);
+  } finally {
+    model.free();
+  }
+
+  for (const xml of invalid) {
+    // Pin the reference's permissive decision separately from Rust's guard.
+    assert.equal(readProjectXml(xml).ok, true);
+    const { report } = await rust(xml, undefined, page);
+    assert.equal(report.ok, false);
+    const diagnostic = report.diagnostics.at(-1);
+    assert.equal(diagnostic.code, 'reference');
+    assert.match(diagnostic.path, /\/soundObjectReference\[1\](?:\/@soundObjectLibraryID)?$/);
+  }
+  const cases = { initial: javaOnly, invalid };
+  await assertAtomicMigration(cases, Project);
+  if (page) await page.evaluate(assertAtomicMigration, cases);
+  console.log(
+    'Historical library references:',
+    positive.length + 1,
+    'accepted,',
+    invalid.length,
+    'rejected',
+  );
+}
+
 async function inventory(page) {
   if (page) {
     await page.evaluate(async () => {
@@ -240,6 +289,7 @@ async function inventory(page) {
     });
   }
   await inspectAudioLayers(page);
+  await inspectHistoricalReferences(page);
   await inspectJavaEnvelope(page);
   // A historical TypeScript writer emitted two PianoRoll scales. Keep this
   // regression separate from the bundled examples and their published counts.

@@ -16,6 +16,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Historical processor values](specs/project-xml/evidence.md#phase-210e-processor-payloads) survive edits. Nonnumeric Equals replacements remain unavailable for generation.
 
+[Source ID checks](specs/project-xml/evidence.md#phase-210f-source-identities) reject references that would silently select a different object during migration.
+
 The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) accepted 77 distinct bundled projects across 134 paths. The separate [host-free generation check](specs/csd-generation/evidence.md#bundled-project-generation) pins 27 successful originals and the first diagnostic for each of 50 others. The [separate Java probe](specs/host-execution/evidence.md#phase-129-project-compatibility) generated both profiles for three explicitly authorized examples. Desktop compile, playback and verified offline audio require separate observations. See the [bundled project audit](specs/rust-development/bundled-project-compatibility.md) and [migration assessment](specs/rust-development/migration-readiness.md). Run `node scripts/check-electron-parity.mjs` to check local links and summarize recorded dispositions by section.
 
 [Window and split persistence](specs/desktop-workbench/evidence.md#window-bounds-and-editor-splits) covers ten internal dividers, restart geometry and Reset Windows. Native GPUI placement, display changes and assistive technology checks remain open.

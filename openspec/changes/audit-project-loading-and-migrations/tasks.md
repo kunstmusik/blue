@@ -10,7 +10,7 @@
 
 - [x] 1.7 Verify Signed SubList, literal Equals and SL-H05 direct TimeUnit values, distinguishing retention, editing and generation.
 
-- [ ] 1.8 Verify source IDs, mixed historical indexing and stale references on all three Rust targets before marking G11 resolved.
+- [x] 1.8 Verify source IDs, mixed historical indexing and stale references on all three Rust targets before marking G11 resolved.
 
 ## Delivery
 

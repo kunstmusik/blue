@@ -39,6 +39,7 @@ mod generator_editing;
 mod historical_ids;
 mod historical_timing;
 mod historical_units;
+mod historical_versions;
 mod host5;
 mod instrument_channels;
 mod instrument_exchange;

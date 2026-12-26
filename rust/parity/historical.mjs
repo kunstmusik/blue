@@ -232,3 +232,65 @@ export function legacyAudioLayerCases(java, typescript) {
   ].map((children) => project(mixed + legacy(children)));
   return { valid, invalid };
 }
+
+export function historicalReferenceCases() {
+  // Java assigns ordinals to anonymous entries. TypeScript uses their
+  // physical positions. Generated save IDs are never source aliases.
+  const anonymous = '<soundObject type="GenericScore"/>';
+  const explicit = (id) => '<soundObject type="GenericScore" objRefId="' + id + '"/>';
+  const instance = (target) =>
+    '<soundObject type="Instance"><soundObjectReference soundObjectLibraryID="' +
+    target +
+    '"/></soundObject>';
+  const poly = (content) =>
+    '<soundObject type="PolyObject"><soundLayer>' + content + '</soundLayer></soundObject>';
+  const tracks =
+    '<trackLayerGroup uniqueId="g"><tracks><track uniqueId="t"/></tracks></trackLayerGroup>';
+  function project(objects, id, scope = 'score') {
+    const ref = instance(id);
+    const score = scope === 'score' ? poly(ref) : scope === 'clip' ? tracks : '';
+    const library =
+      objects +
+      (scope === 'library'
+        ? poly(ref).replace('<soundObject ', '<soundObject objRefId="nest" ')
+        : '');
+    const live =
+      scope === 'live'
+        ? '<liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="cell">' +
+          ref +
+          '</liveObject></bin></liveObjectBins></liveData>'
+        : '';
+    const clip =
+      scope === 'clip'
+        ? '<clips version="1"><scene id="s" name="Scene" color="#abcdef"><clip id="a" groupId="g" trackId="t" mode="loop">' +
+          ref +
+          '</clip></scene></clips>'
+        : '';
+    return (
+      '<blueData><soundObjectLibrary>' +
+      library +
+      '</soundObjectLibrary>' +
+      live +
+      '<score>' +
+      score +
+      '</score>' +
+      clip +
+      '</blueData>'
+    );
+  }
+  const mixed = explicit('first') + anonymous;
+  const physical = project(mixed, '1');
+  const positive = [project(anonymous, '0'), project(explicit('lib_0'), 'lib_0'), physical];
+  const javaOnly = project(mixed, '0');
+  const invalid = [
+    ...['score', 'library', 'live', 'clip'].map((scope) => project(anonymous, 'lib_0', scope)),
+    project(explicit('lib_7') + anonymous, 'lib_8'),
+    project(mixed + anonymous, '1'),
+    project(explicit('0') + anonymous, '0'),
+    // Java has already linked the nested Instance when the last key is written.
+    project(mixed, '0', 'library')
+      .replace('</soundObjectLibrary>', explicit('0') + '</soundObjectLibrary>')
+      .replaceAll('type="', 'type="blue.soundObject.'),
+  ];
+  return { positive, physical, javaOnly, invalid };
+}

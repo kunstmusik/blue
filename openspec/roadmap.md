@@ -410,7 +410,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 - **210c–e. Migration fixes.** Verify [project upgrades](specs/project-xml/evidence.md#phase-210c-project-upgrades), [reusable resource aliases](specs/project-xml/evidence.md#phase-210d-resource-aliases) and [processor payloads](specs/project-xml/evidence.md#phase-210e-processor-payloads) independently.
 
-- **210f. [Historical library references](changes/guard-historical-object-references/proposal.md).** Reject stale references before assigning new IDs. Check mixed library ordinals and combined upgrade boundaries.
+- **210f. [Historical library references](specs/project-xml/evidence.md#phase-210f-source-identities).** Reject stale references before assigning new IDs. Check mixed library ordinals and combined upgrade boundaries.
 
 - **211. Cross-application composition.** Extend Phase 178 through nested layers, patterns, automation, tempo and media. Edit and reopen in both apps, verify saved-state undo, compare CSD and measured WAV, cancel another render and check recovery. Keep playback, offline and physical results separate. See [211a Two-way authored composition exchange](changes/exchange-authored-composition/proposal.md), [211b Exchanged composition audio](changes/compare-exchanged-composition-audio/proposal.md).
 
