@@ -512,3 +512,19 @@ fn bundled_patterns_bass_drum_tuning_survives_reopen_undo_and_redo_in_both_profi
     assert!(save(&doc) == edited);
     assert!(profiles(&doc) == updated);
 }
+
+#[test]
+fn descending_legacy_line_cannot_bypass_recall_validation_as_a_noop() {
+    let xml=XML.replace("<points>0,0 0.25,1 1,0</points>", r#"<linePoint x="0" y="0"/><linePoint x="0.75" y="1"/><linePoint x="0.5" y="0"/><linePoint x="1" y="0"/>"#)
+      .replace(r#"<setting name="partials">"#, r#"<setting name="envelope">version=2@_@curve:0:0:0.75:1:0.5:0:1:0</setting><setting name="partials">"#);
+    let mut doc = load(&xml);
+    let before = (save(&doc), doc.revision(), doc.history_state());
+    let recall = op(
+        &doc,
+        BsbEdit::Recall {
+            preset: "loud".into(),
+        },
+    );
+    assert!(doc.submit(recall).is_err());
+    assert_eq!((save(&doc), doc.revision(), doc.history_state()), before);
+}

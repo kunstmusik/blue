@@ -178,7 +178,7 @@ impl Interface {
             height,
             style,
             snap,
-            root: Widget::root(node)?,
+            root: Widget::load_interface(node, warnings)?,
         })
     }
 

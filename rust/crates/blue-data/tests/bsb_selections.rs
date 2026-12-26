@@ -397,3 +397,16 @@ fn paste_rejects_a_reference_with_multiple_owners_in_the_copy() {
         EditError::BsbDesignConflict,
     );
 }
+
+#[test]
+fn clipboard_cannot_introduce_a_descending_envelope_without_a_load_warning() {
+    let mut doc = load(&XML.replace("0,0 0.25,1 1,0", "0,0 0.25,1 0.5,0 1,0"));
+    let copy = copy(&doc, &["envelope"]).unwrap();
+    let bad = copy.replace(r#"<linePoint x="0.25""#, r#"<linePoint x="0.75""#);
+    assert_ne!(copy, bad);
+    rejects(
+        &mut doc,
+        paste(None, &bad, 40, 40),
+        EditError::InvalidBsbDesign,
+    );
+}

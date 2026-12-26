@@ -197,6 +197,7 @@ fn read(xml: &str) -> Result<Vec<Widget>, EditError> {
     root.shape(&["version"], &["bsbObject"], &["bsbObject"])
         .map_err(|_| EditError::InvalidBsbDesign)?;
     let mut state = ReadState {
+        warnings: &mut Vec::new(),
         ids: HashSet::new(),
         remaining_key_bytes: MAX_EXPANDED_KEY_BYTES,
     };
@@ -207,7 +208,7 @@ fn read(xml: &str) -> Result<Vec<Widget>, EditError> {
         .map_err(|_| EditError::InvalidBsbDesign)?;
     // Project XML also accepts historical shapes. The clipboard is produced
     // by this writer and must not silently drop or normalize external content.
-    if write(&widgets) != xml {
+    if !state.warnings.is_empty() || write(&widgets) != xml {
         return Err(EditError::InvalidBsbDesign);
     }
     Ok(widgets)

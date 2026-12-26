@@ -8,7 +8,7 @@ mod performance;
 pub(in crate::project) mod projection;
 #[cfg(test)]
 mod tests;
-use super::{Element, Result, Writer};
+use super::{Element, Issue, Result, Writer};
 use crate::project::format::blue_number;
 use crate::project::mixer::{Parameter, Resolution};
 use crate::project::xml::{double, number};
@@ -22,12 +22,13 @@ const PREFIX: &str = "blue.orchestra.blueSynthBuilder.BSB";
 // Match the XML path budget for names replicated by a single interface.
 const MAX_EXPANDED_KEY_BYTES: usize = 24 * 1024 * 1024;
 
-struct ReadState {
+struct ReadState<'a> {
+    warnings: &'a mut Vec<Issue>,
     ids: HashSet<String>,
     remaining_key_bytes: usize,
 }
 
-impl ReadState {
+impl ReadState<'_> {
     fn charge_keys(&mut self, node: &Element, bytes: usize) -> Result<()> {
         self.remaining_key_bytes =
             self.remaining_key_bytes.checked_sub(bytes).ok_or_else(|| {
@@ -276,8 +277,14 @@ enum Dial {
 }
 
 impl Widget {
-    pub(super) fn root(node: &Element) -> Result<Self> {
+    #[cfg(test)]
+    fn root(node: &Element) -> Result<Self> {
+        Self::load_interface(node, &mut Vec::new())
+    }
+
+    pub(super) fn load_interface(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mut state = ReadState {
+            warnings,
             ids: HashSet::new(),
             remaining_key_bytes: MAX_EXPANDED_KEY_BYTES,
         };
@@ -331,7 +338,7 @@ impl Widget {
         }
         Ok(out)
     }
-    fn read(n: &Element, state: &mut ReadState, root: bool) -> Result<Self> {
+    fn read(n: &Element, state: &mut ReadState<'_>, root: bool) -> Result<Self> {
         let kind = n
             .attr("type")
             .unwrap_or("blue.orchestra.blueSynthBuilder.BSBGroup");
@@ -466,7 +473,7 @@ impl Widget {
                 width: dimension(n, "textFieldWidth", 100)?,
                 channel: n.bool_or("stringChannelEnabled", false)?,
             },
-            "LineObject" => Settings::Lines(Lines::read(n)?),
+            "LineObject" => Settings::Lines(Lines::read(n, state.warnings)?),
             "Label" => label::read(n)?,
             "TextField" => Settings::Text(
                 n.string_or("value", "")?,

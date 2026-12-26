@@ -111,9 +111,12 @@ impl Line {
             ));
         }
         let relative = n.parse_int(n.attr("version").unwrap_or("1"), "@version", 1, 2)? == 1;
+        // Java BSBLineObject emits explicit v2 points in traversal order,
+        // including signed x deltas. Lines::read reports the compatibility warning.
+        let preserve_order = widget && !relative && n.one("points").is_none();
         let mut points = Vec::new();
         let mut append = |x: f64, mut y: f64| -> Result<()> {
-            if points.last().is_some_and(|&(prev, _)| x < prev) {
+            if !preserve_order && points.last().is_some_and(|&(prev, _)| x < prev) {
                 return Err(n.issue(
                     "conflict",
                     None,

@@ -402,7 +402,7 @@ Recheck the [Electron workflow inventory](electron-parity.md) and active changes
 
 - **209d. Release blocker [#770](https://github.com/kunstmusik/blue/issues/770).** Restore [legacy Audio Layer Groups](specs/project-xml/evidence.md#phase-209d-legacy-audio-layers). Verify the original through canonical reload without executing it.
 
-- **209e. [Java BSB point order](changes/retain-java-bsb-line-point-order/proposal.md).** Retain signed segments with a warning. Keep edits, presets and clipboard validation strict.
+- **209e. [Java BSB point order](specs/project-xml/evidence.md#phase-209e-java-envelope-order).** Retain signed segments with a warning. Keep edits, presets and clipboard validation strict.
 
 - **210b. [Project loading and migration audit](changes/audit-project-loading-and-migrations/proposal.md).** Gate release on the [Java and TypeScript migration crosswalk](specs/project-xml/migration-audit.md), historical regressions and reviewed fixes beyond the bundled corpus.
 

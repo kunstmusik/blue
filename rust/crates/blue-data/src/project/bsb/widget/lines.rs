@@ -1,4 +1,4 @@
-use super::{Element, Replacements, Result, Writer, dimension, number, scalar};
+use super::{Element, Issue, Replacements, Result, Writer, dimension, number, scalar};
 use crate::project::{bsb::Line, format::blue_number};
 
 #[derive(Clone, Debug)]
@@ -21,7 +21,7 @@ pub(super) enum Separator {
 }
 
 impl Lines {
-    pub fn read(n: &Element) -> Result<Self> {
+    pub fn read(n: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         let separator = match (n.one("separatorType"), n.one("commaSeparated")) {
             (Some(_), Some(_)) => return Err(n.unsupported("competing line separators")),
             (Some(v), None) => match v.text()? {
@@ -48,6 +48,13 @@ impl Lines {
                             .any(|p| !(p[1].0 * x_max - p[0].0 * x_max).is_finite()))
                 {
                     return Err(child.unsupported("nonfinite line abscissa"));
+                }
+                if let Some(pair) = line.points.windows(2).find(|p| p[1].0 < p[0].0) {
+                    warnings.push(child.issue(
+                        "BSB-LINE-ORDER", Some("linePoint"), Some(&number(pair[1].0)),
+                        "The envelope moves backwards in x. Blue retained the Java point order.",
+                        "Review the descending segment before playback. Correct it before opening in Electron.",
+                    ).warning());
                 }
                 lines.push(line);
             }

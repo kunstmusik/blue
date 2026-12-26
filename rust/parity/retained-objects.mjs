@@ -26,6 +26,19 @@ export const retainedObjects = [
   ['Zak inverted bounds', zak(line.replace('min="-4"', 'min="5"')), true],
   ['Zak invalid version', zak(current.replace('version="2"', 'version="3"')), true],
   ['Zak relative range', zak(line.replace('0.5,0.75', '0.5,1.1')), true],
+  [
+    'Zak descending explicit v2',
+    zak(current.replace('<linePoint x="1"', '<linePoint x="0.25"')),
+    true,
+  ],
+  [
+    'Score descending explicit v2',
+    object(
+      'LineObject',
+      '<line version="2" name="A" min="0" max="1"><linePoint x="0.5" y="0"/><linePoint x="0.25" y="1"/></line>',
+    ),
+    true,
+  ],
   ['Zak out of order', zak(line.replace('1,1', '0.25,1')), true],
   [
     'Zak competing points',

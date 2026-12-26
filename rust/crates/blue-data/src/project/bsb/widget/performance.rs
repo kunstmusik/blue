@@ -253,11 +253,13 @@ impl Settings {
                     .bindings
                     .resolve(name, &format!("_{}", line.name), false)?;
                 let changed = line.points != *points;
-                if changed {
-                    if lines.locked && !recalling {
-                        return Err(invalid);
-                    }
+                if changed && lines.locked && !recalling {
+                    return Err(invalid);
+                }
+                if changed || recalling {
                     validate_points(line, &points, lines.x_max, lines.relative, recalling)?;
+                }
+                if changed {
                     line.points = points.into_owned();
                 }
                 Ok(changed)

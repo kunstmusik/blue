@@ -465,3 +465,72 @@ fn dropdown_sync_rejects_generated_identity_collisions() {
             .contains("generated parameter identity conflict")
     );
 }
+
+#[test]
+fn java_envelope_preserves_the_signed_segment_in_shared_widgets() {
+    let graphic = CONTROLS.replace(
+        r#"<line name="a" min="2" max="6"><points>0,0 0.5,1 1,0.5</points>"#,
+        r#"<line name="a" version="2" min="2" max="6"><linePoint x="0" y="2"/><linePoint x="0.75" y="6"/><linePoint x="0.5" y="2"/><linePoint x="1" y="4"/>"#,
+    );
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&project(&graphic), "synth", "first");
+    assert!(report.ok, "{report:?}");
+    let warning = report
+        .diagnostics
+        .iter()
+        .find(|d| d.issue.code == "BSB-LINE-ORDER")
+        .unwrap();
+    assert!(warning.issue.path.ends_with("/lines[1]/line[1]"));
+    let saved = doc.project().unwrap().save_xml();
+    let csd = doc.to_csd().unwrap();
+    assert!(csd.contains("0.0, 2, 0.75, 6, -0.25, 2, 0.5, 4"));
+    let reload = doc.load_xml(&saved, "canonical", "second");
+    assert!(
+        reload.ok
+            && reload
+                .diagnostics
+                .iter()
+                .any(|d| d.issue.code == "BSB-LINE-ORDER")
+    );
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    assert_eq!(doc.to_csd().unwrap(), csd);
+    for bad in [
+        graphic.replace("</line>", "<points>0,0</points></line>"),
+        graphic.replace("0.75", "NaN"),
+        CONTROLS.replace("0.5,1", "0.5,1 0.4,0"),
+        CONTROLS
+            .replace("<line name=", "<line version=\"2\" name=")
+            .replace("0.5,1", "0.5,1 0.4,0"),
+    ] {
+        assert!(!doc.load_xml(&project(&bad), "bad", "later").ok);
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    }
+    for origin in [
+        ResourceOrigin::Disk,
+        ResourceOrigin::Library,
+        ResourceOrigin::BlueShare,
+    ] {
+        let source = ResourceSource {
+            kind: ResourceKind::Effect,
+            origin,
+            label: "fx".into(),
+            id_prefix: "env".into(),
+        };
+        let loaded = read_resource_xml(&format!("<effect>{graphic}</effect>"), &source);
+        assert!(
+            loaded
+                .report
+                .diagnostics
+                .iter()
+                .any(|d| d.issue.code == "BSB-LINE-ORDER")
+        );
+        let canonical = loaded.value.unwrap().save_xml();
+        assert_eq!(
+            read_resource_xml(&canonical, &source)
+                .value
+                .unwrap()
+                .save_xml(),
+            canonical
+        );
+    }
+}

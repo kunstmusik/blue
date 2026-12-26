@@ -195,6 +195,20 @@ async function inspectAudioLayers(page) {
   console.log('Historical Audio Layer XML:', valid.length, 'accepted,', invalid.length, 'rejected');
 }
 
+// Rust follows Java's explicit v2 point traversal here. The TypeScript
+// reference rejects this segment, so keep this outside the equivalence set.
+async function inspectJavaEnvelope(page) {
+  const points =
+    '<linePoint x="0" y="0"/><linePoint x="0.75" y="1"/><linePoint x="0.5" y="0"/><linePoint x="1" y="0"/>';
+  const xml = readFileSync(join(root, 'rust/fixtures/bsb-controls.blue'), 'utf8').replace(
+    '<points>0,0 0.25,1 1,0</points>',
+    points,
+  );
+  await retainedTraversal(xml, page, 'conflict', 'BSB-LINE-ORDER', (canonical) => {
+    assert.ok(canonical.replace(/>\s+</g, '><').includes(points));
+  });
+}
+
 async function retainedTraversal(xml, page, error, code, checkSave) {
   const model = new Project();
   try {
@@ -226,6 +240,7 @@ async function inventory(page) {
     });
   }
   await inspectAudioLayers(page);
+  await inspectJavaEnvelope(page);
   // A historical TypeScript writer emitted two PianoRoll scales. Keep this
   // regression separate from the bundled examples and their published counts.
   const smoke = await inspect(readFileSync(join(root, 'fixtures/smoke-test.blue'), 'utf8'), page);
