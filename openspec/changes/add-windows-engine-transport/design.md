@@ -1,6 +1,6 @@
 ## Context
 
-Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.ts` (`fff17d9bf`) allocate a loopback TCP port pair (`tcp://127.0.0.1:<controlPort>` and `tcp://127.0.0.1:<pubPort>`) on Windows and pass them via `--control-endpoint` and `--pub-endpoint` to `blue-engine`. `native/blue-engine` already supports TCP loopback endpoints and authenticates the launch name via `Request::LaunchName`. Rust currently gates `blue-host::engine::unix` and `zmq.rs` to macOS/Linux IPC sockets only.
+Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.ts` (`fff17d9bf`) allocate a loopback TCP port pair (`tcp://127.0.0.1:<controlPort>` and `tcp://127.0.0.1:<pubPort>`) on Windows and pass them via `--control-endpoint` and `--pub-endpoint` to `blue-engine`. `native/blue-engine` already supports TCP loopback endpoints and checks the launch name via `Request::LaunchName`. Rust currently gates `blue-host::engine::unix` and `zmq.rs` to macOS/Linux IPC sockets only.
 
 ## Decisions
 
@@ -16,12 +16,12 @@ Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.
 - Reject relative paths and embedded NUL characters on all platforms, and enforce exact `zmq_version == (4, 3, 5)`.
 - Check platform-correct `EAGAIN`/`EWOULDBLOCK`/`EINTR` constants (`11`/`11`/`4` on Linux, `35`/`35`/`4` on macOS, `11`/`140`/`4` on Windows MSVC `<errno.h>`).
 
-### Loopback TCP allocation, readiness, and authentication
+### Loopback TCP allocation, readiness, and launch-name matching
 
 - Bind two `TcpListener`s simultaneously to `(Ipv4Addr::LOCALHOST, 0)` so `control_port` and `pub_port` are guaranteed distinct, non-zero, and loopback-only (`127.0.0.1`).
 - Generate the 128-bit launch identity from `/dev/urandom` on Unix and `BCryptGenRandom` (`BCRYPT_USE_SYSTEM_PREFERRED_RNG`) on Windows.
 - Probe both loopback ports via short `TcpStream::connect_timeout` before connecting non-reconnecting ZMQ sockets.
-- Authenticate every session via `Request::LaunchName` matching the 128-bit `private.name`, setting `hard_abort` on `WrongPeer` so foreign port listeners are rejected cleanly without hanging.
+- Identify a mismatched listener via `Request::LaunchName` matching the 128-bit `private.name`, setting `hard_abort` on `WrongPeer` so a mismatched reply terminates startup. This check does not authenticate clients to the engine or protect the event channel.
 
 ### Windows child lifecycle and Track staging
 

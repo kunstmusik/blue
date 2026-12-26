@@ -1,6 +1,6 @@
 ## 1. Host loopback TCP and Windows transport
 
-- [x] 1.1 Add `EngineTransport`, Windows `LoadLibraryExW` `libzmq 4.3.5` loading (with verbatim-prefix and `/` → `\` normalization), loopback TCP port-pair allocation/probing/authentication, Windows `OwnedChild` (`CREATE_NO_WINDOW`, `PeekNamedPipe` readers with bounded post-stop drain, immediate `kill()`/`wait()` after `Stop`/`Destroy`), and Windows-safe `track_media` staging in `blue-host`.
+- [x] 1.1 Add `EngineTransport`, Windows `LoadLibraryExW` `libzmq 4.3.5` loading (with verbatim-prefix and `/` → `\` normalization), loopback TCP port-pair allocation, probing and launch-name matching, Windows `OwnedChild` (`CREATE_NO_WINDOW`, `PeekNamedPipe` readers with bounded post-stop drain, immediate `kill()`/`wait()` after `Stop`/`Destroy`), and Windows-safe `track_media` staging in `blue-host`.
 
 ## 2. Desktop Windows discovery
 
@@ -13,3 +13,4 @@
 - [x] 3.3 Review — Completed 3-round independent adversarial review (`Gemini Neon (High)`, `c29ec3b7-92e3-4963-a8c3-28b515e20cb3`): resolved 5 Round 1 findings (1 Blocker, 4 Majors) and 3 Round 2 findings (2 Majors, 1 Minor doc sync); Round 3 returned `NO ACTIONABLE FINDINGS`.
 - [x] 3.4 Evidence — Updated `openspec/specs/host-execution/evidence.md`, `openspec/specs/desktop-workbench/evidence.md`, and the `Windows transport` row in `openspec/electron-parity.md`.
 - [ ] 3.5 Qualify on a native Windows host (CI/hardware playback, teardown, meters, controls, scheduling).
+- [ ] 3.6 Block Windows release until the engine authenticates commands and protects the event channel for both clients. Verify rejection of unrelated clients, launch isolation and stop/replay with a real engine.
