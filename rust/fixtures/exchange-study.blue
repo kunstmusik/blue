@@ -1,0 +1,102 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Exchange study</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false">
+        <name>Pulse voice</name>
+        <instrumentText>aTone poscil p5 * &lt;gain&gt;, p4
+outs aTone, aTone</instrumentText>
+        <graphicInterface editEnabled="false">
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="gain-control" version="2">
+                <objectName>gain</objectName><x>10</x><y>10</y>
+                <minimum>0</minimum><maximum>1</maximum><value>0.5</value>
+                <label>Gain</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>
+                <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+              </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList>
+          <parameter name="gain" uniqueId="gain-id" min="0" max="1" value="0.5" bdresolution="-1" automationEnabled="true" curve="LINEAR">
+            <line version="2" min="0" max="1" bdresolution="-1" rightBound="false">
+              <linePoint x="0" y="0.5"/><linePoint x="1" y="0.5"/><linePoint x="2" y="0.75"/><linePoint x="4" y="0.75"/>
+            </line>
+          </parameter>
+        </parameterList>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score trackLayerMuteSoloMode="audio">
+    <timeContext>
+      <tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120" curve="CONSTANT"/><tempoPoint beat="2" tempo="60" curve="CONSTANT"/></tempoMap>
+      <meterMap>
+        <measureMeterPair><measureNumber>1</measureNumber><meter><numBeats>3</numBeats><beatLength>4</beatLength></meter></measureMeterPair>
+        <measureMeterPair><measureNumber>2</measureNumber><meter><numBeats>7</numBeats><beatLength>8</beatLength></meter></measureMeterPair>
+      </meterMap>
+    </timeContext>
+    <soundObject type="blue.soundObject.PolyObject">
+      <name>Score</name><startTime>0</startTime><subjectiveDuration>6</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <soundLayer name="Rhythm">
+        <soundObject type="blue.soundObject.PatternObject">
+          <name>Pulse</name><startTime>0</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <patterns><pattern><patternName>Click</patternName><patternScore>i1 0 0.125 550 0.12</patternScore>
+            <values>0000000000001010</values></pattern></patterns>
+        </soundObject>
+      </soundLayer>
+      <soundLayer name="Keys" automationSelectedIndex="0">
+        <parameterId>gain-id</parameterId>
+        <soundObject type="blue.soundObject.PolyObject">
+          <name>Phrase</name><startTime>0</startTime><subjectiveDuration>3</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <soundLayer name="Nested">
+        <soundObject type="blue.soundObject.PianoRoll">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>3</csoundBeats></subjectiveDuration>
+          <name>Melody</name><timeBehavior>2</timeBehavior>
+          <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; 0.12</noteTemplate>
+          <instrumentId>1</instrumentId>
+          <scale>
+            <scaleName>12-TET</scaleName><baseFrequency>440</baseFrequency><octave>2</octave>
+            <ratios>
+              <ratio>1</ratio>
+              <ratio>1.059463094359295</ratio>
+              <ratio>1.122462048309373</ratio>
+              <ratio>1.189207115002721</ratio>
+              <ratio>1.259921049894873</ratio>
+              <ratio>1.334839854170034</ratio>
+              <ratio>1.414213562373095</ratio>
+              <ratio>1.498307076876682</ratio>
+              <ratio>1.587401051968199</ratio>
+              <ratio>1.681792830507429</ratio>
+              <ratio>1.781797436280679</ratio>
+              <ratio>1.887748625363387</ratio>
+            </ratios>
+          </scale>
+          <pixelSecond>48</pixelSecond><noteHeight>14</noteHeight>
+          <snapEnabled>true</snapEnabled><snapValueEnum>BEAT</snapValueEnum>
+          <pchGenerationMethod>0</pchGenerationMethod><transposition>0</transposition>
+          <pianoNote><start>0.5</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree></pianoNote>
+          <pianoNote><start>2</start><duration>0.5</duration><octave>8</octave><scaleDegree>7</scaleDegree></pianoNote>
+        </soundObject>
+          </soundLayer>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+    <trackLayerGroup name="Media" uniqueId="media-group">
+      <tracks>
+        <track name="Signal" uniqueId="media-track">
+          <audioClip>
+            <name>Source</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.125</fileStart><startTime>4</startTime>
+            <subjectiveDuration type="SECONDS"><totalSeconds>0.5</totalSeconds></subjectiveDuration>
+            <audioTiming version="1" mode="original" endSeconds="0.625"/>
+          </audioClip>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <renderStartTime>0</renderStartTime><renderEndTime>5</renderEndTime>
+</blueData>

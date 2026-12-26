@@ -22,6 +22,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Window and split persistence](specs/desktop-workbench/evidence.md#window-bounds-and-editor-splits) covers ten internal dividers, restart geometry and Reset Windows. Native GPUI placement, display changes and assistive technology checks remain open.
 
+[Authored exchange](specs/desktop-workbench/evidence.md#phase-211a-authored-composition-exchange) verified both return trips from a common saved project. Full UI creation remains open.
+
 ## Cumulative desktop acceptance
 
 **Partial.** The [cumulative GPUI test](specs/desktop-workbench/evidence.md#phase-109-disk-export-and-cumulative-authoring) uses real engine output and typed commands for part of the setup. [Metered replay and desktop qualification](specs/desktop-workbench/evidence.md#phase-128-desktop-qualification) extend this scenario. The [matched authoring comparison](specs/desktop-workbench/evidence.md#phase-129-project-compatibility) verified both WAV outputs. Electron needed a typed update for nested PianoRoll creation and rejected variable-tempo Play. The [Phase 178 GPUI audio regression](specs/desktop-workbench/evidence.md#phase-178-desktop-visual-and-workflow-audit) starts at Welcome and covers a single GenericInstrument and GenericScore through save, undo to clean, reopen, replay and verified WAV. A matched all-UI pass for the wider workflow remains open. Use one new editable project, with no imported study or hand-edited XML. Use a disposable project path. Record the Electron and GPUI steps, app revisions, display settings, engine version and output checks in [desktop evidence](specs/desktop-workbench/evidence.md). Earlier tests of individual steps are useful starting points.

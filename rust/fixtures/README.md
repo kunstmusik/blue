@@ -70,3 +70,9 @@ tests. Both fixture types retain their original path text.
 
 The licensed [example corpus](../../examples) and the Electron copies remain in
 their original locations. The full differential checks still use both trees.
+
+[exchange-study.blue](exchange-study.blue) combines the Blue-authored
+bsb-controls, scheduled-piano-roll and scheduled-track-excerpt studies
+under GPL-3.0-or-later. Its original Pattern, meter map and gain line
+exercise desktop exchange. The desktop test generates source.wav in a
+disposable project folder. The input contains no scripts.
