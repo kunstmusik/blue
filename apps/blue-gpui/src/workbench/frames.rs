@@ -39,11 +39,20 @@ impl Frame {
         frame.action_subscriptions.extend([
             cx.observe_window_bounds(window, Self::geometry_changed),
             cx.observe_window_display(window, Self::geometry_changed),
-            cx.subscribe(&frame.area, move |this, _, event: &DockEvent, cx| {
-                if matches!(event, DockEvent::LayoutChanged) {
-                    this.schedule_geometry(host, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &frame.area,
+                window,
+                move |this, _, event: &DockEvent, window, cx| {
+                    if matches!(event, DockEvent::LayoutChanged) {
+                        this.schedule_geometry(host, cx);
+                        if crate::window_content_id(window, cx) == Some(content)
+                            && let Some(owner) = this.registered_owner(window, cx)
+                        {
+                            owner.update(cx, |w, cx| w.show_pending_generation(window, cx));
+                        }
+                    }
+                },
+            ),
         ]);
         let owner = frame.owner.clone();
         let area = frame.area.downgrade();

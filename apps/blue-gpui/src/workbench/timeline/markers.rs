@@ -66,9 +66,12 @@ enum MarkerDrag {
 }
 
 impl MarkerActivity {
-    pub(super) fn is_current(&self, state: Option<&MarkerState>, rem: Pixels, header: f32) -> bool {
+    pub(super) fn matches_project(&self, state: Option<&MarkerState>) -> bool {
         state.is_some_and(|state| self.revision.matches(state) && state.markers_visible)
-            && (self.is_rename() || self.space.matches(rem, header))
+    }
+
+    pub(super) fn matches_layout(&self, rem: Pixels, header: f32) -> bool {
+        self.is_rename() || self.space.matches(rem, header)
     }
 
     fn is_rename(&self) -> bool {
@@ -264,7 +267,8 @@ impl Timeline {
         let rem = window.rem_size();
         self.path.is_empty()
             && p.can_set_range(cx)
-            && g.is_current(p.marker_state(), rem, self.header_width(window))
+            && g.matches_project(p.marker_state())
+            && g.matches_layout(rem, self.header_width(window))
     }
 
     fn update_marker_drag(

@@ -286,6 +286,10 @@ impl ProjectEditor {
         &self.session.diagnostics
     }
 
+    pub(crate) fn generation_revision(&self) -> u64 {
+        self.session.generation_revision
+    }
+
     pub fn csd(&self) -> Option<SharedString> {
         self.session.csd.clone().map(SharedString::from)
     }

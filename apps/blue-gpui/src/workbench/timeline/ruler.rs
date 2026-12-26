@@ -405,11 +405,17 @@ impl Timeline {
             )
     }
 
-    pub(super) fn follow(&self, axis: Axis, beat: f64, rem: Pixels) {
-        let mut offset = self.scroll.offset();
+    pub(super) fn outside_view(&self, axis: Axis, beat: f64, rem: Pixels) -> bool {
         let width = self.scroll.bounds().size.width;
-        let x = rem * axis.x(beat);
-        if width > px(0.) && (x + offset.x < px(0.) || x + offset.x >= width - rem) {
+        let x = rem * axis.x(beat) + self.scroll.offset().x;
+        width > px(0.) && (x < px(0.) || x >= width - rem)
+    }
+
+    pub(super) fn follow(&self, axis: Axis, beat: f64, rem: Pixels) {
+        if self.outside_view(axis, beat, rem) {
+            let mut offset = self.scroll.offset();
+            let width = self.scroll.bounds().size.width;
+            let x = rem * axis.x(beat);
             offset.x = (width * 0.2 - x).clamp((width - rem * axis.width()).min(px(0.)), px(0.));
             self.scroll.set_offset(offset);
             self.sync_scrolls();
@@ -420,7 +426,6 @@ impl Timeline {
         &self,
         axis: Axis,
         t: &Transport,
-        pointer: Option<f64>,
         rows_before_ruler: f32,
     ) -> Vec<Div> {
         let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
@@ -445,23 +450,10 @@ impl Timeline {
             marks.push(line(range.end, rgb(palette::RANGE_END)));
         }
         marks.push(line(range.start, rgb(palette::RANGE_START)));
-        if let Some(beat) = pointer.filter(|b| b.is_finite() && *b >= 0.) {
-            marks.push(
-                at(beat)
-                    .debug_selector(|| "timeline-primary-playhead".into())
-                    .w(rems(0.125))
-                    .bg(rgb(palette::PLAYHEAD)),
-            );
-        }
         marks
     }
 
-    pub(super) fn score_overlay(
-        &self,
-        axis: Axis,
-        t: &Transport,
-        pointer: Option<f64>,
-    ) -> Vec<Div> {
+    pub(super) fn score_overlay(&self, axis: Axis, t: &Transport) -> Vec<Div> {
         let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
         let at = |beat| div().absolute().top_0().bottom_0().left(rems(axis.x(beat)));
         // Electron uses solid range handles on the primary row and less
@@ -482,19 +474,6 @@ impl Timeline {
         marks.push(
             line(range.start, rgb(palette::RANGE_START)).debug_selector(|| "timeline-start".into()),
         );
-        if let Some(beat) = pointer.filter(|b| b.is_finite() && *b >= 0.) {
-            marks.push(
-                at(beat)
-                    .debug_selector(|| "timeline-playhead".into())
-                    .w(rems(0.125))
-                    .child(
-                        div()
-                            .debug_selector(|| "timeline-score-playhead".into())
-                            .size_full()
-                            .bg(rgb(palette::PLAYHEAD)),
-                    ),
-            );
-        }
         marks
     }
 }

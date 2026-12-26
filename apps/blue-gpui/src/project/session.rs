@@ -130,6 +130,7 @@ pub(crate) struct ProjectSession {
     pub(super) diagnostics: Vec<String>,
     pub(super) warnings: usize,
     pub(super) csd: Option<Arc<str>>,
+    pub(super) generation_revision: u64,
 }
 
 impl ProjectSession {
@@ -231,6 +232,7 @@ impl ProjectSession {
             diagnostics: vec![],
             warnings: 0,
             csd: None,
+            generation_revision: 0,
         };
         let xml = match xml {
             Ok(xml) => xml,
@@ -547,6 +549,9 @@ impl ProjectSession {
     }
 
     fn replace_generation(&mut self, result: Option<Result<Arc<str>, String>>) {
+        // Grants, media repair and host completion can change the preview
+        // (including its error or waiting state) without a document edit.
+        self.generation_revision += 1;
         self.csd = None;
         self.diagnostics.truncate(self.warnings);
         match result {

@@ -64,7 +64,7 @@ fn timeline_redraw_baseline(cx: &mut TestAppContext) {
             &timeline,
             &mut view,
             TimelineWork {
-                renders: 1,
+                renders: 0,
                 player_notifications: 1,
                 ..TimelineWork::default()
             },
@@ -401,4 +401,227 @@ fn automation_curves_rebuild_only_for_changed_visible_geometry(cx: &mut TestAppC
     });
     view.run_until_parked();
     assert_eq!(cx.read(builds), initial + 3, "row resize");
+}
+
+// Headless input to parked frame. No engine, sleep, OS display or presentation timing.
+fn measure_progress(cx: &mut TestAppContext, name: &str, xml: String) {
+    let (_dir, shell, _, mut view) = setup(cx, &xml);
+    let (timeline, player) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        (shell.timeline.clone().unwrap(), shell.player.clone())
+    });
+    let (layers, objects) = cx.read(|cx| {
+        let layers = timeline.read(cx).groups.iter().flat_map(|g| &g.layers);
+        (
+            layers.clone().count(),
+            layers.map(|l| l.objects.len()).sum::<usize>(),
+        )
+    });
+    eprintln!("{name}: {layers} layers / {objects} objects");
+    if name == "dense" {
+        assert_eq!((layers, objects), (40, 2000));
+    }
+    view.update(|_, cx| {
+        timeline.update(cx, |t, cx| {
+            t.set_follow_playhead(false, cx);
+        })
+    });
+    work(&timeline, &mut view);
+    let offset = cx.read(|cx| timeline.read(cx).scroll.offset());
+    let mut first = None;
+    let mut samples = Vec::new();
+    for step in 1..=23 {
+        let start = std::time::Instant::now();
+        view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                player.set_test_elapsed(Some(f64::from(step) * 0.04));
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        let elapsed = start.elapsed();
+        let counts = work(&timeline, &mut view);
+        let x = view.debug_bounds("timeline-playhead").unwrap().left();
+        assert_eq!(cx.read(|cx| timeline.read(cx).scroll.offset()), offset);
+        assert_eq!(counts.player_notifications, 1);
+        assert_eq!(counts.score_changes, 0);
+        let origin = *first.get_or_insert(x);
+        if step == 23 {
+            assert!(x > origin);
+        }
+        if step > 3 {
+            samples.push(elapsed);
+            eprintln!(
+                "{name} step={step} us={} x={x:?} {counts:?}",
+                elapsed.as_micros()
+            );
+        }
+    }
+    samples.sort_unstable();
+    eprintln!("{name} progress p50={:?} p95={:?}", samples[9], samples[18]);
+}
+
+#[gpui::test]
+#[ignore = "opt-in desktop Score progress measurement"]
+fn desktop_score_progress_tape_piece(cx: &mut TestAppContext) {
+    measure_progress(
+        cx,
+        "tapePiece",
+        crate::test_support::composition::tape_piece(),
+    );
+}
+
+#[gpui::test]
+#[ignore = "opt-in desktop Score progress measurement"]
+fn desktop_score_progress_syzygyr(cx: &mut TestAppContext) {
+    measure_progress(cx, "syzygyr", crate::test_support::composition::syzygyr());
+}
+
+#[gpui::test]
+#[ignore = "opt-in desktop Score progress measurement"]
+fn desktop_score_progress_dense(cx: &mut TestAppContext) {
+    measure_progress(cx, "dense", crate::test_support::composition::dense());
+}
+
+#[gpui::test]
+fn project_revision_retires_range_preview_without_a_score_change(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    use blue_data::project::{ProjectOperation, ProjectPropertiesEdit};
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let patch = |cx: &App| project.read(cx).transport().unwrap().patch.clone();
+    let before = cx.read(patch);
+    let from = ruler_point(&mut view, 100.);
+    let to = ruler_point(&mut view, 300.);
+    view.simulate_mouse_down(from, Left, Modifiers::default());
+    view.simulate_mouse_move(to, Left, Modifiers::default());
+    assert!(cx.read(|cx| timeline.read(cx).gesture.is_some()));
+    work(&timeline, &mut view);
+    view.update(|window, cx| {
+        let edit = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .project_properties_patch(ProjectPropertiesEdit {
+                author: Some("Updated".into()),
+                ..Default::default()
+            });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(
+                Command::from(ProjectOperation::ProjectProperties(edit)),
+                window,
+                cx
+            ));
+        });
+    });
+    assert!(cx.read(|cx| timeline.read(cx).gesture.is_none()));
+    view.simulate_mouse_up(to, Left, Modifiers::default());
+    assert_eq!(work(&timeline, &mut view).score_changes, 0);
+    let after = cx.read(patch);
+    assert_eq!(after.range, before.range);
+    assert_eq!(after.revision, before.revision + 1);
+}
+
+#[gpui::test]
+fn playhead_tracks_the_visible_score_host(cx: &mut TestAppContext) {
+    use crate::workbench::PanelKey;
+    let (_dir, shell, _, mut main) = setup(cx, TARGETS);
+    let (id, player) = cx.read(|cx| {
+        let wb = shell.read(cx);
+        (
+            wb.pane_for(PanelKey::Score, cx).unwrap().entity_id().into(),
+            wb.player.clone(),
+        )
+    });
+    let progress = |view: &mut VisualTestContext, elapsed| {
+        view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                player.set_test_elapsed(elapsed);
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+    };
+    progress(&mut main, Some(0.25));
+    assert!(main.debug_bounds("timeline-playhead").is_some());
+    main.dispatch_action(crate::ShowGenerated);
+    main.run_until_parked();
+    assert!(main.debug_bounds("timeline-playhead").is_none());
+    main.dispatch_action(crate::ShowScore);
+    main.run_until_parked();
+    main.update(|w, cx| shell.update(cx, |wb, cx| wb.float_panels(id, false, w, cx)));
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    progress(&mut child, Some(0.5));
+    assert!(main.debug_bounds("timeline-playhead").is_none());
+    let start = child.debug_bounds(FIRST).unwrap().left();
+    for mark in ["timeline-playhead", "timeline-primary-playhead"] {
+        assert_eq!(child.debug_bounds(mark).unwrap().left(), start + px(50.));
+    }
+    progress(&mut child, None);
+    assert!(child.debug_bounds("timeline-playhead").is_none());
+    assert!(child.debug_bounds("timeline-primary-playhead").is_none());
+}
+
+#[gpui::test]
+fn nested_progress_waits_for_return_to_root(cx: &mut TestAppContext) {
+    let (_dir, shell, _, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let player = cx.read(|cx| timeline.read(cx).player.clone());
+    let start = view.debug_bounds(FIRST).unwrap().left();
+    open_group(&mut view, SECOND);
+    work(&timeline, &mut view);
+    for seconds in [0.25, 0.5] {
+        view.update(|_, cx| {
+            player.update(cx, |p, cx| {
+                p.set_test_elapsed(Some(seconds));
+                cx.notify();
+            });
+        });
+        let counts = work(&timeline, &mut view);
+        assert_eq!(counts.player_notifications, 1);
+        assert_eq!(counts.renders, 0);
+        assert_eq!(counts.score_changes, 0);
+        assert!(view.debug_bounds("timeline-playhead").is_none());
+        assert!(view.debug_bounds("timeline-primary-playhead").is_none());
+    }
+    click(&mut view, "timeline-back");
+    for mark in ["timeline-playhead", "timeline-primary-playhead"] {
+        assert_eq!(view.debug_bounds(mark).unwrap().left(), start + px(50.));
+    }
+}
+
+#[gpui::test]
+fn playhead_stays_inside_short_score_pane(cx: &mut TestAppContext) {
+    let (_dir, shell, _, mut view) = setup(cx, TARGETS);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    click(&mut view, "timeline-tempo-expand");
+    for _ in 0..5 {
+        view.dispatch_action(zoom::ZoomIn);
+    }
+    view.simulate_resize(size(px(1400.), px(520.)));
+    view.run_until_parked();
+    view.update(|_, cx| {
+        player.update(cx, |p, cx| {
+            p.set_test_elapsed(Some(0.25));
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    let pane = view.debug_bounds("score-split-divider").unwrap();
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    assert!(ruler.top() >= pane.bottom(), "{ruler:?} {pane:?}");
+    assert!(view.debug_bounds("timeline-primary-playhead").is_none());
+    assert!(view.debug_bounds("timeline-playhead").is_none());
+    view.simulate_resize(size(px(1400.), px(1200.)));
+    view.run_until_parked();
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    let head = view.debug_bounds("timeline-primary-playhead").unwrap();
+    assert_eq!(head.top(), ruler.top());
+    assert_eq!(
+        head.left(),
+        view.debug_bounds("timeline-playhead").unwrap().left()
+    );
 }

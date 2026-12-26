@@ -17,12 +17,13 @@ impl Frame {
         };
         let host = window.window_handle();
         self.action_subscriptions.extend([
-            cx.observe(&self.area, move |this, _, cx| {
-                if let Some(owner) = this.owner.upgrade() {
+            cx.observe_in(&self.area, window, |this, _, window, cx| {
+                if window_content_id(window, cx) == Some(cx.entity_id())
+                    && let Some(owner) = this.registered_owner(window, cx)
+                {
                     owner.update(cx, |workbench, cx| {
-                        if workbench.frames.contains_window(host) {
-                            workbench.score_panel_layout_changed(cx);
-                        }
+                        workbench.score_panel_layout_changed(cx);
+                        workbench.show_pending_generation(window, cx);
                     });
                 }
             }),
@@ -53,7 +54,7 @@ impl Frame {
         cx.defer_in(window, Self::refresh_commands);
     }
 
-    fn registered_owner(&self, window: &Window, cx: &App) -> Option<Entity<Workbench>> {
+    pub(super) fn registered_owner(&self, window: &Window, cx: &App) -> Option<Entity<Workbench>> {
         self.owner.upgrade().filter(|owner| {
             owner
                 .read(cx)
@@ -127,8 +128,10 @@ impl Render for Frame {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .debug_selector(|| "blue-floating-frame".into());
+        let mut playhead = None;
         if let Some(owner) = self.registered_owner(window, cx) {
             let workbench = owner.read(cx);
+            playhead = workbench.dock_playhead(self.area.read(cx), cx);
             let route = FrameRoute {
                 owner: self.owner.clone(),
                 frame: window.window_handle(),
@@ -144,7 +147,14 @@ impl Render for Frame {
             cx,
             |_, _, _, _| {},
         ))
-        .child(div().min_w_0().min_h_0().flex_1().child(self.area.clone()));
+        .child(
+            div()
+                .min_w_0()
+                .min_h_0()
+                .flex_1()
+                .child(self.area.clone())
+                .children(playhead),
+        );
         let route = FrameRoute {
             owner: self.owner.clone(),
             frame: window.window_handle(),

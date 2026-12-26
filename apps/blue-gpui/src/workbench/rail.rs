@@ -341,7 +341,8 @@ impl Workbench {
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(pane),
+                    .child(pane)
+                    .children(self.panel_playhead(id, cx)),
             )
     }
 }

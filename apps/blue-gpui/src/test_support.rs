@@ -1,4 +1,5 @@
 //! Shared GPUI test fixtures. Each test owns its window and temporary project.
+pub(crate) mod composition;
 use crate::{Input, project::ProjectEditor, workbench::Workbench, zoom};
 use gpui_kit::{
     AppContext as _, Entity, TestAppContext, VisualTestContext, component::Root, px, size,

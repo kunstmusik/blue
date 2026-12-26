@@ -28,6 +28,7 @@ mod pattern_layers;
 mod pattern_transfer;
 pub(super) use pattern_transfer::CellEdit;
 mod placement;
+mod playhead;
 mod ruler;
 mod selection;
 mod split;
@@ -359,8 +360,10 @@ pub(super) struct Timeline {
     left_scroll: ScrollHandle,
     header_scroll: ScrollHandle,
     synced_scroll: Rc<std::cell::Cell<Point<Pixels>>>,
+    playhead_clip: Rc<std::cell::Cell<Bounds<Pixels>>>,
     split: split::Split,
     player: Entity<Player>,
+    playhead: Option<playhead::Layout>,
     gesture: Option<Gesture>,
     marker_activity: Option<MarkerActivity>,
     timing_rows: timing_rows::TimingRows,
@@ -610,21 +613,40 @@ impl Timeline {
             curves.replace_catalog(&catalog);
             automation.replace_catalog(catalog);
         }
-        cx.observe(&project, |_this, project, cx| {
-            _this.cells.reconcile(project.read(cx).transport());
+        cx.observe(&project, |this, project, cx| {
+            // The projection can stay identical across a revision change.
+            // Drop stale previews here even while the pane is hidden.
+            let project = project.read(cx);
+            this.cells.reconcile(project.transport());
+            if this
+                .gesture
+                .as_ref()
+                .is_some_and(|g| project.transport().map(|t| &t.patch) != Some(&g.base))
+            {
+                this.gesture = None;
+            }
+            if this
+                .marker_activity
+                .as_ref()
+                .is_some_and(|g| !g.matches_project(project.marker_state()))
+            {
+                this.marker_activity = None;
+            }
             #[cfg(test)]
             {
-                _this.work.project_notifications += 1;
+                this.work.project_notifications += 1;
             }
             cx.notify();
         })
         .detach();
-        cx.observe(&player, |_this, _, cx| {
+        cx.observe(&player, |this, _, cx| {
             #[cfg(test)]
             {
-                _this.work.player_notifications += 1;
+                this.work.player_notifications += 1;
             }
-            cx.notify();
+            if !this.stationary_progress(cx) {
+                cx.notify();
+            }
         })
         .detach();
         crate::settings::observe_follow(cx, Self::sync_saved_follow).detach();
@@ -634,6 +656,7 @@ impl Timeline {
             work: TimelineWork::default(),
             owner,
             player,
+            playhead: None,
             follow_playhead: saved_follow,
             saved_follow,
             follow_session: None,
@@ -680,6 +703,7 @@ impl Timeline {
             left_scroll: ScrollHandle::new(),
             header_scroll: ScrollHandle::new(),
             synced_scroll: Rc::default(),
+            playhead_clip: Rc::default(),
             split: split::Split::new(cx),
         }
     }
@@ -1528,18 +1552,17 @@ impl Render for Timeline {
         let markers_visible = marker_state.is_some_and(|state| state.markers_visible);
         let viewport_rem = self.scroll.bounds().size.width / window.rem_size();
         let header = self.header_width(window);
-        let invalidated = self.gesture.as_ref().is_some_and(|g| {
-            !editable
-                || transport.map(|t| &t.patch) != Some(&g.base)
-                || !g.space.matches(window.rem_size(), header)
-        });
+        let invalidated = self
+            .gesture
+            .as_ref()
+            .is_some_and(|g| !editable || !g.space.matches(window.rem_size(), header));
         if invalidated {
             self.gesture = None;
         }
         let marker_invalidated = self
             .marker_activity
             .as_ref()
-            .is_some_and(|g| !editable || !g.is_current(marker_state, window.rem_size(), header));
+            .is_some_and(|g| !editable || !g.matches_layout(window.rem_size(), header));
         if marker_invalidated {
             self.marker_activity = None;
         }
@@ -1592,6 +1615,17 @@ impl Render for Timeline {
                     header,
                 )
             });
+        let ruler_top = self.timing_rows.height() + if markers_visible { RULER_HEIGHT } else { 0. };
+        let playhead = transport.map(|_| playhead::Layout {
+            axis,
+            ruler_top,
+            rem: window.rem_size(),
+            stationary: can_reveal
+                && self.automation_quiet_for_follow()
+                && self.file_ghost.is_none()
+                && self.file_length.is_none()
+                && pointer.is_none_or(|beat| beat < axis.ruler_horizon),
+        });
         let secondary = transport.is_some_and(Transport::secondary_ruler_enabled);
         if can_reveal
             && self.automation_quiet_for_follow()
@@ -1683,12 +1717,7 @@ impl Render for Timeline {
                 right_header.child(self.time_row_track(axis, transport, true, false, cx));
         }
         if let Some(t) = transport {
-            right_header = right_header.children(self.header_overlay(
-                axis,
-                t,
-                pointer,
-                self.timing_rows.height() + if markers_visible { RULER_HEIGHT } else { 0. },
-            ));
+            right_header = right_header.children(self.header_overlay(axis, t, ruler_top));
         }
 
         let mut left_body = div()
@@ -1800,9 +1829,7 @@ impl Render for Timeline {
             body = body.child(div().h(rems(spacer)).flex_none());
         }
         if let Some(t) = transport {
-            body = body
-                .relative()
-                .children(self.score_overlay(axis, t, pointer));
+            body = body.relative().children(self.score_overlay(axis, t));
         }
         body = body
             .child(
@@ -1824,6 +1851,7 @@ impl Render for Timeline {
             cx.notify();
         }
         let empty = sections.is_empty();
+        self.playhead = playhead;
         self.zoom = self.zoom.min(axis.max_zoom_step());
         let timeline = cx.weak_entity();
         let scroll = self.scroll.clone();
@@ -1849,7 +1877,12 @@ impl Render for Timeline {
                     .track_scroll(&self.left_scroll)
                     .child(left_body),
             );
+        use gpui_kit::base::ElementExt;
+        let playhead_clip = self.playhead_clip.clone();
         let right_pane = div()
+            .on_prepaint(move |bounds, window, _| {
+                playhead_clip.set(bounds.intersect(&window.content_mask().bounds));
+            })
             .flex()
             .flex_col()
             .overflow_hidden()

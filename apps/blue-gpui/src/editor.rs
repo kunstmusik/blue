@@ -67,6 +67,21 @@ impl Source {
         source
     }
 
+    pub(crate) fn refresh_generated(
+        &mut self,
+        text: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        debug_assert!(self.readonly);
+        // set_value suppresses InputEvent::Change, including the inspector update.
+        self.tree = csound::inspect(&text);
+        self.issue = self.tree.as_ref().and_then(csound::recovery_line);
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        cx.notify();
+    }
+
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return false;
