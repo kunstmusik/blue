@@ -72,6 +72,8 @@ pub(super) struct Worker {
     background: BackgroundExecutor,
     waiting: VecDeque<Pending>,
     running: bool,
+    #[cfg(test)]
+    pub(super) gate: Option<super::super::ReplyGate>,
     active_sign_in: Option<EntityId>,
     pub(super) uncertain: HashMap<String, Uncertain>,
 }
@@ -85,6 +87,8 @@ impl Worker {
             background,
             waiting: VecDeque::new(),
             running: false,
+            #[cfg(test)]
+            gate: None,
             active_sign_in: None,
             uncertain: HashMap::new(),
         }
@@ -180,8 +184,14 @@ impl Worker {
                 }
                 result
             });
+            #[cfg(test)]
+            let gate = self.gate.take();
             cx.spawn(async move |worker, cx| {
                 let result = task.await;
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.wait().await;
+                }
                 cx.update(|cx| {
                     complete(result, cx);
                     _ = worker.update(cx, |worker, cx| {
@@ -213,6 +223,14 @@ impl Drop for Worker {
 
 #[cfg(test)]
 impl Worker {
+    pub(super) fn lease_slot(&self) -> std::sync::Weak<Mutex<Option<Client>>> {
+        Arc::downgrade(&self.slot)
+    }
+
+    pub(super) fn outstanding(&self) -> usize {
+        self.waiting.len() + usize::from(self.running)
+    }
+
     pub(super) fn hold_for_test(&mut self) {
         self.running = true;
     }

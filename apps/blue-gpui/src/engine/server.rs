@@ -1478,6 +1478,8 @@ impl Player {
 }
 
 #[cfg(test)]
+mod retirement;
+#[cfg(test)]
 mod shared_mixer_tests;
 
 #[cfg(test)]

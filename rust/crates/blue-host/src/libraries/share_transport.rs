@@ -435,7 +435,13 @@ impl ShareTransport {
             self.cookies.header(&path, is_https)
         };
 
-        let config = ureq::Agent::config_builder()
+        let mut builder = ureq::Agent::config_builder();
+        // The only HTTP origin is the validated loopback test override.
+        // Keep synthetic account requests local even with a system proxy.
+        if !is_https {
+            builder = builder.proxy(None);
+        }
+        let config = builder
             .https_only(is_https)
             .http_status_as_error(false)
             .max_redirects(0)

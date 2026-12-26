@@ -805,3 +805,90 @@ fn native_source_opens_and_reads_library_without_node_helper(cx: &mut TestAppCon
     });
     let _ = (root, folder);
 }
+
+#[gpui::test]
+fn retired_search_drains_once_and_releases_its_native_client(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let data = tempfile::tempdir().unwrap();
+    let legacy = tempfile::tempdir().unwrap();
+    let profile = Profile::at(data.path(), legacy.path()).unwrap();
+    let (mut client, _) =
+        blue_host::libraries::Client::open(&profile, std::sync::Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::Instrument).unwrap();
+    for name in ["obsolete", "intermediate", "strings", "brass"] {
+        client.create_item(
+            LibraryType::Instrument, &root.id, name,
+            &format!(r#"<instrument type="blue.orchestra.GenericInstrument"><name>{name}</name><instrumentText>out 0</instrumentText></instrument>"#),
+        ).unwrap();
+    }
+    client.close().unwrap();
+    let (panel, mut view) = setup(cx);
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            this.use_disposable(profile.clone());
+            this.activate(window, cx);
+        })
+    });
+    view.run_until_parked();
+    for query in ["strings", "brass"] {
+        let gate = super::ReplyGate::default();
+        let (old, cancelled) = view.update(|_, cx| {
+            panel.update(cx, |this, cx| {
+                let worker = this.worker.as_mut().unwrap();
+                worker.gate = Some(gate.clone());
+                let observer = worker.observe();
+                this.set_query("obsolete".into(), cx);
+                observer
+            })
+        });
+        view.run_until_parked();
+        assert!(old.upgrade().unwrap().lock().unwrap().is_some());
+        gate.verify_ui_progress(cx);
+        super::check_recovery_lease(&profile, true);
+        let (new, _) = view.update(|window, cx| {
+            panel.update(cx, |this, cx| {
+                this.set_query("intermediate".into(), cx);
+                this.set_query(query.into(), cx);
+                this.retire(cx);
+                this.activate(window, cx);
+                this.worker.as_ref().unwrap().observe()
+            })
+        });
+        view.run_until_parked();
+        assert!(cancelled.load(Ordering::Acquire));
+        assert_eq!(old.strong_count(), 0);
+        assert!(new.upgrade().unwrap().lock().unwrap().is_none());
+        view.update(|_, cx| {
+            let this = panel.read(cx);
+            assert!(this.running && this.results.is_none());
+            assert_eq!(this.query, query);
+        });
+        gate.release();
+        view.run_until_parked();
+        assert_eq!(std::rc::Rc::strong_count(&gate.0), 1);
+        assert!(new.upgrade().unwrap().lock().unwrap().is_some());
+        view.update(|_, cx| {
+            let this = panel.read(cx);
+            assert!(!this.running && this.failure.is_none());
+            assert_eq!(this.roots.len(), 4);
+            assert_eq!(this.query, query);
+            let [super::Row::Node { node, .. }] = this.rows.as_slice() else {
+                panic!("expected a single search result for {query}");
+            };
+            assert_eq!(node.display_name, query);
+        });
+    }
+    let (last, cancelled) = view.update(|window, cx| {
+        let observer = panel.read(cx).worker.as_ref().unwrap().observe();
+        window.remove_window();
+        observer
+    });
+    let owner = panel.downgrade();
+    // Flush deferred entity destruction after dropping the last handle.
+    cx.update(|_| drop(panel));
+    cx.run_until_parked();
+    assert!(owner.upgrade().is_none());
+    assert!(cancelled.load(Ordering::Acquire));
+    assert_eq!(last.strong_count(), 0);
+    super::check_recovery_lease(&profile, false);
+}

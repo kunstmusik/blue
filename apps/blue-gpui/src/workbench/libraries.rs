@@ -9,6 +9,63 @@ pub(super) mod worker;
 #[cfg(test)]
 mod tests;
 
+// Pause exactly one completed host task before its UI callback. Never
+// block a dispatcher thread or keep a database mutex across the barrier.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct ReplyGate(std::rc::Rc<std::cell::RefCell<Option<std::task::Waker>>>);
+
+#[cfg(test)]
+impl ReplyGate {
+    async fn wait(self) {
+        let mut parked = false;
+        std::future::poll_fn(|cx| {
+            if parked && self.0.borrow().is_none() {
+                return std::task::Poll::Ready(());
+            }
+            parked = true;
+            *self.0.borrow_mut() = Some(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    fn verify_ui_progress(&self, cx: &mut gpui_kit::TestAppContext) {
+        let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = completed.clone();
+        cx.update(|cx| cx.defer(move |_| flag.set(true)));
+        cx.run_until_parked();
+        assert!(completed.get() && self.0.borrow().is_some());
+    }
+
+    fn release(&self) {
+        let waker = self
+            .0
+            .borrow_mut()
+            .take()
+            .expect("reply did not reach the barrier");
+        waker.wake();
+    }
+}
+
+#[cfg(test)]
+fn check_recovery_lease(profile: &blue_host::libraries::Profile, held: bool) {
+    use blue_host::libraries::{Client, Error, RecoveryAction};
+    // Every caller supplies its own disposable SQLite profile.
+    let result = Client::recover(profile, std::sync::Arc::default(), RecoveryAction::Fresh);
+    // Both attempts must refuse replacement. Once the lease is gone the
+    // recovery path can acquire exclusivity and identify the healthy store.
+    let Err(Error::Rejected(reason)) = result else {
+        panic!("expected a protected, healthy test library");
+    };
+    let expected = if held {
+        "recovery is locked by another open or starting library"
+    } else {
+        "Unified Library can be opened"
+    };
+    assert!(reason.contains(expected), "{reason}");
+}
+
 use blue_host::libraries::{ItemPayload, LibraryType, Node, NodeKind};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -412,10 +469,16 @@ impl Libraries {
             .as_ref()
             .unwrap()
             .run(job.clone(), self.revision);
+        #[cfg(test)]
+        let gate = self.worker.as_mut().unwrap().gate.take();
         let generation = self.generation;
         self.running = true;
         cx.spawn(async move |owner, cx| {
             let outcome = task.await;
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             _ = owner.update(cx, |this, cx| this.completed(generation, job, outcome, cx));
         })
         .detach();

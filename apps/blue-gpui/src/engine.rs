@@ -1143,6 +1143,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn stopping_metered_children_releases_all_three_pipe_readers() {
+        for _ in 0..3 {
+            // Keep the pipes open until Stop. No engine or audio device.
+            let mut player = fake_loop_with_meters("exec sleep 30", Some(test_meter_pass()));
+            let process = &player.run.as_ref().unwrap().process;
+            assert_eq!(process.readers.len(), 2);
+            assert!(process.meter_reader.is_some());
+            let readers = process.cancel.clone();
+            // One cancellation reference per pipe, one on Process and this probe.
+            assert_eq!(Arc::strong_count(&readers), 5);
+            player.stop();
+            assert!(player.run.is_none());
+            assert!(readers.load(Ordering::Acquire));
+            assert_eq!(Arc::strong_count(&readers), 1);
+        }
+    }
+
+    #[cfg(unix)]
     fn test_meter_pass() -> MeterPass {
         MeterPass::new(
             MeterLayout::new(

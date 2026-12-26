@@ -90,6 +90,8 @@ pub(super) struct Worker {
     executor: BackgroundExecutor,
     source: Source,
     cancelled: Arc<AtomicBool>,
+    #[cfg(test)]
+    pub(super) gate: Option<super::ReplyGate>,
     client: Arc<Mutex<Option<Client>>>,
 }
 
@@ -99,8 +101,15 @@ impl Worker {
             executor,
             source,
             cancelled: Arc::default(),
+            #[cfg(test)]
+            gate: None,
             client: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe(&self) -> (std::sync::Weak<Mutex<Option<Client>>>, Arc<AtomicBool>) {
+        (Arc::downgrade(&self.client), self.cancelled.clone())
     }
 
     pub(super) fn run(&self, job: Job, expected: Option<u64>) -> Task<Outcome> {
