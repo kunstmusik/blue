@@ -1938,7 +1938,7 @@ mod tests {
         let electron = temp.path().join("Blue/examples/current/content");
         for generation in [false, true] {
             if generation {
-                write_bundle(&electron, &[("mine.blue", "electron")]);
+                write_bundle(&electron, &[("mine.blue", "previous")]);
             }
             assert!(prepare(None, &paths.library, &paths.record).is_err());
             let PrepareOutcome::Missing(missing) =
@@ -1955,7 +1955,7 @@ mod tests {
             if generation {
                 missing.stage(Choice::Fresh).unwrap().publish().unwrap();
                 assert_eq!(fs::read(paths.library.join("a.blue")).unwrap(), b"fresh");
-                assert_eq!(fs::read(electron.join("mine.blue")).unwrap(), b"electron");
+                assert_eq!(fs::read(electron.join("mine.blue")).unwrap(), b"previous");
                 assert!(!paths.library.join("current").exists());
             }
         }
@@ -1972,7 +1972,7 @@ mod tests {
             let flat = second.join("examples");
             let mut previous = read_saved_record(&paths.record);
             if generation {
-                write_bundle(&electron, &[("mine.blue", "electron")]);
+                write_bundle(&electron, &[("mine.blue", "previous")]);
                 // The first record matches but the second conflicts.
                 write_record(&first, &previous).unwrap();
                 previous.bundle_hash = "second".into();
@@ -1994,7 +1994,7 @@ mod tests {
             );
             assert_eq!(fs::read(flat.join("mine.blue")).unwrap(), b"edited");
             if generation {
-                assert_eq!(fs::read(electron.join("mine.blue")).unwrap(), b"electron");
+                assert_eq!(fs::read(electron.join("mine.blue")).unwrap(), b"previous");
                 assert!(!paths.library.join("current").exists());
             }
         }
