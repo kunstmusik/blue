@@ -285,7 +285,13 @@ export function historicalReferenceCases() {
     '<trackLayerGroup uniqueId="g"><tracks><track uniqueId="t"/></tracks></trackLayerGroup>';
   function project(objects, id, scope = 'score') {
     const ref = instance(id);
-    const score = scope === 'score' ? poly(ref) : scope === 'clip' ? tracks : '';
+    let score = '';
+    if (scope === 'score') score = poly(ref);
+    if (scope === 'clip') score = tracks;
+    if (scope === 'track')
+      score = tracks.replace('<track uniqueId="t"/>', '<track uniqueId="t">' + ref + '</track>');
+    if (scope === 'frozen')
+      score = poly('<soundObject type="FrozenSoundObject">' + ref + '</soundObject>');
     const library =
       objects +
       (scope === 'library'
@@ -317,17 +323,45 @@ export function historicalReferenceCases() {
   }
   const mixed = explicit('first') + anonymous;
   const physical = project(mixed, '1');
-  const positive = [project(anonymous, '0'), project(explicit('lib_0'), 'lib_0'), physical];
+  const wrap = project(
+    anonymous +
+      anonymous +
+      ['lib_9007199254740989', 'lib_9007199254740991', 'lib_9007199254740992', 'lib_0']
+        .map(explicit)
+        .join(''),
+    '1',
+  );
+  const nested = project(mixed, '1', 'library').replace(
+    '</soundObjectLibrary>',
+    anonymous + '</soundObjectLibrary>',
+  );
+  const positive = [
+    nested,
+    project(anonymous, '0'),
+    project(explicit('lib_0'), 'lib_0'),
+    project(anonymous, '0', 'track'),
+    project(anonymous, '0', 'frozen'),
+    physical,
+    wrap,
+  ];
   const javaOnly = project(mixed, '0');
   const invalid = [
-    ...['score', 'library', 'live', 'clip'].map((scope) => project(anonymous, 'lib_0', scope)),
+    ...['score', 'library', 'live', 'clip', 'track', 'frozen'].map((scope) =>
+      project(anonymous, 'lib_0', scope),
+    ),
     project(explicit('lib_7') + anonymous, 'lib_8'),
+    wrap.replace('soundObjectLibraryID="1"', 'soundObjectLibraryID="lib_1"'),
     project(mixed + anonymous, '1'),
+    nested.replace('<score></score>', '<score>' + poly(instance('1')) + '</score>'),
     project(explicit('0') + anonymous, '0'),
     // Java has already linked the nested Instance when the last key is written.
     project(mixed, '0', 'library')
       .replace('</soundObjectLibrary>', explicit('0') + '</soundObjectLibrary>')
       .replaceAll('type="', 'type="blue.soundObject.'),
   ];
-  return { positive, physical, javaOnly, invalid };
+  const conflicts = [
+    [project(anonymous + explicit('0'), '0'), 1],
+    [project(explicit('1') + anonymous, '1'), 2],
+  ];
+  return { positive, wrap, physical, javaOnly, invalid, conflicts, nested };
 }

@@ -53,16 +53,23 @@ fn only_missing_identities_are_allocated() {
     assert_ne!(partial, full);
     assert!(doc.load_xml(&partial, "partial.blue", "other").ok);
     assert_eq!(save(&doc), full.replace("master-1", "other-1"));
+    // A prefix collision can be resolved because only the second slot lacks
+    // an ID. Two authored occurrences below must still fail atomically.
+    let occupied = partial.replace("master-0", "other-1");
+    assert!(doc.load_xml(&occupied, "reserved.blue", "other").ok);
     let last = save(&doc);
-    for candidate in [
-        full.replace("master-0", "master-1"),
-        partial.replace("master-0", "other-1"),
-    ] {
-        let report = doc.load_xml(&candidate, "conflict.blue", "other");
-        assert!(!report.ok);
-        assert_eq!(report.diagnostics.len(), 1);
-        assert_eq!(save(&doc), last);
-    }
+    assert_eq!(
+        last,
+        full.replace("master-1", "other-1-0")
+            .replace("master-0", "other-1")
+    );
+    assert!(doc.load_xml(&last, "reopened.blue", "new").ok);
+    assert_eq!(save(&doc), last);
+    let duplicate = full.replace("master-0", "master-1");
+    let report = doc.load_xml(&duplicate, "conflict.blue", "other");
+    assert!(!report.ok);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(save(&doc), last);
     assert!(!doc.load_xml(SINE, "empty-prefix.blue", "").ok);
     assert_eq!(save(&doc), last);
 }

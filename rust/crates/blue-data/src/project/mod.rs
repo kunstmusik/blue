@@ -395,13 +395,14 @@ impl BlueData {
                 "Choose an ordered render range.",
             ));
         }
+        let parameter_ids = migration::ParameterIds::new(&root, id_prefix);
         let score = Score::read(
             &root,
-            id_prefix,
+            &parameter_ids,
             properties::score_sample_rate(&properties.sample_rate),
             warnings,
         )?;
-        let mixer = Mixer::read(&root, id_prefix, warnings)?;
+        let mixer = Mixer::read(&root, &parameter_ids, warnings)?;
         mixer.validate_track_associations(&score, root.one("mixer"))?;
         let clips = root
             .one("clips")
@@ -409,7 +410,7 @@ impl BlueData {
             .transpose()?;
         let assignment = root
             .one("arrangement")
-            .map(|node| Arrangement::read(node, warnings, id_prefix))
+            .map(|node| Arrangement::read(node, warnings, &parameter_ids))
             .transpose()?
             .unwrap_or_default();
         Ok(Self {

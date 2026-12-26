@@ -419,17 +419,41 @@ async function retainedTraversal(xml, page, checkSave) {
 }
 
 async function inspectHistoricalReferences(page) {
-  const { positive, physical, javaOnly, invalid } = historicalReferenceCases();
+  const { positive, wrap, physical, javaOnly, invalid, conflicts, nested } =
+    historicalReferenceCases();
   for (const xml of positive) {
-    const { original, canonical } = await inspect(xml, page);
+    const { original, canonical } = await inspect(xml, page, false, (saved) => {
+      if (xml === wrap) {
+        assert.ok(saved.includes('objRefId="lib_9007199254740990"'));
+        assert.ok(saved.includes('soundObjectLibraryID="lib_1"'));
+      }
+    });
     assert.ok(original.ok && canonical.ok);
   }
 
+  // A save map could mask a stale ID. Check the live Instance and the
+  // independent history copy before a save has a chance to repair it.
+  for (const xml of [javaOnly, physical, wrap, nested]) {
+    const data = readProjectXml(xml).value;
+    for (const doc of [data, data.historyCopy()]) {
+      const library = doc.getSoundObjectLibrary();
+      const group = xml === nested ? library.getObjectById('nest') : doc.getScore()[0];
+      const instance = group[0][0];
+      const expected = xml === wrap ? 'lib_1' : 'lib_0';
+      assert.equal(instance.getLibraryId(), expected);
+      assert.equal(library.findIdForObject(instance.getSoundObject()), expected);
+      assert.ok(
+        instance
+          .saveAsXML()
+          .toXml()
+          .includes('soundObjectLibraryID="' + expected + '"'),
+      );
+    }
+  }
   // The Java-only ordinal and the unique physical ordinal select the same
   // definition. Cross-read the permanent IDs after migration.
-  const reference = readProjectXml(javaOnly);
-  assert.equal(reference.ok, false);
-  assert.equal(reference.diagnostics.at(-1).code, 'reference');
+  const checked = await inspect(javaOnly, page);
+  assert.ok(checked.original.ok && checked.canonical.ok);
   const model = new Project();
   try {
     assert.ok(JSON.parse(model.loadXml(javaOnly, 'example', 'corpus')).ok);
@@ -447,15 +471,30 @@ async function inspectHistoricalReferences(page) {
   }
 
   for (const xml of invalid) {
-    // Pin the reference's permissive decision separately from Rust's guard.
-    assert.equal(readProjectXml(xml).ok, true);
+    const ts = readProjectXml(xml);
+    assert.equal(ts.ok, false);
+    assert.equal(ts.diagnostics.at(-1).code, 'reference');
     const { report } = await rust(xml, undefined, page);
     assert.equal(report.ok, false);
     const diagnostic = report.diagnostics.at(-1);
     assert.equal(diagnostic.code, 'reference');
     assert.match(diagnostic.path, /\/soundObjectReference\[1\](?:\/@soundObjectLibraryID)?$/);
   }
+  for (const [xml, slot] of conflicts) {
+    const ts = readProjectXml(xml);
+    const { report } = await rust(xml, undefined, page);
+    for (const result of [ts, report]) {
+      assert.equal(result.ok, false);
+      const diagnostic = result.diagnostics.at(-1);
+      assert.equal(diagnostic.code, 'reference');
+      assert.equal(diagnostic.path, '/blueData/soundObjectLibrary[1]/soundObject[' + slot + ']');
+    }
+    invalid.push(xml);
+  }
   const cases = { initial: javaOnly, invalid };
+  execFileSync(native, ['--replacements'], {
+    input: JSON.stringify([cases.initial, cases.invalid]),
+  });
   await assertAtomicMigration(cases, Project);
   if (page) await page.evaluate(assertAtomicMigration, cases);
   console.log(

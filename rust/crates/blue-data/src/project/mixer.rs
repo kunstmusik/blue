@@ -634,7 +634,11 @@ impl Mixer {
         count
     }
 
-    pub(super) fn read(root: &Element, id_prefix: &str, warnings: &mut Vec<Issue>) -> Result<Self> {
+    pub(super) fn read(
+        root: &Element,
+        parameter_ids: &super::migration::ParameterIds,
+        warnings: &mut Vec<Issue>,
+    ) -> Result<Self> {
         let node = root.one("mixer");
         let mut result = Self {
             law: DEFAULT_PAN_LAW_DB,
@@ -735,10 +739,9 @@ impl Mixer {
             .enumerate()
         {
             if id.is_empty() {
-                if id_prefix.trim().is_empty() || !valid_text(id_prefix) {
-                    return Err(node.unwrap_or(root).unsupported("missing ID prefix"));
-                }
-                *id = format!("{id_prefix}-{i}");
+                *id = parameter_ids
+                    .mixer_id(i)
+                    .ok_or_else(|| node.unwrap_or(root).unsupported("missing ID prefix"))?;
             }
             if !unique.insert(id.as_str()) {
                 return Err(node.unwrap_or(root).issue(

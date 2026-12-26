@@ -3,6 +3,96 @@ mod audio_layers;
 mod panning;
 use super::timing;
 use super::xml::{Element, Issue, Result};
+use std::collections::HashSet;
+
+// A synthesized parameter must never capture a dangling automation reference
+// or take an explicit ID from an owner loaded later. Keep source IDs borrowed.
+pub(super) struct ParameterIds<'a> {
+    prefix: &'a str,
+    reserved: HashSet<&'a str>,
+    instrument_prefixes: HashSet<&'a str>,
+}
+
+impl<'a> ParameterIds<'a> {
+    pub(super) fn new(root: &'a Element, prefix: &'a str) -> Self {
+        let mut ids = Self {
+            prefix,
+            reserved: HashSet::new(),
+            instrument_prefixes: HashSet::new(),
+        };
+        ids.reserve(root);
+        ids
+    }
+
+    fn reserve(&mut self, node: &'a Element) {
+        let id = match node.name.as_str() {
+            "parameter" => node.attr("uniqueId"),
+            "parameterId" => node.text().ok(),
+            _ => None,
+        };
+        if let Some(id) = id
+            && id.starts_with(self.prefix)
+        {
+            self.reserved.insert(id);
+            // Both saved parameter lists and controls synthesized from the
+            // interface append "-parameter-N" or "-x7-N" to their owner.
+            if let Some((stem, _)) = id.rsplit_once('-')
+                && let Some(owner) = stem
+                    .strip_suffix("-parameter")
+                    .or_else(|| stem.strip_suffix("-x7"))
+            {
+                self.instrument_prefixes.insert(owner);
+            }
+        }
+        for child in &node.children {
+            self.reserve(child);
+        }
+    }
+
+    pub(super) fn mixer_id(&self, index: usize) -> Option<String> {
+        if self.prefix.trim().is_empty() || !super::xml::valid_text(self.prefix) {
+            return None;
+        }
+        Some(Self::available(
+            format!("{}-{index}", self.prefix),
+            &self.reserved,
+        ))
+    }
+
+    pub(super) fn instrument_prefix(&self, index: usize) -> String {
+        Self::available(
+            format!("{}-instrument-{index}", self.prefix),
+            &self.instrument_prefixes,
+        )
+    }
+
+    fn available(base: String, reserved: &HashSet<&str>) -> String {
+        if !reserved.contains(base.as_str()) {
+            return base;
+        }
+        // Each slot has a distinct base. At most reserved.len() candidates can be taken.
+        (0..reserved.len())
+            .map(|n| format!("{base}-{n}"))
+            .find(|id| !reserved.contains(id.as_str()))
+            .unwrap_or_else(|| format!("{base}-{}", reserved.len()))
+    }
+
+    pub(super) fn track_prefix(&self) -> String {
+        let namespace = format!("{}-track-", self.prefix);
+        let occupied = self
+            .reserved
+            .iter()
+            .filter_map(|id| {
+                let (ordinal, _) = id.strip_prefix(&namespace)?.split_once('-')?;
+                ordinal.parse::<usize>().ok()
+            })
+            .collect::<HashSet<_>>();
+        let ordinal = (0..occupied.len())
+            .find(|ordinal| !occupied.contains(ordinal))
+            .unwrap_or(occupied.len());
+        format!("{namespace}{ordinal}")
+    }
+}
 
 const SECTIONS: &[&str] = &[
     "projectProperties",

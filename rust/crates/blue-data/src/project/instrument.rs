@@ -25,13 +25,17 @@ const DEFAULT_GENERIC_NAME: &str = "untitled";
 #[derive(Clone, Debug, Default)]
 pub(super) struct Arrangement(Vec<Assignment>);
 impl Arrangement {
-    pub fn read(node: &Element, warnings: &mut Vec<Issue>, id_prefix: &str) -> Result<Self> {
+    pub fn read(
+        node: &Element,
+        warnings: &mut Vec<Issue>,
+        parameter_ids: &super::migration::ParameterIds,
+    ) -> Result<Self> {
         node.shape(&[], &["instrumentAssignment"], &["instrumentAssignment"])?;
         Ok(Self(
             node.many("instrumentAssignment")
                 .enumerate()
                 .map(|(i, item)| {
-                    Assignment::read(item, warnings, &format!("{id_prefix}-instrument-{i}"))
+                    Assignment::read(item, warnings, &parameter_ids.instrument_prefix(i))
                 })
                 .collect::<Result<_>>()?,
         ))

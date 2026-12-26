@@ -64,36 +64,6 @@ const BASIC_FIELDS: &[&str] = &[
     PROCESSORS,
 ];
 
-fn track_instrument_prefix(root: &Element, id_prefix: &str) -> String {
-    fn reserve(node: &Element, namespace: &str, occupied: &mut HashSet<usize>) {
-        let id = match node.name.as_str() {
-            "parameter" => node.attr("uniqueId"),
-            "parameterId" => node.text().ok(),
-            _ => None,
-        };
-        if let Some((ordinal, _)) = id
-            .and_then(|id| id.strip_prefix(namespace))
-            .and_then(|suffix| suffix.split_once('-'))
-            && let Ok(ordinal) = ordinal.parse()
-        {
-            occupied.insert(ordinal);
-        }
-        for child in &node.children {
-            reserve(child, namespace, occupied);
-        }
-    }
-
-    // A synthesized ID must never give an existing reference a new target.
-    // Leave room for both BSB and BlueX7 loaders to append their own suffixes.
-    let namespace = format!("{id_prefix}-track-");
-    let mut occupied = HashSet::new();
-    reserve(root, &namespace, &mut occupied);
-    let ordinal = (0..occupied.len())
-        .find(|ordinal| !occupied.contains(ordinal))
-        .unwrap_or(occupied.len());
-    format!("{namespace}{ordinal}")
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct Score {
     pub(super) timing: ScoreTiming,
@@ -325,7 +295,7 @@ impl Score {
 
     pub(super) fn read(
         root: &Element,
-        id_prefix: &str,
+        parameter_ids: &super::migration::ParameterIds,
         sample_rate: u32,
         warnings: &mut Vec<Issue>,
     ) -> Result<Self> {
@@ -381,8 +351,7 @@ impl Score {
                     group, true, false, &context, warnings,
                 )?))),
                 "trackLayerGroup" => {
-                    let prefix = track_prefix
-                        .get_or_insert_with(|| track_instrument_prefix(root, id_prefix));
+                    let prefix = track_prefix.get_or_insert_with(|| parameter_ids.track_prefix());
                     groups.push(Group::read_tracks(
                         group, &mut ids, &context, prefix, warnings,
                     )?)
@@ -692,7 +661,14 @@ fn read_library(
         } else {
             loop {
                 let candidate = format!("lib_{next}");
-                next += 1;
+                // Match Electron's exact integer range. The cursor starts above
+                // the largest ordinary suffix and can wrap only once within a
+                // document, so only explicit IDs can occupy a candidate.
+                next = if next == MAX_SAFE_INTEGER {
+                    0
+                } else {
+                    next + 1
+                };
                 if !targets.contains_key(&candidate) {
                     break candidate;
                 }

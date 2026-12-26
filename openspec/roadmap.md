@@ -457,7 +457,8 @@ The [215 protocol and offline results](specs/rust-development/evidence.md#phase-
 - **222. [Historical mixer volume](specs/project-xml/evidence.md#phase-222-historical-mixer-volume).** Retain the old scalar independent of dB and automation. Verify current XML interchange, fader edits, deletion, undo and both CSD profiles.
 - **223. [Early automation](specs/project-xml/evidence.md#phase-223-early-automation).** Recover unquantized historical mixer controls within their proven bounds. Keep the retired quantizers and ambiguous active curves guarded.
 - **224. [Nested library XML](specs/project-xml/evidence.md#phase-224-nested-library-xml).** Rust reads three nested Java folder aliases. Both clients now retain mixed sibling order on exchange and preserve new same-name sibling folders during manual import. Keep older index ties and original Java writer evidence separate.
-- **225. Migration limits.** Recheck reference identity and ambiguous aliases, historic timing sentinels and numeric boundaries. Record permitted conversions and the remaining incompatible cases separately from project generation or playback.
+- **225. [Reference and time limits](specs/project-xml/evidence.md#phase-225-reference-and-time-limits).** Keep source keys distinct from generated IDs. Check the two mixed ordinal conventions, automation ownership, project PPQ and large coordinates on native and WebAssembly.
+- **225b. Explicit timing.** Test the historical negative timing sentinel and retained repeat point on Zak and embedded CSD objects.
 
 ### Desktop follow-ups
 

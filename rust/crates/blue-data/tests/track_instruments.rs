@@ -340,3 +340,37 @@ fn track_blue_x7_values_are_writable() {
         .unwrap();
     }
 }
+
+#[test]
+fn generated_arrangement_parameters_cannot_capture_layer_or_other_owner_ids() {
+    let missing_id = LEGACY_BUILDER.replace(r#" uniqueId="track-gain""#, "");
+    let (without_list, _) = LEGACY_BUILDER.split_once("<bsbParameterList>").unwrap();
+    for (voice, suffix) in [
+        (missing_id, "parameter-0"),
+        (format!("{without_list}</instrument>"), "parameter-0"),
+        (legacy_x7(), "x7-0"),
+    ] {
+        let prefix = "track-instruments-instrument-1";
+        let dangling = format!("{prefix}-{suffix}");
+        let explicit = format!("{prefix}-0-{suffix}");
+        let linked = LEGACY_BUILDER.replace("track-gain", &explicit);
+        let xml = SINE.replace("</arrangement>", &format!(
+            r#"<instrumentAssignment arrangementId="2" isEnabled="true">{voice}</instrumentAssignment>
+               <instrumentAssignment arrangementId="3" isEnabled="true">{linked}</instrumentAssignment>
+               </arrangement>"#
+        )).replace(
+            r#"<soundLayer name="Layer 1">"#,
+            &format!(r#"<soundLayer name="Layer 1"><parameterId>{dangling}</parameterId><parameterId>{explicit}</parameterId>"#),
+        );
+        let doc = load(&xml);
+        let snapshot = doc.automation_snapshot();
+        let count = |id: &str| snapshot.parameters.iter().filter(|p| p.id == id).count();
+        assert_eq!(count(&dangling), 0);
+        assert_eq!(count(&explicit), 1);
+        assert_eq!(count(&format!("{prefix}-1-{suffix}")), 1);
+        assert!(snapshot.layers[0].ids.contains(&dangling));
+        assert!(snapshot.layers[0].ids.contains(&explicit));
+        let saved = save(&doc);
+        assert_eq!(save(&load(&saved)), saved);
+    }
+}

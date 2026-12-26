@@ -33,7 +33,8 @@ export class ObjRefSaveMap {
     this._map.set(obj, id);
     this._ids.add(id);
     const generated = /^ref_(\d+)$/.exec(id);
-    if (generated) this._counter = Math.max(this._counter, Number(generated[1]));
+    const suffix = generated ? Number(generated[1]) : NaN;
+    if (Number.isSafeInteger(suffix)) this._counter = Math.max(this._counter, suffix);
   }
 
   /** Get existing ID or assign a new one. */
@@ -41,7 +42,8 @@ export class ObjRefSaveMap {
     let id = this._map.get(obj);
     if (!id) {
       do {
-        id = `ref_${++this._counter}`;
+        this._counter = this._counter === Number.MAX_SAFE_INTEGER ? 1 : this._counter + 1;
+        id = `ref_${this._counter}`;
       } while (this._ids.has(id));
       this._map.set(obj, id);
       this._ids.add(id);
@@ -60,15 +62,34 @@ export class ObjRefLoadMap {
   private _map = new Map<string, object>();
   private _loaders = new Map<string, () => object>();
 
-  /** Register an object with its reference ID. */
-  register(id: string, obj: object): void {
+  private _aliases = new Map<string, string>();
+
+  /** Register the source key and, when different, its permanent library ID. */
+  register(id: string, obj: object, permanentId = id): void {
     this._map.set(id, obj);
+    this._loaders.delete(id);
+    if (permanentId === id) this._aliases.delete(id);
+    else this._aliases.set(id, permanentId);
   }
 
-  /** Register a candidate-owned resolver before constructing referenced objects. */
-  registerLoader(id: string, loader: () => object): void {
+  /** Register a forward resolver, optionally mapping a historical key to its permanent ID. */
+  registerLoader(id: string, loader: () => object, permanentId = id): void {
     if (this.has(id)) throw new Error(`Duplicate object reference ID: ${id}`);
     this._loaders.set(id, loader);
+    if (permanentId !== id) this._aliases.set(id, permanentId);
+  }
+
+  /** Return a linked object and its persistent ID without adding the ID as a source key. */
+  resolve(id: string):
+    | {
+        /** Shared target within the current load. */
+        object: object;
+        /** Permanent library ID for editing and detached serialization. */
+        id: string;
+      }
+    | undefined {
+    const object = this.get(id);
+    return object ? { object, id: this._aliases.get(id) ?? id } : undefined;
   }
 
   /** Resolve a reference ID to an object, including a forward candidate reference. */
@@ -92,5 +113,6 @@ export class ObjRefLoadMap {
   clear(): void {
     this._map.clear();
     this._loaders.clear();
+    this._aliases.clear();
   }
 }

@@ -274,3 +274,69 @@ fn ambiguous_controls_and_unproven_curves_fail_atomically() {
         assert_eq!(saved(&doc), before);
     }
 }
+
+#[test]
+fn generated_controls_leave_dangling_layer_references_available_for_cleanup() {
+    let xml = source().replace(
+        r#"<soundLayer name="Layer 1">"#,
+        r#"<soundLayer name="Layer 1"><parameterId>corpus-5</parameterId><parameterId>corpus-10</parameterId><parameterId>corpus-5-0</parameterId>"#,
+    );
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&xml, "early.blue", "corpus");
+    assert!(report.ok, "{report:?}");
+    let snapshot = doc.automation_snapshot();
+    let layer = &snapshot.layers[0];
+    assert_eq!(layer.ids.len(), 3);
+    assert!(
+        snapshot
+            .parameters
+            .iter()
+            .all(|p| !layer.ids.contains(&p.id))
+    );
+    for (name, id) in [("Volume", "corpus-5-1"), ("Send Amount", "corpus-10-0")] {
+        assert!(
+            snapshot
+                .parameters
+                .iter()
+                .any(|p| p.id == id && p.name == name && p.points.len() == 2)
+        );
+    }
+    let before = saved(&doc);
+    let reopened = load(&before, 0);
+    assert_eq!(saved(&reopened), before);
+    assert_eq!(reopened.automation_snapshot().layers[0].ids, layer.ids);
+    let patch = doc.automation_patch(layer.id.clone(), AutomationEdit::Cleanup);
+    let edit = doc
+        .submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    assert!(doc.automation_snapshot().layers[0].ids.is_empty());
+    let after = saved(&doc);
+    let redo = doc.replay(&edit.inverse).unwrap();
+    assert_eq!(saved(&doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(saved(&doc), after);
+}
+
+#[test]
+fn generated_controls_do_not_displace_an_explicit_id_or_hide_duplicates() {
+    // An earlier missing slot must skip an ID explicitly used later in the mixer.
+    let xml = GAIN.replace("study-gain", "early-1").replace(
+        r#"<soundLayer name="Layer 1">"#,
+        r#"<soundLayer name="Layer 1"><parameterId>early-1</parameterId>"#,
+    );
+    let mut doc = load(&xml, 0);
+    let snapshot = doc.automation_snapshot();
+    assert_eq!(snapshot.layers[0].ids, ["early-1"]);
+    assert!(
+        snapshot
+            .parameters
+            .iter()
+            .any(|p| p.id == "early-1" && p.name == "Volume")
+    );
+    let before = saved(&doc);
+    assert!(before.contains(r#"uniqueId="early-1-0""#));
+    let duplicate = before.replace(r#"uniqueId="early-1-0""#, r#"uniqueId="early-1""#);
+    assert!(!doc.load_xml(&duplicate, "bad.blue", "early").ok);
+    assert_eq!(saved(&doc), before);
+}

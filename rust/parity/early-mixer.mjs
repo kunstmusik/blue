@@ -127,6 +127,31 @@ export async function checkEarlyMixer({ page, inspect, rust, readProjectXml, Pro
     .replace('<mixer enabled="true">', '<mixer enabled="false">');
   const model = new Project();
   try {
+    // Even a missing reference that resembles a generated ID is authored
+    // data. Nothing may silently attach it to a newly migrated parameter.
+    const dangling = ['corpus-5', 'corpus-10', 'corpus-5-0'];
+    const layer = '<soundLayer name="Layer 1">';
+    const inputWithRefs = embed(raw).replace(
+      layer,
+      layer + dangling.map((id) => '<parameterId>' + id + '</parameterId>').join(''),
+    );
+    const load = JSON.parse(model.loadXml(inputWithRefs, 'example', 'corpus'));
+    assert.ok(load.ok, JSON.stringify(load.diagnostics));
+    const snapshot = JSON.parse(model.automationSnapshot());
+    assert.deepEqual(snapshot.layers[0].ids, dangling.toSorted());
+    for (const [name, id] of [
+      ['Volume', 'corpus-5-1'],
+      ['Send Amount', 'corpus-10-0'],
+    ]) {
+      assert.ok(
+        snapshot.parameters.some((p) => p.name === name && p.id === id && p.points.length === 2),
+      );
+    }
+    assert.ok(snapshot.parameters.every((p) => !dangling.includes(p.id)));
+    const saved = model.saveXml();
+    assert.ok((await rust(inputWithRefs, undefined, page, false, saved)).report.ok);
+    await inspect(saved, page);
+
     for (const [input, active] of [
       [raw, false],
       [single, true],

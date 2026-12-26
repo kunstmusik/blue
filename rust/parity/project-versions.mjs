@@ -13,7 +13,18 @@ const conflict =
 const rows = [
   { versions: [null, '2', '2.1', '2.1.9', '2.1.10_beta', '2.1.10_dev'], lift: true, wrap: true },
   { versions: ['2.1.10', '2.1.11', '2.2.9', '2.3.0_beta1', '2.3.0_dev'], wrap: true },
-  { versions: ['2.3', '2.3.0', '2.3.1', '2.7.4_dev', '2.10.1', '4294967295.0.0'] },
+  {
+    versions: [
+      '2.3',
+      '2.3.0',
+      '2.3.1',
+      '2.7.4_dev',
+      '2.10.1',
+      '4294967295.0.0',
+      '2.4294967295.0',
+      '2.3.4294967295',
+    ],
+  },
   {
     versions: [
       '',
@@ -30,7 +41,7 @@ const rows = [
     invalid: true,
   },
   // Electron accepts the token. Rust rejects components outside u32.
-  { versions: ['4294967296.0.0'], overflow: true },
+  { versions: ['4294967296.0.0', '2.4294967296.0', '2.3.4294967296'], overflow: true },
 ];
 
 const invalidVersion = ['value', '/blueData/@version'];
@@ -87,8 +98,8 @@ export async function checkProjectVersions({ page, inspect, rust, readProjectXml
       }
     }
   }
-  assert.equal(accepted, 50);
-  assert.equal(invalidInputs.length, 90);
+  assert.equal(accepted, 52);
+  assert.equal(invalidInputs.length, 108);
   console.log(
     'Project version boundaries:',
     accepted,
@@ -122,5 +133,73 @@ export async function checkProjectVersions({ page, inspect, rust, readProjectXml
     );
     invalidInputs.push(root, duplicate);
   }
+  invalidInputs.push(...(await checkTimeBoundaries({ page, inspect, rust, readProjectXml })));
   return { initial: `<blueData>${group}${orchestra}</blueData>`, invalid: invalidInputs };
+}
+
+const markers =
+  '<markersList>' +
+  '<marker name="A"><time type="BBT"><bar>4294967295</bar><beat>2</beat><ticks>959</ticks></time></marker>' +
+  '<marker name="A"><time type="BBST"><bar>1</bar><beat>1</beat><sixteenth>4</sixteenth><ticks>239</ticks></time></marker>' +
+  '<marker name="A"><time type="FRAME"><frameNumber>9007199254740991</frameNumber></time></marker>' +
+  '</markersList>';
+
+async function checkTimeBoundaries({ page, inspect, rust, readProjectXml }) {
+  const invalid = [];
+  async function reject(xml, expected, rustOnly = false) {
+    const reference = readProjectXml(xml);
+    if (rustOnly) assert.ok(reference.ok, xml);
+    else expectFailure(reference, expected, xml);
+    expectFailure((await rust(xml, undefined, page)).report, expected, xml);
+    invalid.push(xml);
+  }
+
+  for (const owner of ['/blueData', '/blueData/score[1]']) {
+    const path = owner + '/timeContext[1]/ppq';
+    const project = (ppq) => {
+      const context = `<timeContext>${ppq}</timeContext>`;
+      return owner === '/blueData'
+        ? `<blueData>${context}${markers}<score/></blueData>`
+        : `<blueData>${markers}<score>${context}</score></blueData>`;
+    };
+    const ppq = '<ppq>960</ppq>';
+    const { typescript, original, canonical } = await inspect(
+      project(ppq),
+      page,
+      false,
+      (saved) => {
+        assert.ok(!saved.includes('<ppq>'), owner);
+        assert.ok(saved.replace(/>\s+</g, '><').includes(markers), owner);
+      },
+    );
+    assert.ok(original.ok && canonical.ok, owner);
+    for (const diagnostics of [typescript, original.diagnostics]) {
+      assert.deepEqual(
+        diagnostics.map(({ severity, code, path }) => [severity, code, path]),
+        [['warning', 'P-PPQ', path + '[1]']],
+      );
+    }
+    assert.deepEqual(canonical.diagnostics, []);
+    await reject(project(ppq + ppq), ['cardinality', path + '[2]']);
+    for (const value of ['480', '960.5']) {
+      await reject(project(`<ppq>${value}</ppq>`), ['value', path + '[1]']);
+    }
+  }
+
+  const xml = `<blueData>${markers}<score/></blueData>`;
+  await reject(xml.replace('9007199254740991', '9007199254740992'), [
+    'value',
+    '/blueData/markersList[1]/marker[3]/time[1]/frameNumber[1]',
+  ]);
+  await reject(xml.replace('<sixteenth>4', '<sixteenth>5'), [
+    'value',
+    '/blueData/markersList[1]/marker[2]/time[1]/sixteenth[1]',
+  ]);
+  // Electron accepts this bar, but Rust must not truncate it to fit u32.
+  await reject(
+    xml.replace('4294967295', '4294967296'),
+    ['unsupported', '/blueData/markersList[1]/marker[1]/time[1]/bar[1]'],
+    true,
+  );
+  return invalid;
 }

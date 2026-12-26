@@ -617,3 +617,55 @@ fn machine_preserves_tiny_positive_fonts_and_rejects_zero_sizes() {
     assert!(saved.contains("<size>0.25</size>"));
     assert_eq!(save(&load(&saved)), saved);
 }
+
+#[test]
+fn anonymous_ids_wrap_without_reassigning_explicit_ids_or_ordinal_links() {
+    let library = r#"<soundObjectLibrary>
+        <soundObject type="GenericScore"/>
+        <soundObject type="GenericScore"/>
+        <soundObject type="GenericScore" objRefId="lib_9007199254740989"/>
+        <soundObject type="GenericScore" objRefId="lib_9007199254740991"/>
+        <soundObject type="GenericScore" objRefId="lib_9007199254740992"/>
+        <soundObject type="GenericScore" objRefId="lib_0"/>
+    </soundObjectLibrary>"#;
+    let xml = SINE
+        .replacen("<score>", &format!("{library}<score>"), 1)
+        .replacen(
+            "</soundLayer>",
+            &format!("{}</soundLayer>", instance("1")),
+            1,
+        );
+    let mut doc = load(&xml);
+    let rows = doc.project_sound_objects();
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        [
+            "lib_9007199254740990",
+            "lib_1",
+            "lib_9007199254740989",
+            "lib_9007199254740991",
+            "lib_9007199254740992",
+            "lib_0",
+        ]
+    );
+    assert_eq!(rows[1].linked_instance_count, 1);
+    let before = save(&doc);
+    assert!(before.contains(r#"soundObjectLibraryID="lib_1""#));
+    assert_eq!(load(&before).project_sound_objects(), rows);
+
+    // A new definition uses the document allocator, independent of migration.
+    let change = apply(&mut doc, SelectionEdit::AddShared { xml: phrase(613) })
+        .unwrap()
+        .unwrap();
+    let id = definition_id(&change);
+    assert!(rows.iter().all(|row| row.id != id));
+    let after = save(&doc);
+    assert_eq!(
+        load(&after).project_sound_objects(),
+        doc.project_sound_objects()
+    );
+    let undone = doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    doc.replay(&undone.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}
