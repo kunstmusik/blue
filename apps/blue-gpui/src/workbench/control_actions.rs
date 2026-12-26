@@ -9,7 +9,7 @@ use crate::script_permission::{permitted_unattended, play_needs};
 use blue_data::project::ScriptKind;
 use blue_host::engine::{ClipResultCode, ScheduledTransport};
 use blue_host::mcp::{
-    Failure, Query, Request,
+    ChangeRequest, Failure,
     edit::{self, Action, Change, Edit, Permission},
     inspect,
 };
@@ -27,7 +27,7 @@ use std::{
 const PLAYBACK_POLL: Duration = Duration::from_millis(25);
 
 /// A request that either of two threads may answer, once.
-type Reply = Arc<Mutex<Option<Request>>>;
+type Reply = Arc<Mutex<Option<ChangeRequest>>>;
 
 fn answer(reply: &Reply, result: Result<Value, Failure>) {
     if let Some(request) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
@@ -179,13 +179,11 @@ impl Workbench {
     /// Carry out a call that is allowed and has passed `control_check`.
     pub(crate) fn control_change(
         &mut self,
-        request: Request,
+        request: ChangeRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Query::Change(change) = request.query() else {
-            unreachable!("reads arrive apart from changes");
-        };
+        let change = request.query();
         match &change.action {
             Action::Edit(edit) => {
                 let result = self.control_edit(edit, window, cx);
@@ -308,7 +306,12 @@ impl Workbench {
     }
 
     /// The toolbar's Play. It answers once the engine plays or has refused.
-    fn control_play(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+    fn control_play(
+        &mut self,
+        request: ChangeRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (receipt, project) = match (self.control_receipt(cx), self.control_editor()) {
             (Ok(receipt), Ok(project)) => (receipt, project.clone()),
             (Err(failure), _) | (_, Err(failure)) => return request.respond(Err(failure)),
@@ -509,7 +512,7 @@ impl Workbench {
     /// command that follows a render.
     fn control_render(
         &mut self,
-        request: Request,
+        request: ChangeRequest,
         filename: String,
         choose: bool,
         window: &mut Window,
@@ -569,9 +572,7 @@ impl Workbench {
                         let Some(request) = request.as_ref().filter(|r| !r.cancelled()) else {
                             return;
                         };
-                        let Query::Change(change) = request.query() else {
-                            return;
-                        };
+                        let change = request.query();
                         if revoked.load(Ordering::Acquire) {
                             Err(gave_up(&revoked))
                         } else if !current {

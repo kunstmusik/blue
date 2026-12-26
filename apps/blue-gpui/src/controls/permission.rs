@@ -3,8 +3,8 @@
 use super::{Services, active_target};
 use crate::script_permission::{choice_dialog, shown};
 use blue_host::mcp::{
-    Failure, Query, Request,
-    edit::{Action, Change, Permission},
+    ChangeRequest, Failure,
+    edit::{Action, Permission},
 };
 use gpui_kit::{
     component::{WindowExt as _, dialog::DialogId},
@@ -33,7 +33,7 @@ pub(super) struct Permissions {
     /// Refused a moment ago, so not asked again yet.
     quiet: [Option<u64>; 3],
     /// Calls that wait for the open prompt.
-    waiting: VecDeque<Request>,
+    waiting: VecDeque<ChangeRequest>,
     prompt: Option<Prompt>,
     /// Counts prompts and refusals, to drop a late timer or answer.
     count: u64,
@@ -56,7 +56,7 @@ struct Prompt {
     number: u64,
     permission: Permission,
     /// The call that asked.
-    request: Request,
+    request: ChangeRequest,
     /// Dies with the dialog.
     live: Weak<()>,
     window: AnyWindowHandle,
@@ -93,13 +93,6 @@ fn denied(permission: Permission) -> Failure {
     )
 }
 
-fn change(request: &Request) -> &Change {
-    match request.query() {
-        Query::Change(change) => change,
-        _ => unreachable!("reads arrive apart from changes"),
-    }
-}
-
 fn scope(cx: &mut App) -> Option<Scope> {
     let (_, owner) = active_target(cx)?;
     let document = owner.read(cx).control_document_id(cx)?;
@@ -115,7 +108,7 @@ fn bind(scope: &Scope, cx: &mut App) {
 }
 
 /// A tool call that needs permission has arrived, or has waited its turn.
-pub(super) fn receive(request: Request, cx: &mut App) {
+pub(super) fn receive(request: ChangeRequest, cx: &mut App) {
     if request.cancelled() {
         return;
     }
@@ -123,7 +116,7 @@ pub(super) fn receive(request: Request, cx: &mut App) {
         return request.respond(Err(blue_host::mcp::inspect::no_project()));
     };
     bind(&scope, cx);
-    let permission = change(&request).permission();
+    let permission = request.query().permission();
     let permissions = state(cx);
     let allowed = permissions.allowed[permission as usize];
     let quiet = permissions.quiet[permission as usize].is_some();
@@ -140,14 +133,14 @@ pub(super) fn receive(request: Request, cx: &mut App) {
 }
 
 /// Act, after checking again that the call still fits the project.
-fn run(request: Request, cx: &mut App) {
+fn run(request: ChangeRequest, cx: &mut App) {
     let Some((target, owner)) = active_target(cx) else {
         return request.respond(Err(blue_host::mcp::inspect::no_project()));
     };
     // The closure is dropped, and with it the request, if the window is gone.
     let _ = target.main.update(cx, |_, window, cx| {
         owner.update(cx, |workbench, cx| {
-            if let Err(failure) = workbench.control_check(change(&request), window, cx) {
+            if let Err(failure) = workbench.control_check(request.query(), window, cx) {
                 return request.respond(Err(failure));
             }
             workbench.control_change(request, window, cx);
@@ -155,14 +148,19 @@ fn run(request: Request, cx: &mut App) {
     });
 }
 
-fn ask(request: Request, cx: &mut App) {
+fn ask(request: ChangeRequest, cx: &mut App) {
     let Some((target, owner)) = active_target(cx) else {
         return request.respond(Err(blue_host::mcp::inspect::no_project()));
     };
-    let permission = change(&request).permission();
+    let permission = request.query().permission();
     let client = request.client().map_or_else(
         || "An MCP client".into(),
-        |name| format!("\"{}\"", quoted(name)),
+        |name| {
+            format!(
+                "An MCP client with the self-reported name \"{}\"",
+                quoted(name)
+            )
+        },
     );
     let edit_allowed = state(cx).allowed[Permission::Edit as usize];
     let number = {
@@ -175,7 +173,7 @@ fn ask(request: Request, cx: &mut App) {
     let opened = target.main.update(cx, |_, window, cx| {
         // A call that could not act now does not ask.
         let (project, keys) = owner.update(cx, |workbench, cx| {
-            workbench.control_check(change(&request), window, cx)?;
+            workbench.control_check(request.query(), window, cx)?;
             let name = quoted(&workbench.control_project_name(cx));
             Ok::<_, Failure>((name, workbench.control_project_keys(cx)))
         })?;
@@ -188,7 +186,7 @@ fn ask(request: Request, cx: &mut App) {
             Permission::Edit => Some(EDIT_WARNING),
             _ => (edit_allowed || edited).then_some(super::RUN_WARNING),
         };
-        let wants = match &change(&request).action {
+        let wants = match &request.query().action {
             Action::Render { filename, choose } => {
                 let place = if *choose {
                     "a folder that you pick"
@@ -279,7 +277,7 @@ fn resolve(number: u64, answer: Answer, cx: &mut App) {
             request.respond(Err(denied(permission)));
             // The calls behind this one share its answer.
             for other in std::mem::take(&mut waiting) {
-                if change(&other).permission() == permission {
+                if other.query().permission() == permission {
                     other.respond(Err(denied(permission)));
                 } else {
                     waiting.push_back(other);
@@ -355,7 +353,7 @@ pub(super) fn end(cx: &mut App) {
     };
     cx.refresh_windows();
     for request in waiting {
-        let permission = change(&request).permission();
+        let permission = request.query().permission();
         request.respond(Err(denied(permission)));
     }
     if let Some(prompt) = prompt {

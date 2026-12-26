@@ -245,7 +245,22 @@ test('MCP tools and resources match Electron', { timeout: 600_000 }, async (t) =
     const call = (name, args = {}) => same('tools/call', { name, arguments: args });
 
     await t.test('tool and resource descriptions', async () => {
-      const tools = await same('tools/list');
+      const { expected, actual: tools } = await both('tools/list');
+      // Blue marks existing-data overwrites as potentially destructive.
+      for (const tool of expected.result.tools) {
+        if (
+          [
+            'update_instrument_code',
+            'upsert_instrument',
+            'update_score_object',
+            'set_project_properties',
+          ].includes(tool.name)
+        ) {
+          assert.equal(tool.annotations.destructiveHint, false, tool.name);
+          tool.annotations.destructiveHint = true;
+        }
+      }
+      assert.deepEqual(tools, expected);
       assert.deepEqual(
         tools.result.tools.map((tool) => tool.name),
         [

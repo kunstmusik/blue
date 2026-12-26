@@ -97,6 +97,20 @@ fn negotiates_lists_and_returns_a_read_only_summary() {
         .map(|tool| tool["annotations"]["readOnlyHint"] == true)
         .collect::<Vec<_>>();
     assert_eq!(read_only, [[true; 4].as_slice(), &[false; 7]].concat());
+    let overwrites = [
+        edit::UPDATE_CODE,
+        edit::UPSERT,
+        edit::UPDATE_OBJECT,
+        edit::SET_PROPERTIES,
+    ];
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(
+            tool["annotations"]["destructiveHint"],
+            overwrites.contains(&name),
+            "{name}"
+        );
+    }
     assert!(server.next_request().is_none());
 
     let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
@@ -240,6 +254,19 @@ fn malformed_messages_and_write_tools_never_reach_the_host() {
     }
     let notification = r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#;
     assert_eq!(rpc(&server, notification).0, 400);
+}
+
+#[test]
+fn a_read_cannot_enter_the_permission_queue() {
+    let (reply, _result) = mpsc::sync_channel(1);
+    let read = Request {
+        query: Query::ProjectSummary,
+        client: None,
+        gone: Arc::default(),
+        expires: Instant::now() + PROJECT_LIMIT,
+        reply,
+    };
+    assert!(read.into_change().is_none());
 }
 
 #[test]
@@ -631,7 +658,10 @@ fn a_change_needs_the_key_and_carries_the_clients_own_name() {
         .unwrap();
     let named = format!("{valid}{session}\r\n");
     let _socket = send(&server, &named, PLAY);
-    assert_eq!(next_change(&server).client(), Some("Codex \n\u{202e}"));
+    assert_eq!(
+        next_change(&server).into_change().unwrap().client(),
+        Some("Codex \n\u{202e}")
+    );
     let _socket = send(&server, &format!("{valid}Mcp-Session-Id: zz\r\n"), PLAY);
     assert_eq!(next_change(&server).client(), None);
 }

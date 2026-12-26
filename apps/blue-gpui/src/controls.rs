@@ -522,7 +522,11 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
     permission::tick(cx);
     let s = cx.global::<Services>();
     let request = s.mcp.as_ref().and_then(mcp::Server::next_request);
-    let change = s.mcp.as_ref().and_then(mcp::Server::next_change);
+    let change = s
+        .mcp
+        .as_ref()
+        .and_then(mcp::Server::next_change)
+        .and_then(mcp::Request::into_change);
     // Without a project the command is read and dropped.
     let command = s.osc.as_ref().and_then(osc::Server::next_command);
     if let Some(error) = s.osc.as_ref().and_then(osc::Server::take_diagnostic)

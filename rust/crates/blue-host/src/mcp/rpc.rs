@@ -285,8 +285,13 @@ fn changing_tools() -> [Value; 7] {
                 description,
                 json!({"properties": properties, "required": required}),
             );
+            // Render publishes a new file without replacing an existing one.
+            let destructive = matches!(
+                name,
+                edit::UPDATE_CODE | edit::UPSERT | edit::UPDATE_OBJECT | edit::SET_PROPERTIES
+            );
             value["annotations"] = json!({
-                "readOnlyHint": false, "destructiveHint": false, "idempotentHint": idempotent
+                "readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": idempotent
             });
             value
         };

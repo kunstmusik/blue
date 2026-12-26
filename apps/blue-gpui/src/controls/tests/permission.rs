@@ -562,8 +562,9 @@ fn the_prompt_bounds_and_escapes_what_a_client_calls_itself(cx: &mut TestAppCont
         .update(|_, cx| cx.global::<Services>().permissions.asked.clone());
     let line = asked.last().unwrap();
     assert!(
-        line.starts_with("\"Codex\\u{a}\\u{202e}'\\u{ad}\\u{e0041}xxx")
-            && line.contains("\u{2026}\" wants to"),
+        line.starts_with(
+            "An MCP client with the self-reported name \"Codex\\u{a}\\u{202e}'\\u{ad}\\u{e0041}xxx"
+        ) && line.contains("\u{2026}\" wants to"),
         "{line}"
     );
     assert!(

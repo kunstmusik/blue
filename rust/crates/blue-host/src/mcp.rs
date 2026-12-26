@@ -140,8 +140,8 @@ impl Drop for Server {
 }
 
 /// A single reply channel. The worker discards replies that arrive after expiry.
-pub struct Request {
-    query: Query,
+pub struct Request<Q = Query> {
+    query: Q,
     client: Option<String>,
     /// Set once nothing waits for the reply.
     gone: Arc<AtomicBool>,
@@ -150,7 +150,25 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn query(&self) -> &Query {
+    /// Only accepted changes can enter the permission queue.
+    pub fn into_change(self) -> Option<ChangeRequest> {
+        let Query::Change(change) = self.query else {
+            return None;
+        };
+        Some(Request {
+            query: change,
+            client: self.client,
+            gone: self.gone,
+            expires: self.expires,
+            reply: self.reply,
+        })
+    }
+}
+
+pub type ChangeRequest = Request<edit::Change>;
+
+impl<Q> Request<Q> {
+    pub fn query(&self) -> &Q {
         &self.query
     }
 
