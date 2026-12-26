@@ -731,13 +731,14 @@ impl ProjectEditor {
         let edit = match cmd {
             Command::Operation(operation, label) => {
                 // A single inspected waveform has no canvas highlight. Keep
-                // its key for timing history instead of the hidden score draft.
+                // its key across transforms and replacement, including undo.
                 let previous = if self.session.selected.is_empty()
                     && let Some(clip) = &self.track_clip
                     && let ProjectOperation::Selection(patch) = operation.as_ref()
                     && matches!(
                         &patch.op,
                         blue_data::project::SelectionEdit::Transform { .. }
+                            | blue_data::project::SelectionEdit::ReplaceTrackAudio { .. }
                     ) {
                     Some(session::PreviousEditor::Clip(clip))
                 } else {

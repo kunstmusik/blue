@@ -166,18 +166,28 @@ impl Workbench {
                 if *generation != library_transfer::generation(cx) {
                     return;
                 }
-                let Some(clipboard) = editor.score_clipboard().filter(|clipboard| {
-                    clipboard.entries.len() == 1
-                        && library_transfer::allows_score_clipboard(&command.document, cx)
-                }) else {
-                    return;
-                };
-                Some(ProjectOperation::Selection(doc.selection_patch(
-                    SelectionEdit::ReplaceWithBuffer {
-                        targets: command.targets.clone(),
-                        clipboard: clipboard.clone(),
-                    },
-                )))
+                let edit =
+                    if let Some(clip) = library_transfer::clip(cx).filter(|clip| clip.is_audio()) {
+                        if clip.document != command.document {
+                            return;
+                        }
+                        SelectionEdit::ReplaceTrackAudio {
+                            targets: command.targets.clone(),
+                            xml: clip.xml.to_string(),
+                        }
+                    } else {
+                        let Some(clipboard) = editor.score_clipboard().filter(|clipboard| {
+                            clipboard.entries.len() == 1
+                                && library_transfer::allows_score_clipboard(&command.document, cx)
+                        }) else {
+                            return;
+                        };
+                        SelectionEdit::ReplaceWithBuffer {
+                            targets: command.targets.clone(),
+                            clipboard: clipboard.clone(),
+                        }
+                    };
+                Some(ProjectOperation::Selection(doc.selection_patch(edit)))
             }
             PasteAudioClip {
                 layer,

@@ -788,7 +788,7 @@ function exerciseObjectProperties(handle, edits, reload) {
   return { before, steps, reopened: capture() };
 }
 
-function exerciseSelection(handle, { group, row, delta = 2, transform }, reload) {
+function exerciseSelection(handle, { group, row, delta = 2, transform, replacement }, reload) {
   const save = () => handle.saveXml();
   const readLayers = () => readTimeline(handle).groups[group].layers;
   const copy = (targets) => JSON.parse(handle.copyScoreSelection(JSON.stringify(targets)));
@@ -801,36 +801,58 @@ function exerciseSelection(handle, { group, row, delta = 2, transform }, reload)
   const before = capture();
   const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
   const base = { document, revision };
-  if (transform) {
+  if (transform || replacement) {
     const track = () => JSON.parse(handle.keyedScoreTimeline())[group].layers[row];
     const { objects, clips } = track();
     const object = objects[0].target;
     const { key: clip, slot } = clips[0];
     const other = readTimeline(handle).groups[0].layers[0].objects[0].target;
-    const arrange = (targets) => ({ ...base, op: { type: 'transform', targets, transform } });
+    const arrange = (targets) => ({
+      ...base,
+      op: replacement
+        ? { type: 'replaceTrackAudio', targets, xml: replacement }
+        : { type: 'transform', targets, transform },
+    });
     for (const rejected of [
       [clip, clip],
       [object, clip, other],
     ]) {
       expectError(() => apply(arrange(rejected)));
     }
-    const invalid = arrange([clip, object]);
-    invalid.op.transform = { kind: 'shift', beats: -2 };
-    expectError(() => apply(invalid));
-    if (save() !== before.xml || handle.revision() !== revision)
-      throw new Error('Invalid Track transform changed the document');
-    const edit = arrange([clip, object]);
+    if (replacement) {
+      expectError(() => apply(arrange([clip, object])));
+      const malformed = arrange([clip]);
+      malformed.op.xml = '<audioClip/>';
+      expectError(() => apply(malformed));
+    } else {
+      const invalid = arrange([clip, object]);
+      invalid.op.transform = { kind: 'shift', beats: -2 };
+      expectError(() => apply(invalid));
+    }
+    if (save() !== before.xml || handle.revision() !== revision || track().clips[0].key !== clip)
+      throw new Error('Invalid Track selection changed the document');
+    const edit = arrange(replacement ? [clip] : [clip, object]);
     const change = apply(edit);
     expectError(() => apply(edit));
     const moved = track();
     if (
-      change?.type !== 'moved' ||
       handle.revision() !== revision + 1 ||
       moved.objects[0].target !== object ||
-      moved.clips[0].key !== clip ||
       moved.clips[0].slot !== slot
     )
-      throw new Error('Track transform lost an identity or committed more than once');
+      throw new Error('Track selection lost a neighbor or committed more than once');
+    if (replacement) {
+      const key = moved.clips[0].key;
+      if (
+        change?.type !== 'added' ||
+        key === clip ||
+        change.targets.length !== 1 ||
+        change.targets[0] !== key ||
+        moved.clips[1].key !== clips[1].key
+      )
+        throw new Error('Track replacement must identify the new clip and retain its source');
+    } else if (change?.type !== 'moved' || moved.clips[0].key !== clip)
+      throw new Error('Track transform lost an identity');
     const snapshot = () => {
       const { startBeat, durationBeats } = track().clips[0];
       return { ...capture(), clip: { startBeat, durationBeats } };

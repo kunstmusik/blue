@@ -377,6 +377,91 @@ fn export_rejects_sound_object_invalid_in_standalone_meter(cx: &mut TestAppConte
     assert!(!cx.did_prompt_for_new_path());
 }
 
+#[gpui::test]
+fn copied_track_audio_replaces_only_the_captured_target_and_buffer(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, INTERLEAVED);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let row = |cx: &App| timeline.read(cx).groups[0].layers[0].clone();
+    let original = cx.read(row);
+    let other = "timeline-clip-0-0-1";
+    click(&mut view, CLIP);
+    open_menu_at(&mut view, CLIP);
+    click(&mut view, "score-copy");
+    click(&mut view, other);
+    open_menu_at(&mut view, other);
+    assert!(view.debug_bounds("score-replace-with-buffer").is_some());
+    view.update(|_, cx| crate::workbench::library_transfer::clear(cx));
+    click(&mut view, "score-replace-with-buffer");
+    assert_eq!(cx.read(row).clips, original.clips);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+
+    click(&mut view, CLIP);
+    open_menu_at(&mut view, CLIP);
+    click(&mut view, "score-copy");
+    click(&mut view, other);
+    open_menu_at(&mut view, other);
+    click(&mut view, "score-replace-with-buffer");
+    let edited = cx.read(row);
+    assert_eq!(edited.objects, original.objects);
+    assert_eq!(edited.clips[0], original.clips[0]);
+    assert_ne!(edited.clips[1].key, original.clips[1].key);
+    assert_eq!(edited.clips[1].start_beat, original.clips[1].start_beat);
+    let inspected = |cx: &App| project.read(cx).selected_track_clip().map(str::to_owned);
+    assert_eq!(cx.read(inspected), Some(edited.clips[1].key.to_opaque_id()));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(row).clips, original.clips);
+    assert_eq!(
+        cx.read(inspected),
+        Some(original.clips[1].key.to_opaque_id())
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(row).clips, edited.clips);
+    assert_eq!(cx.read(inspected), Some(edited.clips[1].key.to_opaque_id()));
+}
+
+#[gpui::test]
+fn copied_track_audio_rejects_foreign_or_retargeted_clip_menus(cx: &mut TestAppContext) {
+    use crate::{project::Target, workbench::library_transfer};
+    let (_dir, shell, project, mut view) = setup(cx, INTERLEAVED);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let clips = |cx: &App| timeline.read(cx).groups[0].layers[0].clips.clone();
+    let original = cx.read(clips);
+    let other = "timeline-clip-0-0-1";
+    click(&mut view, CLIP);
+    open_menu_at(&mut view, CLIP);
+    click(&mut view, "score-copy");
+    let mut copy = cx.read(library_transfer::clip).unwrap();
+    click(&mut view, other);
+    open_menu_at(&mut view, other);
+    view.update(|window, cx| {
+        project.update(cx, |p, cx| {
+            p.accept_selection(
+                &Target::TrackClip(original[0].key.to_opaque_id()),
+                window,
+                cx,
+            )
+        })
+    });
+    view.run_until_parked();
+    if view.debug_bounds("score-replace-with-buffer").is_some() {
+        click(&mut view, "score-replace-with-buffer");
+    }
+    assert_eq!(cx.read(clips), original);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    copy.document.push_str("-another-project");
+    view.update(|_, cx| library_transfer::copy_clip(copy, None, cx));
+    click(&mut view, other);
+    open_menu_at(&mut view, other);
+    assert!(view.debug_bounds("score-copy").is_some());
+    assert!(view.debug_bounds("score-replace-with-buffer").is_none());
+}
+
 const INTERLEAVED: &str =
     include_str!("../../../../../../../rust/fixtures/mixer-track-audio-interleaved.blue");
 const CLIP: &str = "timeline-clip-0-0-0";

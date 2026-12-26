@@ -356,6 +356,187 @@ fn track_clip_shift_and_cross_row_follow_preserve_owners() {
 }
 
 #[test]
+fn track_audio_replacement_checks_effective_target_span_before_swapping() {
+    let base = fixture().replace(
+        "</blueData>",
+        "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco></blueData>",
+    );
+    let bounded = r#"<audioDuration>4</audioDuration><audioTiming version="1" mode="original" endSeconds="1"/>
+        <subjectiveDuration type="SECONDS"><totalSeconds>1</totalSeconds></subjectiveDuration>"#;
+    for placement in [bounded, "<duration>0</duration>"] {
+        let mut doc = load(&base.replace(
+            "closing.wav</audioFile><duration>1</duration>",
+            &format!("closing.wav</audioFile>{placement}"),
+        ));
+        let initial = doc.keyed_score_timeline();
+        let row = &initial[1].layers[0];
+        if placement == bounded {
+            assert_eq!(row.clips[2].duration_beats, Some(2.));
+        }
+        let xml = doc
+            .copy_track_item_xml(&row.clips[0].key.to_opaque_id())
+            .unwrap();
+        let targets = vec![
+            row.clips[1].key.to_opaque_id(),
+            row.clips[2].key.to_opaque_id(),
+        ];
+        let saved = save(&doc);
+        let state = doc.history_state();
+        let version = doc.revision();
+        assert!(!doc.can_replace_track_audio(&targets, &xml));
+        assert_eq!(
+            selection(&mut doc, SelectionEdit::ReplaceTrackAudio { targets, xml }).unwrap_err(),
+            EditError::InvalidAudioClipGeometry
+        );
+        assert_eq!(save(&doc), saved);
+        assert_eq!(doc.keyed_score_timeline(), initial);
+        assert_eq!(doc.history_state(), state);
+        assert_eq!(doc.revision(), version);
+    }
+}
+
+#[test]
+fn track_audio_replacement_accepts_identical_fractional_endpoints() {
+    let mut doc = load(&fixture().replace(
+        "closing.wav</audioFile><duration>1</duration>",
+        r#"closing.wav</audioFile><startTime>5</startTime><audioDuration>4</audioDuration>
+           <audioTiming version="1" mode="original" endSeconds="0.1"/>
+           <subjectiveDuration type="SECONDS"><totalSeconds>0.1</totalSeconds></subjectiveDuration>"#,
+    ));
+    let timeline = doc.keyed_score_timeline();
+    let clips = &timeline[1].layers[0].clips;
+    let targets = vec![clips[2].key.to_opaque_id()];
+    let xml = doc
+        .copy_track_item_xml(&clips[0].key.to_opaque_id())
+        .unwrap();
+    assert!(doc.can_replace_track_audio(&targets, &xml));
+    let change = selection(&mut doc, SelectionEdit::ReplaceTrackAudio { targets, xml })
+        .unwrap()
+        .unwrap();
+    let result = &doc.keyed_score_timeline()[1].layers[0].clips[2];
+    assert_eq!(result.start_beat, Some(5.));
+    assert_eq!(result.duration_beats, Some(0.1));
+    assert_eq!(
+        result.start_beat.unwrap() + result.duration_beats.unwrap(),
+        5.1
+    );
+    doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+}
+
+#[test]
+fn track_audio_replacement_keeps_donor_excerpt_and_rejects_a_known_overrun() {
+    let mut doc = load(&fixture());
+    let initial = doc.keyed_score_timeline();
+    let target = initial[1].layers[0].clips[2].key.to_opaque_id();
+    let payload = r#"<audioClip><audioFile>offline.wav</audioFile><audioDuration>4</audioDuration>
+        <fileStart>1</fileStart><audioTiming version="1" mode="original" endSeconds="3"/>
+        <subjectiveDuration type="SECONDS"><totalSeconds>2</totalSeconds></subjectiveDuration></audioClip>"#;
+    let edit = |xml| SelectionEdit::ReplaceTrackAudio {
+        targets: vec![target.clone()],
+        xml,
+    };
+    let overrun = payload.replace("<audioDuration>4", "<audioDuration>2");
+    let before = save(&doc);
+    assert!(selection(&mut doc, edit(overrun)).is_err());
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.keyed_score_timeline(), initial);
+    let commit = selection(&mut doc, edit(payload.to_owned()))
+        .unwrap()
+        .unwrap();
+    let saved = save(&doc);
+    assert!(saved.contains("offline.wav"));
+    assert!(saved.contains(r#"endSeconds="3"#));
+    assert_eq!(save(&load(&saved)), saved);
+    doc.replay(&commit.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+}
+
+#[test]
+fn track_audio_replacement_preserves_slots_units_and_history_and_rejects_a_bad_batch() {
+    let xml = fixture().replace(
+        "closing.wav</audioFile><duration>1</duration>",
+        r#"closing.wav</audioFile><startTime type="SECONDS"><totalSeconds>2.5</totalSeconds></startTime><subjectiveDuration type="SECONDS"><totalSeconds>1.5</totalSeconds></subjectiveDuration><looping>false</looping>"#,
+    );
+    let mut doc = load(&xml);
+    let initial = doc.keyed_score_timeline();
+    let row = &initial[1].layers[0];
+    let donor = row.clips[0].key.to_opaque_id();
+    let first = row.clips[1].key.to_opaque_id();
+    let second = row.clips[2].key.to_opaque_id();
+    let payload = doc.copy_track_item_xml(&donor).unwrap();
+    let targets = vec![first.clone(), second.clone()];
+    assert!(doc.can_replace_track_audio(&targets, &payload));
+    let edit = |targets, xml| SelectionEdit::ReplaceTrackAudio { targets, xml };
+    let before = save(&doc);
+    let commit = selection(&mut doc, edit(targets.clone(), payload.clone()))
+        .unwrap()
+        .unwrap();
+    let after = doc.keyed_score_timeline();
+    let replaced = &after[1].layers[0];
+    assert_eq!(replaced.objects, row.objects);
+    assert_eq!(replaced.clips[0], row.clips[0]);
+    assert_ne!(replaced.clips[1].key, replaced.clips[2].key);
+    for i in 1..=2 {
+        assert_ne!(replaced.clips[i].key, row.clips[i].key);
+        assert_eq!(replaced.clips[i].start_beat, row.clips[i].start_beat);
+        assert_eq!(
+            replaced.clips[i].duration_beats,
+            row.clips[i].duration_beats
+        );
+    }
+    let saved = save(&doc);
+    assert_eq!(saved.matches("opening.wav").count(), 3);
+    for field in ["<totalSeconds>2.5", "<totalSeconds>1.5"] {
+        assert!(before.contains(field));
+        assert_eq!(saved.matches(field).count(), before.matches(field).count());
+    }
+    assert_eq!(save(&load(&saved)), saved);
+    let undo = doc.replay(&commit.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.keyed_score_timeline(), initial);
+    let state = doc.history_state();
+    let revision = doc.revision();
+    let short = "<audioClip><audioFile>missing.wav</audioFile><audioDuration>1</audioDuration><looping>false</looping><duration>1</duration></audioClip>";
+    for (ids, xml, reason) in [
+        (targets.clone(), short, EditError::InvalidAudioClipGeometry),
+        (
+            targets.clone(),
+            "<audioClip><audioFile>missing.wav</audioFile><duration>0</duration></audioClip>",
+            EditError::InvalidAudioClipGeometry,
+        ),
+        (
+            targets.clone(),
+            "<soundObject/>",
+            EditError::InvalidClipContent,
+        ),
+        (
+            vec![first.clone(), first.clone()],
+            &payload,
+            EditError::DuplicateScoreTarget,
+        ),
+        (
+            vec![first, row.objects[0].target.clone().unwrap()],
+            &payload,
+            EditError::InvalidClipTarget,
+        ),
+    ] {
+        assert!(!doc.can_replace_track_audio(&ids, xml));
+        assert_eq!(
+            selection(&mut doc, edit(ids, xml.to_owned())).unwrap_err(),
+            reason
+        );
+        assert_eq!(doc.history_state(), state);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(save(&doc), before);
+        assert_eq!(doc.keyed_score_timeline(), initial);
+    }
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), after);
+    assert_eq!(save(&doc), saved);
+}
+
+#[test]
 fn track_ties_follow_authored_order_and_rejections_preserve_redo() {
     use blue_data::project::SelectionTransform::*;
     let mut doc = load(&fixture());

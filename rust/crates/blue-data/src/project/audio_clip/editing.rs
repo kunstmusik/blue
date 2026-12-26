@@ -188,14 +188,18 @@ impl AudioClipAction {
 }
 
 impl AudioClip {
+    pub(in crate::project) fn from_buffer(xml: &str) -> Result<Self, EditError> {
+        Element::parse(xml)
+            .ok()
+            .filter(|node| node.name == "audioClip")
+            .and_then(|node| Self::read(&node).ok())
+            .filter(|clip| !clip.file.trim().is_empty())
+            .ok_or(EditError::InvalidClipContent)
+    }
+
     pub(in crate::project) fn from_audio_edit(edit: &AudioClipEdit) -> Result<Self, EditError> {
         if let AudioClipEdit::Paste { xml, start_beat } = edit {
-            let mut clip = Element::parse(xml)
-                .ok()
-                .filter(|node| node.name == "audioClip")
-                .and_then(|node| Self::read(&node).ok())
-                .filter(|clip| !clip.file.trim().is_empty())
-                .ok_or(EditError::InvalidClipContent)?;
+            let mut clip = Self::from_buffer(xml)?;
             // The score's bounds check refuses a bad start.
             clip.set_clip_start(*start_beat);
             return Ok(clip);
@@ -334,6 +338,45 @@ impl AudioClip {
         let (start, duration) = candidate.track_edit_bounds(clock, playback)?;
         candidate.validate_output(start, duration, playback.unwrap_or(&clock.tempo))?;
         Ok(candidate)
+    }
+
+    pub(in crate::project) fn replacement_at(
+        &self,
+        destination: &Self,
+        context: &TimeContext,
+        playback: Option<&crate::time::TempoMap>,
+        old_duration: f64,
+    ) -> Result<(Self, f64), EditError> {
+        let mut candidate = self.clone();
+        candidate.start = destination.start;
+        if candidate.excerpt.is_none() {
+            candidate.duration = destination.duration;
+        }
+        let (start, duration) = candidate.track_edit_bounds(context, playback)?;
+        // An Original excerpt follows playback tempo, but a plain seconds
+        // duration follows project time. Equal authored units can still resize.
+        // Compare endpoints. For a bounded target, computing (end - start)
+        // may lose a fraction of a beat even when its end is identical.
+        if candidate.excerpt.is_none() && start + duration != start + old_duration {
+            return Err(EditError::InvalidAudioClipGeometry);
+        }
+        let clock = playback.unwrap_or(&context.tempo);
+        candidate.validate_output(start, duration, clock)?;
+        let source_end = candidate.excerpt_end().unwrap_or_else(|| {
+            candidate.file_start
+                + (clock.beats_to_seconds(start + duration) - clock.beats_to_seconds(start))
+        });
+        if candidate.file_start < 0.
+            || !source_end.is_finite()
+            || candidate.recording_duration_seconds().is_some_and(|limit| {
+                candidate.file_start >= limit
+                    || ((candidate.excerpt.is_some() || !candidate.looping)
+                        && source_end > limit + 1e-9)
+            })
+        {
+            return Err(EditError::InvalidAudioClipGeometry);
+        }
+        Ok((candidate, duration))
     }
 
     fn validate_output(

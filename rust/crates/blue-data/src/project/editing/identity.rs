@@ -626,6 +626,22 @@ impl IdentityIndex {
         Some(self.detach(id))
     }
 
+    /// Replace one validated leaf without renumbering any sibling.
+    pub(in crate::project) fn swap_track_clip(
+        &mut self,
+        layer: NodeId,
+        slot: usize,
+        keys: DetachedKeys,
+    ) -> DetachedKeys {
+        let key = self.children(layer)[slot];
+        debug_assert_eq!(self.nodes[&key].kind, Kind::Clip);
+        debug_assert_eq!(keys.kind, Kind::Clip);
+        self.nodes.get_mut(&layer).unwrap().children[slot] = keys.id;
+        let previous = self.detach(key);
+        self.attach(keys, Some(layer), slot);
+        previous
+    }
+
     fn detach(&mut self, id: NodeId) -> DetachedKeys {
         let node = self.nodes.remove(&id).unwrap();
         DetachedKeys {

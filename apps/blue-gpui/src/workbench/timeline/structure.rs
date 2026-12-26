@@ -26,6 +26,7 @@ pub(super) struct StructureScope {
     path: Vec<PlacementKey>,
     pub(super) axis: Axis,
     selection: Rc<[String]>,
+    inspected_clip: Option<String>,
     headers: Option<Rc<HashSet<LayerKey>>>,
 }
 
@@ -191,6 +192,7 @@ impl Timeline {
             path: self.path.clone(),
             axis: paint.axis,
             selection: paint.selection.clone(),
+            inspected_clip: project.selected_track_clip().map(str::to_owned),
             headers: None,
             host: paint.host,
             root: paint.root?,
@@ -273,6 +275,7 @@ impl Timeline {
                 .as_deref()
                 .is_none_or(|keys| keys == &self.layer_selection.keys)
             && project.score_selection() == scope.selection.as_ref()
+            && project.selected_track_clip() == scope.inspected_clip.as_deref()
             && project.can_set_range(cx)
             && project.transport().is_some_and(|t| {
                 t.patch.document == scope.document && t.patch.revision == scope.revision

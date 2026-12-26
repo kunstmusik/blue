@@ -81,6 +81,12 @@ pub enum SelectionEdit {
         targets: Vec<String>,
         clipboard: ScoreClipboard,
     },
+    /// Import one detached audioClip XML payload. Hosts own the clipboard
+    /// provenance check and all authorization to read referenced media.
+    ReplaceTrackAudio {
+        targets: Vec<String>,
+        xml: String,
+    },
     Transform {
         targets: Vec<String>,
         #[serde(deserialize_with = "named")]
@@ -135,6 +141,7 @@ impl SelectionEdit {
             Self::ConvertToMachine { .. } => "Convert to Machine",
             Self::PasteBsbAsMachine { .. } => "Paste BSB As Machine",
             Self::PasteAsPolyObject { .. } => "Paste as PolyObject",
+            Self::ReplaceTrackAudio { .. } => "Replace Track Audio from Buffer",
             Self::ReplaceWithBuffer { .. } => "Replace with SoundObject in Buffer",
             Self::ConvertToPolyObject { .. } => "Convert to PolyObject",
             Self::Move { .. } => "Move Score Objects",
@@ -189,6 +196,7 @@ enum Inverse {
         restore: Arc<[Detached]>,
     },
     Duration(Arc<[transform::DurationEdit]>),
+    Audio(Arc<[replacement::AudioSwap]>),
     Transform(Arc<[transform::StartEdit]>),
     Move(Arc<[Relocation]>),
     Remove(Arc<[NodeId]>),
@@ -313,6 +321,26 @@ impl ProjectDocument {
             SelectionAction::Edit(SelectionEdit::ReplaceWithBuffer { targets, clipboard }) => {
                 replacement::replace_selection(score, index, document, targets, clipboard)?
             }
+            SelectionAction::Edit(SelectionEdit::ReplaceTrackAudio { targets, xml }) => {
+                let plan = replacement::prepare_audio(project, index, document, targets, xml)?;
+                let branches =
+                    index.allocate_score_branches(plan.iter().map(|(source, clip)| {
+                        ScoreNode(ScoreNodeKind::Clip {
+                            clip,
+                            slot: source.path[2],
+                        })
+                    }))?;
+                let swaps = plan
+                    .into_iter()
+                    .zip(branches)
+                    .map(|((source, clip), keys)| replacement::AudioSwap {
+                        layer: source.layer,
+                        slot: source.path[2],
+                        keys,
+                        clip,
+                    });
+                replacement::swap_audio(&mut project.score, index, document, swaps)
+            }
             SelectionAction::Edit(SelectionEdit::Transform { targets, transform }) => {
                 let (sources, _) = resolve_targets(
                     score,
@@ -436,6 +464,9 @@ impl ProjectDocument {
                 Inverse::Replace { remove, restore } => {
                     transform::replace(score, index, document, remove, restore)
                 }
+                Inverse::Audio(plan) => {
+                    replacement::swap_audio(score, index, document, plan.iter().cloned())
+                }
                 Inverse::Duration(plan) => duration_change(score, index, document, plan),
                 Inverse::Transform(plan) => transform::apply_starts(score, index, document, plan),
                 Inverse::Move(plan) => {
@@ -481,6 +512,7 @@ impl ProjectDocument {
             action,
             SelectionAction::Edit(
                 SelectionEdit::ReplaceWithBuffer { .. }
+                    | SelectionEdit::ReplaceTrackAudio { .. }
                     | SelectionEdit::PasteAsPolyObject { .. }
                     | SelectionEdit::Paste { .. }
                     | SelectionEdit::ConvertToPolyObject { .. }
@@ -492,6 +524,14 @@ impl ProjectDocument {
             match &inverse {
                 Inverse::Replace { remove, restore } => {
                     transform::replace(&mut project.score, index, document, remove, restore);
+                }
+                Inverse::Audio(plan) => {
+                    replacement::swap_audio(
+                        &mut project.score,
+                        index,
+                        document,
+                        plan.iter().cloned(),
+                    );
                 }
                 Inverse::Remove(keys) => {
                     remove(&mut project.score, index, document, keys);
@@ -623,8 +663,7 @@ fn resolve_selection<'a>(
     resolve_targets(score, index, document, targets, false)
 }
 
-// Only geometry transforms accept audio. Other commands must still resolve
-// every member to a SoundObject before preparing a structural edit.
+// Clip-aware commands validate the accepted kinds after resolving the entire selection.
 fn resolve_targets<'a>(
     score: &Score,
     index: &IdentityIndex,

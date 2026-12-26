@@ -1,10 +1,112 @@
 //! Build and validate detached replacements before consuming any placement.
 use super::super::{SoundLayer, structure::NewPlacement};
 use super::*;
+use crate::project::{ClipKey, audio_clip::AudioClip, xml::Element};
 
 // Same detached XML expansion budget as Clips placement. Apply it before
 // parsing even once for menu preflight or cloning a destination payload.
 const MAX_COPIED_XML_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Retained, Clone, Debug)]
+pub(super) struct AudioSwap {
+    pub(super) layer: NodeId,
+    pub(super) slot: usize,
+    pub(super) keys: DetachedKeys,
+    pub(super) clip: AudioClip,
+}
+
+impl ProjectDocument {
+    /// Validate the same detached payload and destinations as command submission.
+    pub fn can_replace_track_audio(&self, targets: &[String], xml: &str) -> bool {
+        self.project().is_some_and(|project| {
+            prepare_audio(project, &self.identities, &self.document, targets, xml).is_ok()
+        })
+    }
+}
+
+pub(super) fn prepare_audio(
+    project: &crate::project::BlueData,
+    index: &IdentityIndex,
+    document: &str,
+    targets: &[String],
+    xml: &str,
+) -> Result<Vec<(Source, AudioClip)>, EditError> {
+    let score = &project.score;
+    let (sources, _) = resolve_targets(
+        score,
+        index,
+        document,
+        targets.iter().map(String::as_str),
+        true,
+    )?;
+    if xml.len().saturating_mul(sources.len()) > MAX_COPIED_XML_BYTES {
+        return Err(EditError::LayerXmlLimit);
+    }
+    let nodes = Element::parsed_document(xml)
+        .map_err(|_| EditError::InvalidClipContent)?
+        .descendants()
+        .count();
+    if nodes.saturating_mul(sources.len()) > crate::project::xml::MAX_NODES as usize {
+        return Err(EditError::LayerXmlLimit);
+    }
+    let donor = AudioClip::from_buffer(xml)?;
+    let playback = project.track_audio_clock();
+    donor.track_edit_bounds(&score.context, playback.as_ref())?;
+    sources
+        .into_iter()
+        .map(|source| {
+            let destination = score
+                .placed_clip(&source.path)
+                .ok_or(EditError::InvalidClipTarget)?;
+            let (start, duration) =
+                destination.track_edit_bounds(&score.context, playback.as_ref())?;
+            checked_end(start, duration, &score.context)?;
+            let (clip, span) =
+                donor.replacement_at(destination, &score.context, playback.as_ref(), duration)?;
+            checked_end(start, span, &score.context)?;
+            Ok((source, clip))
+        })
+        .collect()
+}
+
+// History restores both the exact detached identities and the authored slot.
+// Never remove and append: each clip also owns an interleaving boundary.
+pub(super) fn swap_audio(
+    score: &mut Score,
+    index: &mut IdentityIndex,
+    document: &str,
+    plan: impl Iterator<Item = AudioSwap>,
+) -> (Inverse, SelectionChange) {
+    let document = Arc::<str>::from(document);
+    let mut inverse = Vec::with_capacity(plan.size_hint().0);
+    let mut targets = Vec::with_capacity(plan.size_hint().0);
+    for AudioSwap {
+        layer,
+        slot,
+        keys,
+        clip,
+    } in plan
+    {
+        let key = index.children(layer)[slot];
+        let path = index
+            .score_path(key, Kind::Clip)
+            .expect("validated Track slot");
+        let value = score.placed_clip_mut(&path).expect("validated audio clip");
+        let old = std::mem::replace(value, clip);
+        targets.push(ClipKey::new(&document, keys.id()).to_opaque_id());
+        let previous = index.swap_track_clip(layer, slot, keys);
+        inverse.push(AudioSwap {
+            layer,
+            slot,
+            keys: previous,
+            clip: old,
+        });
+    }
+    (
+        Inverse::Audio(inverse.into()),
+        SelectionChange::Added { targets },
+    )
+}
 
 impl ProjectDocument {
     /// Menu preflight shares the command's target and reference checks.

@@ -224,6 +224,7 @@ struct SelectionCase {
     row: usize,
     delta: Option<f64>,
     transform: Option<SelectionTransform>,
+    replacement: Option<String>,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -983,37 +984,56 @@ fn exercise_selection(
         row,
         delta,
         transform,
+        replacement,
     }: SelectionCase,
     diagnostics: &Value,
     name: &str,
 ) -> Value {
     let before = selection_snapshot(doc);
-    if let Some(transform) = transform {
+    if transform.is_some() || replacement.is_some() {
         let initial = doc.keyed_score_timeline();
         let track = &initial[group].layers[row];
         let object = track.objects[0].target.clone().unwrap();
         let clip = track.clips[0].key.to_opaque_id();
         let other = initial[0].layers[0].objects[0].target.clone().unwrap();
+        let selection = |targets| match &replacement {
+            Some(xml) => SelectionEdit::ReplaceTrackAudio {
+                targets,
+                xml: xml.clone(),
+            },
+            None => SelectionEdit::Transform {
+                targets,
+                transform: transform.unwrap(),
+            },
+        };
+        let revision = doc.revision();
         for targets in [
             vec![clip.clone(), clip.clone()],
             vec![object.clone(), clip.clone(), other],
         ] {
-            let patch = doc.selection_patch(SelectionEdit::Transform { targets, transform });
+            let patch = doc.selection_patch(selection(targets));
             assert!(doc.submit(ProjectOperation::Selection(patch)).is_err());
         }
+        assert_eq!(doc.revision(), revision);
         assert_eq!(doc.keyed_score_timeline(), initial);
         assert_eq!(selection_snapshot(doc), before);
-        commit_selection(
-            doc,
-            SelectionEdit::Transform {
-                targets: vec![clip.clone(), object.clone()],
-                transform,
-            },
-        );
+        let targets = if replacement.is_some() {
+            vec![clip.clone()]
+        } else {
+            vec![clip.clone(), object.clone()]
+        };
+        let change = commit_selection(doc, selection(targets));
         let updated = doc.keyed_score_timeline();
         let moved = &updated[group].layers[row];
         assert_eq!(moved.objects[0].target.as_ref(), Some(&object));
-        assert_eq!(moved.clips[0].key.to_opaque_id(), clip);
+        let key = moved.clips[0].key.to_opaque_id();
+        if replacement.is_some() {
+            assert_ne!(key, clip);
+            assert_eq!(change, SelectionChange::Added { targets: vec![key] });
+            assert_eq!(moved.clips[1].key, track.clips[1].key);
+        } else {
+            assert_eq!(key, clip);
+        }
         assert_eq!(moved.clips[0].slot, track.clips[0].slot);
         let snapshot = |doc: &ProjectDocument| {
             let rows = doc.keyed_score_timeline();

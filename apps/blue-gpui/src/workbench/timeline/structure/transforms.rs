@@ -93,20 +93,27 @@ impl Timeline {
             return None;
         }
         let project = self.project.read(cx);
-        let replacement = project
-            .transport()
-            .filter(|_| !has_clips)
-            .and_then(|transport| {
-                let clipboard = project.score_clipboard()?;
-                (clipboard.entries.len() == 1
-                    && library_transfer::allows_score_clipboard(&transport.patch.document, cx)
-                    && project.history().is_some_and(|history| {
-                        history
-                            .document()
-                            .can_replace_score_selection(targets, clipboard)
-                    }))
-                .then(|| library_transfer::generation(cx))
-            });
+        let replacement = project.transport().and_then(|transport| {
+            if has_clips {
+                let donor = library_transfer::clip(cx)?;
+                return (donor.is_audio()
+                    && donor.document == transport.patch.document
+                    && project
+                        .history()?
+                        .document()
+                        .can_replace_track_audio(targets, &donor.xml))
+                .then(|| library_transfer::generation(cx));
+            }
+            let clipboard = project.score_clipboard()?;
+            (clipboard.entries.len() == 1
+                && library_transfer::allows_score_clipboard(&transport.patch.document, cx)
+                && project.history().is_some_and(|history| {
+                    history
+                        .document()
+                        .can_replace_score_selection(targets, clipboard)
+                }))
+            .then(|| library_transfer::generation(cx))
+        });
         Some(SelectionMenu {
             targets: targets.to_vec(),
             has_clips,
@@ -432,7 +439,11 @@ impl SelectionMenu {
         }
         if let Some(clipboard_generation) = self.replacement {
             menu = menu.item(clipboard_item(
-                "Replace with SoundObject in Buffer",
+                if self.has_clips {
+                    "Replace with AudioClip in Buffer"
+                } else {
+                    "Replace with SoundObject in Buffer"
+                },
                 ScoreClipboardRequest::ReplaceWithBuffer {
                     generation: clipboard_generation,
                 },

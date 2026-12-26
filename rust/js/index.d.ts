@@ -981,6 +981,7 @@ export type SelectionEdit =
   | { type: 'setSubjectiveDurationToObjective'; targets: string[] }
   | { type: 'convertToMachine'; target: string }
   | { type: 'pasteBsbAsMachine'; layer: string; start: number; clipboard: InstrumentClipboard }
+  | { type: 'replaceTrackAudio'; targets: string[]; xml: string }
   | { type: 'replaceWithBuffer'; targets: string[]; clipboard: ScoreClipboard }
   | { type: 'pasteAsPolyObject'; layer: string; start: number; clipboard: ScoreClipboard }
   | { type: 'transform'; targets: string[]; transform: SelectionTransform }

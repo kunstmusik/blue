@@ -633,6 +633,15 @@ Enable **Use Seed** for RandomAdd and RandomMultiply before rendering. The seed 
 
 ### Score selection transforms
 
+Copy one AudioClip in this project, then right-click a Track clip or a
+selection of Track clips and choose **Replace with AudioClip in Buffer**.
+Each replacement keeps its destination start and position in the Track.
+A plain clip takes the destination duration. An excerpt retains its source
+bounds, so it can change the length. The command is unavailable if the
+selection mixes kinds or the new timing cannot be represented safely.
+Undo restores the previous clips together. Copying a clip grants no access
+to its audio file.
+
 On Tracks, Shift-click SoundObjects and AudioClips or drag a rectangle around them. Right-click either selected item for **Follow the Leader**, **Reverse**, **Align** or **Shift…**. Shift-click toggles on release. Shift-drag keeps the existing unsnapped gesture. Use **Shift…** to move the mixed selection by a signed number of beats. Mixing Tracks and ordinary Score layers in one arrangement is unavailable.
 
 On Tracks, Reverse mirrors the occupied intervals and Align Center uses the center of the entire span. Both use the original widths. An Original-speed excerpt can span more or fewer beats after moving across a tempo change. Follow the Leader places each next item at the preceding item's new end.

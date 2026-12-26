@@ -1952,6 +1952,18 @@ export function checkClipEditing(project: BlueProject) {
       startBeat: 0,
     },
   });
+  const targets = [clip.target];
+  project.applySelection({
+    document,
+    revision,
+    op: { type: 'replaceTrackAudio', targets, xml: '<audioClip/>' },
+  });
+  project.applySelection({
+    document,
+    revision,
+    // @ts-expect-error Track audio replacement takes detached XML.
+    op: { type: 'replaceTrackAudio', targets, clipboard: project.copyScoreSelection(targets) },
+  });
   project.applyAudioClip({ ...clip, op: { type: 'move', startBeat: 2 } });
   project.applyAudioClip({ ...clip, op: { type: 'moveToTrack', layer: layer.key, startBeat: 3 } });
   project.applyAudioClip({

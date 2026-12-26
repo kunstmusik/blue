@@ -207,6 +207,7 @@ impl UndoOperation {
                 | SelectionEdit::ConvertToMachine { .. }
                 | SelectionEdit::PasteBsbAsMachine { .. }
                 | SelectionEdit::PasteAsPolyObject { .. }
+                | SelectionEdit::ReplaceTrackAudio { .. }
                 | SelectionEdit::ReplaceWithBuffer { .. }
                 | SelectionEdit::Transform { .. }
                 | SelectionEdit::ConvertToPolyObject { .. }

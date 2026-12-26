@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { GenericScore, beatsToDuration, beatsToTimePosition, readAudioClipScoreTempo } =
+const { AudioClip, GenericScore, beatsToDuration, beatsToTimePosition, readAudioClipScoreTempo } =
   referenceRequire('index.js');
 
 export function selectionEditCases({ add, canonical, replace }) {
@@ -78,6 +78,26 @@ export function selectionEditCases({ add, canonical, replace }) {
     '<subjectiveDuration type="SECONDS"><totalSeconds>1.5</totalSeconds></subjectiveDuration>' +
       '<audioTiming version="1" mode="original" endSeconds="1.5"/></audioClip>',
   );
+  const donor =
+    '<audioClip><name>Donor</name><audioFile>media/take.wav</audioFile>' +
+    '<numChannels>2</numChannels><audioDuration>6</audioDuration><fileStart>0.25</fileStart>' +
+    '<startTime>16</startTime>';
+  for (const [name, project, duration] of [
+    ['plain', mixed, '<duration>2</duration>'],
+    [
+      'bounded Original with Global Score tempo',
+      bounded,
+      '<subjectiveDuration type="SECONDS"><totalSeconds>1</totalSeconds></subjectiveDuration>' +
+        '<audioTiming version="1" mode="original" endSeconds="1.25"/>',
+    ],
+  ]) {
+    const replacement = donor + duration + '<fadeIn>0.1</fadeIn></audioClip>';
+    add(
+      'selection edit replaces Track audio ' + name,
+      replace(project, '</track>', replacement + '</track>'),
+      { selectionCase: { group: 1, row: 0, replacement } },
+    );
+  }
   add('selection edit on interleaved Track bounded Original with Global Score tempo', bounded, {
     selectionCase: { group: 1, row: 0, transform: { kind: 'reverse' } },
   });
@@ -102,7 +122,7 @@ const trackStarts = {
 
 export function selectionReference(
   project,
-  { group, row, delta = 2, transform },
+  { group, row, delta = 2, transform, replacement },
   reload,
   timelineReference,
 ) {
@@ -115,13 +135,22 @@ export function selectionReference(
     csd: compilePair(p, () => p.saveToString()),
   });
   const before = capture(project);
-  if (transform) {
-    // Apply the reference starts through the live TypeScript placement model.
-    // Preserve authored slots, including the unselected trailing object.
-    for (const [slot, beat] of trackStarts[transform.kind].entries()) {
-      const item = first[slot];
-      const start = item.getStartTime();
-      item.setStartTime(beatsToTimePosition(beat, start.getTimeBase(), context));
+  if (transform || replacement) {
+    if (replacement) {
+      // Electron's patch-score.ts copies a source clip and overrides placement,
+      // except that a bounded excerpt retains its own duration. Keep the slot.
+      const clip = AudioClip.copyFrom(first[3]);
+      clip.setStartTime(first[1].getStartTime());
+      if (!clip.getExcerpt()) clip.setSubjectiveDuration(first[1].getSubjectiveDuration());
+      first.splice(1, 1, clip);
+    } else {
+      // Apply the reference starts through the live TypeScript placement model.
+      // Preserve authored slots, including the unselected trailing object.
+      for (const [slot, beat] of trackStarts[transform.kind].entries()) {
+        const item = first[slot];
+        const start = item.getStartTime();
+        item.setStartTime(beatsToTimePosition(beat, start.getTimeBase(), context));
+      }
     }
     const snapshot = (p) => {
       const current = p.getScore();
