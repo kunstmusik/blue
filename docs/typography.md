@@ -1,8 +1,11 @@
 # Blue Application Typography Guide
 
 This document is the canonical design authority for application typography in Blue.
-All user interface work in the Blue repository must align with the rules, catalog,
-ownership boundaries, and validation requirements defined here.
+Apply the catalog to all Rust/GPUI windows and drawn surfaces alongside the
+[desktop design standard](../DESIGN.md#gpui-ports). Electron remains the visual
+reference. Its CSS examples, tooling and exception registry apply to that renderer.
+The [original normalization specification](../specs/082-normalize-app-typography/spec.md)
+records the role choices.
 
 ## 1. Authority, Scope, and HIG Rationale
 
@@ -12,6 +15,7 @@ text styles.
 ### Logical Unit Mapping
 
 - In Apple macOS HIG, text styles are specified in typographic points (pt).
+- In GPUI, map each point to one logical design pixel at Actual Size on every desktop.
 - In Blue's Chromium/Electron renderer at 100% application zoom (Actual Size), 1 typographic point
   maps **one-to-one to 1 CSS logical pixel (px)** (device-independent pixel).
 - Physical point-to-pixel conversions (e.g. 1 pt = 1.333 px) are **not** applied to interface metrics.
@@ -26,8 +30,9 @@ text styles.
 
 ## 2. Approved Semantic Typography Catalog
 
-Blue uses a single semantic token layer with **exactly seven roles** and **six distinct metric pairs**.
-Headline and Body intentionally share size and line-height metrics, distinguishing hierarchy through weight.
+Blue defines **exactly seven roles** and **six distinct metric pairs**.
+Headline and Body share metrics and differ by weight. Regular is 400, Semibold 600 and Bold 700.
+The utility and CSS columns identify Electron equivalents.
 
 | Role            | Utility                 | CSS Variable              |  Size | Line Height | Default Weight | Allowed Emphasis  | Usage                                                              |
 | --------------- | ----------------------- | ------------------------- | ----: | ----------: | -------------- | ----------------- | ------------------------------------------------------------------ |
@@ -38,6 +43,21 @@ Headline and Body intentionally share size and line-height metrics, distinguishi
 | **Body**        | `text-role-body`        | `--text-role-body`        | 13 px |       16 px | Regular        | Regular, Semibold | Default controls, menus, inputs, lists, tables, code, output       |
 | **Callout**     | `text-role-callout`     | `--text-role-callout`     | 12 px |       15 px | Regular        | Regular, Semibold | Secondary labels, shortcuts, badges, helper text, compact controls |
 | **Subheadline** | `text-role-subheadline` | `--text-role-subheadline` | 11 px |       14 px | Regular        | Regular, Semibold | Dense canvas, ruler, timeline, mixer, and graph annotations only   |
+
+### Applying roles in GPUI
+
+Use [bundled Roboto](../apps/blue-gpui/src/fonts.rs) for controls and the
+monospace family for code and technical readouts. Apply the role's size,
+weight and line height together. Use [unit](../apps/blue-gpui/src/style.rs)
+for scalable dimensions, including the line box. At pixel-only drawing
+boundaries use the same resolved font, baseline and advances for layout,
+paint and input. Check fallback faces and actual weight selection.
+
+Use Body 13/16 Regular in a field, Headline 13/16 Bold for its group heading
+and Callout 12/15 Regular for a shortcut. A ruler label can use Subheadline
+11/14. A narrow input still needs Body. For a tighter single-line box in a
+control or graphic, document the surface and reason and verify centering,
+ascenders, descenders and focus at supported zoom levels. Keep the role size.
 
 ### Companion Line-Height Variables
 
@@ -80,6 +100,12 @@ Assign typography roles based on **semantic purpose**, never container dimension
 
 ## 4. Inheritance and Body Baseline
 
+In GPUI, establish Body in each window, including empty and recovery states.
+Check Kit defaults and custom drawing explicitly. The rem base is a layout
+conversion factor, independent of the Body size.
+
+In Electron:
+
 - The global `body` selector in `packages/blue-app/src/renderer/styles/index.css` sets:
   ```css
   font-size: var(--text-role-body);
@@ -96,20 +122,20 @@ Assign typography roles based on **semantic purpose**, never container dimension
 
 ### Font Families
 
-- **Proportional**: Roboto (`'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`). The `--font-app` token owns the application stack, including Dockview and inline BlueX7 diagrams. Each renderer entry point, including Settings, loads the bundled Roboto weights. Standalone BlueX7 SVG files retain their own fallback stack because styles are not inherited into image documents.
+- **Proportional**: Roboto (`'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`). In Electron the `--font-app` token owns the application stack, including Dockview and inline BlueX7 diagrams. Each renderer entry point, including Settings, loads the bundled Roboto weights. Standalone BlueX7 SVG files retain their own fallback stack because styles are not inherited into image documents.
 - **Monospaced**: Established monospaced font stack for code editors, REPL, output console, tracker, and code annotations.
 - Monospaced text uses the same semantic role sizes (e.g. Body 13 px for code editor and REPL, Callout 12 px for compact code hints).
 
 ### Weight and Hierarchy
 
-- **Headline** must be styled with `font-bold` at its call sites.
-- Other roles use `font-normal` (default) or `font-semibold` for emphasis.
+- **Headline** requires Bold (Electron `font-bold`).
+- Other roles default to Regular. Use only the emphasis allowed in the catalog.
 - Weight, letter spacing, or color may express hierarchy, but must never introduce an undeclared font size.
 
 ### Contrast and Opacity
 
 - **Contrast authority**: Contrast thresholds, non-text contrast, alpha compositing, and semantic color ownership are governed by [`docs/color-accessibility.md`](color-accessibility.md).
-- **Contrast ratio**: Normal text across all approved roles below 26 px (Caption, Metadata, Callout, Body, Title, Section Header) must meet at least **4.5:1** (target >= **4.75:1**) against its rendered background. The 26 px Large Title role must meet at least **3:1** (target >= **3.25:1**). Thresholds are never rounded up.
+- **Contrast ratio**: Normal text across all approved roles below 26 px must meet at least **4.5:1** (target >= **4.75:1**) against its rendered background. The 26 px Large Title role must meet at least **3:1** (target >= **3.25:1**). Thresholds are never rounded up.
 - **Opacity**: Secondary text must not use opacity below **50%** to communicate hierarchy.
 - **State cues**: Disabled/inactive states must remain distinguishable without using font-size reductions or low contrast as the sole differentiator. Color must not be the only visual indicator (see [`docs/color-accessibility.md`](color-accessibility.md)).
 
@@ -148,13 +174,14 @@ User-selected or imported font values stored in `.blue` projects (e.g. BSB label
 custom font sizes 1–200) are **canonical project data**.
 
 - Project loading, saving, serialization, and rendering must **never** clamp, coerce, or normalize these values to the application catalog.
-- These data-transport paths are tracked as explicit exceptions in the registry below.
+- Measure nested BSB content using the [authored geometry rules](../DESIGN.md#appearance-and-geometry).
+- Electron data-transport paths are tracked in the registry below.
 
 ### Non-Text Graphics and Glyphs
 
-- Prefer **Lucide/SVG icons** (`lucide-react`) over textual glyphs (e.g. `×` for close).
+- Prefer **Lucide/SVG icons** (Electron `lucide-react`) over textual glyphs (e.g. `×` for close).
 - Non-text graphical glyphs that carry no reading role may be registered as non-text exceptions.
-- Any interactive glyph control must provide an accessible name (`aria-label` or `title`).
+- Any interactive glyph control must provide an accessible name.
 
 ---
 
@@ -243,7 +270,17 @@ ctx.fillText(label, x, y);
 
 ## 9. Validation and Quality Gates
 
-### Automated Checks
+### GPUI verification
+
+For each changed surface, record role assignments, measured line boxes,
+exceptions and matched captures in [design evidence](../DESIGN.md#evidence-and-exceptions).
+Exercise dense and constrained layouts, keyboard focus, fallback text and
+pointer alignment at 50%, 100%, 200% and 300% zoom. Check Actual Size on
+standard and high density displays. Record untested conditions. Use focused
+geometry and interaction tests where possible. The Electron scanner covers
+only renderer source and cannot establish GPUI compliance.
+
+### Electron automated checks
 
 1. **Static Typography Audit**:
 
@@ -269,9 +306,9 @@ ctx.fillText(label, x, y);
    pnpm --filter @blue/app test
    ```
 
-### Visual Acceptance Matrix
+### Electron Visual Acceptance Matrix
 
-Execute the 10 visual acceptance cases (V01–V10) documented in `contracts/visual-acceptance.md`
+Execute the 10 visual acceptance cases (V01–V10) documented in the [visual contract](../specs/082-normalize-app-typography/contracts/visual-acceptance.md)
 under both **macOS Retina (D1, DPR >= 2)** and **Standard Density (D2, DPR = 1)** at 100% zoom,
 and verify 50%, 100%, 200%, 300% zoom matrices.
 
@@ -283,7 +320,7 @@ Whenever application typography roles, metrics, ownership boundaries, or excepti
 changed in the codebase:
 
 - `docs/typography.md` **must** be updated in the same change.
-- The exception registry below **must** reflect exact source paths, expressions, and counts.
+- The Electron exception registry below **must** reflect exact source paths, expressions, and counts.
 - `AGENTS.md` must continue pointing to this guide.
 
 ---

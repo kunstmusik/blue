@@ -1,6 +1,6 @@
 # Color and Contrast Accessibility
 
-This document is the authority for semantic color ownership, contrast thresholds, focus styling, non-color visual cues, exception policies, and validation commands across Blue Electron renderer surfaces.
+This guide governs semantic color ownership, contrast, focus, non-color cues and exceptions for Rust/GPUI and Electron. CSS examples, renderer audits and browser checks apply to Electron. For GPUI use the [desktop design standard](../DESIGN.md#gpui-ports) and its verification requirements.
 
 ## 1. Color Ownership Boundaries
 
@@ -8,7 +8,7 @@ Blue maintains an intentional, strict boundary between **application-owned chrom
 
 1. **Application-Owned Chrome**:
    - Navigation bars, toolbars, panel headers, settings, dialogs, status surfaces, standard form inputs, menus, and toasts.
-   - All colors and contrast ratios in this domain are governed by application semantic tokens defined in `packages/blue-app/src/renderer/styles/index.css`.
+   - Use semantic colors from the [local GPUI theme and palette](../apps/blue-gpui/src/style.rs) in Rust. The [Electron stylesheet](../packages/blue-app/src/renderer/styles/index.css) owns Electron tokens.
    - Must conform to the WCAG 2.2 AA contrast and focus thresholds defined in this document.
 
 2. **Project-Authored Content**:
@@ -30,11 +30,11 @@ All governed application-owned UI must satisfy WCAG 2.2 AA minimum contrast rati
 
 ### Contrast Floors
 
-| Category                               | Minimum WCAG Ratio | Target Design Headroom | Applicable Surfaces                                                                                                                                                                                                            |
-| -------------------------------------- | ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Normal Text**                        | **4.5:1**          | **>= 4.75:1**          | All approved typography roles below 26 px: Caption (11 px), Metadata (12 px), Callout (12 px), Body (13 px), Title (16 px), Section Header (20 px). Also includes placeholders, labels, table cells, and code editor comments. |
-| **Large Text**                         | **3:1**            | **>= 3.25:1**          | Only the Large Title role (26 px) qualifies under Blue's typography catalog.                                                                                                                                                   |
-| **Non-Text Information** (WCAG 1.4.11) | **3:1**            | **>= 3.25:1**          | Essential component boundaries (active/resting borders for inputs, buttons, sliders), graphical objects, active states, and author-supplied focus rings.                                                                       |
+| Category                               | Minimum WCAG Ratio | Target Design Headroom | Applicable Surfaces                                                                                                                                                                 |
+| -------------------------------------- | ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Normal Text**                        | **4.5:1**          | **>= 4.75:1**          | All roles below 26 px in the [seven-role catalog](typography.md#2-approved-semantic-typography-catalog). Also includes placeholders, labels, table cells, and code editor comments. |
+| **Large Text**                         | **3:1**            | **>= 3.25:1**          | Only the Large Title role (26 px) qualifies under Blue's typography catalog.                                                                                                        |
+| **Non-Text Information** (WCAG 1.4.11) | **3:1**            | **>= 3.25:1**          | Essential component boundaries (active/resting borders for inputs, buttons, sliders), graphical objects, active states, and author-supplied focus rings.                            |
 
 ### Compositing and Directionality
 

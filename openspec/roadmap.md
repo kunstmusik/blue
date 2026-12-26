@@ -344,6 +344,25 @@ Use the Phase 165 findings to set priorities. Before expanding the Workbench, re
 - **[Phase 179. Performance and long sessions.](specs/rust-development/evidence.md#phase-179-portable-model-measurements-and-retirement)** Recorded opt-in native Rust and live TypeScript XML and CSD timings, plus deterministic console retirement and native zoom restart checks. Measure matched desktop startup, memory, timeline and dense editor latency, history growth, compile-to-audio, stop/replay, live controls, render throughput and cancellation. Check long-session worker exit and resource retention. Revisit structural sharing only where measurements justify it.
 - **[Phase 180. Migration decision review.](specs/rust-development/migration-readiness.md)** Electron remains the release default. Keep the composition round trip, physical and platform release blockers, rollback and candidate qualification visible. Release selection and Electron archival require separate decisions. External command permissions beyond the approved Render and Open command, MCP writes and runtime tools, and production Blue Share authorization each require separate approval.
 
+### Canonical Rust design and follow-on work
+
+Use the [Blue design system](../DESIGN.md#gpui-ports) and [typography guide](../docs/typography.md). Rust owns the desktop design. Keep Electron as the visual reference. The release decision remains separate.
+
+- **181** Establish contributor and OpenSpec rules for sizing, typography, layout and documented differences.
+- **182** Implement semantic type roles, line heights, weights and automated regression checks.
+- **183** Standardize control styles, spacing, menus, tabs and split affordances.
+- **184** Align workbench, docking, transport and Score geometry using matched views.
+- **185** Audit all panel routes and editors, correct discrepancies and verify authored BSB geometry.
+- **186** Make visual and accessibility regression checks repeatable. Keep physical qualification separate.
+
+Continue by workflow depth in this order. Use separate changes with concrete examples and record dispositions in the [inventory](electron-parity.md).
+
+1. Editor depth — specialized instrument, BSB, JMask, Tracker and Machine editing.
+2. Live playback and media — controls, scheduling, Clips, source editing and device behavior.
+3. Composition compatibility — open, edit, save, interchange, replay and compare audio with per-project grants.
+4. Desktop polish — keyboard, focus, menus, docking, layout and accessibility.
+5. Reliability and performance — recovery, session retirement and measured large-project responsiveness.
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.

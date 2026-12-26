@@ -1,4 +1,11 @@
 <!-- Sync Impact Report
+7.0.0 to 7.1.0, 2026-12-25. Expand the GPUI review rules so new work
+has consistent design targets even when Electron's rendering varies.
+Synchronize the design and typography guides, contributor guidance and
+OpenSpec requirements. Preserve matched comparisons and release defaults.
+-->
+
+<!-- Sync Impact Report
 6.1.0 to 7.0.0, 2026-12-20. The owner approved replacing Principle IV’s
 blanket desktop JavaScript prohibition so trusted projects can use scripted
 music and the console. Require an independent grant, bounded native VM
@@ -268,6 +275,13 @@ Rust parity work MUST start with the relevant Electron or TypeScript source. Use
 TypeScript implementation for differential checks. Where Electron lacks the behavior, consult
 Java Blue and document the basis for the chosen behavior.
 
+For new and changed desktop UI the [Rust/GPUI design standard](../DESIGN.md#gpui-ports)
+and [typography guide](../docs/typography.md) are canonical. Changes MUST preserve
+authored presentation data and apply semantic roles, accessible states and shared
+layout and input geometry to application controls. Electron remains the visual
+reference. Resolve conflicting visual details in favor of the standard and
+record the difference. Rule changes MUST update the guides in the same review.
+
 For GPUI ports, inspect Electron components, styles, theme definitions and rendered screenshots
 before implementation. Before delivery, compare screenshots of both running apps at matched
 viewport width, display scale, zoom, theme, project and interaction state. Verify layout,
@@ -349,4 +363,4 @@ Code review MUST treat an unexplained MUST violation as blocking. A necessary ex
 documented in the change design with the rejected compliant alternative and
 MUST receive explicit project-owner approval.
 
-**Version**: 7.0.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-20
+**Version**: 7.1.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-25

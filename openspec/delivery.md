@@ -11,6 +11,8 @@ Read the [root guidance](../AGENTS.md), scoped instructions and [constitution](c
 
 ## Record the baseline
 
+Review [the Rust design contract](../DESIGN.md#gpui-ports) and [typography roles](../docs/typography.md) for all visible changes. Record the chosen roles, control sizes, focus and disabled states, and any exceptions for authored content.
+
 Before a visible port, inspect the running Electron view and its source. In `design.md` use `## Electron UI reference`. Include an exact source path under `packages/blue-app/`, Git revision, screenshot or capture observations, controls in order, dimensions, theme, icons and intended differences. Record the project, interaction state, platform, viewport, display scale and zoom. If Electron has no equivalent behavior, identify the closest existing view for style, explain the gap and follow the [parity reference rules](constitution.md#parity-references). For work with no visible change use `## UI scope` followed by `No visible change.` and a concrete reason instead.
 
 Add `## Constitution and license review` to the design. Recheck the principles after design. Cite provenance, scope and packaging impact as required by [Principle VI](constitution.md#vi-license-boundaries-and-source-provenance). Original work confined to an existing license scope needs only a short statement.

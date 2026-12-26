@@ -3,8 +3,9 @@ skillsScope: project
 
 context: |
   Blue 3 is a composition environment for Csound. New development targets
-  apps/blue-gpui and rust/. Electron in packages/ takes precedence over Java
-  for Rust behavior and GPUI appearance. The live
+  apps/blue-gpui and rust/. Rust owns the desktop design contract in DESIGN.md
+  and docs/typography.md. Use Electron as the visual reference and prefer its
+  behavior over Java. Document and verify intentional differences. The live
   TypeScript data package is the executable compatibility reference.
   Read AGENTS.md, local AGENTS.md files, openspec/constitution.md and LICENSING.md.
   Follow openspec/delivery.md and consult openspec/roadmap.md for provisional priorities.

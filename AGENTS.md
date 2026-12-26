@@ -38,6 +38,10 @@ Prefer existing abstractions and maintained cross-platform Rust libraries for na
 - The existing Node helper is a temporary exception for Unified Libraries and Blue Share. Maintain those operations without adding services or expanding the helper's responsibilities.
 - Keep existing pnpm workflows, Electron maintenance, live TypeScript comparisons and WASM tests available. Prefer native build and packaging tools. Before adding any new Node requirement, obtain explicit project-owner approval and record the scope, rationale, approval and removal plan in the [OpenSpec design](openspec/delivery.md#review-dependencies).
 
+## Desktop design
+
+Before choosing or changing UI typography, read [the typography guide](docs/typography.md). Follow its seven roles and the [Rust/GPUI design standard](DESIGN.md#gpui-ports) for new or changed desktop surfaces. Electron supplies the visual baseline. Record departures and matched comparisons in OpenSpec. Update the guides with any rule changes in the same review.
+
 ## Shared rules
 
 - For the Rust port, follow the current Electron application when it differs from Java. Start with the relevant source under `packages/` and use live TypeScript in differential tests. For GPUI, inspect rendered Electron screenshots and verify theme, layout and styling against matched GPUI screenshots before delivery. Explain and test intentional differences.

@@ -3,7 +3,7 @@ version: alpha
 name: Blue
 description: >-
   Dark, professional design system for Blue, a visual composition environment
-  for Csound. GPUI ports follow the running Electron app. The original palette
+  for Csound. Rust and GPUI define the design standard. Electron supplies the visual reference. The original palette
   came from Java Blue's toolbar and tab controls. Preserve the dense,
   keyboard-first layout of the current composition workspace.
 colors:
@@ -158,11 +158,68 @@ components:
 
 ## GPUI ports
 
-Use the running Electron app as the source for layout, control order, icon variants, copy, colors and interaction states. The CSS and browser tooling below describe Electron. Before implementation read the actual component and [theme tokens](packages/blue-app/src/renderer/styles/index.css), capture the view and record its revision, reference bounds, spacing and deliberate omissions in the [change design](openspec/delivery.md#record-the-baseline).
+This is the canonical desktop design standard for new and changed Rust/GPUI
+surfaces. Electron remains the shipped default and the visual reference. Use
+its running UI for composition, control order, copy, icons and interaction.
+Where a detail conflicts with this standard, follow the standard and record
+why the result differs. These targets do not certify existing views.
 
-- Compare [GPUI typography](apps/blue-gpui/src/fonts.rs) and theme values with Electron. Register the bundled Roboto faces, retain monospace code and time readouts where used, and preserve authored Blue Synth Builder font choices. Check disabled, hover, focus and active states.
-- [App zoom](apps/blue-gpui/src/zoom.rs) updates both theme font sizes. Size scalable controls in rems. Resolve pixel-only custom geometry once for painting and input. Document fixed hairlines. Keep timeline and editor magnification independent.
-- Match the project, interaction, width, display scale, app zoom and theme in both running apps. Compare narrow and wide windows and supported zoom extremes. Record geometry, differences and unverified platforms. See the [transport comparison](openspec/specs/desktop-workbench/evidence.md#electron-transport-comparison) for an example.
+### Density and controls
+
+Keep the Score and editors central, with auxiliary panels at the edges. Use
+a 4-unit spacing base, 4 for related controls, 8 between clusters and 12–16
+for larger section insets. At Actual Size use these logical pixel targets.
+
+- Reserve 35 for panel tab height and a 3-unit active edge. Keep focus visible independently of the active tab.
+- Center a 16-unit transport icon in a 36 × 36 toolbar button. Give icon actions an accessible name and toggles a visible pressed state.
+- Allow 28–32 for typical menu row height, with the command at left and shortcut aligned at right. Keep the active row visible during keyboard traversal.
+- Start Mixer strips at 88 wide. Scroll adjacent strips together and keep values aligned with their controls.
+
+Size other fields and rows from the [typography catalog](docs/typography.md#2-approved-semantic-typography-catalog),
+padding and the measured control. Use Body by default. Keep dense annotations
+readable by thinning marks. Let panels reflow, wrap or scroll before clipping
+actions. Expose the full text of truncated values. Preserve keyboard access
+in constrained, docked and floating windows.
+
+### Appearance and geometry
+
+Use [semantic colors and sizing](apps/blue-gpui/src/style.rs) and the
+[color and focus rules](docs/color-accessibility.md). Check actual composited
+foregrounds and surfaces at rest, hover, press, selection, focus and disabled
+states. Keep a visible 2-unit keyboard focus indicator. Distinguish invalid,
+busy and unavailable actions with words, icons or shape as well as color.
+Check empty, failure and recovery paths alongside populated views.
+
+Use `unit` for scalable metrics and `scale` only at pixel boundaries. Apply
+[app zoom](apps/blue-gpui/src/zoom.rs) once across windows, independently of
+display scale and editor or timeline magnification. Share resolved bounds
+between measurement, drawing, clipping, hit testing and scrolling. Invalidate
+stale geometry and gestures on relayout. Document fixed device hairlines.
+
+Preserve authored Score and BSB colors, fonts, positions and configured sizes.
+Resolve actual BSB widget bounds with the rendered font and control metrics.
+Work from the innermost group out, including child offsets, extents, group
+title and padding in minimum bounds. Use the result for design handles and
+performance input without writing measured sizes back into the project.
+Test nested groups, missing fonts, bold/italic, zoom and edge hits. App-owned
+readouts, property sheets and editor chrome still follow the standard.
+
+### Evidence and exceptions
+
+Before implementation inspect Electron source, [theme](packages/blue-app/src/renderer/styles/index.css)
+and a running capture. Record revision, bounds, state and omissions in the
+[change design](openspec/delivery.md#record-the-baseline). Compare both running
+apps at matched viewport, project, theme, display scale, zoom and interaction
+state. Include normal and constrained layouts, Actual Size and zoom extremes.
+Check keyboard and pointer behavior as well as appearance. For a new surface
+without a counterpart record the nearest reference and the missing comparison.
+
+The feature owner records captures, measured differences, affected platforms,
+tests and open checks in capability evidence. The reviewer checks each
+departure. Identify the surface, reason, rejected alternative, verification
+and follow-up for exceptions. Obtain [required approval](openspec/constitution.md#governance)
+for any constitutional exception. Keep missing comparisons unverified.
+See the [transport comparison](openspec/specs/desktop-workbench/evidence.md#electron-transport-comparison).
 
 ## Overview
 
@@ -177,21 +234,10 @@ low-glare dark palette, 13px working text, and information density (compact
 controls, tight lists, monospace time/level values). Depth comes from layered
 surface gradients and hairline borders, not heavy drop shadows.
 
-**Canonical sources:** token values live in
-`packages/blue-app/src/renderer/styles/index.css` (Tailwind 4 `@theme`);
-typography rules are governed by `docs/typography.md`. This file distills
-them for agents; when the sources disagree, the sources win. Color, contrast,
-focus, and authored-content boundaries are governed by
-[docs/color-accessibility.md](docs/color-accessibility.md).
-
-Keep this file as a small orientation guide for UI changes. Its YAML follows
-[Google's DESIGN.md format](https://github.com/google-labs-code/design.md)
-and records a representative subset of the implemented tokens, not a second
-runtime theme. Component entries summarize common fills and foregrounds;
-they do not encode gradients, borders, or every state. Spacing and rounding
-entries describe common dimensions, not custom CSS tokens or exhaustive scales.
-When changing the represented design, update this summary alongside its sources.
-This review is based on source inspection, not a rendered visual acceptance run.
+The front matter summarizes design targets using [DESIGN.md format](https://github.com/google-labs-code/design.md).
+Update it alongside the guides when changing these targets. The implementation
+examples below describe the Electron reference, including its CSS, Dockview,
+browser tooling and component names. Rust owns its theme and controls locally.
 
 ## Colors
 
@@ -218,8 +264,8 @@ A navy surface hierarchy with one accent and a fixed text ladder.
   translucent blues reserved for list/canvas selection and menu highlight.
 
 The implemented application theme is **dark**; a light theme would require
-coordinated token and contrast work. The
-full token set (including BSB control, timeline, and pattern colors) lives in
+coordinated token and contrast work. The Electron
+token set (including BSB control, timeline, and pattern colors) lives in
 `styles/index.css`. Success, warning, and danger fills have matching
 `*-foreground` tokens; verify each rendered fill/foreground pair, including
 alpha compositing, against the color accessibility guide.
@@ -364,7 +410,7 @@ For implementation examples, start with
 [PlaybackControls.tsx](packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx),
 [SelectedCodeEditor.tsx](packages/blue-app/src/renderer/components/workbench/panels/editors/SelectedCodeEditor.tsx),
 and [toast-styles.ts](packages/blue-app/src/renderer/lib/toast-styles.ts).
-For UI changes, use `pnpm audit:renderer-theme` and
+For Electron UI changes, use `pnpm audit:renderer-theme` and
 `pnpm audit:renderer-typography`, plus the affected component tests and visual
 checks required by the canonical guides. A token summary alone does not certify
 rendered accessibility.

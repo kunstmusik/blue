@@ -461,3 +461,9 @@ Measured on Apple M3 Pro (12 cores, 18 GiB RAM, macOS) using the pinned toolchai
    - After `cargo clean --profile dev` in `rust/`: `rust/target/debug` dropped from **19G → 1.2G** (4.8G after full `pnpm rust:verify`), clean `blue-data` build + run took 38.16s, warm full rebuild dropped from **30.93s → 8.74–9.90s**, and warm single-suite `project4::` edit build + run took 6.72s (vs ~5.7s before). Full `pnpm rust:verify` passed (93 unit + 1,010 integration + 190 `blue-host` tests, 29 parity JS tests, 97 `rust/js` + corpus/generation tests, and 38 host CSD comparisons per target).
 4. **Dropped redundant `zoom-probe` build in `ui-verify`:**
    - Removed the duplicate `cargo build --locked --features zoom-probe` from `rust/dev.mjs` (`clippy --all-targets --features zoom-probe` already compiles and checks that configuration) and updated `apps/blue-gpui/README.md` and `rust/AGENTS.md`.
+
+## Phase 181 — Canonical Rust desktop design
+
+At `ecbd0b403`, [Spec 082](../../../specs/082-normalize-app-typography/spec.md) defined the typography roles, but enforcement covered Electron. Constitution 7.1.0 and [DESIGN.md](../../../DESIGN.md#gpui-ports) now assign design decisions to Rust and retain Electron as the visual comparison. No release or application behavior changed.
+
+The independent review found conflicting token ownership and retired type examples in the color guide. The guide now separates implementations and uses the seven-role catalog. Scoped formatting, link checks, the existing Electron typography audit and its 22 scanner tests, governance and OpenSpec checks passed. Runtime adoption and visual evidence belong to the subsequent desktop changes.
