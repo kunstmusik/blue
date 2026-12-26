@@ -1,0 +1,51 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Concurrent Track stretch</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement/>
+  <mixer>
+    <enabled>true</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelListGroups>
+      <channelList listName="Media" association="media-group">
+        <channel association="media-track">
+          <name>Signal</name><outChannel>Master</outChannel><level>0</level>
+          <effectsChain bin="pre"/><effectsChain bin="post"/>
+        </channel>
+        <channel association="other-track">
+          <name>Signal</name><outChannel>Master</outChannel><level>0</level>
+          <effectsChain bin="pre"/><effectsChain bin="post"/>
+        </channel>
+      </channelList>
+    </channelListGroups>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="60" curve="CONSTANT"/></tempoMap></timeContext>
+    <trackLayerGroup name="Media" uniqueId="media-group">
+      <tracks>
+        <track name="Signal" uniqueId="media-track">
+          <audioClip>
+            <name>Signal</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.125</fileStart><startTime>0.6</startTime><duration>0.8</duration>
+            <audioTiming version="1" mode="repitch" endSeconds="0.525" sourceBpm="120"/>
+          </audioClip>
+          <audioClip>
+            <name>Signal</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.125</fileStart><startTime>0.2</startTime><duration>0.8</duration>
+            <audioTiming version="1" mode="sync" endSeconds="0.525" sourceBpm="120"/>
+          </audioClip>
+        </track>
+        <track name="Signal" uniqueId="other-track">
+          <audioClip>
+            <name>Signal</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.125</fileStart><startTime>0.4</startTime><duration>0.8</duration>
+            <audioTiming version="1" mode="sync" endSeconds="0.525" sourceBpm="120"/>
+          </audioClip>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <renderStartTime>0</renderStartTime><renderEndTime>1.6</renderEndTime>
+</blueData>

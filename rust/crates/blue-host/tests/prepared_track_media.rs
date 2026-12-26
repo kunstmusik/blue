@@ -26,7 +26,13 @@ impl CaptureDirectory {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = env::temp_dir().join(format!("blue-track-{}-{nonce}", std::process::id()));
+        // Parallel cases can observe the same clock tick.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = env::temp_dir().join(format!(
+            "blue-track-{}-{nonce}-{serial}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -728,4 +734,354 @@ fn overlapping_original_readers_sum_under_small_tempo_steps_and_ramps() {
             "{curve}: overlapping readers differ from the independent sum"
         );
     }
+}
+
+const TWO_TRACKS: &str = include_str!("../../../fixtures/scheduled-two-track-stretch.blue");
+const FRAMES: usize = 76_800;
+
+fn two_track_disk(root: &CaptureDirectory, doc: &ProjectDocument, name: &str) -> Vec<[f64; 2]> {
+    let offline = compile_observed(doc, true, &root.options()).0.unwrap();
+    let csd = root.0.join(format!("{name}.csd"));
+    let path = root.0.join(format!("{name}.raw"));
+    fs::write(&csd, offline).unwrap();
+    let result = Command::new(root.config(None).executable)
+        .current_dir(&root.0)
+        .args(["--run-csound", "--", "--format=raw:double", "-o"])
+        .arg(&path)
+        .arg(&csd)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(bytes.len() % 16, 0);
+    let audio: Vec<_> = bytes
+        .chunks_exact(16)
+        .map(|pair| {
+            [0, 8].map(|offset| f64::from_le_bytes(pair[offset..offset + 8].try_into().unwrap()))
+        })
+        .collect();
+    // The offline end instrument may write a silent release after the render range.
+    assert!(audio[FRAMES..].iter().flatten().all(|v| v.abs() < 1e-12));
+    audio[..FRAMES].to_vec()
+}
+
+fn two_track_capture(root: &CaptureDirectory, doc: &ProjectDocument, name: &str) -> Vec<[f64; 2]> {
+    let config = root.config(None);
+    let options = root.options();
+    let plan = compile_playback_observed(doc, &options, CsdOptions::default())
+        .0
+        .unwrap();
+    let media =
+        blue_host::prepare_track_media_for_plan(doc, &options, Some(&config.executable), &plan)
+            .unwrap();
+    let path = root.0.join(format!("{name}.pcm"));
+    let mut run =
+        EngineSession::start_track_media_with_plan(root.config(Some(&path)), &media, &plan, 1)
+            .unwrap();
+    let private = env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(&run.launch_name()[..25]);
+    let copies = fs::read_dir(&private)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "wav")
+        })
+        .count();
+    assert_eq!(copies, 2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let done = loop {
+        let state = run.scheduled_state().unwrap();
+        if state.transport == ScheduledTransport::Completed {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(done.frame - done.origin_frame, FRAMES as u64);
+    assert!(private.is_dir());
+    run.stop().unwrap();
+    assert!(!private.exists());
+    stereo(&path)[done.origin_frame as usize..done.frame as usize].to_vec()
+}
+
+fn check_two_track_pcm(label: &str, actual: &[[f64; 2]], expected: &[[f64; 2]]) {
+    // Both paths use double precision. Compare the entire span with no shift or
+    // gain fit. The tolerances are below one 16-bit source step and allow DSP roundoff.
+    assert_eq!((actual.len(), expected.len()), (FRAMES, FRAMES));
+    for lane in 0..2 {
+        let mut peak = 0f64;
+        let mut energy = 0.;
+        for (a, b) in actual.iter().zip(expected) {
+            let error = (a[lane] - b[lane]).abs();
+            peak = peak.max(error);
+            energy += error * error;
+        }
+        let rms = (energy / FRAMES as f64).sqrt();
+        eprintln!("{label} lane {lane}: peak {peak:e}, rms {rms:e}");
+        assert!(peak < 1e-5 && rms < 1e-6);
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn two_track_stretch_sum_matches_independently_gated_offline_pcm() {
+    let root = CaptureDirectory::new();
+    fs::write(root.0.join("source.wav"), wave(1)).unwrap();
+    let capture = |name, muted: &str| {
+        let xml = TWO_TRACKS.replace(
+            &format!(r#"<channel association="{muted}">"#),
+            &format!(r#"<channel association="{muted}"><muted>true</muted>"#),
+        );
+        let doc = document(&xml, false);
+        let disk = two_track_disk(&root, &doc, name);
+        let pcm = two_track_capture(&root, &doc, name);
+        check_two_track_pcm(name, &pcm, &disk);
+        pcm
+    };
+    let combined = capture("combined", "");
+    let first = capture("first", "other-track");
+    let second = capture("second", "media-track");
+    let sum: Vec<_> = first
+        .iter()
+        .zip(&second)
+        .map(|(a, b)| [a[0] + b[0], a[1] + b[1]])
+        .collect();
+    check_two_track_pcm("sum", &combined, &sum);
+    for (signal, start, end) in [(&first, 9600, 67200), (&second, 19200, 57600)] {
+        assert!(
+            signal[..start]
+                .iter()
+                .chain(&signal[end..])
+                .flatten()
+                .all(|v| v.abs() < 1e-12)
+        );
+        for lane in 0..2 {
+            assert!(
+                signal[34_560..43_200]
+                    .iter()
+                    .any(|frame| frame[lane].abs() > 0.01)
+            );
+        }
+    }
+}
+
+#[test]
+fn two_track_plan_shares_only_derivatives_and_bounds_placements_before_io() {
+    let prepare = |xml: &str| {
+        let mut calls = 0;
+        let plan = document(xml, false)
+            .prepare_track_score(&mut |_| {
+                calls += 1;
+                Ok(blue_data::project::HostReply::Audio {
+                    path: "/verified/source.wav".into(),
+                    channels: 2,
+                    sample_rate: RATE,
+                    frames: u64::from(RATE),
+                })
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        plan.events
+    };
+    let events = prepare(TWO_TRACKS);
+    let [sync, other, repitch] = events.as_slice() else {
+        panic!("expected three placements")
+    };
+    assert_eq!(
+        [sync.start_beat, other.start_beat, repitch.start_beat],
+        [0.2, 0.4, 0.6]
+    );
+    assert_eq!(
+        [sync.source_order, other.source_order, repitch.source_order],
+        [1, 2, 0]
+    );
+    assert_ne!(sync.track_key, other.track_key);
+    assert_eq!(sync.track_key, repitch.track_key);
+    assert_eq!(sync.media_id, other.media_id);
+    assert_ne!(sync.media_id, repitch.media_id);
+    assert_eq!(sync.stretch, other.stretch);
+    assert_ne!(sync.stretch, repitch.stretch);
+    assert!(
+        events
+            .iter()
+            .all(|e| e.stretch.as_ref().unwrap().output_frames == 38_400)
+    );
+    let (head, last) = TWO_TRACKS.rsplit_once("<audioClip>").unwrap();
+    let (body, tail) = last.split_once("</audioClip>").unwrap();
+    let expanded = |count| {
+        format!(
+            "{head}{}{tail}",
+            format!("<audioClip>{body}</audioClip>").repeat(count)
+        )
+    };
+    let full = prepare(&expanded(62));
+    assert_eq!(full.len(), 64);
+    assert_eq!(
+        full.iter()
+            .map(|e| e.key)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        64
+    );
+    assert_eq!(
+        full.iter()
+            .map(|e| e.media_id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        2
+    );
+    assert!(
+        document(&expanded(63), false)
+            .prepare_track_score(&mut |_| panic!("over capacity"))
+            .unwrap_err()
+            .message
+            .contains("1–64")
+    );
+}
+
+#[test]
+fn two_track_tempo_variation_is_checked_per_pass_offline_and_per_profile_for_scheduling() {
+    let root = CaptureDirectory::new();
+    fs::write(root.0.join("source.wav"), wave(1)).unwrap();
+    for (curve, at, accepted) in [
+        ("CONSTANT", 0.45, false),
+        ("LINEAR", 0.45, false),
+        ("CONSTANT", 0.2, true),
+        ("CONSTANT", 1.4, true),
+        ("CONSTANT", 1.5, true),
+    ] {
+        let xml = TWO_TRACKS.replace("CONSTANT", curve).replace(
+            "</tempoMap>",
+            &format!(r#"<tempoPoint beat="{at}" tempo="60.01"/></tempoMap>"#),
+        );
+        let doc = document(&xml, false);
+        let err = doc
+            .prepare_track_score(&mut |_| panic!("unsupported clock"))
+            .unwrap_err();
+        assert!(err.message.contains("steps and ramps"), "{err}");
+        let offline = compile_observed(&doc, true, &root.options()).0;
+        if accepted {
+            let csd = offline.unwrap();
+            assert!(csd.contains("mincer") && csd.contains("aReadFraction"));
+        } else {
+            let err = offline.unwrap_err();
+            assert!(err.to_string().contains("constant project tempo"), "{err}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn two_track_second_worker_failure_cancellation_and_replacement_retire_both_derivatives() {
+    use blue_host::prepare_track_media_with_engine;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::atomic::Ordering;
+    let root = CaptureDirectory::new();
+    let source = root.0.join("source.wav");
+    fs::write(&source, wave(1)).unwrap();
+    fs::write(root.0.join("new.wav"), wave(-1)).unwrap();
+    let doc = document(TWO_TRACKS, false);
+    let engine = root.config(None).executable;
+    symlink(&engine, root.0.join("engine")).unwrap();
+    // Forward the first job to the real renderer. The second records its
+    // private directory before triggering the chosen interruption.
+    let wrapper = root.0.join("worker");
+    let log = root.0.join("stages");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+dir=${0%/*}
+if test -f "$dir/stages"; then
+    pwd >> "$dir/stages"
+    case "$(cat "$dir/action")" in
+      fail) exit 17 ;;
+      cancel) exec /bin/sleep 20 ;;
+      replace) mv "$dir/new.wav" "$dir/source.wav" ;;
+    esac
+else
+    pwd > "$dir/stages"
+fi
+exec "$dir/engine" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    for action in ["fail", "cancel", "replace"] {
+        fs::write(root.0.join("action"), action).unwrap();
+        let options = root.options();
+        let result = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| prepare_track_media_with_engine(&doc, &options, &wrapper));
+            if action == "cancel" {
+                while !worker.is_finished() {
+                    if fs::read_to_string(&log).is_ok_and(|text| text.lines().count() == 2) {
+                        options.cancelled.store(true, Ordering::Release);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            worker.join().unwrap()
+        });
+        match (action, result) {
+            ("fail", Err(TrackMediaPreparationError::Media(EngineError::Performance(_))))
+            | ("cancel", Err(TrackMediaPreparationError::Media(EngineError::Cancelled))) => (),
+            (
+                "replace",
+                Err(TrackMediaPreparationError::Media(EngineError::InvalidInput(message))),
+            ) => assert!(message.contains("changed during preparation")),
+            (_, Err(error)) => panic!("{action}: {error}"),
+            (_, Ok(_)) => panic!("{action} published a partial preparation"),
+        }
+        let stages = fs::read_to_string(&log).unwrap();
+        assert_eq!(stages.lines().count(), 2);
+        for path in stages.lines() {
+            assert!(!Path::new(path).exists(), "{action}: leaked {path}");
+        }
+        fs::remove_file(&log).unwrap();
+    }
+    let options = root.options();
+    let media = prepare_track_media_with_engine(&doc, &options, &engine).unwrap();
+    let path = root.0.join("stop.pcm");
+    let mut session =
+        EngineSession::start_track_media(root.config(Some(&path)), &media, 9).unwrap();
+    let private = env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(&session.launch_name()[..25]);
+    assert!(private.is_dir());
+    // Stop after all three readers have entered the overlapping passage.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = session.scheduled_state().unwrap();
+        let elapsed = state.frame.saturating_sub(state.origin_frame);
+        if elapsed >= 36_000 {
+            assert_eq!(state.transport, ScheduledTransport::Playing);
+            assert!(
+                elapsed < 48_000,
+                "missed overlapping readers at frame {elapsed}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no overlap at frame {elapsed}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.stop().unwrap();
+    assert!(!private.exists());
+    let fresh = two_track_capture(&root, &doc, "replay");
+    let disk = two_track_disk(&root, &doc, "replay");
+    check_two_track_pcm("replay", &fresh, &disk);
 }

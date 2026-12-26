@@ -159,6 +159,13 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     fs::remove_file(&alias).unwrap();
     symlink(&original, &alias).unwrap();
     fs::rename(&replacement, &original).unwrap();
+    // Even a successful render must not publish derivatives after replacement.
+    assert!(matches!(
+        verify_preparation(Ok(()), Some(root), &sources, &mut || Ok(())),
+        Err(TrackMediaPreparationError::Media(
+            EngineError::InvalidInput(_)
+        ))
+    ));
     assert!(matches!(
         verify_preparation(
             Err::<(), _>(unsupported()),
