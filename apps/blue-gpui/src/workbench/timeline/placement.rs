@@ -620,6 +620,7 @@ impl Timeline {
                         let mut selected = if *additive {
                             self.visible_selection(cx)
                         } else {
+                            self.layer_selection = Default::default();
                             vec![]
                         };
                         if let Some(Preview::Marquee(bounds)) = g.preview {

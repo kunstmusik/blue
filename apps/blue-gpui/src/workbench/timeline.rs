@@ -8,6 +8,7 @@ use curves::{CurveDisplay, CurveFrame};
 mod drag;
 mod files;
 mod layer_controls;
+mod layer_selection;
 mod manager;
 use crate::style::{palette, unit};
 use drag::{DragGuard, DragSpace};
@@ -368,6 +369,8 @@ pub(super) struct Timeline {
     manager: Option<manager::OpenManager>,
     layer_activity: Option<LayerActivity>,
     layer_more: Option<LayerKey>,
+    layer_selection: layer_selection::LayerSelection,
+    layer_focus: FocusHandle,
     automation: AutomationUi,
     curves: CurveDisplay,
     multi: MultiLine,
@@ -408,13 +411,13 @@ fn score_follow_change(
 
 enum PressTarget {
     Geometry,
-    LayerToggle,
+    LayerControl,
 }
 
 impl Timeline {
     // Settle before borrowing the Timeline mutably. Only shared text can
     // advance the revision for geometry-dependent gestures. A discrete
-    // mute/solo action rechecks the stable layer key after field settlement.
+    // layer control rechecks the stable layer key after field settlement.
     fn prepare_press(
         timeline: &WeakEntity<Self>,
         target: PressTarget,
@@ -443,7 +446,7 @@ impl Timeline {
         {
             return None;
         }
-        if matches!(target, PressTarget::LayerToggle)
+        if matches!(target, PressTarget::LayerControl)
             && (owner.read(cx).competing_project_draft(cx) || owner.read(cx).timeline_renaming(cx))
             && !owner.update(cx, |s, cx| s.settle_timeline_edits(window, cx))
         {
@@ -518,7 +521,12 @@ impl Timeline {
                 this.timing_rows
                     .replace(history.document().score_timing().ok());
                 let depth = this.resolve_path(|_| {}).1;
-                this.path.truncate(depth);
+                if depth != this.path.len() {
+                    this.path.truncate(depth);
+                    this.layer_selection = Default::default();
+                } else {
+                    this.reconcile_layer_selection();
+                }
                 let revision = history.document().revision();
                 this.cancel_placement(cx);
                 this.track_copy_target = change
@@ -607,6 +615,8 @@ impl Timeline {
             manager: None,
             layer_activity: None,
             layer_more: None,
+            layer_selection: Default::default(),
+            layer_focus: cx.focus_handle().tab_stop(true),
             automation,
             curves,
             multi: MultiLine::default(),
@@ -736,6 +746,7 @@ impl Timeline {
         self.structure_generation += 1;
         self.reveal_range_start = false;
         self.paste_point = None;
+        self.layer_selection = Default::default();
         match location {
             Navigate::Enter(key) => self.path.push(key.clone()),
             Navigate::Ancestor(depth) => self.path.truncate(*depth),
@@ -1471,6 +1482,7 @@ impl Render for Timeline {
         self.invalidate_multi_line(window, cx);
         self.invalidate_tempo_drag(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);
+        let reveal_header = self.layer_selection.take_reveal();
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| !nested);
@@ -1795,6 +1807,8 @@ impl Render for Timeline {
             .child(
                 div()
                     .id("timeline-left-scroll")
+                    .track_focus(&self.layer_focus)
+                    .on_key_down(cx.listener(Self::layer_shortcut))
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -1835,6 +1849,12 @@ impl Render for Timeline {
                             move |_, window, cx| {
                                 // ScrollHandle learns the viewport and clamps offset in prepaint.
                                 let measured = scroll.bounds().size.width / window.rem_size();
+                                if let Some(bounds) = reveal_header
+                                    .as_ref()
+                                    .and_then(|key| layout.layer_bounds(key))
+                                {
+                                    layer_selection::reveal_header(&scroll, bounds);
+                                }
                                 let clamped = scroll.offset();
                                 let drift = left_scroll.offset().y != clamped.y
                                     || header_scroll.offset().x != clamped.x;

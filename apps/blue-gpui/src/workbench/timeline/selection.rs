@@ -98,6 +98,14 @@ pub(super) struct ScoreRow {
 pub(super) struct ScoreLayout(Rc<RefCell<Vec<ScoreRow>>>);
 
 impl ScoreLayout {
+    pub(super) fn layer_bounds(&self, key: &LayerKey) -> Option<Bounds<Pixels>> {
+        self.0
+            .borrow()
+            .iter()
+            .find(|row| row.layer == *key)
+            .map(|row| row.bounds)
+    }
+
     pub(super) fn measure_row(
         &self,
         layer: LayerKey,

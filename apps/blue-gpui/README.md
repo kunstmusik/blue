@@ -890,7 +890,12 @@ Double-click the blank strip below the last layer name in an editable
 top-level group to append a layer there. The **N** in that strip edits
 the group’s note processors. The **N** on a layer edits only that layer.
 
-Double-click its name to rename it. Use **M** to mute or **S** to solo.
+Click a layer header to select it. Use Up or Down to move the selection
+and hold Shift to extend it. Alt+Up or Alt+Down (Option on macOS) moves
+the selected rows together one position within their top-level group.
+Undo restores the previous order.
+
+Double-click the layer name to rename it. Use **M** to mute or **S** to solo.
 In Audio mode with an active mixer, a track controls the linked channel.
 A missing link disables those buttons. A rename that would change another
 instrument’s mixer routing is rejected.

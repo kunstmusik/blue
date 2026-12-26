@@ -2,6 +2,7 @@ mod add_layer;
 mod audio_gestures;
 mod breadcrumbs;
 mod file_drops;
+mod layer_selection_tests;
 mod object_properties;
 mod pattern_grid;
 mod piano_roll;

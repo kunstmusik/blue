@@ -103,6 +103,48 @@ impl Timeline {
                 self.draft_input(layer, DraftKind::Height)
                     .map(|input| (input, "Layer height in pixels"))
             });
+        let selected = self.layer_selection.contains(&layer.key);
+        let focused = self.layer_selection.focused(&layer.key);
+        let select = || {
+            let target = self.layer_identity(layer, cx);
+            let timeline = cx.weak_entity();
+            move |e: &MouseDownEvent, w: &mut Window, cx: &mut App| {
+                if e.click_count != 1 {
+                    return;
+                }
+                let Some(mut target) = target.clone() else {
+                    return;
+                };
+                w.prevent_default();
+                cx.stop_propagation();
+                // Do not blur a rejected entry or consume a successful press
+                // merely because settling the previous field changed revision.
+                let Some(entity) = timeline.upgrade() else {
+                    return;
+                };
+                if !entity.read(cx).header_draft_valid(cx) {
+                    return;
+                }
+                let Some(revision) = Timeline::prepare_press(
+                    &timeline,
+                    PressTarget::LayerControl,
+                    &target.document,
+                    target.revision,
+                    w,
+                    cx,
+                ) else {
+                    return;
+                };
+                target.revision = revision;
+                entity.update(cx, |s, cx| {
+                    if s.layer_in_scope(&target, cx).is_some() && s.prepare_layer_input(w, cx) {
+                        s.select_layer(&target.target, e.modifiers.shift);
+                        w.focus(&s.layer_focus, cx);
+                        cx.notify();
+                    }
+                });
+            }
+        };
         let name_label = div()
             .id("layer-name")
             .debug_selector(move || position.selector("layer-name"))
@@ -123,7 +165,8 @@ impl Timeline {
                 )
             })
             .when(inline.is_none(), |el| {
-                el.child(div().truncate().child(name.clone()))
+                el.on_mouse_down(MouseButton::Left, select())
+                    .child(div().truncate().child(name.clone()))
                     .when(layer.audio_clip_count > 0, |el| {
                         let clips = format!("Audio clips: {}", layer.audio_clip_count);
                         el.tooltip(move |window, cx| Tooltip::new(clips.clone()).build(window, cx))
@@ -159,10 +202,25 @@ impl Timeline {
             .flex_1()
             .min_w_0()
             .bg(rgb(palette::SURFACE))
+            .on_mouse_down(MouseButton::Left, select())
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(palette::SELECTION))
+                        .border_l_2()
+                        .when(focused, |edge| edge.border_1().border_l_2())
+                        .border_color(rgb(palette::FOCUS)),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .items_start()
+                    // Only the name and free header space select. Child buttons
+                    // and the inline editor own their presses.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!more, |el| {
                         el.gap(unit(1.))
                             .pl(unit(if compact { 3. } else { 8. }))
@@ -237,7 +295,16 @@ impl Timeline {
             )
             .when(
                 !matches!(context, LayerContext::Pattern) && height >= crate::style::rem_value(44.),
-                |el| el.children(self.automation_line(position, layer, scope.as_ref(), cx)),
+                |el| {
+                    el.children(
+                        self.automation_line(position, layer, scope.as_ref(), cx)
+                            .map(|line| {
+                                line.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                            }),
+                    )
+                },
             );
         let panel = if let Some(scope) = scope.filter(|_| layer.default_height.is_some()) {
             let grip = self.layer_resize_handle(
@@ -257,6 +324,25 @@ impl Timeline {
             .h_full()
             .bg(rgb(palette::LAYER_HEADER))
             .child(panel)
+    }
+
+    fn header_draft_valid(&self, cx: &App) -> bool {
+        let Some(LayerActivity {
+            mode: LayerMode::Draft { kind, input, .. },
+            ..
+        }) = &self.layer_activity
+        else {
+            return true;
+        };
+        let value = input.read(cx).value();
+        match kind {
+            DraftKind::Height => value
+                .trim()
+                .parse::<i64>()
+                .is_ok_and(|height| (MIN_HEIGHT..=MAX_HEIGHT).contains(&height)),
+            DraftKind::Name => !value.trim().is_empty(),
+            DraftKind::Color => true,
+        }
     }
 
     fn layer_toggle(
@@ -344,7 +430,7 @@ impl Timeline {
                         };
                         let Some(revision) = Timeline::prepare_press(
                             &timeline,
-                            crate::workbench::timeline::PressTarget::LayerToggle,
+                            PressTarget::LayerControl,
                             &target.document,
                             target.revision,
                             w,
