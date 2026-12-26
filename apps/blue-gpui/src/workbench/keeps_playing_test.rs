@@ -590,10 +590,17 @@ fn refused_after_restart(
         })
     });
     opened.edit(add_instrument);
+    // GPUI does not control the launcher's OS thread. Keep the worker
+    // from exiting and disconnecting its queue before Play is pending.
+    let generation = opened.cx.update(|_, cx| player.read(cx).generation.clone());
+    let held = generation.lock().unwrap();
     let run = opened.cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             shell.play_or_join(window, cx);
-            let run = player.read(cx).clips_status().unwrap().run;
+            let status = player.read(cx).clips_status().unwrap();
+            assert!(status.powered && status.state.is_none());
+            let run = status.run;
+            assert!(player.read(cx).transport_pending());
             then(shell, cx);
             player.update(cx, |player, cx| {
                 player.refuse_test_score("No events.");
@@ -602,6 +609,9 @@ fn refused_after_restart(
             run
         })
     });
+    // The refusal observer ran during update. A fallback Score compile
+    // also takes generation, so release it before driving the executor.
+    drop(held);
     opened.cx.run_until_parked();
     let (kept, replaced) = opened.cx.update(|_, cx| {
         let player = player.read(cx);
