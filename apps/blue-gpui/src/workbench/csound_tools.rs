@@ -14,10 +14,11 @@ use crate::{
 };
 use gpui_kit::{
     component::{
-        Disableable, WindowExt,
+        Disableable, Size as InputSize, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         dialog::{Dialog, DialogEntrance, DialogId},
         input::{Editor, EditorState, TabSize},
+        scroll::ScrollableElement as _,
     },
     prelude::FluentBuilder,
     *,
@@ -278,11 +279,17 @@ impl Converter {
 }
 
 impl Render for Converter {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Reserve the label, gap and two full code lines plus field padding
+        // and borders. Share spare height equally when the form fits.
+        let section_height =
+            unit(TextRole::Callout.line_height() + 4. + 2. * (TextRole::Body.line_height() + 8.))
+                .to_pixels(window.rem_size())
+                + (InputSize::default().input_py() + px(1.)) * 2.;
         let section = |label, editor| {
             div()
                 .flex_1()
-                .min_h_0()
+                .min_h(section_height)
                 .flex()
                 .flex_col()
                 .gap(unit(4.))
@@ -290,14 +297,14 @@ impl Render for Converter {
                     div()
                         .flex_none()
                         .blue_text(TextRole::Callout)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(rgb(palette::MUTED))
                         .child(label),
                 )
                 .child(field(label, editor, false))
         };
-        body()
-            .debug_selector(|| "ftable-converter".into())
+        let form = body()
+            .gap(unit(8.))
             .child(section("f-Statements (Input)", &self.draft.input))
             .child(
                 footer().child(
@@ -322,6 +329,14 @@ impl Render for Converter {
                     }),
                 )),
             )
+            .overflow_y_scrollbar()
+            .id("ftable-form");
+
+        div()
+            .debug_selector(|| "ftable-converter".into())
+            .size_full()
+            .min_h_0()
+            .child(form)
     }
 }
 

@@ -18,11 +18,24 @@ fn assert_design_mode(view: &mut VisualTestContext) {
 fn add_builder_from_toolbar_and_row_submenu(cx: &mut TestAppContext) {
     let probe = crate::style::probe::Probe::start();
     let (_dir, _shell, project, mut view) = setup(cx);
+    for heading in ["Use", "Instr ID", "Instr Name"] {
+        probe.assert_label(
+            heading,
+            crate::style::TextRole::Headline,
+            gpui::rgb(crate::style::palette::MUTED).into(),
+        );
+    }
     probe.assert_label(
         "+ Add",
         crate::style::TextRole::Body,
         gpui::rgb(crate::style::palette::BRIGHT).into(),
     );
+    for (text, color) in [
+        ("Instrument", crate::style::palette::BRIGHT),
+        ("UDO", crate::style::palette::MUTED),
+    ] {
+        probe.assert_label(text, crate::style::TextRole::Body, gpui::rgb(color).into());
+    }
     drop(probe);
     let original = cx.read(|cx| project.read(cx).instruments().to_vec());
 

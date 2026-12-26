@@ -503,7 +503,7 @@ Use the [source recheck and acceptance cases](specs/rust-development/review-foll
 - **247. [Rendered desktop typography](specs/desktop-workbench/evidence.md#phase-247-rendered-desktop-typography).** Added inner label checks and aligned Score timing rows, tabs and ordinary in-window commands. Preserve named Kit check states while tracking residual label sizes.
 - **248. [Controls and popup menus](specs/desktop-workbench/evidence.md#phase-248-editor-controls-and-popup-menus).** Shared inner label roles across editor buttons and selectors. Bound short menus at high zoom and preserve action state and keyboard access.
 - **249. [Dialog and transient text](specs/desktop-workbench/evidence.md#phase-249-dialog-and-transient-text).** Body content, action and hint roles with read-only CSD checks. [Remaining work](changes/unify-dialog-and-transient-typography/tasks.md) includes Kit headings, accessible names and completions.
-- **250. [Rendered typography audit](changes/audit-rendered-desktop-typography/proposal.md).** Keep the source check and add reproducible rendered checks across panels, windows, dialogs and overlays at multiple sizes and zoom levels. Track platform and physical font coverage separately.
+- **250. [Rendered typography audit](specs/desktop-workbench/evidence.md#phase-250-rendered-typography-audit).** The [reproducible matrix](../apps/blue-gpui/audit/README.md) covers 296 controlled views with diagnostic paint data. Keep Kit metrics and physical input, platform and display follow-ups explicit.
 
 ### Compose, perform and exchange projects
 

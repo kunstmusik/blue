@@ -1,0 +1,266 @@
+//! Extra controlled rendering states for the opt-in typography matrix.
+use super::*;
+use crate::project::ProjectSession;
+use gpui_kit::component::{
+    WindowExt,
+    menu::PopupMenu,
+    notification::{Notification, NotificationType},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Sample {
+    Welcome,
+    Panel(PanelKey),
+    Dialog,
+    Popup,
+    ProjectMenu(bool),
+    Notification,
+    Detached,
+    Failed,
+    Recovered,
+}
+
+pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Sample> {
+    use Sample::*;
+    std::iter::once(Welcome)
+        .chain(
+            PanelKey::ALL
+                .into_iter()
+                .filter(move |key| {
+                    extended
+                        || !matches!(
+                            key,
+                            PanelKey::Source | PanelKey::Generated | PanelKey::LibraryItem
+                        )
+                })
+                .map(Panel),
+        )
+        .chain(
+            [
+                Dialog,
+                Popup,
+                Notification,
+                Detached,
+                Failed,
+                Recovered,
+                ProjectMenu(percent >= 200),
+            ]
+            .into_iter()
+            .filter(move |_| extended),
+        )
+}
+
+impl Sample {
+    pub(super) fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Welcome => ("Welcome", "startup"),
+            Self::Panel(key) => (key.name(), key.shortcut().unwrap_or("action")),
+            Self::Dialog => ("Dialog", "converter"),
+            Self::ProjectMenu(true) => ("ProjectMenu", "compact-controlled-toggles"),
+            Self::ProjectMenu(false) => ("ProjectMenu", "in-window-project-menu"),
+            Self::Popup => ("Popup", "output-dock-menu"),
+            Self::Notification => ("Notification", "long-fallback"),
+            Self::Detached => ("Detached", "float-output"),
+            Self::Failed => ("Failed", "invalid-xml"),
+            Self::Recovered => ("Recovered", "recovered-session-120-bpm"),
+        }
+    }
+
+    // Keep owning windows alive until the child has been captured.
+    pub(super) fn open(
+        self,
+        app: &mut gpui::VisualTestAppContext,
+        viewport: Size<Pixels>,
+        fixture: &Path,
+    ) -> io::Result<(AnyWindowHandle, Option<AnyWindowHandle>)> {
+        let input = match self {
+            Self::ProjectMenu(compact) => return Ok((project_menu(app, viewport, compact)?, None)),
+            Self::Welcome => {
+                let welcome = app
+                    .open_offscreen_window(viewport, |window, cx| {
+                        let view = cx.new(|cx| Welcome::new(window, cx));
+                        let content = document_content(view, cx);
+                        cx.new(|cx| gpui::component::Root::new(content, window, cx))
+                    })
+                    .map_err(io::Error::other)?;
+                app.run_until_parked();
+                return Ok((welcome.into(), None));
+            }
+            Self::Panel(PanelKey::Source) => crate::csd_demo(),
+            Self::Failed => {
+                let path = fixture.with_file_name("invalid.blue");
+                fs::write(&path, "<blueData>")?;
+                let failed = ProjectEditor::open(path, true);
+                assert!(failed.history().is_none() && !failed.diagnostics().is_empty());
+                failed.into()
+            }
+            Self::Recovered => {
+                // At 300% the Score can show just the timing rows. Make the
+                // recovered project distinct even when the phrase is clipped.
+                let xml = SINE.replace("Sine Phrase", "Recovered Phrase")
+                    .replace("Layer 1", "Recovered")
+                    .replacen("<score>", r#"<score><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120" curve="CONSTANT"/></tempoMap></timeContext>"#, 1);
+                let session = ProjectSession::recovered(xml).map_err(io::Error::other)?;
+                ProjectEditor::new(session).into()
+            }
+            _ => ProjectEditor::open(fixture.to_owned(), true).into(),
+        };
+        let (main, shell) = mount(app, viewport, input)?;
+        if let Self::Panel(key) = self {
+            activate(app, main, &shell, key)?;
+        }
+        match self {
+            Self::Popup | Self::Detached => {
+                activate(app, main, &shell, PanelKey::Output)?;
+                let pane = app.read(|cx| {
+                    shell
+                        .read(cx)
+                        .pane_for(PanelKey::Output, cx)
+                        .expect("Output")
+                });
+                let child = if matches!(self, Self::Popup) {
+                    // Mount the application's real pane menu in an isolated root.
+                    app.open_offscreen_window(viewport, |window, cx| {
+                        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                            pane.update(cx, |pane, cx| pane.dock_menu(menu, window, cx))
+                        });
+                        assert!(!menu.read(cx).is_empty());
+                        let content = document_content(menu, cx);
+                        cx.new(|cx| gpui::component::Root::new(content, window, cx))
+                    })
+                    .map_err(io::Error::other)?
+                    .into()
+                } else {
+                    let id = pane.entity_id().into();
+                    app.update_window(main, |_, window, cx| {
+                        shell.update(cx, |owner, cx| owner.float_panels(id, false, window, cx));
+                    })
+                    .map_err(io::Error::other)?;
+                    app.run_until_parked();
+                    app.read(|cx| shell.read(cx).frames.host(id).expect("detached Output").0)
+                };
+                app.run_until_parked();
+                return Ok((child, Some(main)));
+            }
+            Self::Dialog | Self::Notification => {
+                app.update_window(main, |_, window, cx| {
+                    if matches!(self, Self::Dialog) {
+                        assert!(super::super::csound_tools::converter(&mut None, window, cx).is_some());
+                        assert!(window.has_active_dialog(cx));
+                    } else {
+                        // Match the Code Repository success notification, with
+                        // additional text to exercise wrapping and fallback.
+                        let note = Notification::new()
+                            .with_type(NotificationType::Success)
+                            .content(|_, _, _| {
+                                use crate::style::{BlueTypography, TextRole};
+                                div().blue_text(TextRole::Body)
+                                    .child(crate::style::measured("Added to Code Repository · études — 楽譜 — long notification"))
+                                    .into_any_element()
+                            });
+                        window.push_notification(note, cx);
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        assert_eq!(window.notifications(cx).len(), 1);
+                    }
+                }).map_err(io::Error::other)?;
+                app.run_until_parked();
+                if matches!(self, Self::Notification) {
+                    // Start the Kit transition on the first draw, then
+                    // advance beyond its 400 ms entrance before capture.
+                    app.advance_clock(std::time::Duration::from_millis(450));
+                    app.run_until_parked();
+                }
+            }
+            _ => {}
+        }
+        Ok((main, None))
+    }
+}
+
+// Exercise the in-window command row even on native-menu desktops.
+struct MenuHost(FocusHandle);
+
+impl Render for MenuHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .on_action(|_: &crate::ToggleFollow, _, _| {})
+            .on_action(|_: &crate::ToggleFollowOnStart, _, _| {})
+            .child(crate::menus::row(
+                window,
+                cx,
+                crate::menus::PlaybackChecks {
+                    follow: true,
+                    ..Default::default()
+                },
+            ))
+            .child(div().track_focus(&self.0))
+    }
+}
+
+fn project_menu(
+    app: &mut gpui::VisualTestAppContext,
+    viewport: Size<Pixels>,
+    compact: bool,
+) -> io::Result<AnyWindowHandle> {
+    let handle = app
+        .open_offscreen_window(viewport, |window, cx| {
+            let content = if compact {
+                // Compact merges all menus and can hide Project below the fold.
+                // Exercise the two Kit check states separately at these sizes.
+                let menu = PopupMenu::build(window, cx, |menu, window, _| {
+                    crate::menus::bounded_popup(menu, window)
+                        .menu_with_check_and_disabled(
+                            crate::menus::FOLLOW_PLAYBACK,
+                            true,
+                            Box::new(crate::ToggleFollow),
+                            false,
+                        )
+                        .menu_with_check_and_disabled(
+                            crate::menus::FOLLOW_ON_START,
+                            false,
+                            Box::new(crate::ToggleFollowOnStart),
+                            false,
+                        )
+                });
+                document_content(menu, cx)
+            } else {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                let row = cx.new(|_| MenuHost(focus));
+                document_content(row, cx)
+            };
+            cx.new(|cx| gpui::component::Root::new(content, window, cx))
+        })
+        .map_err(io::Error::other)?
+        .into();
+    app.run_until_parked();
+    if !compact {
+        let closed = app.capture_screenshot(handle).map_err(io::Error::other)?;
+        app.update_window(handle, |_, window, cx| {
+            window.activate_window();
+            // File, Edit, View, Project.
+            for _ in 0..4 {
+                window.focus_next(cx);
+            }
+        })
+        .map_err(io::Error::other)?;
+        app.simulate_keystrokes(handle, "enter");
+        app.run_until_parked();
+        app.advance_clock(std::time::Duration::from_millis(250));
+        app.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .map_err(io::Error::other)?;
+        let opened = app.capture_screenshot(handle).map_err(io::Error::other)?;
+        assert!(
+            opened.enumerate_pixels().any(|(x, y, pixel)| {
+                y > opened.height() / 8 && pixel != closed.get_pixel(x, y)
+            }),
+            "project popup did not open below the menu bar"
+        );
+    }
+    Ok(handle)
+}

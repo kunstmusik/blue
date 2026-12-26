@@ -72,13 +72,21 @@ impl Orchestra {
                     .items_center()
                     .h(unit(28.5))
                     .bg(rgb(palette::SURFACE))
-                    .font_weight(FontWeight::MEDIUM)
+                    .blue_text(TextRole::Headline)
                     .border_b_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .text_color(rgb(palette::MUTED))
-                    .child(use_column().child(div().truncate().child("Use")))
-                    .child(id_column().child(div().truncate().child("Instr ID")))
-                    .child(name_column().child(div().truncate().child("Instr Name"))),
+                    .child(
+                        use_column().child(div().truncate().child(crate::style::measured("Use"))),
+                    )
+                    .child(
+                        id_column()
+                            .child(div().truncate().child(crate::style::measured("Instr ID"))),
+                    )
+                    .child(
+                        name_column()
+                            .child(div().truncate().child(crate::style::measured("Instr Name"))),
+                    ),
             )
             .child(
                 self.arrangement_library_drop(

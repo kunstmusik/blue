@@ -27,3 +27,9 @@ Exercise long and fallback strings, both densities, Linux in-window menus and de
 ## Constitution and license review
 
 Original GPL-3.0-or-later GPUI work using existing fonts and dependencies. Electron supplies visual references only. No new runtime, build or packaging dependencies, Node services, native bindings, assets or notices. Use shared GPUI paths on macOS, Windows and Linux and report platform gaps separately.
+
+## Review outcomes
+
+The diagnostic runs only in the developer build. The standard-library Python harness verifies the cached Apache-2.0 GPUI 0.3.0 archives against the lockfile and pinned hashes and works in temporary copies. Keep upstream notices in those copies. Ship neither the modified dependencies nor the tracing tool. No new application, build or packaging requirement. The report tests run in the existing Ubuntu checks. Ordinary GUI tests require no Python step.
+
+The visual comparison caught severe converter compression at maximum zoom and the native trace showed several labels inheriting inappropriate metrics. Retain the selected tab, button and automation cues while using shared roles. Use Headline Bold for the Orchestra and UDO columns as specified by Blue, even though Electron uses Medium. Keep controls with private Kit accessibility state intact and record their measurements. Compare the same eight scenarios on unmodified dependencies. Preserve all preset names and state checks. Do not make visible-coverage, physical keyboard, performance or platform claims from a text trace.

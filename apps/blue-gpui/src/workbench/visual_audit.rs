@@ -1,5 +1,6 @@
 //! Opt-in macOS capture using GPUI's native offscreen windows on the main thread.
 //! Only install in-memory application defaults and a temporary zoom profile.
+mod samples;
 use super::{PanelKey, Workbench};
 use crate::{
     Input, configure, document_content,
@@ -21,20 +22,34 @@ const SINE: &str = include_str!("../../../../rust/fixtures/sine.blue");
 /// check this marker before opening personal folders or starting a helper.
 pub(super) struct Audit {
     pub(super) home: PathBuf,
+    viewport: Option<Size<Pixels>>,
     pub(super) routes: Vec<PanelKey>,
 }
 impl Global for Audit {}
 
+pub(super) fn offscreen_options(mut options: WindowOptions, cx: &App) -> WindowOptions {
+    if let Some(size) = cx.try_global::<Audit>().and_then(|audit| audit.viewport) {
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(-10000.), px(-10000.)),
+            size,
+        }));
+        options.titlebar = None;
+    }
+    options
+}
+
 pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--visual-audit")) {
-        return Ok(false);
-    }
+    let extended = match args.next().as_deref().and_then(|value| value.to_str()) {
+        Some("--visual-audit") => false,
+        Some("--typography-audit") => true,
+        _ => return Ok(false),
+    };
     let output = args
         .next()
         .map(PathBuf::from)
         .filter(|path| path.is_absolute() && args.next().is_none())
-        .ok_or_else(|| io::Error::other("expected --visual-audit /absolute/empty/directory"))?;
+        .ok_or_else(|| io::Error::other("expected an absolute empty output directory"))?;
     if !fs::symlink_metadata(&output)?.is_dir() || fs::read_dir(&output)?.next().is_some() {
         return Err(io::Error::other("visual audit requires an empty directory"));
     }
@@ -46,48 +61,58 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         manifest,
         "scenario\tpanel\troute\twidth\theight\tzoom_percent\tscale\tpng_width\tpng_height"
     )?;
-    for (scenario, width, height, percent) in [("wide", 1200, 768, 100), ("small", 900, 650, 120)] {
+    let mut scenarios = vec![
+        ("wide".to_owned(), 1200, 768, 100),
+        ("small".to_owned(), 900, 650, 120),
+    ];
+    if extended {
+        scenarios.clear();
+        for (name, width, height) in [("wide", 1200, 768), ("small", 900, 650)] {
+            for zoom in [50, 100, 200, 300] {
+                scenarios.push((format!("{name}-{zoom}"), width, height, zoom));
+            }
+        }
+    }
+    for (scenario, width, height, percent) in scenarios {
         let folder = output.join(format!("gpui-{scenario}"));
         fs::create_dir(&folder)?;
-        let profile = scratch.path().join(scenario);
+        let profile = scratch.path().join(&scenario);
         fs::write(&profile, format!("{percent}\n"))?;
         let saved = zoom::preferences::Preferences::at(profile);
         assert_eq!(saved.1.percent(), percent);
+        if extended {
+            println!("BLUE-SCENARIO\t{scenario}");
+        }
         let mut app = gpui::VisualTestAppContext::with_asset_source(
             gpui::platform::current_platform(true),
             Arc::new(assets::AllAssets),
         );
+        let viewport = size(px(width as f32), px(height as f32));
         app.update(|cx| {
             cx.set_global(Audit {
                 home: scratch.path().to_owned(),
                 routes: Vec::new(),
+                viewport: extended.then_some(viewport),
             });
             configure(cx);
             zoom::install(cx, Some(saved));
         });
-        let viewport = size(px(width as f32), px(height as f32));
-        let mut count = 0;
-        let panels = PanelKey::ALL.into_iter().filter(|key| {
-            !matches!(
-                key,
-                PanelKey::Source | PanelKey::Generated | PanelKey::LibraryItem
-            )
-        });
-        for key in std::iter::once(None).chain(panels.map(Some)) {
-            let (window, name, route) = if let Some(key) = key {
-                let window = activate(&mut app, viewport, &fixture, key)?;
-                (window, key.name(), key.shortcut().unwrap_or("action"))
-            } else {
-                let welcome = app
-                    .open_offscreen_window(viewport, |window, cx| {
-                        let view = cx.new(|cx| Welcome::new(window, cx));
-                        let content = document_content(view, cx);
-                        cx.new(|cx| gpui::component::Root::new(content, window, cx))
-                    })
-                    .map_err(io::Error::other)?;
-                app.run_until_parked();
-                (welcome.into(), "Welcome", "startup")
-            };
+        let mut score_pixels = None;
+        let mut visits = std::collections::BTreeSet::new();
+        for sample in samples::samples(extended, percent) {
+            let (name, route) = sample.label();
+            let (window, owner) = sample.open(&mut app, viewport, &fixture)?;
+            if extended {
+                // The optional paint probe consumes only this synchronous draw.
+                // Neither the markers nor the probe include any document text.
+                app.update_window(window, |_, window, cx| {
+                    window.refresh();
+                    println!("BLUE-BEGIN\t{scenario}\t{name}");
+                    window.draw(cx).clear(cx);
+                    println!("BLUE-END");
+                })
+                .map_err(io::Error::other)?;
+            }
             let (actual, scale) = app
                 .update_window(window, |_, window, _| {
                     let actual_zoom = crate::style::scale(window.rem_size()) * 100.;
@@ -113,6 +138,28 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
+            if extended {
+                match sample {
+                    samples::Sample::Panel(PanelKey::Score) => {
+                        score_pixels = Some(image.as_raw().clone())
+                    }
+                    samples::Sample::Notification | samples::Sample::Recovered => {
+                        let baseline = score_pixels.as_ref().expect("Score captured first");
+                        let changed = image
+                            .as_raw()
+                            .chunks_exact(4)
+                            .zip(baseline.chunks_exact(4))
+                            .filter(|(a, b)| a != b)
+                            .take(32)
+                            .count();
+                        assert_eq!(
+                            changed, 32,
+                            "{scenario}/{name} indistinguishable from Score"
+                        );
+                    }
+                    _ => {}
+                }
+            }
             let png = tempfile::Builder::new()
                 .suffix(".png")
                 .tempfile_in(&folder)?;
@@ -122,37 +169,44 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 manifest,
                 "{scenario}\t{name}\t{route}\t{width}\t{height}\t{percent}\t{scale}\t{w}\t{h}"
             )?;
-            app.update_window(window, |_, window, _| window.remove_window())
-                .map_err(io::Error::other)?;
+            for handle in std::iter::once(window).chain(owner) {
+                app.update_window(handle, |_, window, _| window.remove_window())
+                    .map_err(io::Error::other)?;
+            }
             app.run_until_parked();
-            count += 1;
+            assert!(visits.insert(name), "duplicate visit {scenario}/{name}");
         }
-        assert_eq!(count, 27, "{scenario} route count");
+        if extended {
+            for name in PanelKey::ALL.map(PanelKey::name).into_iter().chain([
+                "Welcome",
+                "Popup",
+                "ProjectMenu",
+                "Dialog",
+                "Notification",
+                "Failed",
+                "Recovered",
+                "Detached",
+            ]) {
+                assert!(visits.contains(name), "missing visit {scenario}/{name}");
+            }
+        } else {
+            assert_eq!(visits.len(), 27, "{scenario} route count");
+        }
         app.update(zoom::finish_writes);
     }
     manifest.persist_noclobber(output.join("capture.tsv"))?;
     Ok(true)
 }
 
-fn activate(
+fn mount(
     app: &mut gpui::VisualTestAppContext,
     viewport: Size<Pixels>,
-    fixture: &Path,
-    key: PanelKey,
-) -> io::Result<AnyWindowHandle> {
-    let project = ProjectEditor::open(fixture.to_owned(), true);
-    let targets = project
-        .history()
-        .expect("editable sine project")
-        .document()
-        .score_targets();
-    let [phrase] = targets.as_slice() else {
-        panic!("expected a single sine phrase")
-    };
+    input: Input,
+) -> io::Result<(AnyWindowHandle, Entity<Workbench>)> {
     let mut shell = None;
     let handle = app
         .open_offscreen_window(viewport, |window, cx| {
-            let view = cx.new(|cx| Workbench::new(Input::from(project), window, cx));
+            let view = cx.new(|cx| Workbench::new(input, window, cx));
             shell = Some(view.clone());
             let content = document_content(view, cx);
             cx.new(|cx| gpui::component::Root::new(content, window, cx))
@@ -161,6 +215,15 @@ fn activate(
     let window = handle.into();
     let shell = shell.expect("mounted workbench");
     app.run_until_parked();
+    Ok((window, shell))
+}
+
+fn activate(
+    app: &mut gpui::VisualTestAppContext,
+    window: AnyWindowHandle,
+    shell: &Entity<Workbench>,
+    key: PanelKey,
+) -> io::Result<()> {
     app.update_window(window, |_, window, cx| {
         window.activate_window();
         if matches!(key, PanelKey::Properties | PanelKey::ScoreEditor) {
@@ -169,6 +232,14 @@ fn activate(
             };
             let project = project.clone();
             project.update(cx, |project, cx| {
+                let targets = project
+                    .history()
+                    .expect("editable sine project")
+                    .document()
+                    .score_targets();
+                let [phrase] = targets.as_slice() else {
+                    panic!("expected a single sine phrase")
+                };
                 project.accept_selection(&Target::Scores(vec![phrase.id.clone()]), window, cx);
                 assert_eq!(project.score_selection(), std::slice::from_ref(&phrase.id));
             });
@@ -197,5 +268,5 @@ fn activate(
             "inactive {key:?}"
         );
     });
-    Ok(window)
+    Ok(())
 }

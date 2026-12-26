@@ -167,9 +167,7 @@ impl Timeline {
             }))
             .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED))
-            .when(cfg!(target_os = "macos"), |el| {
-                el.font_weight(FontWeight::LIGHT)
-            })
+            .font_weight(FontWeight::NORMAL)
             .child(label)
             .child(
                 div()
@@ -227,7 +225,7 @@ impl Timeline {
                         .top(unit(1.))
                         .left(unit(5.))
                         .whitespace_nowrap()
-                        .child(label)
+                        .child(crate::style::measured(label))
                 }))
         };
         let mut content = div()
@@ -277,10 +275,7 @@ impl Timeline {
             }))
             .blue_text(TextRole::Subheadline)
             .text_color(rgb(palette::MUTED))
-            // CoreGraphics adds weight to light text set on dark surfaces.
-            .when(cfg!(target_os = "macos"), |el| {
-                el.font_weight(FontWeight::LIGHT)
-            })
+            .font_weight(FontWeight::NORMAL)
             .child(content.when(editable, |el| self.ruler(el, axis, cx)))
             .child(
                 div()

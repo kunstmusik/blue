@@ -138,14 +138,9 @@ pub(super) fn with_body(
                 .top(crate::style::unit(2.))
                 .truncate()
                 .blue_text(TextRole::Subheadline)
-                .line_height(crate::style::unit(14.))
-                .font_weight(if cfg!(target_os = "macos") {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::BOLD
-                })
+                .font_weight(FontWeight::NORMAL)
                 .text_color(rgb(palette.label))
-                .child(label),
+                .child(crate::style::measured(label)),
         )
 }
 

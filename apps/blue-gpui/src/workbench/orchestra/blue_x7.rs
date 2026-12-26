@@ -626,7 +626,7 @@ impl View<'_, '_> {
                             ))
                             .child(
                                 self.orchestra.viewport.element_with(input, "Csound Post Code", |editor| {
-                                    let editor = editor.appearance(false).bg(rgb(super::EDITOR_FILL)).line_height(unit(18.2));
+                                    let editor = editor.appearance(false).bg(rgb(super::EDITOR_FILL));
                                     code_repository::offer(editor, input)
                                 }).debug_selector(|| "bluex7-post-code".into()),
                             )
@@ -948,7 +948,6 @@ fn tab(id: impl Into<SharedString>, text: impl Into<SharedString>, selected: boo
             |tab| {
                 tab.bg(rgb(palette::PRIMARY))
                     .text_color(rgb(palette::ON_PRIMARY))
-                    .font_weight(FontWeight::MEDIUM)
             },
             |tab| {
                 tab.bg(rgb(palette::SURFACE).opacity(0.6))
@@ -960,7 +959,7 @@ fn tab(id: impl Into<SharedString>, text: impl Into<SharedString>, selected: boo
             },
         )
         .focus_visible(|el| el.border_1().border_color(rgb(palette::FOCUS)))
-        .child(text)
+        .child(crate::style::tab_label(text))
 }
 
 fn check(

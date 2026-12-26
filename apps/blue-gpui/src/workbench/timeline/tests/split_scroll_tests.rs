@@ -324,6 +324,27 @@ fn check_timing_header(view: &mut VisualTestContext, editable: bool) -> bool {
 }
 
 #[gpui::test]
+fn rendered_transport_and_score_labels_use_regular_role_metrics(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+
+    let probe = Probe::start();
+    let (_dir, _shell, _project, _view) = setup(cx, crate::test_support::SINE);
+    for (label, role, color) in [
+        ("PLAYHEAD", TextRole::Subheadline, palette::CONTROL_MUTED),
+        ("SELECTION", TextRole::Subheadline, palette::CONTROL_MUTED),
+        ("All Notes Off", TextRole::Callout, palette::BRIGHT),
+        ("0", TextRole::Subheadline, palette::MUTED),
+        ("Sine Phrase", TextRole::Subheadline, palette::BRIGHT),
+        ("Layer 1", TextRole::Body, palette::LAYER_TEXT),
+        ("M", TextRole::Callout, palette::LAYER_DETAIL),
+        ("S", TextRole::Callout, palette::LAYER_DETAIL),
+        ("A", TextRole::Callout, palette::LAYER_DETAIL),
+    ] {
+        probe.assert_label(label, role, gpui::rgb(color).into());
+    }
+}
+
+#[gpui::test]
 fn rendered_timing_headers_share_muted_callout_and_keep_the_tempo_toggle(cx: &mut TestAppContext) {
     use crate::style::{TextRole, palette, probe::Probe};
     let probe = Probe::start();

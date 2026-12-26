@@ -265,7 +265,7 @@ impl AudioFilePlayer {
                         div()
                             .w(unit(68.))
                             .flex_none()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(palette::MUTED))
                             .child(label),
                     )

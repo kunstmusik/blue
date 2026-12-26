@@ -160,7 +160,7 @@ impl MeterTarget {
                         div()
                             .id(SharedString::from(selector.clone()))
                             .debug_selector(move || selector.clone())
-                            .child(label)
+                            .child(crate::style::popup::label(label))
                             .when_some(help.clone(), |row, text| {
                                 row.tooltip(move |window, cx| {
                                     crate::style::hint(text.clone()).build(window, cx)
@@ -173,9 +173,8 @@ impl MeterTarget {
                             panel.update(cx, |panel, cx| target.apply(action, panel, window, cx));
                     })
                 };
-                let menu = menu
+                let menu = crate::menus::popup_with_minimum(menu, window, 208.)
                     .action_context(menu_focus.clone())
-                    .min_w(unit(208.).to_pixels(window.rem_size()))
                     .item(item(
                         "mixer-meter-clear".into(),
                         "Clear Meter",

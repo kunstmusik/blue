@@ -153,7 +153,6 @@ impl Render for ProjectCodePane {
                     super::code_repository::offer(editor, input)
                         .appearance(false)
                         .bg(rgb(crate::style::palette::CODE_BACKGROUND))
-                        .line_height(unit(18.2))
                 }))
         } else {
             layout

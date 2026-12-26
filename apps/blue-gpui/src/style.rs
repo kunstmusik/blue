@@ -43,6 +43,14 @@ pub(crate) fn measured(text: impl Into<SharedString>) -> impl IntoElement {
     text
 }
 
+/// Kit resets its tab line height to 1em. Apply the role inside the tab.
+pub(crate) fn tab_label(text: impl Into<SharedString>) -> Div {
+    div()
+        .blue_text(TextRole::Body)
+        .font_weight(FontWeight::NORMAL)
+        .child(measured(text))
+}
+
 pub(crate) const BASE_REM: f32 = 16.;
 
 pub(crate) const fn rem_value(design_px: f32) -> f32 {

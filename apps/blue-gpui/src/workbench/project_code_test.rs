@@ -92,6 +92,10 @@ fn project_code_shortcuts_edit_three_fields_and_restore_the_savepoint(cx: &mut T
         view.run_until_parked();
         assert!(view.debug_bounds(selector).is_some());
         view.update(|window, cx| {
+            assert_eq!(
+                input(&project, field, cx).read(cx).line_height(),
+                Some(gpui::px(16.))
+            );
             assert!(
                 input(&project, field, cx)
                     .focus_handle(cx)

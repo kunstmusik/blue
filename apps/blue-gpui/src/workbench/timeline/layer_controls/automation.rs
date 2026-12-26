@@ -378,10 +378,9 @@ impl Timeline {
             .child(
                 div()
                     .blue_text(TextRole::Callout)
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(unit(14.))
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(palette::LAYER_DETAIL))
-                    .child("A"),
+                    .child(crate::style::measured("A")),
             );
         Some(
             div()

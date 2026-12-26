@@ -650,7 +650,8 @@ impl Timeline {
                         .when(selected, |el| {
                             el.bg(rgba(palette::SELECTION))
                                 .text_color(rgb(palette::FOREGROUND))
-                                .font_weight(FontWeight::MEDIUM)
+                                .underline()
+                                .font_weight(FontWeight::NORMAL)
                         })
                         .when(!selected, |el| {
                             el.text_color(rgb(palette::MUTED)).hover(|style| {

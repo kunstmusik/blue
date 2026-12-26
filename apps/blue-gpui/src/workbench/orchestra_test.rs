@@ -122,6 +122,10 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
         let p = project.read(cx);
         assert_eq!(p.selected_instrument(), Some(instruments[1].id.as_str()));
         let draft = p.draft.as_ref().unwrap();
+        assert_eq!(
+            draft.body.as_ref().unwrap().read(cx).line_height(),
+            Some(px(16.))
+        );
         assert!(
             draft
                 .body

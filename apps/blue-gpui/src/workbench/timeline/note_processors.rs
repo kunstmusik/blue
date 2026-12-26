@@ -213,7 +213,7 @@ impl Timeline {
                         div()
                             .truncate()
                             .blue_text(TextRole::Callout)
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::NORMAL)
                             .child(label),
                     )
                     .child(

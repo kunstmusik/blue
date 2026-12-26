@@ -29,6 +29,8 @@ cargo run --locked -- --edit-project /path/to/study.blue
 
 ## Repeat desktop visual checks
 
+For the 296-state zoom and text matrix, use the [rendered typography audit](audit/README.md). It separates actual font selection and paint attempts from visible pixels. The smaller panel comparison remains available below.
+
 On macOS with an active graphical session, use the pinned toolchain from the repository root. Keep the executable named `Blue` so macOS identifies the application correctly. The older `blue-gpui` development executable may still exist in a reused target directory.
 
 ```sh

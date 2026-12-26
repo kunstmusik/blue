@@ -57,12 +57,23 @@ pub(super) fn dialog_button(id: &'static str, label: &'static str) -> Button {
     button(id, label).h(unit(30.)).px(unit(12.))
 }
 
+// These triggers are half-way down a centered dialog. A taller Kit
+// popover can open under the pointer and preselect a different processor
+// before the first arrow key. Keep room for the trigger on either side.
+fn processor_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    window: &Window,
+) -> gpui_kit::component::menu::PopupMenu {
+    crate::menus::bounded_popup(menu, window).max_h(window.viewport_size().height * 0.45)
+}
+
 impl Render for Draft {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let add = button("processors-add", "+ Add")
             .debug_selector(|| "processors-add".into())
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, window, _| {
+                let menu = processor_menu(menu, window);
                 NoteProcessorKind::ALL
                     .iter()
                     .copied()
@@ -70,12 +81,10 @@ impl Render for Draft {
                         let label = kind.label();
                         let owner = owner.clone();
                         menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                div()
-                                    .debug_selector(move || format!("processors-add-{label}"))
-                                    .child(label)
-                            })
-                            .accessibility_label(label)
+                            crate::style::popup::identified(
+                                label,
+                                format!("processors-add-{label}"),
+                            )
                             .on_click(move |_, window, cx| {
                                 _ = owner.update(cx, |draft, cx| {
                                     draft.append([kind.authored()], window, cx)
@@ -87,7 +96,8 @@ impl Render for Draft {
         let owner = cx.weak_entity();
         let import = button("processors-import", "Import")
             .debug_selector(|| "processors-import".into())
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu(move |menu, window, cx| {
+                let menu = processor_menu(menu, window);
                 let Some(entity) = owner.upgrade() else {
                     return menu;
                 };
@@ -96,13 +106,10 @@ impl Render for Draft {
                     let name = preset.name.clone();
                     let label = name.clone();
                     menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            let selector = format!("processors-import-{label}");
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .child(label.clone())
-                        })
-                        .accessibility_label(name.clone())
+                        crate::style::popup::identified(
+                            name.clone(),
+                            format!("processors-import-{label}"),
+                        )
                         .on_click(move |_, window, cx| {
                             _ = owner.update(cx, |draft, cx| {
                                 if let Some(preset) =

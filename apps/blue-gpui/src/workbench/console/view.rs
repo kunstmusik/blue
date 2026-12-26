@@ -72,7 +72,7 @@ impl Render for Console {
                     .child(
                         div()
                             .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(palette::BRIGHT))
                             .child(self.language.title()),
                     )

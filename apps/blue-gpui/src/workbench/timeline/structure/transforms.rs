@@ -394,23 +394,18 @@ impl SelectionMenu {
         if let Some((target, message)) = self.convert_machine {
             let owner = owner.clone();
             menu = menu.item(
-                PopupMenuItem::element(|_, _| {
-                    div()
-                        .debug_selector(|| "score-convert-machine".into())
-                        .child("Convert to Machine")
-                })
-                .accessibility_label("Convert to Machine")
-                .on_click(move |_, window, cx| {
-                    _ = owner.timeline.update(cx, |timeline, cx| {
-                        timeline.confirm_machine_conversion(
-                            &owner,
-                            target.clone(),
-                            message,
-                            window,
-                            cx,
-                        );
-                    });
-                }),
+                crate::style::popup::identified("Convert to Machine", "score-convert-machine")
+                    .on_click(move |_, window, cx| {
+                        _ = owner.timeline.update(cx, |timeline, cx| {
+                            timeline.confirm_machine_conversion(
+                                &owner,
+                                target.clone(),
+                                message,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
             );
         }
         if let Some(clipboard_generation) = self.replacement {
@@ -483,17 +478,19 @@ impl SelectionMenu {
         if let Some((target, name)) = self.export.clone() {
             let owner = owner.clone();
             menu = menu.item(
-                PopupMenuItem::element(|_, _| {
-                    div()
-                        .debug_selector(|| "score-export".into())
-                        .child("Export…")
-                })
-                .accessibility_label("Export…")
-                .on_click(move |_, window, cx| {
-                    _ = owner.timeline.update(cx, |timeline, cx| {
-                        timeline.export_selection(&owner, target.clone(), name.clone(), window, cx)
-                    });
-                }),
+                crate::style::popup::identified("Export…", "score-export").on_click(
+                    move |_, window, cx| {
+                        _ = owner.timeline.update(cx, |timeline, cx| {
+                            timeline.export_selection(
+                                &owner,
+                                target.clone(),
+                                name.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                    },
+                ),
             );
         }
 
@@ -505,23 +502,19 @@ impl SelectionMenu {
             },
         );
         menu.item(
-            PopupMenuItem::element(|_, _| {
-                div()
-                    .debug_selector(|| "score-shift".into())
-                    .child("Shift…")
-            })
-            .accessibility_label("Shift…")
-            .on_click(move |_, window, cx| {
-                _ = owner.timeline.update(cx, |timeline, cx| {
-                    timeline.begin_selection_shift(
-                        &owner,
-                        self.targets.clone(),
-                        self.minimum,
-                        window,
-                        cx,
-                    );
-                });
-            }),
+            crate::style::popup::identified("Shift…", "score-shift").on_click(
+                move |_, window, cx| {
+                    _ = owner.timeline.update(cx, |timeline, cx| {
+                        timeline.begin_selection_shift(
+                            &owner,
+                            self.targets.clone(),
+                            self.minimum,
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            ),
         )
         .item(objective)
     }
@@ -555,11 +548,7 @@ impl SelectionOwner {
         op: SelectionEdit,
     ) -> PopupMenuItem {
         let owner = self.clone();
-        PopupMenuItem::element(move |_, _| {
-            div().debug_selector(move || selector.into()).child(label)
-        })
-        .accessibility_label(label)
-        .on_click(move |_, window, cx| {
+        crate::style::popup::identified(label, selector).on_click(move |_, window, cx| {
             _ = owner.timeline.update(cx, |timeline, cx| {
                 timeline.selection_choice(&owner, op.clone(), window, cx);
             });

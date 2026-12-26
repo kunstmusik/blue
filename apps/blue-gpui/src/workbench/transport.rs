@@ -966,8 +966,8 @@ fn live(cx: &App) -> Button {
         .child(
             div()
                 .blue_text(TextRole::Callout)
-                .font_weight(FontWeight::MEDIUM)
-                .child("All Notes Off"),
+                .font_weight(FontWeight::NORMAL)
+                .child(crate::style::measured("All Notes Off")),
         )
 }
 

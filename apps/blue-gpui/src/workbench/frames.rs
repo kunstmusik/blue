@@ -554,6 +554,8 @@ impl Workbench {
     fn open_frame(&self, serial: u64, options: WindowOptions, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let main = self.main_window;
+        #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+        let options = super::visual_audit::offscreen_options(options, cx);
         let requested_size = options.window_bounds.map(|bounds| bounds.get_bounds().size);
         let title = options.titlebar.as_ref().and_then(|bar| bar.title.clone());
         let open = gpui_kit::open_window(options, cx, move |window, cx| {

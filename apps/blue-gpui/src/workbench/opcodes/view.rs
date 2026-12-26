@@ -90,14 +90,11 @@ impl OpcodePanel {
                     .bg(rgb(palette::SIDEBAR))
                     .border_b_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .font_weight(FontWeight::MEDIUM)
+                    .blue_text(TextRole::Headline)
                     .text_color(rgb(palette::BRIGHT))
-                    .children(
-                        COLUMN_LABELS
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, label)| cell(index).child(div().truncate().child(label))),
-                    ),
+                    .children(COLUMN_LABELS.into_iter().enumerate().map(|(index, label)| {
+                        cell(index).child(div().truncate().child(crate::style::measured(label)))
+                    })),
             )
             .child(
                 crate::workbench::file_drop::on_files(
@@ -218,7 +215,7 @@ impl OpcodePanel {
                         .px(unit(6.))
                         .py(unit(2.))
                         .blue_text(TextRole::Callout)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::NORMAL)
                         .when_else(
                             style == "CLASSIC",
                             |badge| {
@@ -519,7 +516,7 @@ impl OpcodePanel {
                         .cursor_pointer()
                         .hover(|style| style.text_color(rgb(palette::BRIGHT)))
                         .focus_visible(|style| style.bg(rgb(palette::BUTTON)))
-                        .child(div().child(label))
+                        .child(crate::style::tab_label(label))
                         .when(active, |tab| {
                             tab.child(
                                 div()

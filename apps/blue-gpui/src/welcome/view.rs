@@ -157,7 +157,7 @@ fn project_button(
         .bg(theme.primary)
         .text_color(rgb(palette::ON_PRIMARY))
         .blue_text(TextRole::Body)
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::NORMAL)
         .flex()
         .items_center()
         .justify_center()
@@ -241,7 +241,7 @@ fn recent_row(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .blue_text(TextRole::Body)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::NORMAL)
                 .text_color(rgb(palette::BRIGHT))
                 .child(filename),
         )

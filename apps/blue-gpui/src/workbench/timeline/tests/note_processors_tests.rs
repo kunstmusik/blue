@@ -25,6 +25,37 @@ fn click_add(view: &mut VisualTestContext, kind: NoteProcessorKind) {
 }
 
 #[gpui::test]
+fn zoomed_processor_menu_reveals_the_last_family_before_enter(cx: &mut TestAppContext) {
+    use gpui_kit::{component::Theme, px, size};
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    open_root(&mut view);
+    view.update(|window, cx| {
+        Theme::global_mut(cx).font_size = px(32.);
+        window.refresh();
+    });
+    view.simulate_resize(size(px(1050.), px(700.)));
+    view.run_until_parked();
+    click(&mut view, "processors-add");
+    view.simulate_keystrokes("up");
+    view.run_until_parked();
+    assert_eq!(
+        NoteProcessorKind::ALL.last(),
+        Some(&NoteProcessorKind::Python)
+    );
+    let last = view
+        .debug_bounds("processors-add-PythonProcessor")
+        .expect("last processor");
+    assert!(
+        last.top() >= px(0.) && last.bottom() <= px(700.),
+        "{last:?}"
+    );
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("score-note-processor-dialog").is_some());
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
 fn score_chain_saves_in_order_and_recovers_after_validation(cx: &mut TestAppContext) {
     let (dir, _, project, mut view) = setup(cx, TARGETS);
     let state = |cx: &App| {

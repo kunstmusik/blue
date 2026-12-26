@@ -562,7 +562,7 @@ impl MixerPanel {
                                         div()
                                             .flex_none()
                                             .text_color(rgb(palette::WARNING))
-                                            .font_weight(FontWeight::BOLD)
+                                            .font_weight(FontWeight::NORMAL)
                                             .child("S"),
                                     )
                                 })
@@ -893,7 +893,7 @@ fn mute_button(
                 .child(
                     div()
                         .blue_text(TextRole::Subheadline)
-                        .font_weight(FontWeight::BOLD)
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(rgb(if channel.muted {
                             palette::LAYER_MUTE_TEXT
                         } else if excluded_with_send {
@@ -963,7 +963,7 @@ fn solo_button(
                 .child(
                     div()
                         .blue_text(TextRole::Subheadline)
-                        .font_weight(FontWeight::BOLD)
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(rgb(if channel.solo {
                             palette::LAYER_SOLO_TEXT
                         } else {

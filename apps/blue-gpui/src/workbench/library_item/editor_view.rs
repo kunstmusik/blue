@@ -91,7 +91,7 @@ impl Item {
                             .cursor_pointer()
                             .hover(|tab| tab.text_color(rgb(palette::BRIGHT)))
                             .focus_visible(|tab| tab.bg(rgb(palette::BUTTON)))
-                            .child(div().child(label))
+                            .child(crate::style::tab_label(label))
                             .when(active, |tab| {
                                 tab.child(
                                     div()

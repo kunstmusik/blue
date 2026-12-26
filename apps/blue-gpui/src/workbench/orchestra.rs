@@ -262,7 +262,7 @@ impl Orchestra {
                     .cursor_pointer()
                     .hover(|style| style.text_color(rgb(palette::BRIGHT)))
                     .focus_visible(|style| style.bg(rgb(palette::BUTTON)))
-                    .child(div().truncate().child(label))
+                    .child(crate::style::tab_label(label).truncate())
                     .when(selected, |tab| {
                         tab.child(
                             div()
@@ -481,7 +481,6 @@ impl Orchestra {
                                     .when(snippet_menu, |editor| {
                                         code_repository::offer(editor, input)
                                     })
-                                    .line_height(unit(if plain { 16. } else { 18.2 }))
                             })
                             .debug_selector(move || selector.into()),
                     ),

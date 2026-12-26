@@ -147,7 +147,6 @@ impl Timeline {
             .min_w_0()
             .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
-            .line_height(unit(18.))
             .text_color(rgb(palette::LAYER_TEXT))
             .when_some(inline, |el, (input, label)| {
                 // Inline presses focus MIDI but do not select the layer.
@@ -162,7 +161,7 @@ impl Timeline {
             })
             .when(inline.is_none(), |el| {
                 el.on_mouse_down(MouseButton::Left, select())
-                    .child(div().truncate().child(name.clone()))
+                    .child(div().truncate().child(crate::style::measured(name.clone())))
                     .when(layer.audio_clip_count > 0, |el| {
                         let clips = format!("Audio clips: {}", layer.audio_clip_count);
                         el.tooltip(move |window, cx| {
@@ -423,13 +422,13 @@ impl Timeline {
                     .child(
                         div()
                             .blue_text(TextRole::Callout)
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(if active {
                                 active_text
                             } else {
                                 palette::LAYER_DETAIL
                             }))
-                            .child(mark),
+                            .child(crate::style::measured(mark)),
                     )
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();

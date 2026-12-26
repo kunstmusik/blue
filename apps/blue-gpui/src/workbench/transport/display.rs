@@ -196,16 +196,17 @@ fn card(layout: Layout, label: &'static str, min_width: f32, cx: &App) -> Div {
                     .flex()
                     .flex_none()
                     .h(unit(14.))
-                    // CoreGraphics adds stroke weight to light text on dark
-                    // surfaces. Match Chromium's thinner Roboto label on macOS.
-                    .gap(unit(if cfg!(target_os = "macos") { 2. } else { 2.2 }))
-                    .when(cfg!(target_os = "macos"), |el| {
-                        el.font_weight(FontWeight::LIGHT)
-                    })
+                    .gap(unit(2.2))
+                    .font_weight(FontWeight::NORMAL)
                     .font_family(cx.theme().font_family.clone())
                     .blue_text(TextRole::Subheadline)
                     .text_color(cx.theme().muted_foreground)
-                    .children(label.chars().map(|ch| ch.to_string())),
+                    .children(label.chars().map(|ch| {
+                        let letter = ch.to_string();
+                        #[cfg(test)]
+                        let letter = crate::style::observed(label, letter);
+                        letter
+                    })),
             )
         })
         .text_color(rgb(palette::BRIGHT))
@@ -237,9 +238,7 @@ fn values<const N: usize>(
                 .whitespace_nowrap()
                 .text_ellipsis_start()
                 .text_right()
-                .when(N == 2 && index == 0, |el| {
-                    el.font_weight(FontWeight::MEDIUM)
-                })
+                .font_weight(FontWeight::NORMAL)
                 .child(value)
         }))
 }

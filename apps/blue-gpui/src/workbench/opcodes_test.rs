@@ -20,6 +20,19 @@ struct Workspace {
     panel: Entity<OpcodePanel>,
 }
 
+#[gpui::test]
+fn rendered_udo_column_headers_use_headline(cx: &mut TestAppContext) {
+    let probe = crate::style::probe::Probe::start();
+    let (_workspace, _view) = Workspace::open(cx);
+    for heading in ["Name", "Style", "Out Types", "In Types / Input Args"] {
+        probe.assert_label(
+            heading,
+            crate::style::TextRole::Headline,
+            gpui::rgb(crate::style::palette::BRIGHT).into(),
+        );
+    }
+}
+
 impl Workspace {
     fn open(cx: &mut TestAppContext) -> (Self, VisualTestContext) {
         let (dir, shell, mut view) = open_score(cx, XML, true);
