@@ -1080,7 +1080,9 @@ fn a_loop_goes_on_past_an_effect_that_cannot_initialize() {
 /// Loop a pass with an effect that is off, into its second time through.
 fn loop_twice(code: &str, switch_on: bool) {
     let (mut doc, target) = switched_project(Switched::Effect, code, false);
+    let dir = tempfile::tempdir().unwrap();
     let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("score.pcm"));
     let snapshot = PlaybackSnapshot::for_test(doc.clone(), false);
     let mut request = play_as_workbench(&mut player, &doc, snapshot);
     request.looping = true;
@@ -1143,7 +1145,9 @@ fn a_failed_retry_reports_what_is_still_wrong() {
         }],
     });
     doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("score.pcm"));
     let snapshot = PlaybackSnapshot::for_test(doc.clone(), false);
     let request = play_as_workbench(&mut player, &doc, snapshot);
     player.server = Some(Run::start(request, player.generation.clone()).unwrap());

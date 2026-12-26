@@ -105,6 +105,46 @@ fn complete_override_names_its_own_output() {
     assert_eq!(target.path, directory.join("legacy.wav"));
 }
 
+#[test]
+fn vorbis_allows_choosing_ogg_but_rejects_wav_and_play() {
+    let mut properties = properties();
+    properties.ask_on_render = true;
+    properties.disk_advanced = "--format=vorbis".into();
+    let disk = DiskOutput::default();
+    let dir = tempfile::tempdir().unwrap();
+    for export in [Export::Wave, Export::WaveAndOpen] {
+        export.preflight(&disk, &properties).unwrap();
+        let target = export
+            .target(dir.path().join("take.ogg"), &disk, &properties)
+            .unwrap();
+        let format = target.plan.unwrap().resolved.unwrap();
+        assert_eq!(format.container, Container::Ogg);
+        assert_eq!(format.sample, None);
+        assert!(
+            export
+                .target(dir.path().join("take.wav"), &disk, &properties)
+                .is_err_and(|error| error.contains("Vorbis output requires OGG"))
+        );
+    }
+    assert!(Export::WaveAndPlay.preflight(&disk, &properties).is_err());
+}
+
+#[gpui::test]
+fn default_wav_render_reaches_the_picker_and_cancels_without_a_worker(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    cx.update(|cx| install_disk_output(DiskOutput::default(), cx));
+    view.dispatch_action(crate::RenderToDisk);
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(!shell.read(cx).picking);
+        assert!(shell.read(cx).offline.is_none());
+        assert!(cx.global::<Workers>().active.is_empty());
+    });
+}
+
 #[gpui::test]
 fn refusals_appear_before_the_picker_and_the_engine(cx: &mut TestAppContext) {
     let alaw = DiskOutput {

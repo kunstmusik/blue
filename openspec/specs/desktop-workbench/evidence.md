@@ -1989,3 +1989,20 @@ The menus preserve above/below, removal, push, height and immediate color order.
 [Header tests](../../../apps/blue-gpui/src/workbench/timeline/tests/header_context.rs) cover selected blocks, an unselected hit, stale removal confirmation, nested and empty owners, protected data and Pattern identity. Independent review led to protecting active text and composition on right press, restoring keyboard navigation on Escape, retaining height-only commands in automation and protected nested views, and warning about related Track data. GenericScore sources select the editor. PolyObjects allow navigation. Other embedded sources show an explicit unsupported message pending Phase 202. [Document and playback checks](../project-editing/evidence.md#phase-199a-layer-structure-and-color) cover the corresponding reversible operations.
 
 `pnpm test`, `pnpm rust:ui:verify` (1,845 passed, 110 ignored), the focused timeline run, lint, strict OpenSpec and whitespace checks passed. Original work in the existing license scopes. No new assets from third parties, host permissions, helper responsibilities or Node dependency.
+
+## Render picker and silent mixer regressions
+
+The default provisional WAV format now has an explicit PCM sample type.
+Before choosing a destination, Render to Disk and Render and Open also accept a
+project that can render only to OGG Vorbis. The selected output still has to
+pass validation, and Render and Play still requires compatible WAV output.
+Three silent shared mixer tests now retain a private capture directory for
+each run, preserving the guard against unexpected real device output.
+
+The nine focused disk tests passed on macOS and Linux. On Ubuntu 24.04
+x86-64, an isolated export of 324a652b63 with the render and test fixes
+passed all 102 explicitly selected silent desktop engine tests serially
+(403 seconds, Csound 7.1 and libzmq 4.3.5). This includes the four blocked
+render workflows and three mixer cases previously rejected by the device
+guard. The macOS desktop suite with the concurrent layer work passed 1,856
+tests with 110 ignored. No audible or hardware claim.

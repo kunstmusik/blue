@@ -122,16 +122,22 @@ impl Export {
         if self == Self::Csd {
             return Ok(());
         }
-        // Outside Play, planning only names the format; this checks the project text.
-        let format = if self == Self::WaveAndPlay {
-            disk.output(Path::new("render.wav"), true)?.1
-        } else {
-            command::Format {
-                container: command::Container::Wav,
-                sample: None,
-            }
+        if self == Self::WaveAndPlay {
+            let format = disk.output(Path::new("render.wav"), true)?.1;
+            return disk.plan(properties, format, true).map(|_| ());
+        }
+        // A sample-only --format=vorbis can still succeed if the user chooses
+        // OGG. Probe both valid defaults and let target() check the actual path.
+        let wav = command::Format {
+            container: command::Container::Wav,
+            sample: Some(command::SampleFormat::Short),
         };
-        disk.plan(properties, format, self == Self::WaveAndPlay)
+        let ogg = command::Format {
+            container: command::Container::Ogg,
+            sample: None,
+        };
+        disk.plan(properties, wav, false)
+            .or_else(|error| disk.plan(properties, ogg, false).map_err(|_| error))
             .map(|_| ())
     }
 
