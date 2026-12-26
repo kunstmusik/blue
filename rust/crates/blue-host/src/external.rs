@@ -137,6 +137,7 @@ fn prepare_command_line(command_line: &str, input_name: &str, output_name: Optio
     command.trim().to_owned()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_path_entries(content: &str, home_dir: Option<&str>) -> Vec<String> {
     let mut entries = Vec::new();
     for raw in content.lines() {

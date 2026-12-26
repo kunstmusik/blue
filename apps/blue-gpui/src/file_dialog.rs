@@ -871,7 +871,7 @@ fn linux_dialog_backend_available(
     runtime_bus.is_some_and(|path| path_exists(&path)) || zenity_on_path
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(test)))]
 fn check_linux_dialog_backend() -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 

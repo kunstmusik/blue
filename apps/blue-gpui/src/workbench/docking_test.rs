@@ -1086,7 +1086,10 @@ fn a_script_without_java_opt_in_never_starts_playback(cx: &mut TestAppContext) {
         "<score>i1 0 2 440 0.2</score>",
         "<pythonCode>score = 'i1 0 2 440 0.2'</pythonCode>",
     );
-    let (_dir, input) = project_input(&xml);
+    let (dir, input) = project_input(&xml);
+    // Reach the permission prompt even on systems without Java or the helper.
+    let jar = dir.path().join("blue-java.jar");
+    cx.update(|cx| cx.set_global(crate::script_permission::TestRuntime(Ok(jar))));
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
     click_transport(cx, "blue-play");

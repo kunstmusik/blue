@@ -95,6 +95,8 @@ fn edit(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &'static 
         let score = p.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |e, cx| {
             e.set_value(text, window, cx);
+            // set_value silently seeds the buffer. Notify draft observers as typing does.
+            cx.emit(gpui::component::input::InputEvent::Change);
             e.focus(window, cx);
         });
     });
@@ -1465,6 +1467,7 @@ fn ruler_commits_pending_text_and_preserves_saved_title_on_undo(cx: &mut TestApp
             );
         })
     };
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
     check_title(&mut view, true);
     click(&mut view, "timeline-tick-2");
     assert!(!cx.read(|cx| project.read(cx).pending(cx)));
