@@ -18,6 +18,10 @@ const REVIEWED: &[(&str, &str)] = &[
         "shape_line(text.into(),unit(TextRole::Subheadline.size()).to_pixels(plot.rem),",
     ),
     (
+        "workbench/sound_object_editor/sequencers/jmask/graph.rs",
+        "shape_line(text.into(),unit(TextRole::Subheadline.size()).to_pixels(plot.rem),",
+    ),
+    (
         "workbench/timeline/curves/readout.rs",
         "shape_line(text.into(),unit(TextRole::Subheadline.size()).to_pixels(rem),",
     ),

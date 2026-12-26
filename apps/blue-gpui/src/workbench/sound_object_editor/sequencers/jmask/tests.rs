@@ -194,3 +194,46 @@ fn jmask_large_tables_index_only_one_page_and_keep_off_page_edits() {
     };
     assert_eq!(table.points[0].value, 0.3);
 }
+
+#[test]
+fn jmask_segment_numeric_fields_reopen_at_the_saved_normalized_point() {
+    let mut table = JMaskTable::with_endpoints(0., 4., 1., 3.);
+    table.points.insert(
+        1,
+        JMaskTablePoint {
+            time: 0.4,
+            value: 2.,
+        },
+    );
+    let mut settings = content(JMaskGenerator::Segment { table });
+    edit(
+        &mut settings,
+        "jmask-generator-table-time-1-0",
+        Edit::Text("0.65"),
+    )
+    .unwrap();
+    edit(
+        &mut settings,
+        "jmask-generator-table-point-1-0",
+        Edit::Text("2.8"),
+    )
+    .unwrap();
+    let point = super::SoundObjectEditor::jmask_segment_fields(settings);
+    assert_eq!((point.time, point.value), (0.65, 2.8));
+}
+
+impl super::SoundObjectEditor {
+    pub(in crate::workbench) fn jmask_segment_fields(settings: JMaskContent) -> JMaskTablePoint {
+        let mut draft = Draft::new(settings, false);
+        let fields = draft.fields();
+        let number = |id| {
+            let control = key(&draft.controls[0], id).unwrap();
+            let index = draft.field_index(super::Field::JMask(control)).unwrap();
+            fields[index].1.parse::<f64>().unwrap()
+        };
+        JMaskTablePoint {
+            time: number("jmask-generator-table-time-1-0"),
+            value: number("jmask-generator-table-point-1-0"),
+        }
+    }
+}

@@ -72,6 +72,7 @@ impl PianoRollBinding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SoundObjectBinding {
+    pub(crate) duration_beats: f64,
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) target: String,
@@ -159,7 +160,8 @@ impl ProjectEditor {
     ) -> Option<Inspection> {
         let doc = self.history()?.document();
         let id = key.to_opaque_id();
-        let editor = match doc.object_properties(&id).ok()?.kind {
+        let properties = doc.object_properties(&id).ok()?;
+        let editor = match properties.kind {
             ObjectPropertiesKind::GenericScore => return None,
             ObjectPropertiesKind::Machine => ObjectEditor::Machine(Rc::new(MachineBinding {
                 document: self.draft.as_ref()?.base.document.clone(),
@@ -182,6 +184,7 @@ impl ProjectEditor {
             | ObjectPropertiesKind::JavaScriptObject
             | ObjectPropertiesKind::ClojureObject => {
                 ObjectEditor::Content(Rc::new(SoundObjectBinding {
+                    duration_beats: properties.duration.beats,
                     document: self.draft.as_ref()?.base.document.clone(),
                     revision: doc.revision(),
                     content: doc.sound_object_content(&id).ok()?,

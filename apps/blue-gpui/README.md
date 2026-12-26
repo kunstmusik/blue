@@ -493,7 +493,7 @@ Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add
 
 ### JMask and Tracker
 
-Add JMask or TrackerObject from a SoundObject layer. Select the object to edit parameters or the Tracker grid. JMask offers Constant, Random, Oscillator, Segment, Item List and Probability. Select **Seed** before using random draws. Edit the generator and its mask, quantizer or accumulator, then choose **Test** to preview the draft. **Apply** keeps it as one change and **Cancel** discards it. Lists and tables show 16 entries at a time. Heap produces repeatable permutations whose order may differ from Electron.
+Add JMask or TrackerObject from a SoundObject layer. Select the object to edit parameters or the Tracker grid. JMask offers Constant, Random, Oscillator, Segment, Item List and Probability. Select **Seed** before using random draws. Edit the generator and its mask, quantizer or accumulator, then choose **Test** to preview the draft. **Apply** keeps it as one change and **Cancel** discards it. Lists and tables show 16 entries at a time. Heap produces repeatable permutations whose order may differ from Electron. Hover over a graph point to read its time in beats and value. The label follows the constrained point during a drag. Escape cancels the drag.
 
 In Tracker, right-click a track header and choose **Edit Track Properties** to add, reorder or configure columns. Select a column type to edit its scale or number range. Save the column settings and then save the track. Enable **Use Keyboard Notes** and focus a pitch cell to play in notes with the Z and Q rows. Use Cmd/Ctrl+Shift+Up or Down to change the octave and **?** for shortcuts. Press Enter to submit a text cell or Escape to discard it. **Test** shows the generated score.
 

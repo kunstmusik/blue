@@ -1,12 +1,26 @@
 //! JMask table gestures use a detached preview and publish once on release.
 use super::*;
 use blue_data::project::{JMaskTable, JMaskTablePoint};
+use gpui_kit::component::ActiveTheme;
+
+const GRAPH_BACKGROUND: u32 = 0x000000;
+const GRAPH_BORDER: u32 = 0x555555;
+const CURVE: u32 = 0x22cc44;
+const ACTIVE_POINT: u32 = 0xff4d4f;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Hover {
+    key: Key,
+    plot: Plot,
+    index: usize,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Plot {
     bounds: Bounds<Pixels>,
     rem: Pixels,
     viewport: Size<Pixels>,
+    clip: Bounds<Pixels>,
 }
 impl Plot {
     fn new(bounds: Bounds<Pixels>, window: &Window) -> Option<Self> {
@@ -17,6 +31,7 @@ impl Plot {
             bounds: Bounds::new(bounds.origin + point(pad, pad), size),
             rem,
             viewport: window.viewport_size(),
+            clip: bounds.intersect(&window.content_mask().bounds),
         })
     }
     fn position(self, table: &JMaskTable, p: JMaskTablePoint) -> Point<Pixels> {
@@ -84,10 +99,30 @@ pub(in super::super) struct Drag {
 }
 
 impl SoundObjectEditor {
+    #[cfg(test)]
+    pub(in crate::workbench) fn jmask_feedback(&self) -> Option<JMaskTablePoint> {
+        let state = self.sequencer.as_ref()?;
+        if let Some(drag) = &state.jmask_drag {
+            return drag.preview.points.get(drag.index).copied();
+        }
+        let draft = state.jmask.as_ref()?;
+        let hover = draft.hover.get()?;
+        let mut settings = draft.settings.clone();
+        form::table_mut(&mut settings, hover.key)
+            .ok()?
+            .points
+            .get(hover.index)
+            .copied()
+    }
+
     pub(in crate::workbench) fn cancel_jmask_drag(&mut self) -> bool {
-        self.sequencer
-            .as_mut()
-            .is_some_and(|state| state.jmask_drag.take().is_some())
+        self.sequencer.as_mut().is_some_and(|state| {
+            let hover = state
+                .jmask
+                .as_ref()
+                .is_some_and(|draft| draft.hover.take().is_some());
+            state.jmask_drag.take().is_some() || hover
+        })
     }
 
     fn jmask_press(
@@ -148,6 +183,7 @@ impl SoundObjectEditor {
             }
             None => return,
         };
+        draft.hover.set(None);
         let focus = state.jmask_focus.clone();
         window.focus(&focus, cx);
         let activation = cx.observe_window_activation(window, |editor, window, cx| {
@@ -239,11 +275,14 @@ impl Row<'_, '_> {
         let view = self.cx.weak_entity();
         let measure = view.clone();
         let table = table.clone();
+        let hover = self.state.jmask.as_ref().expect("JMask row").hover.clone();
+        let duration = self.state.binding.duration_beats;
         let id = format!("{}-graph", key.selector());
         div().child(
             div()
                 .id(id.clone())
                 .debug_selector(move || id.clone())
+                .when(scope.is_some(), |graph| graph.cursor_crosshair())
                 .w_full()
                 .h(unit(100.))
                 .child(
@@ -285,19 +324,53 @@ impl Row<'_, '_> {
                         move |bounds, (plot, hit), window, cx| {
                             let Some(entity) = view.upgrade() else { return };
                             let editor = entity.read(cx);
-                            let current = editor
+                            let drag = editor
                                 .sequencer
                                 .as_ref()
                                 .and_then(|s| s.jmask_drag.as_ref())
-                                .filter(|d| d.key == key && Some(d.plot) == plot)
-                                .map_or(&table, |d| &d.preview);
-                            window.paint_quad(fill(bounds, rgb(0x000000)));
+                                .filter(|d| {
+                                    d.key == key
+                                        && Some(d.plot) == plot
+                                        && d.scope.host == window.window_handle()
+                                });
+                            if hover.get().is_some_and(|h| {
+                                h.key == key
+                                    && (scope.is_none()
+                                        || Some(h.plot) != plot
+                                        || !window.is_window_active())
+                            }) {
+                                hover.set(None);
+                            }
+                            let current = drag.map_or(&table, |d| &d.preview);
+                            window.paint_quad(fill(bounds, rgb(GRAPH_BACKGROUND)));
                             if let Some(plot) = plot {
+                                let active = drag.map(|d| d.index).or_else(|| {
+                                    hover
+                                        .get()
+                                        .filter(|h| {
+                                            h.key == key
+                                                && h.plot == plot
+                                                && scope.is_some()
+                                                && hit.is_hovered(window)
+                                                && window.is_window_active()
+                                        })
+                                        .map(|h| h.index)
+                                });
                                 paint(plot, current, window);
+                                if let Some(point) = active.and_then(|i| current.points.get(i)) {
+                                    readout(
+                                        plot,
+                                        plot.position(current, *point),
+                                        coordinates(*point, duration),
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }
                             let weak = entity.downgrade();
                             if let (Some(scope), Some(plot)) = (scope.clone(), plot) {
                                 let weak = weak.clone();
+                                let hit = hit.clone();
                                 window.on_mouse_event(
                                     move |event: &MouseDownEvent, phase, window, cx| {
                                         if phase == DispatchPhase::Bubble && hit.is_hovered(window)
@@ -312,20 +385,43 @@ impl Row<'_, '_> {
                                 );
                             }
                             let pointer = weak.clone();
+                            let moving = hover.clone();
                             window.on_mouse_event(
                                 move |event: &MouseMoveEvent, phase, window, cx| {
-                                    if phase == DispatchPhase::Capture
-                                        && let Some(entity) = pointer.upgrade()
-                                        && entity
-                                            .read(cx)
-                                            .sequencer
-                                            .as_ref()
-                                            .and_then(|s| s.jmask_drag.as_ref())
-                                            .is_some_and(|d| {
-                                                d.key == key
-                                                    && d.scope.host == window.window_handle()
+                                    if phase != DispatchPhase::Capture {
+                                        return;
+                                    }
+                                    let Some(entity) = pointer.upgrade() else {
+                                        return;
+                                    };
+                                    let editor = entity.read(cx);
+                                    let state = editor.sequencer.as_ref();
+                                    let drag = state.and_then(|s| s.jmask_drag.as_ref());
+                                    // A modified press or a right click on a locked endpoint
+                                    // does not own a drag. Keep hit-testing during that press.
+                                    if drag.is_none() {
+                                        let next = plot
+                                            .filter(|_| {
+                                                hit.is_hovered(window)
+                                                    && window.is_window_active()
+                                                    && scope.as_ref().is_some_and(|scope| {
+                                                        editor.current(scope, window, cx)
+                                                    })
+                                                    && !editor.has_draft(cx)
                                             })
-                                    {
+                                            .and_then(|plot| {
+                                                plot.hit(&table, event.position)
+                                                    .map(|index| Hover { key, plot, index })
+                                            });
+                                        if (next.is_some()
+                                            || moving.get().is_some_and(|h| h.key == key))
+                                            && moving.replace(next) != next
+                                        {
+                                            cx.notify(entity.entity_id());
+                                        }
+                                    } else if drag.is_some_and(|d| {
+                                        d.key == key && d.scope.host == window.window_handle()
+                                    }) {
                                         entity.update(cx, |view, cx| {
                                             if event.pressed_button == Some(MouseButton::Left) {
                                                 view.jmask_move(
@@ -378,7 +474,17 @@ impl Row<'_, '_> {
                                     }
                                 },
                             );
+                            let leave = hover.clone();
+                            let id = entity.entity_id();
+                            window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && leave.take().is_some() {
+                                    cx.notify(id);
+                                }
+                            });
                             window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture && hover.take().is_some() {
+                                    cx.notify(id);
+                                }
                                 if phase == DispatchPhase::Capture
                                     && let Some(entity) = weak.upgrade()
                                     && entity
@@ -415,9 +521,9 @@ fn paint(plot: Plot, table: &JMaskTable, window: &mut Window) {
     window.paint_quad(quad(
         plot.bounds,
         px(0.),
-        rgb(0x000000),
+        rgb(GRAPH_BACKGROUND),
         px(1.),
-        rgb(0x555555),
+        rgb(GRAPH_BORDER),
         BorderStyle::Solid,
     ));
     if !table.min.is_finite() || !table.max.is_finite() || table.min >= table.max {
@@ -427,7 +533,7 @@ fn paint(plot: Plot, table: &JMaskTable, window: &mut Window) {
         .points
         .iter()
         .filter(|p| p.time.is_finite() && p.value.is_finite());
-    let color = rgb(0x22cc44);
+    let color = rgb(CURVE);
     let mut path = PathBuilder::stroke(unit(2.).to_pixels(plot.rem));
     let radius = unit(3.5).to_pixels(plot.rem);
     for (i, p) in points.enumerate() {
@@ -450,9 +556,162 @@ fn paint(plot: Plot, table: &JMaskTable, window: &mut Window) {
     }
 }
 
+fn coordinates(p: JMaskTablePoint, duration: f64) -> [String; 2] {
+    [
+        format!("x: {}", fixed(p.time * duration, 3)),
+        format!("y: {}", fixed(p.value, 4)),
+    ]
+}
+
+// Rust rounds decimal ties to even. Electron's toFixed rounds them away
+// from zero. A binary float is exactly halfway at d decimal places iff
+// multiplying by 2^(d+1) yields an odd integer. Avoid rounding a near-tie
+// by multiplying by a decimal scale in floating point.
+fn fixed(value: f64, digits: usize) -> String {
+    debug_assert!(matches!(digits, 3 | 4));
+    let numerator = value.abs() * (2_u32 << digits) as f64;
+    if numerator % 2. == 1. {
+        // The odd numerator fits in 53 bits, even before the factor of 625.
+        let scaled = (numerator as u64 * 5_u64.pow(digits as u32)).div_ceil(2);
+        let unit = 10_u64.pow(digits as u32);
+        let sign = if value < 0. { "-" } else { "" };
+        return format!("{sign}{}.{:0digits$}", scaled / unit, scaled % unit);
+    }
+    let value = if value == 0. { 0. } else { value };
+    format!("{value:.digits$}")
+}
+
+fn label_origin(
+    at: Point<Pixels>,
+    clip: Bounds<Pixels>,
+    label: Size<Pixels>,
+    gap: Pixels,
+) -> Point<Pixels> {
+    let right = at.x + gap;
+    let x = if right + label.width <= clip.right() {
+        right
+    } else {
+        at.x - gap - label.width
+    };
+    point(
+        x.clamp(clip.left(), (clip.right() - label.width).max(clip.left())),
+        (at.y - label.height * 0.5)
+            .clamp(clip.top(), (clip.bottom() - label.height).max(clip.top())),
+    )
+}
+
+fn readout(plot: Plot, at: Point<Pixels>, text: [String; 2], window: &mut Window, cx: &mut App) {
+    if plot.clip.size.width <= px(0.) || plot.clip.size.height <= px(0.) {
+        return;
+    }
+    let radius = unit(4.).to_pixels(plot.rem);
+    let leading = unit(TextRole::Subheadline.line_height()).to_pixels(plot.rem);
+    let lines = text.map(|text| {
+        let run = TextRun {
+            len: text.len(),
+            font: font(cx.theme().mono_font_family.clone()),
+            color: rgb(palette::BRIGHT).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(
+            text.into(),
+            unit(TextRole::Subheadline.size()).to_pixels(plot.rem),
+            &[run],
+            None,
+        )
+    });
+    let label = size(lines[0].width.max(lines[1].width), leading * 2.);
+    let origin = label_origin(at, plot.clip, label, radius * 2.);
+    window.with_content_mask(Some(ContentMask { bounds: plot.clip }), |window| {
+        window.paint_quad(
+            fill(
+                Bounds::new(at - point(radius, radius), size(radius * 2., radius * 2.)),
+                rgb(ACTIVE_POINT),
+            )
+            .corner_radii(radius),
+        );
+        for (i, line) in lines.into_iter().enumerate() {
+            let _ = line.paint(
+                origin + point(px(0.), leading * i as f32),
+                leading,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn jmask_readout_rounds_exact_decimal_ties_like_electron() {
+        assert_eq!(fixed(0.0625, 3), "0.063");
+        assert_eq!(fixed(0.0625_f64.next_down(), 3), "0.062");
+        assert_eq!(fixed(-0.03125, 4), "-0.0313");
+        assert_eq!(fixed(-0., 4), "0.0000");
+    }
+
+    #[::core::prelude::v1::test]
+    fn scrolled_hits_use_the_first_overlapping_point_and_the_scaled_radius() {
+        let mut table = JMaskTable::with_endpoints(0., 4., 1., 3.);
+        let point_value = JMaskTablePoint {
+            time: 0.4,
+            value: 2.,
+        };
+        table.points.insert(1, point_value);
+        table.points.insert(2, point_value);
+        for zoom in [1., 1.2] {
+            let bounds = Bounds::new(
+                point(px(-70.), px(215.)),
+                size(px(600. * zoom), px(90. * zoom)),
+            );
+            let plot = Plot {
+                bounds,
+                rem: px(16. * zoom),
+                viewport: size(px(900.), px(650.)),
+                clip: bounds,
+            };
+            let at = plot.position(&table, point_value);
+            assert_eq!(plot.hit(&table, at + point(px(5. * zoom), px(0.))), Some(1));
+            assert_eq!(plot.hit(&table, at + point(px(5.1 * zoom), px(0.))), None);
+            assert_eq!(
+                coordinates(plot.value(&table, at), 4.),
+                ["x: 1.600", "y: 2.0000"]
+            );
+            let endpoint = plot.value(&table, at);
+            move_point(&mut table.points, 0, endpoint);
+            assert_eq!(coordinates(table.points[0], 4.), ["x: 0.000", "y: 2.0000"]);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn coordinate_labels_flip_at_edges_and_anchor_inside_short_clips() {
+        let visible = Bounds::new(point(px(41.), px(92.)), size(px(280.), px(40.)));
+        let label = size(px(75.), px(32.));
+        let gap = px(8.);
+        assert_eq!(
+            label_origin(visible.origin, visible, label, gap),
+            point(px(49.), px(92.))
+        );
+        assert_eq!(
+            label_origin(
+                point(visible.right(), visible.bottom()),
+                visible,
+                label,
+                gap
+            ),
+            point(px(238.), px(100.))
+        );
+        let tiny = Bounds::new(visible.origin, size(px(30.), px(7.)));
+        assert_eq!(label_origin(tiny.center(), tiny, label, gap), tiny.origin);
+    }
+
     #[::core::prelude::v1::test]
     fn dragging_pins_endpoints_and_bounds_interior() {
         let mut points = vec![

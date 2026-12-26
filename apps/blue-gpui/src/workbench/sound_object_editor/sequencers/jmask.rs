@@ -16,6 +16,7 @@ use gpui_kit::component::{
 use std::collections::HashMap;
 
 pub(super) struct Draft {
+    hover: Rc<std::cell::Cell<Option<graph::Hover>>>,
     pub settings: JMaskContent,
     controls: Vec<Vec<Control>>,
     indices: HashMap<Field, usize>,
@@ -42,6 +43,7 @@ impl Draft {
             })
             .collect();
         Self {
+            hover: Default::default(),
             settings,
             controls,
             indices: HashMap::new(),
