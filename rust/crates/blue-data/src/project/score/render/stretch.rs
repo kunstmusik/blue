@@ -326,6 +326,9 @@ fn voice(
         )
         .unwrap();
     } else {
+        // A cold analysis window can erase a transient on source frame zero.
+        // Start at native pitch and use a smoothstep into running analysis.
+        // p4 is elapsed pass time, so a partial entry never replays the head.
         writeln!(
                 body,
                 "if ceil({fft} * max(1, iRate / sr)) > {padding} then\n\
@@ -336,6 +339,10 @@ fn voice(
                  while ksmps % iLocalBlock != 0 do\n\
                      iLocalBlock -= 1\n\
                  od\n\
+                 iAttack = min(0.012, p5 / 4, {frames} / (4 * iRate))\n\
+                 aAttackFrame limit aClipTime * iRate, 0, {frames} / 4\n\
+                 aAttack limit (iAttack - aClipTime) / (0.75 * iAttack), 0, 1\n\
+                 aAttack = aAttack * aAttack * (3 - 2 * aAttack)\n\
                  aCursor limit aClipTime * {frames} / (p5 * iRate), 0, ({} / iRate)",
                 fft / DECIMATION,
                 frames - 1,
@@ -374,7 +381,9 @@ fn voice(
                          tableiw 0, iPad{channel}, iClipTable{channel}\n\
                          iPad{channel} += 1\n\
                      od\n\
-                     aChannel{channel} {MINCER_OPCODE} aCursor, iClipTable{channel}, {fft}, iLocalBlock",
+                     aStretch{channel} {MINCER_OPCODE} aCursor, iClipTable{channel}, {fft}, iLocalBlock\n\
+                     aHead{channel} tablei aAttackFrame, iClipTable{channel}\n\
+                     aChannel{channel} = aHead{channel} * aAttack + aStretch{channel} * (1 - aAttack)",
                 )
                 .unwrap();
         }

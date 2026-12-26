@@ -85,6 +85,14 @@ fn source_wav(path: &Path) {
 }
 
 fn write_source(path: &Path, rate: u32, frequencies: impl Fn(f64) -> [f64; 2]) {
+    write_frames(path, rate, |frame| {
+        let seconds = f64::from(frame) / f64::from(rate);
+        frequencies(seconds)
+            .map(|frequency| ((seconds * frequency * TAU).sin() * 12_000.0).round() as i16)
+    });
+}
+
+fn write_frames(path: &Path, rate: u32, sample: impl Fn(u32) -> [i16; 2]) {
     let data_bytes = rate * 4;
     let mut wave = Vec::new();
     wave.extend(b"RIFF");
@@ -100,10 +108,8 @@ fn write_source(path: &Path, rate: u32, frequencies: impl Fn(f64) -> [f64; 2]) {
     wave.extend(b"data");
     wave.extend(data_bytes.to_le_bytes());
     for frame in 0..rate {
-        let seconds = f64::from(frame) / f64::from(rate);
-        for frequency in frequencies(seconds) {
-            let sample = ((seconds * frequency * TAU).sin() * 12_000.0).round() as i16;
-            wave.extend(sample.to_le_bytes());
+        for channel in sample(frame) {
+            wave.extend(channel.to_le_bytes());
         }
     }
     fs::write(path, wave).unwrap();
@@ -159,6 +165,108 @@ fn render(dir: &Path, doc: &ProjectDocument, disk: bool, options: &Options) -> V
         String::from_utf8_lossy(&result.stderr)
     );
     read_stereo(&output)
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound"]
+fn sync_preserves_native_stereo_attack_without_wrap_or_retrigger() {
+    let dir = Scratch::new();
+    let options = Options {
+        audio_root: Some(dir.0.clone()),
+        ..Default::default()
+    };
+    let xml = XML.replace("44100", "48000").replace("0.05", "0");
+    let path = dir.0.join("test.wav");
+    for rate in [32_000, 48_000, 96_000] {
+        // A hard left attack and a negative right impulse two ms later.
+        write_frames(&path, rate, |n| {
+            if n == rate / 4 {
+                [16384, 0]
+            } else if n == rate / 4 + rate / 500 {
+                [0, -8192]
+            } else {
+                [0, 0]
+            }
+        });
+        let samples = render(
+            &dir.0,
+            &calibrated(&xml, AudioClipSpeedMode::Sync),
+            true,
+            &options,
+        );
+        assert_eq!(samples[48_000], [16384, 0], "{rate}");
+        assert_eq!(samples[48_096], [0, -8192], "{rate}");
+        assert!(samples[96_000..].iter().all(|s| *s == [0, 0]));
+    }
+
+    // Enter two ms into the pass, at the right impulse. No new left attack.
+    let partial = xml.replace(
+        "<score>",
+        "<renderStartTime>2.004</renderStartTime><renderEndTime>6</renderEndTime><score>",
+    );
+    let samples = render(
+        &dir.0,
+        &calibrated(&partial, AudioClipSpeedMode::Sync),
+        false,
+        &options,
+    );
+    assert_eq!(samples[0], [0, -8192]);
+    // On a 10 ms excerpt the dry attack must end well before 3 ms.
+    // A right impulse at 2 ms is already in the crossfade.
+    let short = xml.replace("0.75", "0.26").replace(">0.5<", ">0.01<");
+    let samples = render(
+        &dir.0,
+        &calibrated(&short, AudioClipSpeedMode::Sync),
+        true,
+        &options,
+    );
+    assert_eq!(samples[48_000], [16384, 0]);
+    assert!(
+        (-7000..-100).contains(&samples[48_096][1]),
+        "{}",
+        samples[48_096][1]
+    );
+    let faded = XML.replace("44100", "48000");
+    let samples = render(
+        &dir.0,
+        &calibrated(&faded, AudioClipSpeedMode::Sync),
+        true,
+        &options,
+    );
+    assert_eq!(samples[48_000], [0, 0]);
+    assert!((i32::from(samples[48_096][1]) + 328).abs() <= 1);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound"]
+fn sync_does_not_wrap_the_tail_and_repitch_keeps_the_last_frame() {
+    let dir = Scratch::new();
+    let options = Options {
+        audio_root: Some(dir.0.clone()),
+        ..Default::default()
+    };
+    let xml = XML.replace("44100", "48000").replace("0.05", "0");
+    write_frames(&dir.0.join("test.wav"), 48_000, |n| {
+        if n == 35_999 { [16384, -8192] } else { [0, 0] }
+    });
+    let sync = render(
+        &dir.0,
+        &calibrated(&xml, AudioClipSpeedMode::Sync),
+        true,
+        &options,
+    );
+    assert!(sync[..96_000].iter().all(|s| *s == [0, 0]));
+    assert!(sync[140_000..].iter().any(|s| s[0] > 4096 && s[1] < -2048));
+    let repitch = render(
+        &dir.0,
+        &calibrated(&xml, AudioClipSpeedMode::Repitch),
+        true,
+        &options,
+    );
+    // The fractional last cursor can land one signed 16-bit step below full gain.
+    for (actual, expected) in repitch[143_999].into_iter().zip([16384, -8192]) {
+        assert!(actual.abs_diff(expected) <= 1);
+    }
 }
 
 #[test]

@@ -390,6 +390,13 @@ fn calibrated_prepared_readers_keep_the_same_stock_dsp_as_offline() {
             .compile_with_host(true, &mut |_| Ok(long_recording()))
             .unwrap();
         assert!(ordinary.contains(operation));
+        for csd in [&worker, &ordinary] {
+            assert_eq!(csd.contains("iAttack = min(0.012, p5 / 4,"), mode == "sync");
+            assert_eq!(
+                csd.matches("tablei aAttackFrame, iClipTable").count(),
+                if mode == "sync" { 2 } else { 0 }
+            );
+        }
     }
 }
 
