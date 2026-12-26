@@ -4,6 +4,8 @@ Source baseline `7ccd58da3` (through Phase 113). This review covers Blue-owned R
 
 ## Open platform gaps
 
+- **Linux prompt choices.** [Phase 244b](../desktop-workbench/evidence.md#phase-244b-linux-prompt-choices) exercised the stock fallback and production prompt on a macOS test host. Repeat Cancel, Don’t Save and Save with mouse and keyboard on X11 and Wayland over dirty Score editors, including long paths, concurrent warnings and Quit. Recheck native macOS and Windows prompts separately.
+
 ### Physical MIDI input
 
 **macOS only at baseline.** [Device discovery and sessions](../../../apps/blue-gpui/src/workbench/midi/devices.rs) call CoreMIDI directly through `devices/macos.rs`. Device identity combines a signed integer and endpoint. Discovery, the session worker and the event adapter are gated on macOS. The [panel](../../../apps/blue-gpui/src/workbench/midi/devices/panel.rs) reports unavailable input elsewhere. [Phase 103.5 evidence](../desktop-workbench/evidence.md#phase-1035-managed-midi-input) covers synthetic input. MIDI file import and the on-screen keyboard are separate paths.

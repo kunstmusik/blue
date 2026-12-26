@@ -17,6 +17,8 @@ mod menus;
 mod panels;
 mod preference_warnings;
 mod project;
+#[cfg(any(target_os = "linux", test))]
+mod prompt;
 mod recents;
 mod recovery;
 mod script_permission;
@@ -674,6 +676,8 @@ fn main() -> std::io::Result<()> {
                 std::process::exit(1);
             }
             configure(cx);
+            #[cfg(target_os = "linux")]
+            prompt::install(cx);
             zoom::preferences::migrate_legacy();
             preference_warnings::install(cx);
             let zoom = zoom::preferences::Preferences::open(preference_warnings::Reporter::get(cx));

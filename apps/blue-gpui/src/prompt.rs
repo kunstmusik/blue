@@ -1,0 +1,279 @@
+//! Linux has no native GPUI prompt. Keep the overlay in GPUI's existing
+//! prompt slot so that close guards and restoration of focus still apply.
+use crate::style::{BlueTypography, TextRole, palette, unit};
+use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn install(cx: &mut App) {
+    // Bindings run before on_key_down. Only allow the prompt's own
+    // navigation and activation keys through to normal dispatch.
+    cx.intercept_keystrokes(|event, window, cx| {
+        if window.has_active_prompt() && !prompt_key(&event.keystroke) {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
+    cx.set_prompt_builder(|_, message, detail, choices, handle, window, cx| {
+        let view = cx.new(|cx: &mut Context<PromptView>| {
+            let focus = cx.focus_handle();
+            let blur = cx.on_blur(&focus, window, |view, _, _| view.reset_keys());
+            let activation = cx.observe_window_activation(window, |view, window, _| {
+                if !window.is_window_active() {
+                    view.reset_keys();
+                }
+            });
+            let cancel = choices.iter().position(PromptButton::is_cancel);
+            // An arbitrary first or last action can grant access or discard work.
+            let selected = cancel.or_else(|| {
+                choices
+                    .iter()
+                    .position(|b| matches!(b, PromptButton::Ok(_)))
+            });
+            PromptView {
+                focus,
+                _subscriptions: [blur, activation],
+                down: Vec::new(),
+                armed: None,
+                geometry: None,
+                message: message.to_owned(),
+                detail: detail.map(str::to_owned),
+                choices: choices.to_vec(),
+                cancel,
+                selected,
+                scroll: ScrollHandle::new(),
+                message_scroll: ScrollHandle::new(),
+            }
+        });
+        handle.with_view(view, window, cx)
+    });
+}
+
+fn prompt_key(key: &Keystroke) -> bool {
+    let modifiers = key.modifiers;
+    modifiers.number_of_modifiers() == 0
+        && matches!(
+            key.key.as_str(),
+            "enter" | "escape" | "space" | "pageup" | "pagedown" | "left" | "right"
+        )
+        || key.key == "tab" && modifiers.number_of_modifiers() == u8::from(modifiers.shift)
+}
+
+struct PromptView {
+    _subscriptions: [Subscription; 2],
+    down: Vec<String>,
+    armed: Option<(String, usize)>,
+    geometry: Option<(Size<Pixels>, Pixels)>,
+    focus: FocusHandle,
+    message: String,
+    detail: Option<String>,
+    choices: Vec<PromptButton>,
+    cancel: Option<usize>,
+    selected: Option<usize>,
+    scroll: ScrollHandle,
+    message_scroll: ScrollHandle,
+}
+
+impl Focusable for PromptView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EventEmitter<PromptResponse> for PromptView {}
+
+impl PromptView {
+    fn reset_keys(&mut self) {
+        self.down.clear();
+        self.armed = None;
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let key = &event.keystroke;
+        // X11 can send multiple non-held downs before a single release.
+        if event.is_held
+            || !prompt_key(key)
+            || self.down.contains(&key.key)
+            || self.choices.is_empty()
+        {
+            return;
+        }
+        self.down.push(key.key.clone());
+        self.armed = None;
+        let answer = match key.key.as_str() {
+            "pageup" | "pagedown" | "left" | "right" => {
+                let bounds = self.message_scroll.bounds().size;
+                let mut offset = self.message_scroll.offset();
+                match key.key.as_str() {
+                    "pageup" => offset.y += bounds.height * 0.8,
+                    "pagedown" => offset.y -= bounds.height * 0.8,
+                    "left" => offset.x += bounds.width * 0.8,
+                    _ => offset.x -= bounds.width * 0.8,
+                }
+                self.message_scroll.set_offset(offset);
+                cx.notify();
+                return;
+            }
+            "escape" => self.cancel,
+            "enter" | "space" => self.selected,
+            "tab" => {
+                let n = self.choices.len();
+                let index = if key.modifiers.shift {
+                    (self.selected.unwrap_or(0) + n - 1) % n
+                } else {
+                    self.selected.map_or(0, |i| (i + 1) % n)
+                };
+                self.selected = Some(index);
+                self.scroll.scroll_to_item(index);
+                cx.notify();
+                return;
+            }
+            _ => None,
+        };
+        self.armed = answer.map(|index| (key.key.clone(), index));
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let key = &event.keystroke;
+        self.down.retain(|pressed| pressed != &key.key);
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|(pressed, _)| *pressed == key.key)
+            && let Some((_, index)) = self.armed.take()
+            && self.focus.is_focused(window)
+            && prompt_key(key)
+        {
+            cx.emit(PromptResponse(index));
+        }
+    }
+}
+
+impl Render for PromptView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let geometry = (window.viewport_size(), window.rem_size());
+        // Reveal the initial safe choice and recheck after resize or zoom.
+        // Allow deliberate scrolling between those changes.
+        if self.geometry.replace(geometry) != Some(geometry)
+            && let Some(index) = self.selected
+        {
+            self.scroll.scroll_to_item(index);
+        }
+        let height = window.viewport_size().height;
+        let buttons = self.choices.iter().enumerate().map(|(index, choice)| {
+            let selected = self.selected == Some(index);
+            div()
+                .id(("prompt-choice", index))
+                .debug_selector(move || format!("prompt-{index}"))
+                .role(accesskit::Role::Button)
+                .aria_label(choice.label().clone())
+                .w_full()
+                .flex_none()
+                .flex()
+                .justify_center()
+                .px(unit(8.))
+                .py(unit(6.))
+                .rounded(unit(4.))
+                .border(unit(2.))
+                .when(selected, |row| row.aria_active_descendant())
+                .border_color(rgb(if selected {
+                    palette::CONTROL_FOCUS
+                } else {
+                    palette::CONTROL_EDGE
+                }))
+                .bg(rgb(if selected {
+                    palette::BUTTON_ACTIVE
+                } else {
+                    palette::BUTTON
+                }))
+                .hover(|s| s.bg(rgb(palette::BUTTON_HOVER)))
+                .cursor_pointer()
+                .child(choice.label().clone())
+                .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    // GPUI can deliver a click after another button is released.
+                    if let ClickEvent::Mouse(mouse) = event
+                        && (mouse.down.button != MouseButton::Left
+                            || mouse.up.button != MouseButton::Left)
+                    {
+                        return;
+                    }
+                    cx.emit(PromptResponse(index));
+                }))
+        });
+
+        // Occlude at the ancestor, before background capture can consume a
+        // press. Stopping only the completed click leaves mouse-down exposed.
+        div()
+            .size_full()
+            .occlude()
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.armed = None;
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .bg(rgb(palette::DIALOG_SCRIM).opacity(0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("blue-prompt")
+                    .track_focus(&self.focus)
+                    .role(accesskit::Role::Dialog)
+                    .aria_label(self.message.clone())
+                    .w(unit(400.))
+                    .max_w(relative(0.95))
+                    .max_h(height * 0.95)
+                    .flex()
+                    .flex_col()
+                    .gap(unit(12.).to_pixels(window.rem_size()).min(height * 0.04))
+                    .p(unit(16.).to_pixels(window.rem_size()).min(height * 0.05))
+                    .rounded(unit(8.))
+                    .bg(rgb(palette::DIALOG_BACKGROUND))
+                    .text_color(rgb(palette::FOREGROUND))
+                    .font_family(cx.theme().font_family.clone())
+                    .blue_text(TextRole::Body)
+                    .child(
+                        div()
+                            .id("prompt-message")
+                            .debug_selector(|| "prompt-message".into())
+                            .min_h_0()
+                            .max_h(height * 0.42)
+                            .overflow_scroll()
+                            .track_scroll(&self.message_scroll)
+                            .child(
+                                div()
+                                    .debug_selector(|| "prompt-title".into())
+                                    .blue_text(TextRole::Title2)
+                                    .child(self.message.clone()),
+                            )
+                            .children(self.detail.clone().map(|detail| {
+                                div()
+                                    .debug_selector(|| "prompt-detail".into())
+                                    .mt(unit(6.))
+                                    .child(detail)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("prompt-choices")
+                            .debug_selector(|| "prompt-choices".into())
+                            .flex()
+                            .flex_col()
+                            .gap(unit(6.))
+                            .flex_none()
+                            .max_h(height * 0.5)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(buttons),
+                    ),
+            )
+    }
+}

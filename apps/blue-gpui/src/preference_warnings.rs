@@ -155,8 +155,9 @@ pub(crate) fn install(cx: &mut App) {
                     .or_else(|| cx.windows().last().copied())?;
                 handle
                     .update(cx, |root, window, cx| {
-                        if root.downcast::<gpui_kit::component::Root>().is_ok()
-                            && window.has_active_dialog(cx)
+                        if window.has_active_prompt()
+                            || (root.downcast::<gpui_kit::component::Root>().is_ok()
+                                && window.has_active_dialog(cx))
                         {
                             return None;
                         }
@@ -209,6 +210,41 @@ mod tests {
         assert!(!message.contains("app zoom"));
         assert!(!message.contains("repeat the change"));
         cx.simulate_prompt_answer("OK");
+    }
+
+    #[gpui::test]
+    fn a_failed_preference_write_waits_for_the_close_prompt(cx: &mut TestAppContext) {
+        let (_dir, _shell, mut view) =
+            crate::test_support::open_score(cx, crate::test_support::SINE, true);
+        cx.update(crate::prompt::install);
+        cx.update(install);
+        let mut answer = view.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Save changes before proceeding?",
+                None,
+                &["Cancel", "Don't Save", "Save"],
+                cx,
+            )
+        });
+        let reporter = cx.read(Reporter::get);
+        reporter.published(Preference::Windows, false);
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), None);
+        view.simulate_keystrokes("escape");
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), Some(0));
+        assert!(!view.update(|window, _| window.has_active_prompt()));
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(view.update(|window, _| window.has_active_prompt()));
+        view.simulate_keystrokes("enter");
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
     }
 
     #[gpui::test]

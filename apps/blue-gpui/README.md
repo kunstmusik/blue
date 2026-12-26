@@ -185,6 +185,10 @@ Window** closes the window. When a project has edits, choose **Save**,
 including edits in its detached panels. Cancelling or failing to save
 stops Quit. Projects already closed stay closed.
 
+In Linux prompts, use **Tab** and **Shift+Tab** to move between choices.
+**Enter** or **Space** activates the highlighted choice on release. **Escape**
+chooses Cancel when available. Use **Page Up** and **Page Down** for long messages.
+
 The first Save and **Save As** require an unused filename. Blue adds `.blue` if
 you omit the extension. After success, ordinary **Save** updates that file.
 Save As keeps undo history, leaves playback running and turns off any Java

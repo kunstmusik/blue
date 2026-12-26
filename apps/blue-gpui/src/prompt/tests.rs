@@ -1,0 +1,332 @@
+use crate::test_support;
+use gpui_kit::{
+    self as gpui, Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+    PromptLevel, Render, Styled as _, TestAppContext, VisualTestContext, Window, component, div,
+    fallback_prompt_renderer, point, px, size,
+};
+use std::{cell::Cell, rc::Rc};
+
+struct Background(Rc<Cell<bool>>);
+
+impl Render for Background {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let intercept = self.0.clone();
+        div().size_full().capture_any_mouse_down(move |_, _, cx| {
+            if intercept.get() {
+                cx.stop_propagation();
+            }
+        })
+    }
+}
+
+const CHOICES: [&str; 3] = ["Cancel", "Don't Save", "Save"];
+
+#[gpui::test]
+fn stock_fallback_exposes_click_to_background_capture(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(|cx| cx.set_prompt_builder(fallback_prompt_renderer));
+    let intercept = Rc::new(Cell::new(true));
+    let handle = cx.open_window(size(px(800.), px(600.)), |_, _| {
+        Background(intercept.clone())
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let ask = |view: &mut VisualTestContext| {
+        let answer = view.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Save changes before proceeding?",
+                None,
+                &CHOICES,
+                cx,
+            )
+        });
+        view.run_until_parked();
+        answer
+    };
+    // GPUI's stock prompt has no selectors. Find a live button first
+    // without relying on a particular font's metrics.
+    intercept.set(false);
+    let mut answer = ask(&mut view);
+    let (at, choice) = (0..600)
+        .step_by(4)
+        .find_map(|y| {
+            let at = point(px(400.), px(y as f32));
+            view.simulate_click(at, Modifiers::default());
+            answer.try_recv().unwrap().map(|index| (at, index))
+        })
+        .expect("a clickable stock prompt button");
+    intercept.set(true);
+    let mut answer = ask(&mut view);
+    view.simulate_click(at, Modifiers::default());
+    assert_eq!(answer.try_recv().unwrap(), None);
+    intercept.set(false);
+    view.simulate_click(at, Modifiers::default());
+    assert_eq!(answer.try_recv().unwrap(), Some(choice));
+}
+
+#[gpui::test]
+fn each_button_works_over_capture_with_long_detail(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(super::install);
+    let handle = cx.open_window(size(px(530.), px(380.)), |_, _| {
+        Background(Rc::new(Cell::new(true)))
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let detail = format!(
+        "File: /home/steven/.config/Blue/desktop/examples/{}.blue",
+        "long-project-name/".repeat(80)
+    );
+    for (index, selector) in ["prompt-0", "prompt-1", "prompt-2"].into_iter().enumerate() {
+        let mut answer = view.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Save changes before proceeding?",
+                Some(&detail),
+                &CHOICES,
+                cx,
+            )
+        });
+        view.run_until_parked();
+        let bounds = view.debug_bounds(selector).expect("prompt button");
+        let outside = point(px(2.), px(2.));
+        view.simulate_click(outside, Modifiers::default());
+        view.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        view.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        assert_eq!(answer.try_recv().unwrap(), None);
+        view.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        view.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::default());
+        view.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        assert_eq!(answer.try_recv().unwrap(), None);
+        let mut at = bounds.center();
+        if index == 0 {
+            at.x = bounds.left() + px(3.);
+        }
+        if index == 2 {
+            at.x = bounds.right() - px(3.);
+        }
+        view.simulate_click(at, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Some(index),
+            "{selector} at {at:?}"
+        );
+        assert!(!view.update(|window, _| window.has_active_prompt()));
+    }
+}
+
+#[gpui::test]
+fn keyboard_respects_roles_and_original_order(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(super::install);
+    let view = cx.add_empty_window();
+    for (buttons, keys, expected) in [
+        (&CHOICES[..], "tab enter", 1),
+        (&CHOICES[..], "shift-tab space", 2),
+        (&["Apply", "Discard", "Cancel"][..], "tab escape", 2),
+        (&["Cancel", "Allow Once"][..], "enter", 0),
+        (&["OK"][..], "enter", 0),
+        (&["Keep", "Discard"][..], "escape tab space", 0),
+    ] {
+        let mut answer = view.update(|window, cx| {
+            window.prompt(PromptLevel::Warning, "Question", None, buttons, cx)
+        });
+        view.run_until_parked();
+        view.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                key: "enter".into(),
+                ..Default::default()
+            },
+            is_held: true,
+            prefer_character_input: false,
+        });
+        assert_eq!(answer.try_recv().unwrap(), None);
+        for key in keys.split_whitespace() {
+            press(view, key);
+        }
+        view.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), Some(expected), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn cancel_then_discard_dirty_project_without_writing(cx: &mut TestAppContext) {
+    close_dirty_project(cx, "prompt-1");
+}
+
+#[gpui::test]
+fn cancel_then_save_dirty_project(cx: &mut TestAppContext) {
+    close_dirty_project(cx, "prompt-2");
+}
+
+fn close_dirty_project(cx: &mut TestAppContext, choice: &'static str) {
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    cx.update(super::install);
+    let project = cx.read(|cx| shell.read(cx).script_project().unwrap());
+    view.update(|window, cx| {
+        let score = project.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |s, cx| {
+            s.set_value("i1 0 1 660", window, cx);
+            s.focus(window, cx);
+        });
+    });
+    view.run_until_parked();
+    for selector in ["prompt-0", choice] {
+        view.dispatch_action(crate::CloseProject);
+        view.run_until_parked();
+        let at = view
+            .debug_bounds(selector)
+            .expect("dirty project prompt")
+            .center();
+        view.simulate_click(at, Modifiers::default());
+        view.run_until_parked();
+        assert!(!view.update(|window, _| window.has_active_prompt()));
+        assert!(!cx.did_prompt_for_new_path());
+        let saved = std::fs::read_to_string(dir.path().join("score.blue")).unwrap();
+        if selector == "prompt-2" {
+            assert!(saved.contains("i1 0 1 660"));
+        } else {
+            assert_eq!(saved, test_support::SINE);
+        }
+        if selector == "prompt-0" {
+            assert!(cx.read(|cx| project.read(cx).pending(cx)));
+        }
+    }
+    assert!(view.update(|window, cx| {
+        let root = window.root::<component::Root>().flatten().unwrap();
+        crate::window_content(root.read(cx), cx)
+            .downcast::<crate::welcome::Welcome>()
+            .is_ok()
+    }));
+}
+
+fn down(view: &mut VisualTestContext, key: &'static str) {
+    view.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+}
+
+fn up(view: &mut VisualTestContext, key: &'static str) {
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    });
+}
+
+fn press(view: &mut VisualTestContext, key: &'static str) {
+    down(view, key);
+    up(view, key);
+}
+
+#[gpui::test]
+fn repeated_downs_and_changes_cannot_confirm_a_second_choice(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(super::install);
+    let view = cx.add_empty_window();
+    for (key, expected) in [("enter", 1), ("space", 1), ("escape", 0)] {
+        let mut answer = view.update(|window, cx| {
+            window.prompt(PromptLevel::Warning, "Question", None, &CHOICES, cx)
+        });
+        view.run_until_parked();
+        down(view, "enter");
+        down(view, "tab");
+        down(view, "tab");
+        up(view, "tab");
+        up(view, "enter");
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        down(view, key);
+        view.deactivate_window();
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        up(view, key);
+        assert_eq!(answer.try_recv().unwrap(), None);
+        down(view, key);
+        down(view, key);
+        assert_eq!(answer.try_recv().unwrap(), None);
+        up(view, key);
+        assert_eq!(answer.try_recv().unwrap(), Some(expected));
+    }
+}
+
+#[gpui::test]
+fn new_project_shortcut_is_blocked_only_during_prompt(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(super::install);
+    let handle = cx.open_window(size(px(800.), px(600.)), |_, _| {
+        Background(Rc::new(Cell::new(false)))
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let mut answer = view
+        .update(|window, cx| window.prompt(PromptLevel::Warning, "Question", None, &CHOICES, cx));
+    view.run_until_parked();
+    let new = if cfg!(target_os = "macos") {
+        "cmd-n"
+    } else {
+        "ctrl-n"
+    };
+    view.simulate_keystrokes(new);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    press(&mut view, "escape");
+    assert_eq!(answer.try_recv().unwrap(), Some(0));
+    view.simulate_keystrokes(new);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
+fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(super::install);
+    let handle = cx.open_window(size(px(450.), px(360.)), |_, _| {
+        Background(Rc::new(Cell::new(false)))
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let detail = format!(
+        "Files to review:\n{}{}.csd",
+        "/home/steven/projects/".repeat(12),
+        "x".repeat(200)
+    );
+    let mut answer = view.update(|window, cx| {
+        window.set_rem_size(px(32.));
+        window.prompt(
+            PromptLevel::Warning,
+            "Review files",
+            Some(&detail),
+            &["First", "Second", "Third", "Fourth", "Cancel"],
+            cx,
+        )
+    });
+    view.run_until_parked();
+    let visible = |view: &mut VisualTestContext, selector| {
+        let clip = view.debug_bounds("prompt-choices").unwrap();
+        let row = view.debug_bounds(selector).unwrap();
+        assert!(
+            row.top() >= clip.top() - px(1.) && row.bottom() <= clip.bottom() + px(1.),
+            "{row:?} inside {clip:?}"
+        );
+    };
+    visible(&mut view, "prompt-4");
+    view.simulate_resize(size(px(400.), px(300.)));
+    view.run_until_parked();
+    visible(&mut view, "prompt-4");
+    let message = view.debug_bounds("prompt-message").unwrap();
+    let title = view.debug_bounds("prompt-title").unwrap();
+    assert!(title.center().y >= message.top() && title.center().y < message.bottom());
+    for _ in 0..40 {
+        press(&mut view, "pagedown");
+    }
+    let end = view.debug_bounds("prompt-detail").unwrap().bottom();
+    assert!(
+        end <= message.bottom() + px(1.) && end >= message.top(),
+        "end {end:?} in {message:?}"
+    );
+    press(&mut view, "tab");
+    visible(&mut view, "prompt-0");
+    press(&mut view, "shift-tab");
+    visible(&mut view, "prompt-4");
+    press(&mut view, "enter");
+    assert_eq!(answer.try_recv().unwrap(), Some(4));
+}
