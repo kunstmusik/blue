@@ -241,8 +241,10 @@ jobs:
           cargo test --locked --bin Blue --features gpui-kit/test-support -- --exact \
             file_dialog::tests::starting_folder_resolution_canonicalizes_and_omits_missing \
             engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
+            workbench::timeline::tests::placement_tests::nested_move_previews_locally_while_click_picks_and_undo_restores \
+            workbench::timeline::tests::ruler_commits_pending_text_and_preserves_saved_title_on_undo \
             workbench::files_test::welcome_new_project_saves_and_reopens_blank \
             workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \
             workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
             | tee "$RUNNER_TEMP/desktop-tests.log"
-          grep -F "test result: ok. 5 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"
+          grep -F "test result: ok. 7 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"

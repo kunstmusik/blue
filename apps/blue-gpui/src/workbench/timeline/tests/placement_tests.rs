@@ -94,6 +94,30 @@ fn nested_move_previews_locally_while_click_picks_and_undo_restores(cx: &mut Tes
     assert_ne!(cx.read(csd), original_csd);
     assert!(cx.read(|cx| p.read(cx).history().unwrap().dirty()));
 
+    // No intervening focus change or private project action. The Score's
+    // actual post-drag focus path must accept the standard shortcuts.
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.simulate_keystrokes(&format!("{modifier}-z"));
+    view.run_until_parked();
+    assert_eq!(cx.read(xml), original_xml);
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+    view.simulate_keystrokes(&format!("{modifier}-shift-z"));
+    view.run_until_parked();
+    assert_eq!(cx.read(groups), moved);
+    #[cfg(target_os = "windows")]
+    {
+        view.simulate_keystrokes("ctrl-z");
+        view.run_until_parked();
+        assert_eq!(cx.read(xml), original_xml);
+        view.simulate_keystrokes("ctrl-y");
+        view.run_until_parked();
+        assert_eq!(cx.read(groups), moved);
+    }
+
     click(&mut view, FIRST);
     let nested_id = nested.target.as_deref().unwrap();
     assert_eq!(cx.read(selected), nested_id);
