@@ -782,3 +782,11 @@ The fixed and dynamic graph checks consume enabled Pre Sends, then enabled Post 
 These are injected invariant failures, without a known project that could produce them. Tests check the diagnostic and availability of ordinary compiled CSD. Inspection of `apps/blue-gpui/src/engine/live/mixer.rs` establishes the fallback path. No fault was injected in a running desktop application. The separate stock playback gate bank in `csd/playback/gates.rs` still defaults absent values to closed. The change applies only to routed graphs. No protocol, dependency or asset changes.
 
 On macOS, `pnpm rust:verify` passed across native, Node WASM and Chromium WASM. All three ordering and mismatch checks passed, with 58 ordinary and 51 shared routing cases. Separate silent captures covered 18 launcher routing cases with valid input. Lint, strict OpenSpec and whitespace checks passed. No Linux or Windows rerun for this increment.
+
+## Phase 297 Embedded BlueX7 voice checks
+
+This is a test change only. The crate-local BlueX7 orchestra, provenance, notices and digest are unchanged. The tests inspect the boundary where the embedded code becomes generated instrument code. They check marker order, the adaptation, algorithm choices 1, 19 and 32, pitch envelope substitutions, release and final output, and isolation of the instrument’s own post code. The existing `rust/parity/blue-x7.test.mjs` separately compares the original asset and its reviewed digest.
+
+Review found that comparing generated substitutions with the same helper would miss offset errors. The tests instead check the individual feedback, modulation depth, enable-mask, reverse operator, algorithm and duration expressions. They compare the entire retained release and output section against the embedded source with the intended substitutions, so a commented output or a changed release expression cannot pass by containing a substring.
+
+On macOS, `pnpm rust:verify` passed across native, Node WASM and Chromium WASM. Both targeted Rust tests and the asset provenance test passed. Live TypeScript comparisons remained enabled. Lint, strict OpenSpec and whitespace checks passed. No Linux or Windows rerun for this increment.

@@ -191,3 +191,6 @@ kBlueX7EpochSeen = {epoch}"
         body
     }
 }
+
+#[cfg(test)]
+mod tests;
