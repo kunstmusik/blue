@@ -421,6 +421,7 @@ enum ControlPolicy {
     Strict,
     Installed,
     RetainAutomation,
+    RetainSharedAutomation,
 }
 
 impl LiveMixerRoutingStartup {
@@ -510,6 +511,17 @@ impl LiveMixerRoutingStartup {
             .map(|(state, _)| state)
     }
 
+    /// Use the bound launcher's project beats. The route owner must still
+    /// verify each installed curve and site against the preceding receipt.
+    pub fn shared_state_with_automation(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        self.controls(plan, doc, ControlPolicy::RetainSharedAutomation)
+            .map(|(state, _)| state)
+    }
+
     fn controls(
         &self,
         plan: &EnginePlan,
@@ -517,15 +529,20 @@ impl LiveMixerRoutingStartup {
         policy: ControlPolicy,
     ) -> Result<(EngineLiveState, Option<LiveMixerRoutingCandidate>), LiveControlError> {
         let strict = policy == ControlPolicy::Strict;
-        let retain = policy == ControlPolicy::RetainAutomation;
-        if retain
-            && (self.shared
-                || !plan.is_score_writer()
-                || plan.shared_mixer.is_some()
-                || self.dynamic.is_none())
-        {
-            return Err(LiveControlError::Unsupported);
-        }
+        let retain = match policy {
+            ControlPolicy::Strict | ControlPolicy::Installed => false,
+            ControlPolicy::RetainAutomation | ControlPolicy::RetainSharedAutomation => {
+                let shared = policy == ControlPolicy::RetainSharedAutomation;
+                if self.dynamic.is_none()
+                    || self.shared != shared
+                    || plan.is_score_writer() == shared
+                    || plan.shared_mixer.is_some() != shared
+                {
+                    return Err(LiveControlError::Unsupported);
+                }
+                true
+            }
+        };
         if !self.matches_pass(plan, true)
             || doc.load_failed
             || doc.document != self.strips.document
@@ -1458,10 +1475,32 @@ impl ProjectDocument {
         startup: &LiveMixerRoutingStartup,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        self.routing_with_automation(startup, plan, ControlPolicy::RetainAutomation)
+    }
+
+    /// Shared Score and Clips only. Resolve against the running launcher's
+    /// owners and verify every required site and curve before publication.
+    pub fn shared_live_mixer_routing_with_automation(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        self.routing_with_automation(startup, plan, ControlPolicy::RetainSharedAutomation)
+    }
+
+    fn routing_with_automation(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+        policy: ControlPolicy,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         startup
-            .controls(plan, self, ControlPolicy::RetainAutomation)
+            .controls(plan, self, policy)
             .map_err(|reason| match reason {
                 LiveControlError::StateUnavailable => CompileError::unavailable(),
+                _ if policy == ControlPolicy::RetainSharedAutomation => {
+                    error("The Mixer automation no longer matches the running launcher.")
+                }
                 _ => error("The Mixer automation no longer matches the running Score."),
             })?
             .1

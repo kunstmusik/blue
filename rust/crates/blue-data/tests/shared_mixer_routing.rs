@@ -130,6 +130,11 @@ fn shared_projections_reject_another_layout_gate_history_or_writer_before_previe
         assert!(!routed.matches_shared_plan(&score, changed));
         assert!(routed.live_state(changed, &doc).is_err());
         assert!(routed.installed_controls(changed, &doc).is_err());
+        assert!(routed.shared_state_with_automation(changed, &doc).is_err());
+        assert!(
+            doc.shared_live_mixer_routing_with_automation(&routed, changed)
+                .is_err()
+        );
         let first = &plan.controls[0];
         assert!(
             changed
@@ -137,6 +142,14 @@ fn shared_projections_reject_another_layout_gate_history_or_writer_before_previe
                 .is_err()
         );
     };
+    assert!(routed.shared_state_with_automation(&other, &doc).is_err());
+    assert!(
+        doc.shared_live_mixer_routing_with_automation(&routed, &other)
+            .is_err()
+    );
+    let mut changed = plan.clone();
+    changed.render_start += 1.;
+    refuse(&changed);
     let mut changed = plan.clone();
     changed.controls[0].channel = plan.controls[1].channel.clone();
     refuse(&changed);
@@ -264,7 +277,8 @@ mod route_curves {
     use super::*;
     use blue_data::project::{
         AutomationEdit, DynamicMixerKind, DynamicMixerTarget, LiveControlError,
-        LiveMixerRoutingStartup, MixerEdit, MixerTap, ProjectChange, ProjectOperation,
+        LiveMixerRoutingOwners, LiveMixerRoutingStartup, MixerEdit, MixerTap, ProjectChange,
+        ProjectOperation,
     };
 
     fn study() -> ProjectDocument {
@@ -286,10 +300,10 @@ mod route_curves {
         load(&xml)
     }
 
-    fn mix(doc: &mut ProjectDocument, edit: MixerEdit) {
+    fn mix(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
         doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
             .unwrap()
-            .unwrap();
+            .unwrap()
     }
 
     fn edit(doc: &mut ProjectDocument, edit: AutomationEdit) -> ProjectChange {
@@ -439,6 +453,106 @@ mod route_curves {
         assert_eq!(both.dynamic_automation_to(&released, &send).unwrap(), None);
         assert!(released.dynamic_preview(&send.owner, &send.parameter_id, 0.5));
         assert!(released.enabled_dynamic_automation(&level).is_ok());
+    }
+
+    #[test]
+    fn shared_parallel_send_preserves_both_automation_sites_and_project_beats_through_history() {
+        let mut doc = study();
+        let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+        let shared = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+        let pass = doc.to_realtime_engine_plan().unwrap();
+        let ordinary = doc.prepare_dynamic_mixer_routing(&pass).unwrap();
+        let (send, level) = expand(&mut doc, &shared);
+        let installed = doc
+            .live_mixer_routing_update(&shared)
+            .unwrap()
+            .resolve_dynamic(&shared.dynamic_owners().unwrap(), 8, 8)
+            .unwrap();
+        let targets = [&send, &level];
+        for target in targets {
+            assign(&mut doc, target);
+            edit(
+                &mut doc,
+                AutomationEdit::InsertPoint {
+                    owner: target.owner.clone(),
+                    id: target.parameter_id.clone(),
+                    index: 1,
+                    time: 4.,
+                    value: 0.,
+                },
+            );
+        }
+        assert!(shared.state_with_automation(&plan, &doc).is_err());
+        assert!(ordinary.shared_state_with_automation(&pass, &doc).is_err());
+        assert!(
+            doc.shared_live_mixer_routing_with_automation(&ordinary, &pass)
+                .is_err()
+        );
+        let project = |doc: &ProjectDocument, previous: &LiveMixerRoutingOwners| {
+            let mut proposal = doc
+                .shared_live_mixer_routing_with_automation(&shared, &plan)
+                .unwrap();
+            let owners = proposal.resolve_dynamic(previous, 8, 8).unwrap();
+            let state = shared.shared_state_with_automation(&plan, doc).unwrap();
+            assert_eq!(owners.required_automation().len(), 2);
+            for target in targets {
+                assert!(owners.required_automation().contains(target));
+                assert_eq!(
+                    state.enabled_dynamic_automation(target).unwrap().points,
+                    [(0., target.amount), (4., 0.)]
+                );
+                assert!(!state.dynamic_preview(&target.owner, &target.parameter_id, target.amount));
+            }
+            owners
+        };
+        mix(&mut doc, MixerEdit::AddSubchannel {});
+        let channels = doc.mixer_snapshot().channels;
+        let parallel = channels[2].id.clone();
+        let addition = mix(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: channels[0].id.clone(),
+                tap: MixerTap::Pre,
+                destination: parallel.clone(),
+            },
+        );
+        let active = project(&doc, &installed);
+        assert!(doc.live_mixer_routing_update(&shared).is_err());
+        assert!(
+            doc.live_mixer_routing_with_automation(&shared, &plan)
+                .is_err()
+        );
+        assert!(shared.live_state(&plan, &doc).is_err());
+        let redo = doc.replay(&addition.inverse).unwrap();
+        let undone = project(&doc, &active);
+        doc.replay(&redo.inverse).unwrap();
+        let restored = project(&doc, &undone);
+        for target in targets {
+            assert!(active.retains_automation_site(&installed, target));
+            assert!(undone.retains_automation_site(&active, target));
+            assert!(restored.retains_automation_site(&undone, target));
+        }
+        let moved = mix(
+            &mut doc,
+            MixerEdit::SetSendDestination {
+                target: send.owner.clone(),
+                destination: parallel.clone(),
+            },
+        );
+        let changed = project(&doc, &restored);
+        assert!(!changed.retains_automation_site(&restored, &send));
+        assert!(changed.retains_automation_site(&restored, &level));
+        doc.replay(&moved.inverse).unwrap();
+        mix(
+            &mut doc,
+            MixerEdit::SetOutput {
+                target: level.owner.clone(),
+                destination: parallel,
+            },
+        );
+        let changed = project(&doc, &restored);
+        assert!(!changed.retains_automation_site(&restored, &level));
+        assert!(changed.retains_automation_site(&restored, &send));
     }
 
     #[test]

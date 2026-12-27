@@ -786,3 +786,199 @@ fn shared_send_follows_project_beats_through_score_join_park_relaunch_and_handba
         1. + send.target().amount * db(level.target().amount),
     );
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn shared_parallel_route_needs_both_writers_and_retires_the_old_handle() {
+    use blue_data::project::{AutomationEdit, DynamicMixerKind};
+    use blue_host::engine::{Curve, CurveKind};
+
+    let xml = study_xml().replacen(
+        "<score>",
+        r#"<score><soundObject type="blue.soundObject.PolyObject">
+        <startTime>0</startTime><subjectiveDuration>16</subjectiveDuration>
+        <name>Automation</name><timeBehavior>2</timeBehavior><soundLayer name="Lines"/>
+        </soundObject>"#,
+        1,
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "parallel.blue", "shared").ok);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let root = Capture::new();
+    let mut session = EngineSession::prepare_clips_with_routing(
+        root.config("parallel.pcm"),
+        &score,
+        &plan,
+        &startup,
+        1,
+        None,
+    )
+    .unwrap();
+    let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let launch = ClipLaunch {
+        track_key: low.track_key,
+        instance_id: low.instance_id,
+        entry: ClipEntry::FromStart,
+    };
+    let ticket = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let initial = applied(&mut session, ticket);
+    apply_edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    apply_edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap: MixerTap::Post,
+            destination: room.id,
+        },
+    );
+    adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        1,
+    );
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    assert_eq!(controls.len(), 2);
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap()
+        .id;
+    for control in &*controls {
+        let target = control.target();
+        let patch = doc.automation_patch(
+            layer.clone(),
+            AutomationEdit::Assign {
+                owner: target.owner.clone(),
+                id: target.parameter_id.clone(),
+                enable: true,
+            },
+        );
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        let patch = doc.automation_patch(
+            layer.clone(),
+            AutomationEdit::MovePoint {
+                owner: target.owner.clone(),
+                id: target.parameter_id.clone(),
+                index: 0,
+                time: 0.,
+                value: if target.kind == DynamicMixerKind::Send {
+                    0.25
+                } else {
+                    -6.
+                },
+            },
+        );
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        if target.kind == DynamicMixerKind::Send {
+            let point = doc.automation_patch(
+                layer.clone(),
+                AutomationEdit::InsertPoint {
+                    owner: target.owner.clone(),
+                    id: target.parameter_id.clone(),
+                    index: 1,
+                    time: 8.,
+                    value: 0.75,
+                },
+            );
+            doc.submit(ProjectOperation::Automation(point))
+                .unwrap()
+                .unwrap();
+        }
+    }
+    let installed = startup.installed_controls(&plan, &doc).unwrap();
+    let extra = apply_edit(&mut doc, MixerEdit::AddSubchannel {});
+    let publish = |session: &mut EngineSession, doc: &ProjectDocument| {
+        let candidate = doc
+            .shared_live_mixer_routing_with_automation(&startup, &plan)
+            .unwrap();
+        session
+            .publish_current_routing_and_effect(candidate, Arc::new(AtomicU32::new(doc.revision())))
+    };
+
+    // A complete topology and one native lock still cannot stand in for
+    // both installed curves. Rejection must not rotate the live handles.
+    for control in &*controls {
+        assert!(matches!(
+            publish(&mut session, &doc),
+            Err(DeliveryError::Rejected(_))
+        ));
+        let lane = installed
+            .enabled_dynamic_automation(control.target())
+            .unwrap();
+        assert_eq!(lane.curve, blue_data::project::EngineCurve::Linear);
+        session
+            .set_dynamic_mixer_automation(
+                control,
+                Some(Curve {
+                    kind: CurveKind::Linear,
+                    resolution: "-1".into(),
+                    points: lane.points,
+                }),
+            )
+            .unwrap();
+    }
+    let start = frame(&initial);
+    // Offset the first adoption from launch to distinguish a restarted clock.
+    let ready = session.clips_state().unwrap().frame;
+    state_after(&mut session, ready + 12_000);
+    let added = publish(&mut session, &doc).unwrap().unwrap();
+    assert_eq!(added.audible_revision, 2);
+    assert_eq!(session.confirmed_dynamic_routes().unwrap().len(), 3);
+    for control in &*controls {
+        assert!(matches!(
+            session.set_dynamic_mixer_automation(control, None),
+            Err(DeliveryError::Fenced)
+        ));
+    }
+    state_after(&mut session, added.sample_frame + 12_000);
+    doc.replay(&extra.inverse).unwrap();
+    let removed = publish(&mut session, &doc).unwrap().unwrap();
+    assert_eq!(removed.audible_revision, 3);
+    let still = state_after(&mut session, removed.sample_frame + 12_000);
+    assert_eq!(still.run_token, initial.receipt.run_token);
+    let track = still
+        .tracks
+        .iter()
+        .find(|t| t.track_key == low.track_key)
+        .unwrap();
+    assert_eq!(track.source, ClipSource::Clip(low.instance_id));
+    let (phase, period) = track.phase_frames.unwrap();
+    let elapsed = (still.frame - start) as f64;
+    assert!(elapsed < period && (phase - elapsed).abs() <= BLOCK as f64);
+    let fresh = session.confirmed_dynamic_routes().unwrap();
+    assert_eq!(fresh.len(), 2);
+    for control in &*fresh {
+        assert!(controls.iter().any(|old| old.target() == control.target()));
+        session.set_dynamic_mixer_automation(control, None).unwrap();
+    }
+    session.stop().unwrap();
+    let pcm = mono(&root.0.join("parallel.pcm"));
+    let trim = 10_f64.powf(-6. / 20.);
+    let dry = 0.12 * trim;
+    for at in [ready, added.sample_frame, removed.sample_frame] {
+        // At 240 BPM, eight beats span 96,000 frames. Sample the
+        // midpoint of a 2,400-frame window, allowing one control block.
+        let position = (at + 6000 - start) as f64 / 96_000.;
+        assert!(
+            position < 1.,
+            "capture must measure the moving part of the curve"
+        );
+        let amount = 0.25 + 0.5 * position;
+        let measured = gain(&pcm, at + 4800, 220.) / dry;
+        assert!(
+            (measured - (1. + amount * trim)).abs() < 0.0005,
+            "{at}: {measured} at Send amount {amount}"
+        );
+    }
+}
