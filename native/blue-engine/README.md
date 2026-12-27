@@ -569,6 +569,12 @@ session readiness (`ready`, `no-engine`, `no-extension`,
 
 The companion capability `runtime-score-channel-order-v1` orders queued writes to Score-owned mixer parameters. Revisions changing those parameters wait for the audio thread to consume their earlier writes. Current Blue clients require both capabilities for Runtime Score playback. The additional `runtime-score-wide-pfields-v1` capability permits individual notes with more than 64 fields. The original v6 encoding still applies to every note an earlier sidecar accepted.
 
+In shared playback, a new `FromStart` Clip launch restarts the addressed
+Tracks together, even when a Track already plays the same prepared instance.
+Repeating that command cannot restart playback. A retry reuses the result or
+returns an expired identity. A rejected launch preserves the current voices.
+Other Tracks keep their current source and clock.
+
 An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v6-negotiation-and-wire-format).
 
 Rejected Score revisions retain a typed cause. An exact publication lookup returns

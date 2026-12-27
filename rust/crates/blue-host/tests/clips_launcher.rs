@@ -1124,6 +1124,93 @@ fn original_audio_bin_launch_and_replay() {
 
 #[test]
 #[ignore = "Requires Blue Engine paced-null capture"]
+fn looping_audio_bin_restarts_the_excerpt_until_track_stop_and_replays_fresh_audio() {
+    let root = Capture::new();
+    let doc = audio_document(&AUDIO_BIN.replace("oneShot", "loop"));
+    let source = root.0.join("take.wav");
+    let launch = ClipLaunch {
+        track_key: 1,
+        instance_id: 1,
+        entry: ClipEntry::FromStart,
+    };
+    const PERIOD: u64 = 24000;
+    for run in 1..=2 {
+        // Mark the second half of the selected excerpt. A stuck reader, the
+        // wrong offset or a loop over the entire file cannot match both seams.
+        let mut take = stereo_take();
+        let marker = 2048 * run as i16;
+        for frame in take[44 + 24000 * 4..44 + 36000 * 4].chunks_exact_mut(4) {
+            frame[..2].copy_from_slice(&(-marker).to_le_bytes());
+            frame[2..].copy_from_slice(&marker.to_le_bytes());
+        }
+        fs::write(&source, take).unwrap();
+        assert!(blue_host::prepare_launcher(&doc, false, &Default::default()).is_err());
+        let options = audio_options(&root);
+        let (_, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        let name = format!("loop-{run}.pcm");
+        let mut session =
+            EngineSession::prepare_audio_clip(root.config(&name), &media.unwrap(), run).unwrap();
+        let ticket = session
+            .reserve_clips(&[launch], ClipGrid::Immediate, true)
+            .unwrap();
+        let start = frame(&applied(&mut session, ticket));
+        let through = start + 2 * PERIOD + 4096;
+        assert_eq!(
+            state_after(&mut session, through).tracks[0].source,
+            ClipSource::Clip(1)
+        );
+        // Unlike an idempotent status query, a fresh FromStart command
+        // must reset the existing reader even though the bin ID is stable.
+        state_after(&mut session, start + 2 * PERIOD + PERIOD * 3 / 5);
+        let ticket = session
+            .reserve_clips(&[launch], ClipGrid::Immediate, true)
+            .unwrap();
+        let restart = frame(&applied(&mut session, ticket));
+        assert!((restart - start) % PERIOD >= PERIOD / 2);
+        state_after(&mut session, restart + PERIOD + 2048);
+        options
+            .audio_revoked
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(matches!(
+            session.reserve_clips(&[launch], ClipGrid::Immediate, true),
+            Err(DeliveryError::Rejected(_))
+        ));
+        let stop = session.stop_clip(1, 1).unwrap();
+        let stopped = frame(&applied(&mut session, stop));
+        assert!(stopped >= through);
+        assert_eq!(
+            state_after(&mut session, stopped + 4096).tracks[0].source,
+            ClipSource::Stopped
+        );
+        session.stop().unwrap();
+
+        let bytes = fs::read(root.0.join(name)).unwrap();
+        assert!(bytes.len() >= 16 + 16 * (stopped as usize + 4096));
+        for (i, frame) in bytes[16..].chunks_exact(16).enumerate() {
+            let i = i as u64;
+            if (stopped..stopped + BLOCK).contains(&i) {
+                continue;
+            }
+            let expected = if !(start..stopped).contains(&i) {
+                (0., 0.)
+            } else if (i - if i >= restart { restart } else { start }) % PERIOD < PERIOD / 2 {
+                (0.125, -0.25)
+            } else {
+                let amplitude = f64::from(marker) / 32768.;
+                (-amplitude, amplitude)
+            };
+            let sample = |p: usize| f64::from_le_bytes(frame[p..p + 8].try_into().unwrap());
+            assert_eq!(
+                (sample(0), sample(8)),
+                expected,
+                "run {run}, frame {i}, start {start}, stopped {stopped}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
 fn audio_bin_rejects_replaced_source_and_track_stop_releases_only_its_reader() {
     let root = Capture::new();
     let doc = audio_document(AUDIO_BIN);

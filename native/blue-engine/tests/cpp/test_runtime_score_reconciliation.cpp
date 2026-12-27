@@ -3351,6 +3351,39 @@ void testSharedRoundedHandoffAndReturn() {
           "Return suppresses the rounded outgoing Clip onset and admits each adjacent Score onset once");
 }
 
+void testSharedFromStartResetsOnlyTheRequestedResidentClips() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1)}, {0},
+      {{3, 4, true, {event(1, 0, 4, 3)}, 0, 7}, {4, 4, true, {event(1, 0, 4, 4)}, 0, 8}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage two resident Clips");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  run.reserve(2, 1, {{7, {Source::CLIP, 3}}});
+  run.ready(3, 2);
+  run.before(12);
+  require(run.host.tags == std::vector<double>{1, 3}, "first Clip launches against Score");
+  const auto scene = run.reserve(4, 2, {{7, {Source::CLIP, 3}}, {8, {Source::CLIP, 4}}});
+  run.ready(5, 4);
+  run.before(20);
+  require(run.host.tags == std::vector<double>{1, 3, 3, 4} &&
+          run.host.releases == std::vector<uint32_t>{2},
+          "scene restarts the resident Clip on the new Track's boundary without touching Score");
+  require(run.session.controlShared(scene).code == Result::APPLIED,
+          "duplicate command returns the previously applied result");
+  run.step();
+  require(run.host.tags.size() == 4 && run.host.releases.size() == 1,
+          "observing the same command does not start the scene again");
+  run.reserve(6, 3, {{7, {Source::CLIP, 3}}, {8, {Source::CLIP, 4}}});
+  run.ready(7, 6);
+  run.before(28);
+  require(run.host.tags == std::vector<double>{1, 3, 3, 4, 3, 4} && run.host.releases.size() == 3,
+          "a fresh command retriggers the whole playing scene once");
+}
+
 void testSharedLegatoIncludesRoundedEntryBlock() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -4466,6 +4499,7 @@ int main() {
     testSharedDistinguishesInitializationFailures(StartupFailure::FirstVoice);
     testSharedDistinguishesInitializationFailures(StartupFailure::Helper);
     testSharedRoundedHandoffAndReturn();
+    testSharedFromStartResetsOnlyTheRequestedResidentClips();
     testSharedLegatoIncludesRoundedEntryBlock();
     testSharedStopAllClipsAndExpectedSource();
     testSharedClipRetirementIsBoundedIndependently();

@@ -9,9 +9,10 @@ use crate::{
     workbench::{Command, Playback, Workbench},
 };
 use blue_data::project::{
-    ArrangementEdit, BlueX7Edit, BsbEdit, MixerEdit, ProjectDocument, ProjectOperation,
+    ArrangementEdit, BlueX7Edit, BsbEdit, ClipMode, ClipsEdit, ClipsSlot, MixerEdit,
+    ProjectDocument, ProjectOperation,
 };
-use blue_host::engine::{ClipEntry, ClipGrid, ClipSource, ScheduledTransport};
+use blue_host::engine::{ClipEntry, ClipGrid, ClipResultCode, ClipSource, ScheduledTransport};
 use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
 use std::{
     fs,
@@ -698,9 +699,87 @@ fn play_take() -> LauncherCommand {
 #[gpui::test]
 #[ignore = "requires Blue Engine prepared audio and paced null PCM"]
 fn audio_bin_uses_granted_media_and_retires_before_replay(cx: &mut TestAppContext) {
+    check_audio_bin_replay(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine prepared audio and paced null PCM"]
+fn looping_audio_bin_keeps_captured_bytes_until_stop_and_replays(cx: &mut TestAppContext) {
+    check_audio_bin_replay(cx, true);
+}
+
+// A queued launch uses the snapshot it was accepted against. This pass
+// cannot install a new audio graph, so the mode edit waits for global Stop.
+fn queue_then_edit_take(
+    shell: &Entity<Workbench>,
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+    doc: &ProjectDocument,
+    owner: u64,
+) {
+    let queued = cx.update(|_, cx| {
+        player.update(cx, |player, _| {
+            let mut play = play_take();
+            let LauncherCommand::Scene { grid, .. } = &mut play else {
+                unreachable!()
+            };
+            *grid = ClipGrid::Beat;
+            player.command_clips_for(doc, owner, play).unwrap()
+        })
+    });
+    apply(shell, cx, |current| {
+        ProjectOperation::Clips(current.clips_patch(ClipsEdit::UpdateClip {
+            slot: ClipsSlot {
+                scene_id: "hit".into(),
+                group_id: "launcher".into(),
+                track_id: "first".into(),
+            },
+            clip_id: "take".into(),
+            name: None,
+            color: None,
+            mode: Some(ClipMode::OneShot),
+        }))
+        .into()
+    });
+    cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let latest = project.read(cx).history().unwrap().document().clone();
+        assert!(latest.revision() > doc.revision());
+        player.update(cx, |player, _| {
+            assert!(player.command_clips_for(doc, owner, play_take()).is_err());
+            assert!(
+                player
+                    .command_clips_for(&latest, owner, play_take())
+                    .unwrap_err()
+                    .contains("audio bin changed")
+            );
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        drive(cx);
+        let applied = cx.update(|_, cx| {
+            let status = player.read(cx).clips_status().unwrap();
+            assert_eq!(status.run, owner);
+            status
+                .results
+                .iter()
+                .any(|r| r.request == queued && r.code == ClipResultCode::Applied)
+        });
+        if applied {
+            break;
+        }
+        assert!(Instant::now() < deadline, "queued launch did not apply");
+    }
+}
+
+fn check_audio_bin_replay(cx: &mut TestAppContext, looping: bool) {
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("study.blue");
-    fs::write(&project_path, AUDIO_BIN).unwrap();
+    let mode = if looping { "loop" } else { "oneShot" };
+    fs::write(&project_path, AUDIO_BIN.replace("oneShot", mode)).unwrap();
     let take = dir.path().join("take.wav");
     let root = fs::canonicalize(dir.path()).unwrap();
     let input =
@@ -797,9 +876,42 @@ fn audio_bin_uses_granted_media_and_retires_before_replay(cx: &mut TestAppContex
                 });
             });
         }
+        // The second launch after a global Stop must honor the edited One Shot mode.
+        let repeats = looping && round == 0;
+        if repeats {
+            queue_then_edit_take(&shell, &player, cx, &doc, owner);
+        }
         // Disk changes after admission cannot change the active reader.
         crate::test_support::write_track_wave(&take, 1024, 1024);
-        listen(cx, 650);
+        if repeats {
+            let current_frame = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| {
+                    let status = player.read(cx).clips_status().unwrap();
+                    assert_eq!(status.run, owner);
+                    let state = status.state.as_ref().unwrap();
+                    assert_eq!(state.tracks[0].source, ClipSource::Clip(1));
+                    state.frame
+                })
+            };
+            let through = current_frame(cx) + 26000;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while current_frame(cx) < through {
+                assert!(Instant::now() < deadline, "waiting for the audio loop");
+                drive(cx);
+            }
+        } else {
+            listen(cx, 650);
+        }
+        if repeats {
+            command(
+                &shell,
+                &player,
+                cx,
+                LauncherCommand::StopClip("take".into()),
+            );
+            settle(&player, cx, 0);
+            cx.update(|_, cx| assert_eq!(player.read(cx).clips_status().unwrap().run, owner));
+        }
         if cx.update(|_, cx| player.read(cx).active()) {
             stop(&shell, &player, cx);
         }
@@ -823,6 +935,13 @@ fn audio_bin_uses_granted_media_and_retires_before_replay(cx: &mut TestAppContex
                 sounding += 1;
             }
         }
-        assert_eq!(sounding, 24000);
+        if repeats {
+            assert!(
+                sounding > 24000,
+                "expected a second pass, got {sounding} frames"
+            );
+        } else {
+            assert_eq!(sounding, 24000);
+        }
     }
 }

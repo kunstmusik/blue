@@ -230,7 +230,6 @@ fn encode_clips(
             return Err(invalid());
         };
         if !score.events.is_empty()
-            || bin.looping
             || event.start_beat != 0.
             || event.end_beat != bin.length_beats
             || binding.track_key != bin.track_key
@@ -379,11 +378,8 @@ fn encode_clips(
             }
             bytes.extend_from_slice(&clip.instance_id.to_le_bytes());
             bytes.extend_from_slice(&clip.length_beats.to_le_bytes());
-            bytes.push(if reader.is_some() {
-                2
-            } else {
-                u8::from(clip.looping)
-            });
+            // RuntimeScoreClip has independent loop and audio reader bits.
+            bytes.push(u8::from(clip.looping) | (u8::from(reader.is_some()) << 1));
             bytes.extend_from_slice(&clip.track_key.to_le_bytes());
             if has_grid {
                 bytes.extend_from_slice(&0_u64.to_le_bytes()); // No deprecated staged stop.
@@ -1355,6 +1351,24 @@ mod tests {
             "3b010000010000000000000002000000000000000300000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000004e40000000700001000100000000000000000000000000e03f020100000000000000000000000100000001000000000000000000000000000000000000000000e03f14000000000000f03f0000000000000000000000000000e03f0000000000001840000000000000d03f0000000000000000000000000000e03f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008047400000000000005d4000000000000047400000000000c05d4000000000004058400000000000805d400000000000000000000000000000f03f010000000000000000000000000000001040010001000000010001000000000000000100000000000000010000000000000003000000000000000000000000000000c05d0000000000000000000000000000",
         );
         assert_eq!(encode(&score, event, limits).unwrap(), expected);
+        score.clips[0].looping = true;
+        let mut looping = expected.clone();
+        // The playback byte follows the first clip's instance ID and duration.
+        assert_eq!(looping[99], 2);
+        looping[99] = 3;
+        assert_eq!(encode(&score, event, limits).unwrap(), looping);
+        assert!(
+            encode(
+                &score,
+                event,
+                Limits {
+                    readers: 0,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
+        score.clips[0].looping = false;
         for limited in [
             Limits {
                 readers: 0,

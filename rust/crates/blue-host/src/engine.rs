@@ -1254,7 +1254,7 @@ impl EngineSession {
         Self::open_launcher(config, score, plan, id, loop_range, None)
     }
 
-    /// Install a captured one-shot reader in a fresh, parked launcher.
+    /// Install captured audio in a fresh, parked launcher. The launch mode controls repetition.
     pub fn prepare_audio_clip(
         config: EngineConfig,
         media: &crate::PreparedClipMedia,

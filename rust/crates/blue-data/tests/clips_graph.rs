@@ -815,15 +815,99 @@ fn audio_bin_checks_are_host_free_and_metadata_is_confined_to_the_reader() {
     assert_eq!(event.path, "/grant/take.wav");
     assert_eq!(event.pfields[4], 0.25);
     assert_eq!(graph.clips[0].events[0].pfields, event.pfields);
+    assert!(!graph.clips[0].looping);
     assert_eq!(doc.project().unwrap().save_xml(), saved);
     assert_eq!(doc.revision(), revision);
+}
+
+#[test]
+fn looping_audio_bin_reuses_one_finite_reader_after_reload() {
+    let xml = include_str!("../../blue-host/tests/fixtures/audio-bin.blue");
+    let xml = swap(xml, "oneShot", "loop");
+    let doc = load(&xml);
+    let saved = doc.project().unwrap().save_xml();
+    let doc = load(&saved);
+    for target in [Some("take"), None] {
+        let checks = doc.check_clip_playback("hit", target).unwrap();
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].message.contains("grant"));
+    }
+    let mut requests = 0;
+    let (graph, reader) = doc
+        .prepare_audio_bin(false, &mut |request| {
+            assert!(matches!(request, HostRequest::Audio {path} if path == "take.wav"));
+            requests += 1;
+            Ok(HostReply::Audio {
+                path: "/grant/take.wav".into(),
+                channels: 2,
+                sample_rate: 48000,
+                frames: 48000,
+            })
+        })
+        .unwrap();
+    assert_eq!(requests, 1);
+    assert_eq!(graph.clips.len(), 1);
+    let cell = &graph.clips[0];
+    assert!(cell.looping);
+    assert_eq!(cell.length_beats, 0.5);
+    assert_eq!(cell.events.len(), 1);
+    assert_eq!(reader.events.len(), 1);
+    let binding = &reader.events[0];
+    assert_eq!(cell.events[0].pfields, binding.pfields);
+    assert_eq!((binding.rendered_start, binding.rendered_end), (0, 24000));
+    assert_eq!((binding.pfields[4], binding.pfields[6]), (0.25, 0.5));
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+}
+
+#[test]
+fn audio_bin_loop_period_must_span_whole_blocks_at_the_project_rate() {
+    let xml = include_str!("../../blue-host/tests/fixtures/audio-bin.blue");
+    for tempo in [60, 137] {
+        for frames in [48, 64, 96, 128, 129, 192] {
+            let duration = (f64::from(frames) / 48000.).to_string();
+            let xml = xml.replace("<score>", &format!(
+                r#"<score><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="{tempo}"/></tempoMap></timeContext>"#
+            )).replace(">0.25<", ">0<").replace("0.75", &duration).replace(">0.5<", &format!(">{duration}<"));
+            for mode in ["oneShot", "loop"] {
+                let doc = load(&swap(&xml, "oneShot", mode));
+                let check = doc.check_clip_playback("hit", None).unwrap();
+                if mode == "loop" && !matches!(frames, 128 | 192) {
+                    let error = doc
+                        .prepare_audio_bin(false, &mut |_| panic!("unexpected media request"))
+                        .unwrap_err();
+                    assert!(error.message.contains("control periods"), "{error:?}");
+                    assert_eq!(check[0].message, error.message);
+                } else {
+                    assert!(check[0].message.contains("grant"), "{check:?}");
+                    let (score, reader) = doc
+                        .prepare_audio_bin(false, &mut |_| {
+                            Ok(HostReply::Audio {
+                                path: "/grant/take.wav".into(),
+                                channels: 2,
+                                sample_rate: 48000,
+                                frames: 48000,
+                            })
+                        })
+                        .unwrap();
+                    assert_eq!(reader.events[0].rendered_end, frames as u64);
+                    assert_eq!(score.clips[0].looping, mode == "loop");
+                    assert!(
+                        (score.clips[0].length_beats * 60. / f64::from(tempo) * 48000.
+                            - f64::from(frames))
+                        .abs()
+                            < 1e-9
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn wrong_audio_bin_profiles_are_refused_before_host_access() {
     let xml = include_str!("../../blue-host/tests/fixtures/audio-bin.blue");
     for (from, to) in [
-        ("oneShot", "loop"),
+        ("<fileStart>0.25", "<fileStart>0.2500000001"),
         ("triggerFromStart", "legatoFromProject"),
         ("<numChannels>2", "<numChannels>1"),
         ("<channels>2", "<channels>1"),

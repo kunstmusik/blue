@@ -26,7 +26,7 @@ use blue_host::engine::{
 use gpui_kit::Context;
 use refresh::{ClipGraphBase, ClipGraphState, ClipRefreshChannel, ClipRefresher};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -107,6 +107,9 @@ pub(crate) struct LauncherStatus {
     pub(crate) revision: u32,
     pub(crate) run: u64,
     pub(crate) state: Option<Arc<ClipSessionState>>,
+    /// Last applied member per performance Track, ordered by native frame and
+    /// within-frame order. A new launch can reuse the exact same instance.
+    pub(crate) activations: Arc<BTreeMap<u32, (u64, u32)>>,
     pub(crate) bindings: Arc<[LauncherBinding]>,
     /// The Tracks this performance compiled, in the order of its track keys,
     /// by group and Track id.
@@ -129,6 +132,42 @@ pub(crate) struct LauncherStatus {
 }
 
 impl LauncherStatus {
+    pub(crate) fn observe_state(&mut self, state: ClipSessionState) {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|old| old.run_token != state.run_token)
+        {
+            self.activations = Arc::default();
+        }
+        // Effects are incremental. A graph publication can also drain them
+        // between polls, so merge retained receipts by application order.
+        // Admission order alone would misorder quantized commands.
+        for receipt in state
+            .effects
+            .iter()
+            .map(|effect| &effect.receipt)
+            .chain(&state.results)
+        {
+            if receipt.code != ClipResultCode::Applied || receipt.run_token != state.run_token {
+                continue;
+            }
+            let Some(order) = receipt.frame_order else {
+                continue;
+            };
+            for member in &receipt.members {
+                if self
+                    .activations
+                    .get(&member.track_key)
+                    .is_none_or(|old| *old < order)
+                {
+                    Arc::make_mut(&mut self.activations).insert(member.track_key, order);
+                }
+            }
+        }
+        self.state = Some(Arc::new(state));
+    }
+
     fn audition_fence(&self) -> Option<(u64, u64)> {
         (self.powered
             && !self.ordinary
@@ -206,10 +245,115 @@ struct PendingPlay {
 }
 
 struct Job {
+    targets: Option<Box<ClipTargets>>,
     recall: Option<Arc<Recall>>,
     observed_run: u64,
     id: u64,
     command: LauncherCommand,
+}
+
+// A graph refresh can bind a new or moved bin only after enqueue. Retain
+// the immutable observation and compare just the eventual destinations.
+struct ClipTargets {
+    state: Arc<ClipSessionState>,
+    activations: Arc<BTreeMap<u32, (u64, u32)>>,
+    stopped_clip: Option<(u32, u64)>,
+    cancellation: Option<u64>,
+}
+
+fn sounding(status: &LauncherStatus, id: &str) -> Option<(u32, u64)> {
+    let binding = status.bindings.iter().find(|b| b.clip_id == id)?;
+    status
+        .state
+        .as_ref()?
+        .tracks
+        .iter()
+        .find_map(|track| match track.source {
+            ClipSource::Clip(instance) if binding.matches_instance(instance) => {
+                Some((track.track_key, instance))
+            }
+            _ => None,
+        })
+}
+
+impl ClipTargets {
+    fn capture(command: &LauncherCommand, status: &LauncherStatus) -> Option<Box<Self>> {
+        let mut stopped_clip = None;
+        let mut cancellation = None;
+        match command {
+            LauncherCommand::StopClip(id) => stopped_clip = sounding(status, id),
+            LauncherCommand::Cancel(request) | LauncherCommand::CancelTrack(request, _) => {
+                cancellation = status
+                    .results
+                    .iter()
+                    .find(|r| r.request == *request)
+                    .and_then(|r| r.native_id);
+            }
+            LauncherCommand::Scene { .. } | LauncherCommand::Return(..) => {}
+            _ => return None,
+        }
+        Some(Box::new(Self {
+            state: status.state.clone()?,
+            activations: status.activations.clone(),
+            stopped_clip,
+            cancellation,
+        }))
+    }
+
+    fn current(&self, command: &LauncherCommand, status: &LauncherStatus) -> bool {
+        let Some(state) = status.state.as_deref() else {
+            return false;
+        };
+        if state.run_token != self.state.run_token {
+            return false;
+        }
+        let unchanged = |key| {
+            let at = |s: &ClipSessionState| {
+                s.tracks
+                    .iter()
+                    .find(|t| t.track_key == key)
+                    .map(|t| (t.source, t.pending.map(|p| (p.command_id, p.source))))
+            };
+            self.activations.get(&key) == status.activations.get(&key)
+                && at(&self.state) == at(state)
+        };
+        match command {
+            LauncherCommand::StopClip(id) => self.stopped_clip.is_some_and(|(key, instance)| {
+                sounding(status, id) == Some((key, instance)) && unchanged(key)
+            }),
+            LauncherCommand::Scene { changes, .. } => changes.iter().all(|change| match change {
+                LauncherChange::Stop(key) => unchanged(*key),
+                LauncherChange::Play { clip_id, .. } => status
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.clip_id == *clip_id)
+                    .is_none_or(|binding| unchanged(binding.track_key)),
+            }),
+            LauncherCommand::Return(keys, _) => keys.iter().copied().all(unchanged),
+            LauncherCommand::Cancel(_) | LauncherCommand::CancelTrack(..) => {
+                let Some(native) = self.cancellation else {
+                    return false;
+                };
+                let members = |s: &ClipSessionState| {
+                    s.tracks.iter()
+                    .filter(|t| !matches!(command, LauncherCommand::CancelTrack(_, key) if t.track_key != *key))
+                    .filter(|t| t.pending.is_some_and(|p| p.command_id == native))
+                    .map(|t| t.track_key).collect::<Vec<_>>()
+                };
+                let before = members(&self.state);
+                !before.is_empty() && before == members(state) && before.into_iter().all(unchanged)
+            }
+            _ => true,
+        }
+    }
+}
+
+impl Job {
+    fn stale_targets(&self, status: &LauncherStatus) -> bool {
+        self.targets
+            .as_ref()
+            .is_some_and(|targets| !targets.current(&self.command, status))
+    }
 }
 
 pub(super) type LiveReady = crate::engine::live::Live;
@@ -394,6 +538,7 @@ impl Handle {
             let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
             self.requests
                 .try_send(Job {
+                    targets: None,
                     recall: self.recall.take(),
                     id,
                     command,
@@ -415,6 +560,7 @@ impl Handle {
             let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
             self.requests
                 .try_send(Job {
+                    targets: None,
                     recall: self.recall.take(),
                     id,
                     command,
@@ -510,6 +656,7 @@ impl Handle {
         let id = next_run();
         self.requests
             .try_send(Job {
+                targets: ClipTargets::capture(&command, &self.latest),
                 recall: self.recall.take(),
                 id,
                 command,
@@ -636,6 +783,7 @@ impl Player {
         launcher
             .requests
             .try_send(Job {
+                targets: None,
                 recall: None,
                 observed_run: fence.1,
                 id: next_run(),
@@ -922,6 +1070,7 @@ impl Player {
             // The worker takes it as soon as the new session is up.
             request = next_run();
             let job = Job {
+                targets: None,
                 recall: recall.clone(),
                 id: request,
                 command,
@@ -1763,6 +1912,7 @@ fn channel_with_recall(
         revision: document.revision(),
         run: next_run(),
         state: None,
+        activations: Arc::default(),
         bindings: Arc::from([]),
         tracks: document.clips_snapshot().ok().map(|snapshot| {
             (snapshot.tracks.into_iter())
@@ -1785,6 +1935,7 @@ fn channel_with_recall(
     // A fresh queue always accepts its first command.
     let first_id = next_run();
     let _ = requests.try_send(Job {
+        targets: None,
         recall,
         id: first_id,
         observed_run: 0,
@@ -2148,7 +2299,7 @@ fn perform(
             && !state.score_participating;
         status.audition_active = state.audition_active;
         status.results = reports.iter().map(|entry| entry.result.clone()).collect();
-        status.state = Some(Arc::new(state));
+        status.observe_state(state);
         if let Some(channel) = &refresh_channel {
             channel.check()?;
         }
@@ -2372,7 +2523,7 @@ fn next_command(
             if !waiting()
                 && let Some(launch) = launches.pop_front()
             {
-                if launch.stopped(status) {
+                if launch.job.stale_targets(status) || launch.stopped(status) {
                     cancel_launch(reports, launch.job.id)?;
                     return Ok(Dispatch::Deferred);
                 }
@@ -2382,6 +2533,12 @@ fn next_command(
         }
         Err(TryRecvError::Disconnected) => return Ok(Dispatch::Disconnected),
     };
+    // The worker can be ahead of the last GPUI poll. Never let an old
+    // Stop mark or remove another request before checking its ownership.
+    if job.stale_targets(status) {
+        cancel_launch(reports, job.id)?;
+        return Ok(Dispatch::Deferred);
+    }
     if matches!(&job.command, LauncherCommand::Scene { changes, .. }
         if changes.iter().any(|change| matches!(change, LauncherChange::Play { .. })))
         // A Play and its Stop can both enter the inbox during a synchronous
@@ -2956,6 +3113,7 @@ mod tests {
         let jobs = [launch(), LauncherCommand::PlayScore, LauncherCommand::Power];
         for (id, command) in (1..).zip(jobs) {
             let job = Job {
+                targets: None,
                 recall: None,
                 id,
                 observed_run: 0,
@@ -3010,6 +3168,140 @@ mod tests {
             meters: None,
             meters_unavailable: false,
         }));
+    }
+
+    #[test]
+    fn worker_checks_activations_before_stopping_or_releasing_a_deferred_scene() {
+        let doc = document();
+        let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 1);
+        let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        state.transport = ScheduledTransport::Playing;
+        state.tracks.push(blue_host::engine::ClipTrackState {
+            track_key: 1,
+            source: ClipSource::Clip(11),
+            pending: None,
+            phase_frames: None,
+        });
+        handle.latest.bindings = Arc::from([LauncherBinding {
+            clip_id: "low".into(),
+            track_key: 1,
+            instance_id: 11,
+            retained_instances: Arc::from([]),
+        }]);
+        let mut worker = handle.latest.clone();
+        let refresh = ClipRefreshChannel::new(Arc::default());
+        let mut launches = VecDeque::new();
+        let mut reports = VecDeque::new();
+        let next = |launches: &mut VecDeque<DeferredLaunch>,
+                    reports: &mut VecDeque<Report>,
+                    status: &LauncherStatus| {
+            next_command(&pending, launches, reports, Some(&refresh), status).unwrap()
+        };
+        // First defer on the old activation, then let only the worker observe a relaunch.
+        let old = handle.queue(&doc, launch()).unwrap();
+        assert!(matches!(
+            next(&mut launches, &mut reports, &worker),
+            Dispatch::Deferred
+        ));
+        Arc::make_mut(&mut worker.activations).insert(1, (128, 0));
+        assert!(matches!(
+            next(&mut launches, &mut reports, &worker),
+            Dispatch::Deferred
+        ));
+        assert_eq!(reports.back().unwrap().result.request, old);
+        assert!(launches.is_empty());
+
+        // An older panel cannot remove or mark a newer deferred launch.
+        let stale = handle.latest.clone();
+        handle.latest = worker.clone();
+        let fresh = handle.queue(&doc, launch()).unwrap();
+        assert!(matches!(
+            next(&mut launches, &mut reports, &worker),
+            Dispatch::Deferred
+        ));
+        handle.latest = stale;
+        for command in [
+            LauncherCommand::StopClip("low".into()),
+            LauncherCommand::Scene {
+                changes: vec![LauncherChange::Stop(1)],
+                grid: ClipGrid::Immediate,
+            },
+            launch(),
+            LauncherCommand::Return(vec![1], ClipGrid::Immediate),
+        ] {
+            let id = handle.queue(&doc, command).unwrap();
+            assert!(matches!(
+                next(&mut launches, &mut reports, &worker),
+                Dispatch::Deferred
+            ));
+            assert_eq!(reports.back().unwrap().result.request, id);
+            assert_eq!(
+                reports.back().unwrap().result.code,
+                ClipResultCode::Cancelled
+            );
+            assert_eq!(launches.len(), 1);
+            assert!(launches[0].stopped_tracks.is_empty());
+        }
+        assert!(
+            matches!(next(&mut launches, &mut reports, &worker), Dispatch::Ready(job) if job.id == fresh)
+        );
+        handle.latest = worker.clone();
+        Arc::make_mut(&mut worker.activations).insert(2, (192, 0));
+        let stop = handle
+            .queue(&doc, LauncherCommand::StopClip("low".into()))
+            .unwrap();
+        assert!(
+            matches!(next(&mut launches, &mut reports, &worker), Dispatch::Ready(job) if job.id == stop)
+        );
+    }
+
+    #[test]
+    fn a_partial_scene_cancel_invalidates_escape_but_not_the_surviving_track_stop() {
+        let doc = document();
+        let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 1);
+        let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        // Track-local cancellation runs during playback. A parked launch
+        // serializes transport commands until the first receipt arrives.
+        state.transport = ScheduledTransport::Playing;
+        state.tracks = [1, 2]
+            .map(|key| blue_host::engine::ClipTrackState {
+                track_key: key,
+                source: ClipSource::Score,
+                pending: Some(blue_host::engine::ClipPending {
+                    command_id: 31,
+                    source: ClipSource::Stopped,
+                    crossing: None,
+                }),
+                phase_frames: None,
+            })
+            .into();
+        handle.latest.results.push(LauncherResult {
+            request: 19,
+            native_id: Some(31),
+            code: ClipResultCode::Reserved,
+            message: None,
+        });
+        let tracks = state.tracks.clone();
+        let escape = handle.queue(&doc, LauncherCommand::Cancel(19)).unwrap();
+        let scoped = handle
+            .queue(&doc, LauncherCommand::CancelTrack(19, 2))
+            .unwrap();
+        observe_run(&mut handle, 1);
+        let later = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        later.transport = ScheduledTransport::Playing;
+        later.tracks = tracks;
+        later.tracks[0].pending = None;
+        let mut reports = VecDeque::new();
+        let mut launches = VecDeque::new();
+        let mut next =
+            || next_command(&pending, &mut launches, &mut reports, None, &handle.latest).unwrap();
+        assert!(matches!(next(), Dispatch::Deferred));
+        assert!(matches!(next(), Dispatch::Ready(job) if job.id == scoped));
+        assert_eq!(reports.back().unwrap().result.request, escape);
     }
 
     #[test]

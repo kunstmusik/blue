@@ -273,51 +273,55 @@ fn track_stop(
 enum ActionState {
     Bin {
         instance: Option<u64>,
-        playing: bool,
-        pending: Option<u64>,
+        track: Option<TrackActionState>,
     },
-    Scene(Option<u64>),
+    Scene(Option<u64>, Vec<TrackActionState>),
     Track(Option<TrackActionState>),
     StopAll {
         ready: bool,
         preparing_clips: bool,
     },
-    Cancel(Option<u64>),
+    Cancel(Option<Vec<TrackActionState>>),
     PlayScore(Option<(ScheduledTransport, bool)>),
     ReturnTrack(Option<ScheduledTransport>, Option<TrackActionState>),
-    ReturnAll(Option<ScheduledTransport>, Vec<(u32, TrackActionState)>),
+    ReturnAll(Option<ScheduledTransport>, Vec<TrackActionState>),
 }
 
 #[derive(Debug, PartialEq)]
 struct TrackActionState {
+    key: u32,
+    activation: Option<(u64, u32)>,
     source: ClipSource,
     pending: Option<(ClipSource, u64)>,
 }
 
-impl From<&ClipTrackState> for TrackActionState {
-    fn from(track: &ClipTrackState) -> Self {
-        Self {
-            source: track.source,
-            pending: track
-                .pending
-                .map(|pending| (pending.source, pending.command_id)),
-        }
+fn track_action_state(status: &LauncherStatus, track: &ClipTrackState) -> TrackActionState {
+    TrackActionState {
+        key: track.track_key,
+        activation: status.activations.get(&track.track_key).copied(),
+        source: track.source,
+        pending: track
+            .pending
+            .map(|pending| (pending.source, pending.command_id)),
     }
+}
+
+fn action_track(status: Option<&LauncherStatus>, key: u32) -> Option<TrackActionState> {
+    Some(track_action_state(status?, track_in(status, key)?))
 }
 
 fn bin_action_state(status: Option<&LauncherStatus>, id: &str) -> ActionState {
     let binding = binding_for(status, id);
-    let feedback = binding
-        .and_then(|binding| {
-            matching_track(status, binding).map(|(track, _)| project_bin(track, binding))
-        })
-        .unwrap_or_default();
-    let instance = binding
-        .map(|binding| matching_track(status, binding).map_or(binding.instance_id, |(_, id)| id));
+    let matched = binding.and_then(|binding| matching_track(status, binding));
+    // A moved bin can still be sounding on its previous Track.
     ActionState::Bin {
-        instance,
-        playing: feedback.playing,
-        pending: feedback.pending.map(|pending| pending.command_id),
+        instance: binding.map(|binding| matched.map_or(binding.instance_id, |(_, id)| id)),
+        track: binding.and_then(|binding| {
+            action_track(
+                status,
+                matched.map_or(binding.track_key, |(track, _)| track.track_key),
+            )
+        }),
     }
 }
 
@@ -386,6 +390,26 @@ fn pending_for_request(
                     .is_some_and(|pending| pending.command_id == native)
         })
         .then_some(native)
+}
+
+fn cancel_members(
+    status: Option<&LauncherStatus>,
+    request: u64,
+    key: Option<u32>,
+) -> Option<Vec<TrackActionState>> {
+    let native = pending_for_request(status, request, key)?;
+    let status = status?;
+    Some(
+        status
+            .state
+            .as_ref()?
+            .tracks
+            .iter()
+            .filter(|track| key.is_none_or(|key| key == track.track_key))
+            .filter(|track| track.pending.is_some_and(|p| p.command_id == native))
+            .map(|track| track_action_state(status, track))
+            .collect(),
+    )
 }
 
 fn can_return(track: &ClipTrackState) -> bool {
@@ -495,6 +519,7 @@ fn scene_changes(
 
 fn same_feedback(old: &LauncherStatus, new: &LauncherStatus) -> bool {
     old.run == new.run
+        && old.activations == new.activations
         && old.document == new.document
         && old.revision == new.revision
         && old.clip_notice == new.clip_notice
@@ -802,12 +827,30 @@ impl Clips {
                 };
                 bin_action_state(status, id)
             }
-            TransportAction::Scene(scene) => ActionState::Scene(
-                status.and_then(|status| self.playback.scene_request(status, scene)),
-            ),
-            TransportAction::TrackStop(key) => {
-                ActionState::Track(track_in(status, *key).map(TrackActionState::from))
+            TransportAction::Scene(id) => {
+                let view = self.snapshot.as_ref()?;
+                let scene = view.scenes.iter().find(|scene| &scene.id == id)?;
+                let request = status.and_then(|status| self.playback.scene_request(status, id));
+                let tracks = if let Some(request) = request {
+                    // A scene cancel affects only the remaining queued members.
+                    cancel_members(status, request, None)?
+                } else {
+                    scene_changes(status, view, scene)
+                        .into_iter()
+                        .filter_map(|change| {
+                            let key = match change {
+                                LauncherChange::Stop(key) => key,
+                                LauncherChange::Play { clip_id, .. } => {
+                                    binding_for(status, &clip_id)?.track_key
+                                }
+                            };
+                            action_track(status, key)
+                        })
+                        .collect()
+                };
+                ActionState::Scene(request, tracks)
             }
+            TransportAction::TrackStop(key) => ActionState::Track(action_track(status, *key)),
             TransportAction::StopAll => ActionState::StopAll {
                 ready: status
                     .and_then(|s| s.state.as_ref())
@@ -815,10 +858,10 @@ impl Clips {
                 preparing_clips: self.playback.preparing_at(status),
             },
             TransportAction::Cancel(request) => {
-                ActionState::Cancel(pending_for_request(status, *request, None))
+                ActionState::Cancel(cancel_members(status, *request, None))
             }
             TransportAction::CancelTrack(request, key) => {
-                ActionState::Cancel(pending_for_request(status, *request, Some(*key)))
+                ActionState::Cancel(cancel_members(status, *request, Some(*key)))
             }
             TransportAction::PlayScore => ActionState::PlayScore(
                 status
@@ -829,16 +872,20 @@ impl Clips {
                 status
                     .and_then(|status| status.state.as_ref())
                     .map(|state| state.transport),
-                track_in(status, *track).map(TrackActionState::from),
+                action_track(status, *track),
             ),
             TransportAction::ReturnAll => {
-                let state = status.and_then(|status| status.state.as_ref());
+                let Some((status, state)) = status.zip(status.and_then(|s| s.state.as_ref()))
+                else {
+                    return Some(ActionState::ReturnAll(None, vec![]));
+                };
                 let tracks = state
-                    .into_iter()
-                    .flat_map(|state| &state.tracks)
-                    .map(|track| (track.track_key, TrackActionState::from(track)))
+                    .tracks
+                    .iter()
+                    .filter(|track| can_return(track))
+                    .map(|track| track_action_state(status, track))
                     .collect();
-                ActionState::ReturnAll(state.map(|state| state.transport), tracks)
+                ActionState::ReturnAll(Some(state.transport), tracks)
             }
         })
     }
@@ -1167,6 +1214,7 @@ mod tests {
         ClipCrossing, ClipEntry, ClipGrid, ClipPending, ClipResultCode, ClipSessionState,
         ClipSource, ClipTrackState, ScheduledTransport,
     };
+    use gpui_kit::{self as gpui, AppContext, TestAppContext};
     use std::{rc::Rc, sync::Arc};
 
     fn track(key: u32, source: ClipSource, pending: Option<(u64, ClipSource)>) -> ClipTrackState {
@@ -1223,6 +1271,7 @@ mod tests {
                 meters_unavailable: false,
             })),
             tracks: None,
+            activations: Arc::default(),
             bindings: [
                 LauncherBinding {
                     clip_id: "low".into(),
@@ -1251,6 +1300,138 @@ mod tests {
                 message: None,
             }],
         }
+    }
+
+    fn activation(frame: u64, key: u32) -> blue_host::engine::ClipEffect {
+        use blue_host::engine::{ClipEffect, ClipMember, ClipReceipt};
+        ClipEffect {
+            sequence: frame,
+            releases: 1,
+            receipt: ClipReceipt {
+                command_id: frame,
+                code: ClipResultCode::Applied,
+                reason_code: 0,
+                frame_order: Some((frame, 0)),
+                crossing: None,
+                run_token: 1,
+                members: vec![ClipMember {
+                    track_key: key,
+                    source: ClipSource::Clip(10 + u64::from(key)),
+                    entry_beat: 0.,
+                }],
+                target_command: None,
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn a_delayed_clip_action_follows_only_its_applied_scene_members(cx: &mut TestAppContext) {
+        use super::{Clips, ClipsSlot};
+        let xml =
+            include_str!("../../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue");
+        let (_dir, shell, mut view) = crate::test_support::open_score(cx, xml, true);
+        view.update(|_, cx| {
+            let project = shell.read(cx).script_project().unwrap();
+            let player = shell.read(cx).player.clone();
+            let panel =
+                cx.new(|cx| Clips::new(project, shell.downgrade(), player, Default::default(), cx));
+            panel.update(cx, |clips, _| {
+                let low = TransportAction::Bin(ClipsSlot {
+                    scene_id: "loop".into(),
+                    group_id: "launcher".into(),
+                    track_id: "first".into(),
+                });
+                let scene = TransportAction::Scene("loop".into());
+                let hit = TransportAction::Scene("hit".into());
+                let tracks = vec![
+                    track(1, ClipSource::Clip(11), None),
+                    track(2, ClipSource::Clip(12), None),
+                ];
+                let mut current = status(tracks.clone());
+                let poll = |tracks| Arc::try_unwrap(status(tracks).state.unwrap()).unwrap();
+                let mut first = poll(tracks.clone());
+                first.effects.push(activation(64, 1));
+                current.observe_state(first);
+                let captured = current.clone();
+                // A fresh observation can lack both the effect and its retained receipt.
+                let mut tick = poll(tracks.clone());
+                tick.tracks[0].phase_frames = Some((256., 512.));
+                current.observe_state(tick);
+                let state = |action: &TransportAction, status: &LauncherStatus| {
+                    clips.action_state(action, Some(status)).unwrap()
+                };
+                assert_eq!(state(&low, &captured), state(&low, &current));
+                // Same instance, same phase, same run. Only Track 1 restarted.
+                let mut applied = poll(tracks.clone());
+                applied.effects.push(activation(128, 1));
+                current.observe_state(applied);
+                assert!(!super::same_feedback(&captured, &current));
+                let mut later = poll(tracks.clone());
+                later.results.push(activation(64, 1).receipt);
+                let mut cancelled = activation(160, 2).receipt;
+                cancelled.code = ClipResultCode::Cancelled;
+                later.results.push(cancelled);
+                current.observe_state(later);
+                for action in [
+                    &low,
+                    &scene,
+                    &TransportAction::TrackStop(1),
+                    &TransportAction::Return(1, false),
+                    &TransportAction::ReturnAll,
+                ] {
+                    assert_ne!(state(action, &captured), state(action, &current));
+                }
+                for action in [
+                    &hit,
+                    &TransportAction::TrackStop(2),
+                    &TransportAction::Return(2, false),
+                ] {
+                    assert_eq!(state(action, &captured), state(action, &current));
+                }
+                // A publication drained the event. A retained result still identifies the new owner.
+                let mut drained = poll(tracks);
+                drained.results.push(activation(192, 2).receipt);
+                current.observe_state(drained);
+                assert_ne!(state(&hit, &captured), state(&hit, &current));
+
+                clips
+                    .playback
+                    .remember_scene(current.run, 19, "loop".into());
+                let pending = |key| {
+                    track(
+                        key,
+                        ClipSource::Clip(10 + u64::from(key)),
+                        Some((31, ClipSource::Clip(10 + u64::from(key)))),
+                    )
+                };
+                current.observe_state(poll(vec![pending(1), pending(2)]));
+                let queued = clips.action_state(&scene, Some(&current));
+                let escape = TransportAction::Cancel(19);
+                let queued_escape = clips.action_state(&escape, Some(&current));
+                let remaining = vec![track(1, ClipSource::Clip(11), None), pending(2)];
+                current.observe_state(poll(remaining.clone()));
+                let partial = clips.action_state(&scene, Some(&current));
+                assert_ne!(queued, partial);
+                assert_ne!(queued_escape, clips.action_state(&escape, Some(&current)));
+                let mut unrelated = poll(remaining);
+                unrelated.effects.push(activation(256, 1));
+                current.observe_state(unrelated);
+                assert_eq!(partial, clips.action_state(&scene, Some(&current)));
+                // Only the surviving member appears in the applied receipt.
+                let mut played = poll(vec![
+                    track(1, ClipSource::Clip(11), None),
+                    track(2, ClipSource::Clip(12), None),
+                ]);
+                played.effects.push(activation(320, 2));
+                let before = clips.action_state(&TransportAction::TrackStop(1), Some(&current));
+                current.observe_state(played);
+                assert_eq!(
+                    before,
+                    clips.action_state(&TransportAction::TrackStop(1), Some(&current))
+                );
+                assert_ne!(partial, clips.action_state(&scene, Some(&current)));
+            });
+        });
     }
 
     #[test]
@@ -1539,8 +1720,7 @@ mod tests {
             bin_action_state(Some(&s), "c1"),
             ActionState::Bin {
                 instance: Some(1),
-                playing: true,
-                pending: None,
+                track: Some(super::track_action_state(&s, matched_track)),
             }
         );
         let scene = ClipsScene {

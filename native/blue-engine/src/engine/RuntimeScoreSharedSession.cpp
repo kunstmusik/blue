@@ -1953,6 +1953,13 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     auto clock = transport_;
     auto tracks = state.tracks;
     bool valid = true;
+    // A fresh FromStart command can reuse a resident Clip instance.
+    // Treat that as a new activation, even on a Track already playing
+    // the same source. Retried command IDs are handled before this point.
+    const auto retriggers = [&](size_t i) {
+      return result.members[i].source.kind == Source::CLIP &&
+             group.entries[i] == ClipLaunchMode::FromStart;
+    };
     bool launch = false;
     for (size_t i = 0; i < result.memberCount; ++i) {
       auto &member = result.members[i];
@@ -1961,7 +1968,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         break;
       }
       auto &track = tracks[trackIndex(member.trackKey)];
-      if (sameSource(track.source, member.source)) continue;
+      if (!retriggers(i) && sameSource(track.source, member.source)) continue;
       if (member.source.kind != Source::CLIP) {
         track.source = member.source;
         track.clip = {};
@@ -2034,7 +2041,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     for (size_t i = 0; i < result.memberCount; ++i) {
       const auto key = result.members[i].trackKey;
       const auto index = trackIndex(key);
-      if (sameSource(state.tracks[index].source, tracks[index].source)) continue;
+      if (!retriggers(i) && sameSource(state.tracks[index].source, tracks[index].source)) continue;
       const auto old = state.tracks[index].source.instanceId;
       releaseWhere([&](const Voice &voice) { return voice.trackKey == key && voice.clipId == old; }, &record);
     }

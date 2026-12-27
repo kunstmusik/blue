@@ -646,6 +646,7 @@ impl Frames {
 }
 
 struct AudioBin<'a> {
+    looping: bool,
     id: &'a str,
     track: &'a str,
     file: &'a str,
@@ -659,13 +660,13 @@ struct AudioBin<'a> {
 
 /// Qualify authored data before any file request. The material is a single
 /// non-wrapping, sample-aligned Original excerpt on an otherwise dry Track.
+/// A looping cell retriggers this finite reader, never the whole source file.
 fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
     let error = |message| CompileError::new("/blueData/clips", message);
-    let invalid =
-        || error("Audio launch requires one Original one-shot bin triggered from the start.");
+    let invalid = || error("Audio launch requires one Original bin triggered from the start.");
     let clips = data.clips.as_ref().ok_or_else(invalid)?;
     let mut items = clips.launch_items();
-    let Some((group, track, _, id, ClipMode::OneShot, None)) = items.next() else {
+    let Some((group, track, _, id, mode, None)) = items.next() else {
         return Err(invalid());
     };
     if items.next().is_some() || !clips.starts_from_beginning() {
@@ -742,14 +743,24 @@ fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
             1., 0., beats, 0., offset, 0., seconds, 0., 0., 0., 0., 0., 0., 1.,
         ],
     };
+    let looping = mode == ClipMode::Loop;
+    // The shared clock rounds each repeat to a control block. A fractional
+    // block can leave a gap or truncate the reader. At exactly one block,
+    // native beat conversion can round below the engine minimum.
+    if looping && (frames < 2. * clock.block || frames % clock.block != 0.) {
+        return Err(error(
+            "Select an excerpt covering a whole number of control periods (at least two) or choose One Shot.",
+        ));
+    }
     clock
-        .clip(beats, std::slice::from_ref(&event), false)
+        .clip(beats, std::slice::from_ref(&event), looping)
         .map_err(error)?;
     let (_, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
     if outputs != 2 {
         return Err(error("Audio launch needs stereo output."));
     }
     Ok(AudioBin {
+        looping,
         id,
         track,
         file,
@@ -849,7 +860,7 @@ impl ProjectDocument {
                     instance_id: 1,
                     track_key: 1,
                     length_beats: length,
-                    looping: false,
+                    looping: bin.looping,
                     events: vec![bin.event],
                 }],
                 events: vec![],
