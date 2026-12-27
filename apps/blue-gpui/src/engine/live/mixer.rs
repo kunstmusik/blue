@@ -409,6 +409,53 @@ impl SharedRouteFeedback {
     }
 }
 
+// A delayed Undo can restore the last confirmed image behind its own
+// publication barrier. Never treat the pending proposal as a receipt.
+pub(super) struct ParallelOrigin {
+    pending_gate: Option<Box<LiveMixerRoutingCandidate>>,
+    owners: Arc<blue_data::project::LiveMixerRoutingOwners>,
+    graph: LiveMixerRoutingGraph,
+    rack: Option<LiveMixerCandidate>,
+}
+
+impl ParallelOrigin {
+    fn matches(
+        &self,
+        candidate: &LiveMixerRoutingCandidate,
+        resolved: &blue_data::project::LiveMixerRoutingOwners,
+    ) -> bool {
+        if self.owners.controls() != resolved.controls()
+            || !candidate.retain_effect() && self.rack.as_ref() != Some(candidate.effect())
+        {
+            return false;
+        }
+        // A queued gate may change the switches but cannot grant a path.
+        // Only an exact restoration can wait behind it. Delivery rechecks
+        // the actual gate receipt, including a refused or stale switch.
+        if let Some(mut gate) = self.pending_gate.clone() {
+            return gate
+                .resolve_dynamic(&self.owners, 256, 1024)
+                .is_ok_and(|owners| {
+                    same_graph(gate.graph(), candidate.graph(), true)
+                        && owners.same_switches(resolved)
+                });
+        }
+        same_graph(&self.graph, candidate.graph(), true) && self.owners.same_switches(resolved)
+    }
+
+    fn capture(
+        state: &super::Desired,
+        pending_gate: Option<Box<LiveMixerRoutingCandidate>>,
+    ) -> Option<Arc<Self>> {
+        Some(Arc::new(Self {
+            pending_gate,
+            owners: state.gate_owners.clone()?,
+            graph: state.audible_graph.clone()?,
+            rack: state.audible_rack.clone(),
+        }))
+    }
+}
+
 pub(super) struct RoutingUpdate {
     // Freeze the refusal in force at this barrier. A later invalid toggle
     // cannot release an earlier edit still awaiting delivery.
@@ -627,9 +674,17 @@ impl super::Desired {
         let fence = fence.clone();
         fence.store(document.revision(), Ordering::Release);
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
-        self.dynamic_pending |= layout.is_dynamic();
-        if layout.is_dynamic() && !decision.as_ref().is_some_and(|c| c.gates_only()) {
-            self.dynamic_lanes.topology_pending = true;
+        if layout.is_dynamic() {
+            let gates_only = decision.as_ref().is_some_and(|c| c.gates_only());
+            if !self.dynamic_lanes.topology_pending && (!self.dynamic_pending || gates_only) {
+                self.parallel_origin = if self.dynamic_lanes.has_writers() {
+                    ParallelOrigin::capture(self, if gates_only { decision.clone() } else { None })
+                } else {
+                    None
+                };
+            }
+            self.dynamic_pending = true;
+            self.dynamic_lanes.topology_pending |= !gates_only;
         }
         // Dynamic barriers each own their fence through delivery. A queued
         // restoration can change inserts after an earlier move succeeds,
@@ -692,35 +747,84 @@ impl Live {
         }
     }
 
+    // Keep compiled fader writes independent of a previously refused route.
+    // Only a return to the confirmed graph may clear the attachment fence.
+    pub(super) fn strict_routes(
+        &self,
+        layout: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+    ) -> Option<Routes> {
+        let candidate = self
+            .queue
+            .compiled(doc.live_mixer_routing_update(layout))
+            .ok()?;
+        let origin = {
+            let desired = self.queue.desired().ok()?;
+            if desired.dynamic_lanes.deferred_topology.is_some() {
+                Some(ParallelOrigin::capture(&desired, None)?)
+            } else {
+                None
+            }
+        };
+        if let Some(old) = origin {
+            let mut copy = candidate.clone();
+            let next = copy.resolve_dynamic(&old.owners, 256, 1024).ok()?;
+            if !old.matches(&copy, &next) {
+                return None;
+            }
+        }
+        Some(project_routes(doc, candidate, false))
+    }
+
     // Resolve against a detached copy of the last receipt. Never lend a
     // pending assignment or the project's most recent refused point.
     pub(super) fn parallel_route(
         &self,
         doc: &ProjectDocument,
-        layout: &LiveMixerRoutingStartup,
+        layout: &Arc<LiveMixerRoutingStartup>,
     ) -> Option<(EngineLiveState, Routes)> {
-        let (previous, active) = {
+        let (previous, active, origin) = {
             let desired = self.queue.desired().ok()?;
             if self.held_layout
                 || self.epoch != desired.epoch
-                || desired.shared_routes.is_some()
+                || desired.shared_routes.is_some() != self.live_input
+                || !desired
+                    .routing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, layout))
                 || !matches!(desired.mixer, Mailbox::Active(_))
                 || desired.pending_switch.is_some()
             {
                 return None;
             }
-            (
-                desired.gate_owners.clone()?,
-                desired.dynamic_lanes.retained()?,
-            )
+            let origin = if desired.dynamic_pending {
+                Some(desired.parallel_origin.clone()?)
+            } else {
+                None
+            };
+            let previous = match &origin {
+                Some(old) => old.owners.clone(),
+                None => desired.gate_owners.clone()?,
+            };
+            (previous, desired.dynamic_lanes.retained()?, origin)
         };
         let candidate = self
             .queue
-            .compiled(doc.live_mixer_routing_with_automation(layout, &self.plan))
+            .compiled(if self.live_input {
+                doc.shared_live_mixer_routing_with_automation(layout, &self.plan)
+            } else {
+                doc.live_mixer_routing_with_automation(layout, &self.plan)
+            })
             .ok()?;
         let mut copy = candidate.clone();
         let resolved = copy.resolve_dynamic(&previous, 256, 1024).ok()?;
-        {
+        if let Some(old) = origin {
+            // The worker resolves the original candidate again against the
+            // actual outcome, including rejection of the preceding barrier.
+            if !old.matches(&copy, &resolved) {
+                return None;
+            }
+        } else {
             // After a refusal, only an exact return to the audible graph
             // may clear the restriction. A fader cannot retry a refused path.
             let desired = self.queue.desired().ok()?;
@@ -729,14 +833,19 @@ impl Live {
                     .audible_graph
                     .as_ref()
                     .is_some_and(|old| same_graph(old, copy.graph(), true))
-                    || previous.controls() != resolved.controls())
+                    || previous.controls() != resolved.controls()
+                    || !previous.same_switches(&resolved))
             {
                 return None;
             }
         }
         let state = self
             .queue
-            .projection(layout.state_with_automation(&self.plan, doc))
+            .projection(if self.live_input {
+                layout.shared_state_with_automation(&self.plan, doc)
+            } else {
+                layout.state_with_automation(&self.plan, doc)
+            })
             .ok()?;
         if resolved.required_automation().len() != active.len()
             || !active
@@ -790,7 +899,7 @@ impl Live {
             routing
                 .as_deref()
                 .filter(|_| !self.held_layout)
-                .and_then(|layout| routes(&self.queue, layout, doc))
+                .and_then(|layout| self.strict_routes(layout, doc))
         });
         let rack = queued_rack(&self.queue, doc, routes.as_ref());
         let mut desired = self.queue.desired()?;
@@ -1217,6 +1326,9 @@ impl Queue {
                     .pending
                     .iter()
                     .any(|p| matches!(p, Pending::Routing(_)));
+                if !state.dynamic_pending {
+                    state.parallel_origin = None;
+                }
             }
         }
         Ok(())
@@ -1370,26 +1482,34 @@ impl Queue {
                     // Even after the last curve is released, a strict
                     // proposal must not carry a deferred fader into audio.
                     // Older work already ordered before that edit may land.
-                    if state
-                        .dynamic_lanes
-                        .deferred_manual
-                        .is_some_and(|at| revision > at)
+                    let lanes = &state.dynamic_lanes;
+                    let levels = lanes.deferred_manual.is_some_and(|at| revision > at);
+                    let topology = lanes.deferred_topology.is_some_and(|at| revision > at);
+                    if (levels || topology)
                         && !resolved.as_ref().is_some_and(|(next, graph)| {
                             same_graph(graph, &confirmed_graph, true)
-                                && state
-                                    .gate_owners
-                                    .as_ref()
-                                    .is_some_and(|old| old.controls() == next.controls())
+                                && state.gate_owners.as_ref().is_some_and(|old| {
+                                    old.controls() == next.controls() && old.same_switches(next)
+                                })
                         })
                     {
-                        return Err(DeliveryError::Rejected(
-                            "Restore the confirmed Mixer levels before changing routes.".into(),
-                        ));
+                        let detail = if levels { "levels" } else { "routing" };
+                        return Err(DeliveryError::Rejected(format!(
+                            "Restore the confirmed Mixer {detail} before changing routes."
+                        )));
                     }
                     let required = resolved
                         .as_ref()
                         .map_or(&[][..], |(next, _)| next.required_automation());
-                    if !state.dynamic_lanes.matches_required(required)
+                    if !state.dynamic_lanes.matches_required(
+                        required,
+                        state.epoch,
+                        state.shared_routes.is_some(),
+                    ) || !required.is_empty()
+                        && !state
+                            .routing
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &layout))
                         || !required.is_empty()
                             && !state.gate_owners.as_ref().is_some_and(|previous| {
                                 resolved.as_ref().is_some_and(|(next, _)| {
@@ -1535,6 +1655,23 @@ impl Queue {
         });
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
+        }
+        // A rejected publication can be followed by the last lane's
+        // handback before the next route proposal. Keep that refusal fenced.
+        if layout.is_dynamic() && !gates_only && outcome.is_err() {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.epoch == epoch
+                && state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &layout))
+                && state.dynamic_lanes.has_writers()
+            {
+                state
+                    .dynamic_lanes
+                    .deferred_topology
+                    .get_or_insert(revision);
+            }
         }
         if (deferred_inserts || insert_change && outcome.is_err())
             && desired.load(Ordering::Acquire) == revision

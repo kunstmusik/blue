@@ -1,5 +1,6 @@
 //! Exercise the shared launcher handoff with a real clip plan and history.
 //! Only delivery to the native session and the route receipts are simulated.
+mod parallel;
 use super::*;
 
 fn dry_launcher() -> Score {
@@ -132,10 +133,23 @@ fn shared_history_keeps_project_beats_and_independent_writers_across_a_gate() {
         };
         assert_eq!(points.unwrap(), [(0., send.amount), end]);
     }
-    score.automate(release(&send));
-    assert_eq!(score.drain(None), [(Kind::Send, None)]);
-    assert!(queue.lock().dynamic_lanes.locked(&level.parameter_id));
-    compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+    // An independent path is eligible, moving the automated Send is not.
+    let master = score
+        .history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetSendDestination {
+            target: send.owner.clone(),
+            destination: master,
+        },
+    );
     assert!(score.drain(None).is_empty());
     assert!(
         queue
@@ -143,6 +157,13 @@ fn shared_history_keeps_project_beats_and_independent_writers_across_a_gate() {
             .unwrap()
             .contains("turn Project Audio off")
     );
+    score.history.travel(false).unwrap().unwrap();
+    let undo = score.history.live_change(true).unwrap();
+    score.live.commit(score.history.document(), undo);
+    score.route(false);
+    score.automate(release(&send));
+    assert_eq!(score.drain(None), [(Kind::Send, None)]);
+    assert!(queue.lock().dynamic_lanes.locked(&level.parameter_id));
 }
 
 #[test]
@@ -215,6 +236,15 @@ fn releasing_a_shared_send_cannot_publish_a_deferred_subchannel_boost() {
     let level = score.target(Kind::Level);
     score.automate(assign(&send));
     assert_eq!(score.drain(None), [(Kind::Send, Some(send.amount))]);
+    // A confirmed Send permits an independent fader edit. A pending
+    // point still cannot authorize publication of the new level.
+    score.automate(AutomationEdit::MovePoint {
+        owner: send.owner.clone(),
+        id: send.parameter_id.clone(),
+        index: 0,
+        time: 0.,
+        value: 0.375,
+    });
     compiled_edit(
         &mut score,
         MixerEdit::SetChannelLevel {
@@ -222,7 +252,7 @@ fn releasing_a_shared_send_cannot_publish_a_deferred_subchannel_boost() {
             level: 12.,
         },
     );
-    assert!(score.drain(None).is_empty());
+    assert_eq!(score.drain(None), [(Kind::Send, Some(0.375))]);
     assert!(
         queue
             .take_notice()

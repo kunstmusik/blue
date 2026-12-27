@@ -1368,6 +1368,10 @@ can also require the next Play.
 During supported shared Project Audio playback, add the Subchannel and
 Send first. Once they are active, assign automation to the Send amount or
 Subchannel level. A held Clip follows the Score clock through a Score join.
+Once both curves are confirmed, you can add and adjust an independent
+parallel path. Undo restores the earlier routing. If an edit arrives while a
+curve or a mute change is still waiting for confirmation, Blue may leave
+that edit for the next playback. Undo the blocked edit before retrying it.
 If the transport is parked, the curve stays at the parked beat. Remove the
 assignment to restore the stored value. This does not enable opening a
 Clips session with existing Score automation. For a project that already

@@ -220,7 +220,8 @@ impl<'a> Witness<'a> {
                 );
             }
             assert!(
-                !player.messages().contains("next Play"),
+                !player.messages().contains("next Play")
+                    && !player.messages().contains("turn Project Audio off"),
                 "{label}: {}",
                 player.messages()
             );

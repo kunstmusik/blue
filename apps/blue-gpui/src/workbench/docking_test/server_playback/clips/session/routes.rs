@@ -158,6 +158,16 @@ fn held_midi_preview_and_blue_live_follow_the_send_without_retriggering(cx: &mut
 #[gpui::test]
 #[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
 fn powered_clips_follow_new_send_and_subchannel_automation(cx: &mut TestAppContext) {
+    exercise_shared_automation(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn powered_clips_keep_both_curves_through_parallel_send_history(cx: &mut TestAppContext) {
+    exercise_shared_automation(cx, true);
+}
+
+fn exercise_shared_automation(cx: &mut TestAppContext, parallel_path: bool) {
     use blue_data::project::AutomationEdit;
 
     // The two instrument Tracks cannot own Mixer lanes. Start with an
@@ -184,10 +194,11 @@ fn powered_clips_follow_new_send_and_subchannel_automation(cx: &mut TestAppConte
             .unwrap()
     });
     let master = 10_f64.powf(-6. / 20.);
-    let mix = |amount: f64, db: f64| {
-        let amplitude = 0.12 * master * (1. + amount * 10_f64.powf(db / 20.));
+    let combined = |amount: f64, db: f64, extra: f64| {
+        let amplitude = 0.12 * master * (1. + amount * 10_f64.powf(db / 20.) + extra);
         [amplitude, amplitude, 0., 0., 0., 0.]
     };
+    let mix = |amount, db| combined(amount, db, 0.);
     let mut start = 0;
     witness.measure(cx, "dry Clips", mix(0., 0.));
     check_attacks(&pcm, &mut start, 2, master);
@@ -241,9 +252,12 @@ fn powered_clips_follow_new_send_and_subchannel_automation(cx: &mut TestAppConte
         });
     };
 
-    // Exercise one assignment at a time. The Send spans the Score join,
-    // then the level changes while the Score advances beneath both Clips.
-    for ((owner, id), value, changed) in [(send, 0.25, mix(0.25, 0.)), (level, -6., mix(1., -6.))] {
+    let assign = |cx: &mut VisualTestContext,
+                  witness: &mut Witness<'_>,
+                  (owner, id): &(String, String),
+                  value,
+                  before,
+                  after| {
         automate(
             cx,
             AutomationEdit::Assign {
@@ -252,7 +266,7 @@ fn powered_clips_follow_new_send_and_subchannel_automation(cx: &mut TestAppConte
                 enable: true,
             },
         );
-        witness.measure(cx, "assigned at manual value", parallel);
+        witness.measure(cx, "assigned at manual value", before);
         automate(
             cx,
             AutomationEdit::MovePoint {
@@ -263,18 +277,79 @@ fn powered_clips_follow_new_send_and_subchannel_automation(cx: &mut TestAppConte
                 value,
             },
         );
-        witness.measure(cx, &id, changed);
-        if witness.score.is_none() {
-            join(&shell, &player, cx);
-            witness.begin_score(cx);
-            witness.measure(cx, "Score joins held Send", changed);
-        }
+        witness.measure(cx, id, after);
+    };
+
+    if parallel_path {
+        // Confirm both curves before adding a second path. Its unity
+        // Subchannel bypasses the first one's attenuation entirely.
+        let both = mix(0.25, -6.);
+        assign(cx, &mut witness, &send, 0.25, parallel, mix(0.25, 0.));
+        assign(cx, &mut witness, &level, -6., mix(0.25, 0.), both);
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSubchannel {})).into()
+        });
+        witness.measure(cx, "second empty Subchannel", both);
+        apply(&shell, cx, |doc| {
+            let strips = doc.mixer_snapshot().channels;
+            assert_eq!(strips[0].post[0].id, send.0);
+            assert_eq!(strips[1].id, level.0);
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSend {
+                channel: strips[0].id.clone(),
+                tap: MixerTap::Post,
+                destination: strips[2].id.clone(),
+            }))
+            .into()
+        });
+        let full = combined(0.25, -6., 1.);
+        let reduced = combined(0.25, -6., 0.625);
+        witness.measure(cx, "second Send", full);
+        join(&shell, &player, cx);
+        witness.begin_score(cx);
+        witness.measure(cx, "Score joins both paths", full);
+        apply(&shell, cx, |doc| {
+            let strips = doc.mixer_snapshot().channels;
+            assert_eq!(strips[0].post[0].id, send.0);
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
+                target: strips[0].post[1].id.clone(),
+                amount: 0.625,
+            }))
+            .into()
+        });
+        witness.measure(cx, "second Send amount", reduced);
         apply(&shell, cx, |_| Command::Undo);
-        witness.measure(cx, "undo point", parallel);
+        witness.measure(cx, "undo amount", full);
+        apply(&shell, cx, |_| Command::Undo);
+        witness.measure(cx, "undo second Send", both);
         apply(&shell, cx, |_| Command::Redo);
-        witness.measure(cx, "redo point", changed);
-        automate(cx, AutomationEdit::Remove { owner, id });
-        witness.measure(cx, "release to manual", parallel);
+        witness.measure(cx, "redo second Send", full);
+        apply(&shell, cx, |_| Command::Redo);
+        witness.measure(cx, "redo amount", reduced);
+        for ((owner, id), expected) in [
+            (send, combined(1., -6., 0.625)),
+            (level, combined(1., 0., 0.625)),
+        ] {
+            automate(cx, AutomationEdit::Remove { owner, id });
+            witness.measure(cx, "independent handback", expected);
+        }
+    } else {
+        // Exercise one assignment at a time. The Send spans the Score join,
+        // then the level changes while the Score advances beneath both Clips.
+        for (target, value, changed) in [(send, 0.25, mix(0.25, 0.)), (level, -6., mix(1., -6.))] {
+            assign(cx, &mut witness, &target, value, parallel, changed);
+            let (owner, id) = target;
+            if witness.score.is_none() {
+                join(&shell, &player, cx);
+                witness.begin_score(cx);
+                witness.measure(cx, "Score joins held Send", changed);
+            }
+            apply(&shell, cx, |_| Command::Undo);
+            witness.measure(cx, "undo point", parallel);
+            apply(&shell, cx, |_| Command::Redo);
+            witness.measure(cx, "redo point", changed);
+            automate(cx, AutomationEdit::Remove { owner, id });
+            witness.measure(cx, "release to manual", parallel);
+        }
     }
     check_attacks(&pcm, &mut start, 0, master);
     click_transport(cx, "blue-audio");

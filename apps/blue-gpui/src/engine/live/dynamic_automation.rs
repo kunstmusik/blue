@@ -89,6 +89,7 @@ pub(super) struct Lanes {
     known: Vec<DynamicMixerTarget>,
     restricted: bool,
     pub(super) deferred_manual: Option<u32>,
+    pub(super) deferred_topology: Option<u32>,
     awaiting_gate: bool,
     released: Group,
     pending: BTreeMap<String, Reservation>,
@@ -96,25 +97,41 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
+    pub(super) fn has_writers(&self) -> bool {
+        !self.pending.is_empty() || !self.active.is_empty()
+    }
+
     pub(super) fn restricted(&self) -> bool {
         self.restricted
     }
 
+    // The caller must require an exact return to the confirmed origin
+    // while a topology change is pending. Lane edits still wait for it.
     pub(super) fn retained(&self) -> Option<Vec<Change>> {
         (!self.active.is_empty()
             && self.pending.is_empty()
             && !self.awaiting_gate
-            && !self.topology_pending
             && self.active.values().all(|c| self.known.contains(&c.target)))
         .then(|| self.active.values().cloned().collect())
     }
 
-    pub(super) fn matches_required(&self, targets: &[DynamicMixerTarget]) -> bool {
+    // A gate can renew the handles between projection and delivery. Recheck
+    // the run, clock and each receipt before admitting the retained graph.
+    pub(super) fn matches_required(
+        &self,
+        targets: &[DynamicMixerTarget],
+        epoch: u64,
+        shared: bool,
+    ) -> bool {
         self.active.len() == targets.len()
             && targets.iter().all(|t| {
-                self.active
-                    .get(&t.parameter_id)
-                    .is_some_and(|c| &c.target == t)
+                !self.awaiting_gate
+                    && !self.pending.contains_key(&t.parameter_id)
+                    && self.known.contains(t)
+                    && self
+                        .active
+                        .get(&t.parameter_id)
+                        .is_some_and(|c| c.epoch == epoch && c.shared == shared && &c.target == t)
             })
     }
 
@@ -169,6 +186,7 @@ impl Lanes {
             self.restricted = !fresh;
             if fresh {
                 self.deferred_manual = None;
+                self.deferred_topology = None;
             }
         }
     }

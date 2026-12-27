@@ -132,6 +132,7 @@ struct Overlay {
 #[derive(Default)]
 struct Desired {
     dynamic_lanes: dynamic_automation::Lanes,
+    parallel_origin: Option<Arc<mixer::ParallelOrigin>>,
     dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
     dynamic_pending: bool,
     // The last ordered barrier that may replace the confirmed inserts.
@@ -257,6 +258,7 @@ impl Queue {
         desired.shared_routes = None;
         desired.dynamic_controls = None;
         desired.dynamic_lanes = Default::default();
+        desired.parallel_origin = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
         desired.changed = true;
@@ -555,6 +557,22 @@ impl Live {
                 Ok(next) => self.state.deferred_dynamic_manual_to(next),
                 Err(_) => self.state.unprojected_dynamic_manual_to(doc),
             };
+        let route_edit = matches!(
+            kind,
+            LiveEdit::MixerStructure | LiveEdit::MixerRouting | LiveEdit::MixerSendEnabled
+        );
+        // An assignment can have been refused before this edit, or finish
+        // while it is projected. Its authored lane still blocks strict routing.
+        let authored_lane = route_edit
+            && routing.as_ref().is_some_and(|r| r.is_dynamic())
+            && doc.mixer_snapshot().channels.iter().any(|c| {
+                c.kind == blue_data::project::MixerChannelKind::Submix
+                    && (c.level_automated || c.pan_automated[0])
+                    || c.pre
+                        .iter()
+                        .chain(&c.post)
+                        .any(|entry| entry.send.as_ref().is_some_and(|s| s.amount_automated))
+            });
         let state = self.state.at_revision(doc.revision());
         // The notice below covers this edit, so a later one needn't repeat it.
         self.state = Arc::new(match &next {
@@ -568,6 +586,14 @@ impl Live {
         desired.changed |= desired.preview.take().is_some();
         if routing.is_some_and(|r| r.is_dynamic()) {
             desired.dynamic_floor = doc.revision();
+            // An unadmitted attachment can outlive its last curve. Do not
+            // allow the next strict graph to publish it with a fader edit.
+            if route_edit && (authored_lane || desired.dynamic_lanes.has_writers()) {
+                desired
+                    .dynamic_lanes
+                    .deferred_topology
+                    .get_or_insert(doc.revision());
+            }
             if deferred_manual {
                 desired.dynamic_lanes.defer_manual(doc.revision());
             } else {
@@ -651,10 +677,9 @@ impl Live {
             _ => false,
         };
         let parallel = routing
-            .as_deref()
+            .as_ref()
             .filter(|_| {
                 dynamic
-                    && !self.live_input
                     && matches!(
                         original,
                         LiveEdit::MixerStructure
@@ -693,7 +718,7 @@ impl Live {
             .projection(self.state.changed_automation_ids(&next))
             .map_err(|e| e.to_string())?;
         // installed_controls binds the admitted shared layout to project beats.
-        // This does not admit parallel graph changes in a shared session.
+        // Only the separate proposal above can retain already confirmed lanes.
         let lane = if dynamic && kind == LiveEdit::Automation {
             self.dynamic_automation(&next, &owners, doc)?
         } else {
@@ -753,12 +778,19 @@ impl Live {
             routing
                 .as_deref()
                 .filter(|_| !self.held_layout && (structural || dynamic_level))
-                .and_then(|layout| mixer::routes(&self.queue, layout, doc))
+                .and_then(|layout| self.strict_routes(layout, doc))
         });
         let deferred_manual = dynamic
             && (dynamic_level || matches!(kind, LiveEdit::Mixed { .. }))
             && routes.is_none()
-            && self.state.deferred_dynamic_manual_to(&next);
+            // A strict projection can be valid on its own but still barred
+            // by a refused attachment. Check the actual amount delta, so
+            // compiled strip writes continue without publishing that graph.
+            && (self.state.deferred_dynamic_manual_to(&next)
+                || {
+                    let topology_refused = self.queue.desired()?.dynamic_lanes.deferred_topology.is_some();
+                    topology_refused && self.state.unprojected_dynamic_manual_to(doc)
+                });
         let republish = structural || dynamic_level && routes.is_some();
         let switches_changed =
             dynamic && structural && routes.is_none() && self.state.mixer_switches_changed(&next);
