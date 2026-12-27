@@ -778,4 +778,101 @@ mod tests {
             assert!(crossings.abs_diff(220) <= 1, "{crossings} crossings");
         }
     }
+
+    fn tracker_project(xml: &str) -> (ProjectDocument, String) {
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(xml, "tracker-freeze.blue", "tracker");
+        assert!(report.ok, "{report:?}");
+        let id = doc.keyed_score_timeline()[0].layers[0].objects[1]
+            .key
+            .to_opaque_id();
+        (doc, id)
+    }
+
+    #[test]
+    fn tracker_freeze_bad_template_preserves_the_source_and_existing_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("freeze0.wav"), b"original").unwrap();
+        let xml = crate::test_support::TRACKER_FREEZE.replace("&lt;START&gt;", "invalid-time");
+        let (doc, id) = tracker_project(&xml);
+        let saved = doc.project().unwrap().checked_save_xml().unwrap();
+        let host = blue_host::Options {
+            audio_root: Some(root.clone()),
+            ..Default::default()
+        };
+        let result = prepare_freeze(
+            &doc,
+            &[(id, FreezeMode::Freeze)],
+            &root,
+            None,
+            host,
+            &Job::default(),
+        );
+        let error = result.err().expect("invalid tracker row must not render");
+        assert!(error.starts_with("CSD generation failed"), "{error}");
+        assert_eq!(saved, doc.project().unwrap().checked_save_xml().unwrap());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read(root.join("freeze0.wav")).unwrap(), b"original");
+    }
+
+    #[test]
+    #[ignore = "requires Blue Engine and Csound 7; writes disposable WAVs"]
+    fn managed_tracker_freeze_preserves_silence_tone_and_placement_on_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let host = blue_host::Options {
+            audio_root: Some(root.clone()),
+            ..Default::default()
+        };
+        let (mut doc, id) = tracker_project(crate::test_support::TRACKER_FREEZE);
+        let job = Job::default();
+        let items = [(id, FreezeMode::Freeze)];
+        assert!(freeze_items_current(&doc, &items));
+        let prepared = prepare_freeze(&doc, &items, &root, None, host.clone(), &job).unwrap();
+        let frozen = prepared
+            .commit(job.cancellation(), |op| doc.submit(*op).unwrap().is_some())
+            .unwrap();
+        let saved = doc.project().unwrap().checked_save_xml().unwrap();
+        let (reopened, _) = tracker_project(&saved);
+        let csd = blue_host::compile(&reopened, true, &host).unwrap();
+        assert!(csd.contains("diskin2"));
+        let job = Job::default();
+        let replay = job
+            .stage(
+                &csd,
+                &root,
+                Destination::new(&root.join("replay.wav")).unwrap(),
+                7,
+            )
+            .unwrap()
+            .publish(job.cancellation())
+            .unwrap();
+
+        // The Tracker starts at beat two in the project. Its own first
+        // second is silent, then the grid emits a single 440 Hz test tone.
+        for (path, offset) in [(frozen, 0usize), (replay, 88_200)] {
+            let (rate, samples) = crate::test_support::stereo_pcm16(&fs::read(path).unwrap());
+            assert_eq!(rate, 44100);
+            assert!(
+                samples.len().abs_diff(offset + 88_200) <= 1,
+                "{}",
+                samples.len()
+            );
+            if offset != 0 {
+                // The sibling has the same display name. It must still own the
+                // first two seconds, with its own pitch after the XML reload.
+                let sibling = &samples[11_025..33_075];
+                assert!(sibling.iter().any(|v| v.unsigned_abs() > 2000));
+                let crossings = sibling.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count();
+                assert!(crossings.abs_diff(330) <= 1, "{crossings}");
+            }
+            let slice = &samples[offset..];
+            assert!(slice[512..43_900].iter().all(|v| v.unsigned_abs() <= 2));
+            let tone = &slice[55_125..77_175];
+            assert!(tone.iter().any(|v| v.unsigned_abs() > 2000));
+            let crossings = tone.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count();
+            assert!(crossings.abs_diff(220) <= 1, "{crossings}");
+        }
+    }
 }

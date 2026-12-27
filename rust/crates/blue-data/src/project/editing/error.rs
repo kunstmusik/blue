@@ -533,7 +533,7 @@ impl fmt::Display for EditError {
             Self::StandaloneTimingMismatch => "Standalone XML uses 4/4, 60 BPM and 44.1 kHz. A start, duration or repeat point would change in beats. Use beat units for the affected timing in this object or its contents before exporting.",
             Self::ProjectBoundSoundObject => "Project-local Instance or automation dependencies cannot be copied independently",
             Self::InvalidSharedSoundObjectReference => "A shared SoundObject reference is unresolved, cyclic or exceeds the nesting limit",
-            Self::FreezePlacement => "Freeze supports individual GenericScore, PatternObject and Instance placements on top-level SoundObject layers",
+            Self::FreezePlacement => "Freeze supports individual GenericScore, PatternObject, TrackerObject and Instance placements on top-level SoundObject layers",
             Self::FreezeOriginal => "There is no supported original SoundObject to restore",
             Self::FreezeRenderContext => "Freeze requires a fixed, unprocessed layer and a project without an enabled Mixer, Global Score or always-on instruments",
             Self::FreezeDuration => "Freeze requires a positive finite duration and a nonnegative start",

@@ -80,7 +80,7 @@ fn supported_source(source: &Object) -> bool {
     // retain their project library references inside the frozen original.
     matches!(
         source.content,
-        Content::Generic(_) | Content::Pattern(_) | Content::Instance(_)
+        Content::Generic(_) | Content::Pattern(_) | Content::Tracker(_) | Content::Instance(_)
     )
 }
 

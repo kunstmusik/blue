@@ -2051,3 +2051,55 @@ fn phase_237_popup_does_not_interrupt_the_next_audition(cx: &mut TestAppContext)
         assert!(player.read(cx).standalone_audition().is_some());
     });
 }
+
+#[gpui::test]
+fn tracker_freeze_menu_and_history_restore_the_grid_editor(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, crate::test_support::TRACKER_FREEZE);
+    click(&mut view, SECOND);
+    let before = cx.read(|cx| selected_content(&project, cx));
+    assert!(matches!(
+        &before.content,
+        blue_data::project::SoundObjectContent::TrackerObject { .. }
+    ));
+    let point = view.debug_bounds(SECOND).unwrap().center();
+    right_click(&mut view, point);
+    click(&mut view, "score-freeze");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("--audio-root"));
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        let operation = history
+            .document()
+            .freeze_operation(before.target.clone(), "freeze0.wav".into(), 2, 2.)
+            .unwrap();
+        shell.update(cx, |shell, cx| {
+            assert!(shell.run_project_command(
+                crate::workbench::Command::Operation(Box::new(operation), "Freeze SoundObject"),
+                window,
+                cx
+            ));
+        });
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(project.read(cx).history().unwrap().dirty());
+        assert!(project.read(cx).inspected_sound_object().is_none());
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let restored = selected_content(&project, cx);
+        assert_eq!(restored.target, before.target);
+        assert_eq!(restored.content, before.content);
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(project.read(cx).history().unwrap().dirty());
+        assert!(project.read(cx).inspected_sound_object().is_none());
+    });
+}

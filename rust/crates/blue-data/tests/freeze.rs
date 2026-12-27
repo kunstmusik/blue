@@ -588,3 +588,75 @@ fn prepared_batches_reject_stale_and_divergent_source_snapshots() {
     assert_eq!(doc.history_state(), state);
     assert_eq!(save(&doc), before);
 }
+
+const TRACKER: &str = include_str!("../../../fixtures/tracker-freeze.blue");
+
+#[test]
+fn tracker_freeze_retains_grid_timing_identity_and_restores_without_audio() {
+    let mut doc = load(TRACKER);
+    let sibling = key(&doc, 0);
+    let grid = key(&doc, 1);
+    let id = grid.to_opaque_id();
+    assert_eq!(doc.freeze_mode(&id), Ok(FreezeMode::Freeze));
+    let xml = save(&doc);
+    let live = doc.to_csd().unwrap();
+    let disk = doc.to_disk_csd().unwrap();
+    for score in [&live, &disk] {
+        assert!(
+            score.lines().any(|line| line == "i1\t3.0\t1\t440\t0.2"),
+            "{score}"
+        );
+    }
+    let isolated = doc.clone().into_freeze_render_snapshot(&id).unwrap();
+    let csd = isolated.to_disk_csd().unwrap();
+    assert!(
+        csd.lines().any(|line| line == "i1\t1.0\t1\t440\t0.2"),
+        "{csd}"
+    );
+    assert!(!csd.contains("\t660\t"));
+    let edit = doc
+        .freeze_operation(id.clone(), "freeze0.wav".into(), 2, 2.)
+        .unwrap();
+    let before = doc.history_state();
+    let changed = doc.submit(edit.clone()).unwrap().unwrap();
+    let frozen = save(&doc);
+    assert_eq!(doc.freeze_mode(&id), Ok(FreezeMode::Unfreeze));
+    assert!(doc.sound_object_content(&id).is_err());
+    assert_eq!(key(&doc, 0), sibling);
+    assert_eq!(key(&doc, 1), grid);
+    let object = &doc.keyed_score_timeline()[0].layers[0].objects[1];
+    assert_eq!((object.start_beat, object.duration_beats), (2., 2.));
+    let undo = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(doc.history_state(), before);
+    assert_eq!(save(&doc), xml);
+    assert_eq!(doc.submit(edit).unwrap_err(), EditError::StaleRevision);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(save(&doc), frozen);
+
+    let mut reopened = load(&frozen);
+    assert_eq!(save(&reopened), frozen);
+    let restored_key = key(&reopened, 1);
+    let restore = reopened.unfreeze_operation(restored_key.to_opaque_id());
+    reopened.submit(restore).unwrap().unwrap();
+    assert_eq!(key(&reopened, 1), restored_key);
+    assert_eq!(save(&reopened), xml);
+    assert_eq!(reopened.to_csd().unwrap(), live);
+    assert_eq!(reopened.to_disk_csd().unwrap(), disk);
+}
+
+#[test]
+fn tracker_freeze_rejects_a_processed_context_before_staging() {
+    let doc = load(&TRACKER.replace(
+        "</blueData>",
+        "<globalOrcSco><globalSco>f 1 0 16 10 1</globalSco></globalOrcSco></blueData>",
+    ));
+    let target = key(&doc, 1).to_opaque_id();
+    assert_eq!(
+        doc.freeze_mode(&target),
+        Err(EditError::FreezeRenderContext)
+    );
+    assert_eq!(
+        doc.into_freeze_render_snapshot(&target).unwrap_err(),
+        EditError::FreezeRenderContext
+    );
+}

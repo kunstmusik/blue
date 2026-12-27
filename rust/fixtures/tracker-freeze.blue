@@ -1,0 +1,75 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Tracker Freeze probe</title>
+    <author>Blue</author>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>1</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>ifreq = p4
+iamp = p5
+aenv linseg 0, 0.01, 1, p3 - 0.02, 1, 0.01, 0
+aout poscil aenv * iamp, ifreq
+outs aout, aout</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS">
+        <csoundBeats>0</csoundBeats>
+      </startTime>
+      <subjectiveDuration type="BEATS">
+        <csoundBeats>4</csoundBeats>
+      </subjectiveDuration>
+      <name>SoundObject Layer Group</name>
+      <timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS">
+            <csoundBeats>0</csoundBeats>
+          </startTime>
+          <subjectiveDuration type="BEATS">
+            <csoundBeats>2</csoundBeats>
+          </subjectiveDuration>
+          <name>Test signal</name>
+          <score>i1 0 2 660 0.2</score>
+        </soundObject>
+        <soundObject type="blue.soundObject.TrackerObject">
+          <startTime type="BEATS"><csoundBeats>2</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>2</csoundBeats></subjectiveDuration>
+          <name>Test signal</name>
+          <timeBehavior>2</timeBehavior>
+          <stepsPerBeat>2</stepsPerBeat>
+          <trackList>
+            <steps>4</steps>
+            <track>
+              <name>Signal</name>
+              <instrumentId>1</instrumentId>
+              <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;hz&gt; 0.2</noteTemplate>
+              <columns><column><name>hz</name><type>4</type></column></columns>
+              <trackerNotes>
+                <trackerNote><off>true</off><field val=""/></trackerNote>
+                <trackerNote><field val=""/></trackerNote>
+                <trackerNote><field val="440"/></trackerNote>
+                <trackerNote><field val=""/></trackerNote>
+              </trackerNotes>
+            </track>
+          </trackList>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

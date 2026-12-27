@@ -1,4 +1,21 @@
+import { readFileSync } from 'node:fs';
+
 export function trackerCases({ add, canonical, replace }) {
+  const source = readFileSync(new URL('../fixtures/tracker-freeze.blue', import.meta.url), 'utf8');
+  add('tracker freeze source', source);
+  const wrapped = replace(
+    source,
+    '<soundObject type="blue.soundObject.TrackerObject">',
+    `<soundObject type="blue.soundObject.FrozenSoundObject">
+      <startTime>2</startTime><subjectiveDuration>2</subjectiveDuration>
+      <name>F: Test signal</name><numChannels>2</numChannels>
+      <frozenWaveFileName>freeze0.wav</frozenWaveFileName>
+      <soundObject type="blue.soundObject.TrackerObject">`,
+  );
+  add('tracker frozen original', replace(wrapped, '</soundLayer>', '</soundObject></soundLayer>'), {
+    compile: null,
+  });
+
   const grid = (behavior, frequency) =>
     replace(
       canonical,

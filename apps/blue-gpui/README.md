@@ -318,7 +318,7 @@ file with `-o`. Message Level and Advanced Settings in Settings only seed
 new projects. Freeze still writes 16-bit WAV and refuses projects with
 advanced disk options or a complete override.
 
-To **Freeze** a top-level GenericScore, PatternObject or supported
+To **Freeze** a top-level GenericScore, PatternObject, TrackerObject or supported
 Instance, save the project and open it with `--audio-root` set to its
 directory. Right-click the object in the main Score and choose **Freeze
 SoundObject**. Blue writes a new mono or stereo WAV beside the project.

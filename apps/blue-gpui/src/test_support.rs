@@ -5,6 +5,7 @@ use gpui_kit::{
     AppContext as _, Entity, TestAppContext, VisualTestContext, component::Root, px, size,
 };
 
+pub(crate) const TRACKER_FREEZE: &str = include_str!("../../../rust/fixtures/tracker-freeze.blue");
 pub(crate) const SINE: &str = include_str!("../../../rust/fixtures/sine.blue");
 pub(crate) const TARGETS: &str = include_str!("../../../rust/fixtures/targets.blue");
 pub(crate) const UNTITLED: &str = include_str!("../samples/Untitled.blue");
