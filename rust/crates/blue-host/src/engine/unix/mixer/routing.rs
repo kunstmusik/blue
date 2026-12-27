@@ -224,14 +224,16 @@ impl Peer<'_> {
                     return Err(malformed());
                 }
                 if let Some(owners) = startup.owners.as_ref()
-                    && self.observations.meter_request().is_some()
+                    && (self.shared_returns.is_some()
+                        || self.observations.meter_request().is_some())
                 {
                     // A newly installed Subchannel can grow PUB before the
                     // topology receipt. Never truncate its first frame.
                     self.meter_buffer
                         .resize(crate::engine::unix::meters::STEREO_BUFFER, 0);
-                    self.meters.return_clock(rate, state.ksmps);
-                    self.meters.compiled_returns(
+                    let returns = self.shared_returns.as_mut().unwrap_or(&mut self.meters);
+                    returns.return_clock(rate, state.ksmps);
+                    returns.compiled_returns(
                         startup
                             .graph
                             .strips
@@ -239,7 +241,7 @@ impl Peer<'_> {
                             .filter(|strip| strip.role == 1)
                             .map(|strip| (strip.slot, strip.incarnation)),
                     );
-                    self.meters.bind_returns(owners.fresh_returns());
+                    returns.bind_returns(owners.fresh_returns());
                 }
                 self.routing = Some(Session {
                     scoped_numeric,
@@ -762,9 +764,12 @@ impl Session {
         self.return_transferred = transferred;
         // The native revision supersedes all outstanding transient writes.
         if let Some(owners) = next_owners.as_ref()
-            && peer.observations.meter_request().is_some()
+            && (peer.shared_returns.is_some() || peer.observations.meter_request().is_some())
         {
-            peer.meters.bind_returns(owners.fresh_returns());
+            peer.shared_returns
+                .as_mut()
+                .unwrap_or(&mut peer.meters)
+                .bind_returns(owners.fresh_returns());
         }
         self.startup.controls = bind_controls(next_owners.as_deref());
         self.startup.owners = next_owners;

@@ -770,6 +770,18 @@ impl Peer<'_> {
         result
     }
 
+    fn observe_clip_meters(
+        &mut self,
+        run: u64,
+        rendering: bool,
+    ) -> (Option<crate::engine::MeterWindow>, bool) {
+        let now = Instant::now();
+        if let Some(returns) = &mut self.shared_returns {
+            returns.sync_transport(run, rendering, now);
+        }
+        self.meters.observe(run, rendering, now)
+    }
+
     fn run_clips_state(
         &mut self,
         session: &mut Session,
@@ -780,8 +792,7 @@ impl Peer<'_> {
             match tx_snap.mode {
                 TxMode::Audition => {
                     let output = self.child.take_output();
-                    let (meters, meters_unavailable) =
-                        self.meters.observe(tx_snap.run, true, Instant::now());
+                    let (meters, meters_unavailable) = self.observe_clip_meters(tx_snap.run, true);
                     return Ok(ClipSessionState {
                         frame: tx_snap.frame,
                         run_token: tx_snap.run,
@@ -836,8 +847,7 @@ impl Peer<'_> {
             self.managed_input.is_some(),
             sounding,
         );
-        let (meters, meters_unavailable) =
-            self.meters.observe(snapshot.run, rendering, Instant::now());
+        let (meters, meters_unavailable) = self.observe_clip_meters(snapshot.run, rendering);
         Ok(ClipSessionState {
             frame: snapshot.frame,
             run_token: snapshot.run,
@@ -1056,7 +1066,7 @@ impl Peer<'_> {
         let result = self.submit_clip_command(&mut session, action, observed, deadline);
         self.clips = Some(session);
         if retiring {
-            self.meters.retire(Instant::now());
+            self.retire_meters();
         }
         result
     }
@@ -1986,10 +1996,10 @@ mod tests {
                 let Command::ClipsState(answer) = rx.recv().unwrap() else {
                     panic!("unexpected command")
                 };
-                answer.send(Ok(poll())).unwrap();
+                answer.send(Ok((poll(), None))).unwrap();
             }
         });
-        let a = first.observe_clips().unwrap();
+        let (a, _) = first.observe_clips_with_meters().unwrap();
         let b = first.observe_clips().unwrap();
         let foreign = second.observe_clips().unwrap();
         let mut doc = blue_data::project::ProjectDocument::default();

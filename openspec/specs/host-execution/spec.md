@@ -1385,3 +1385,12 @@ The host SHALL publish a supported parked launcher and its matching active routi
 
 - **WHEN** a post-publication operation loses its acknowledgement
 - **THEN** the host retires the uncertain pass without opening a fallback performer
+
+### Requirement: Observe shared Mixer additions
+
+The shared host SHALL retain the original compiled meter manifest while observing new Subchannel slots from the same meter stream. It MUST check strip identity and incarnation against confirmed routing and retire stale samples.
+
+#### Scenario: Extra readings
+
+- **WHEN** an old or malformed Subchannel observation arrives for a previously used slot
+- **THEN** its levels cannot appear on the replacement and valid original strip observations are retained when independently readable

@@ -912,6 +912,9 @@ struct Peer<'a> {
     event_sequence: u64,
     observations: super::observation::Observations,
     meters: meters::Meters,
+    // The shared subscriber already owns a compiled manifest. Its return
+    // slots change independently but consume exactly the same PUB frames.
+    shared_returns: Option<meters::Meters>,
     meter_buffer: Vec<u8>,
 }
 
@@ -977,6 +980,7 @@ impl<'a> Peer<'a> {
             event_sequence: 0,
             observations: Default::default(),
             meters: Default::default(),
+            shared_returns: None,
             meter_buffer: vec![0; meters::INITIAL_BUFFER],
         }
     }
@@ -1072,6 +1076,14 @@ impl<'a> Peer<'a> {
         )
     }
 
+    fn retire_meters(&mut self) {
+        let now = Instant::now();
+        self.meters.retire(now);
+        if let Some(returns) = &mut self.shared_returns {
+            returns.retire(now);
+        }
+    }
+
     fn drain_events(&mut self) -> Result<(), EngineError> {
         let mut topic = [0; 16];
         let mut payload = [0; protocol::MAX_EVENT];
@@ -1104,10 +1116,14 @@ impl<'a> Peer<'a> {
                     // The consumed frame was incomplete, so its readings and
                     // any pending window retire like any other defect.
                     self.meters.unreadable();
+                    if let Some(returns) = &mut self.shared_returns {
+                        returns.unreadable();
+                    }
                 } else {
                     // A well-framed but unusable frame can never invalidate
                     // the pass; it only retires the shared readings.
-                    self.meters.publish(&self.meter_buffer[..size]);
+                    self.meters
+                        .publish_frame(&self.meter_buffer[..size], self.shared_returns.as_mut());
                 }
                 continue;
             }
@@ -1122,6 +1138,9 @@ impl<'a> Peer<'a> {
             self.event_sequence = self.event_sequence.max(event.sequence);
         }
         self.meters.drained(started);
+        if let Some(returns) = &mut self.shared_returns {
+            returns.drained(started);
+        }
         Ok(())
     }
 
@@ -1329,6 +1348,10 @@ impl<'a> Peer<'a> {
                     // The parked graph and Mixer are one admission. Once the
                     // graph could have been sent, never request a second launch.
                     self.meter_buffer.resize(meters::STEREO_BUFFER, 0);
+                    self.shared_returns = config
+                        .shared_meters
+                        .as_ref()
+                        .map(|_| meters::Meters::default());
                     self.admit_clips(*score, loop_range, media, &program, deadline)
                         .map_err(shared_routing_error)?;
                     let state = self.state(deadline).map_err(shared_routing_error)?;
@@ -1468,7 +1491,7 @@ impl<'a> Peer<'a> {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     // The session ends; no reading outlives this worker.
-                    self.meters.retire(Instant::now());
+                    self.retire_meters();
                     return Ok(());
                 }
             };
@@ -1579,7 +1602,11 @@ impl<'a> Peer<'a> {
                         )));
                     } else {
                         let state = self.clips_state(deadline)?;
-                        let _ = answer.send(Ok(state));
+                        let returns = self
+                            .shared_returns
+                            .as_mut()
+                            .and_then(meters::Meters::take_dynamic);
+                        let _ = answer.send(Ok((state, returns)));
                     }
                     continue;
                 }
@@ -1605,7 +1632,7 @@ impl<'a> Peer<'a> {
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {
-                        self.meters.retire(Instant::now());
+                        self.retire_meters();
                         return Ok(());
                     }
                     continue;
@@ -1751,7 +1778,7 @@ impl<'a> Peer<'a> {
                     self.stop_stock(deadline)?;
                     self.stop_track_media(deadline)?;
                     self.stop_scheduled(deadline)?;
-                    self.meters.retire(Instant::now());
+                    self.retire_meters();
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));
                     return Ok(());

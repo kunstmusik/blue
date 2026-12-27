@@ -1875,7 +1875,13 @@ impl Pass {
         self.idle || self.stint.is_some_and(|stint| stint != run_token)
     }
 
-    fn deliver(&mut self, state: &ClipSessionState, powered: bool, log: &Log) {
+    fn deliver(
+        &mut self,
+        state: &ClipSessionState,
+        returns: Option<&blue_host::engine::DynamicMeters>,
+        powered: bool,
+        log: &Log,
+    ) {
         // Readings that arrive with a new stint were published by the previous one.
         let rotates = self.rotates(state.run_token);
         if let Some(current) = self.observe(state, powered) {
@@ -1888,6 +1894,14 @@ impl Pass {
                     state.meters_unavailable,
                     log,
                 );
+                // A removal can arrive without a new audio window. Rebind
+                // even then, so neither peak clears nor readings can cross
+                // into another lifetime of the same authored Subchannel.
+                if let Some(returns) = returns
+                    && let Err(reason) = current.publish_dynamic(returns)
+                {
+                    capture(reason.as_bytes(), log.clone());
+                }
             }
         }
     }
@@ -2250,7 +2264,7 @@ fn perform(
             channel.check()?;
         }
         queue.check()?;
-        let state = match session.observe_clips() {
+        let (state, returns) = match session.observe_clips_with_meters() {
             Ok(state) => state,
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
             Err(error) => return Err(error.to_string().into()),
@@ -2268,7 +2282,7 @@ fn perform(
             capture(state.output.as_slice(), log.clone());
         }
         if let Some(pass) = &mut meters {
-            pass.deliver(&state, status.powered, log);
+            pass.deliver(&state, returns.as_ref(), status.powered, log);
         }
         if let Some((plan, delivery)) = &mut live {
             delivery.flush(plan, &queue, &mut session, log)?;
@@ -4953,21 +4967,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pass_rotates_on_replay_and_clears_to_idle_on_park_completion_and_drop() {
-        let layout = MeterLayout::new(
-            "doc".into(),
-            1,
-            2,
-            vec![crate::engine::MeterStrip {
-                csd_key: "0".into(),
-                strip_id: "master".into(),
-            }],
-        )
-        .unwrap();
-        let observation = Arc::new(Mutex::new(Observation::default()));
-        let mut pass = Pass::new(MeterPass::new(layout, 7), observation.clone());
-        let state = |transport, run_token| ClipSessionState {
+    fn meter_state(transport: ScheduledTransport, run_token: u64) -> ClipSessionState {
+        ClipSessionState {
             frame: 0,
             run_token,
             beat: 0.,
@@ -4989,7 +4990,95 @@ mod tests {
             output: vec![],
             meters: None,
             meters_unavailable: false,
+        }
+    }
+
+    #[test]
+    fn shared_return_peaks_follow_only_the_confirmed_incarnation_and_stint() {
+        use blue_host::engine::{DynamicMeterBinding, DynamicMeters, MeterWindow};
+        let layout = MeterLayout::new(
+            "doc".into(),
+            1,
+            2,
+            vec![crate::engine::MeterStrip {
+                csd_key: "sub_Master".into(),
+                strip_id: "master".into(),
+            }],
+        )
+        .unwrap();
+        let mut pass = Pass::new(MeterPass::new(layout, 7), Arc::default());
+        let log = Log::default();
+        let mut state = meter_state(ScheduledTransport::Parked, 1);
+        let measured = |sequence, peak| MeterWindow {
+            sequence,
+            lanes: vec![[peak; 3], [peak / 2.; 3]],
         };
+        let room = |incarnation, window| DynamicMeters {
+            bindings: Arc::from([DynamicMeterBinding {
+                owner: "room".into(),
+                token: 2,
+                incarnation,
+            }]),
+            window,
+            unavailable: false,
+        };
+        state.meters = Some(measured(1, 0.5));
+        pass.deliver(&state, Some(&room(7, Some(measured(1, 0.9)))), true, &log);
+        let crate::engine::MeterObservation::Data(first) = pass.current.consume() else {
+            panic!("missing shared window")
+        };
+        assert_eq!(first.lanes.len(), 4);
+        assert_eq!(first.lanes[3].max_peak, 0.45);
+        assert_eq!(
+            pass.current.clear_peaks(first.pass, "room", "route_2_7"),
+            Some(1)
+        );
+        state.meters = None;
+        let empty = DynamicMeters {
+            bindings: Arc::default(),
+            window: None,
+            unavailable: false,
+        };
+        pass.deliver(&state, Some(&empty), true, &log);
+        pass.deliver(&state, Some(&room(8, None)), true, &log);
+        assert!(pass.current.return_key("room").is_none());
+        state.meters = Some(measured(2, 0.4));
+        pass.deliver(&state, Some(&room(8, Some(measured(2, 0.12)))), true, &log);
+        assert!(
+            pass.current
+                .clear_peaks(first.pass, "room", "route_2_7")
+                .is_none()
+        );
+        let crate::engine::MeterObservation::Data(next) = pass.current.consume() else {
+            panic!("missing restored window")
+        };
+        assert_eq!(next.lanes[2].max_peak, 0.12);
+        assert_eq!(next.lanes[0].peak, 0.4);
+        state.run_token += 1;
+        pass.deliver(&state, Some(&room(8, Some(measured(3, 0.9)))), true, &log);
+        assert!(pass.current.return_key("room").is_none());
+        assert!(
+            pass.current
+                .clear_peaks(first.pass, "room", "route_2_8")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pass_rotates_on_replay_and_clears_to_idle_on_park_completion_and_drop() {
+        let layout = MeterLayout::new(
+            "doc".into(),
+            1,
+            2,
+            vec![crate::engine::MeterStrip {
+                csd_key: "0".into(),
+                strip_id: "master".into(),
+            }],
+        )
+        .unwrap();
+        let observation = Arc::new(Mutex::new(Observation::default()));
+        let mut pass = Pass::new(MeterPass::new(layout, 7), observation.clone());
+        let state = meter_state;
         let window = |seq| blue_host::engine::MeterWindow {
             sequence: seq,
             lanes: vec![[0.2, 0.4, 0.4], [0.2, 0.4, 0.4]],
@@ -5089,7 +5178,7 @@ mod tests {
         rotating.meters = Some(window(4));
         rotating.meters_unavailable = true;
         let log = Log::default();
-        pass.deliver(&rotating, true, &log);
+        pass.deliver(&rotating, None, true, &log);
         let Metering::Active(fifth) = observation.lock().unwrap().meters.clone() else {
             panic!("expected an active pass");
         };
@@ -5106,7 +5195,7 @@ mod tests {
         );
         let mut next = state(ScheduledTransport::Playing, 5);
         next.meters = Some(window(5));
-        pass.deliver(&next, true, &log);
+        pass.deliver(&next, None, true, &log);
         assert_eq!(next.meters.as_ref().unwrap().sequence, 5);
         assert!(matches!(
             fifth.consume(),

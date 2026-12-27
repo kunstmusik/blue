@@ -64,8 +64,8 @@ impl Layout {
     }
 }
 
-/// Key-mapped readings for one pass. `sequence` only ever advances on a
-/// fully valid frame so a defect can never resurrect retired readings.
+/// Key-mapped readings for one pass. The sequence floor belongs to the
+/// subscription. Each pending window keeps its own last valid reading.
 #[derive(Default)]
 pub(super) struct Meters {
     layout: Option<Layout>,
@@ -204,6 +204,11 @@ impl Meters {
         rendering: bool,
         now: Instant,
     ) -> (Option<MeterWindow>, bool) {
+        self.sync_transport(run, rendering, now);
+        self.take()
+    }
+
+    pub(super) fn sync_transport(&mut self, run: u64, rendering: bool, now: Instant) {
         let previous = self.observed.replace((run, rendering));
         if previous != Some((run, rendering))
             && (!rendering || previous.is_some_and(|(old, _)| old != run))
@@ -212,7 +217,6 @@ impl Meters {
         } else if !rendering {
             self.forget();
         }
-        self.take()
     }
 
     /// A subscriber drain that began at `started` has finished.
@@ -240,10 +244,22 @@ impl Meters {
         self.defect();
     }
 
+    /// One PUB sequence covers both groups. Validate the payloads independently
+    /// against the same prior floor, then advance both even if only one group
+    /// accepted this frame. Never change a pending window's actual sequence.
+    pub(super) fn publish_frame(&mut self, payload: &[u8], returns: Option<&mut Self>) {
+        self.publish(payload);
+        if let Some(returns) = returns {
+            returns.publish(payload);
+            self.sequence = self.sequence.max(returns.sequence);
+            returns.sequence = self.sequence;
+        }
+    }
+
     /// Validate one published frame and merge it into the pending window.
     /// A violation retires readings and marks the next observation
     /// unavailable without ever producing an error.
-    pub(super) fn publish(&mut self, payload: &[u8]) {
+    fn publish(&mut self, payload: &[u8]) {
         let Some(layout) = &self.layout else {
             return;
         };
@@ -406,6 +422,97 @@ mod tests {
                 entry(KEYS[0], &rms, &peak, 2),
             ],
         )
+    }
+
+    #[test]
+    fn shared_meter_sequence_prevents_delayed_peaks_after_either_group_rejects_a_frame() {
+        let packet = |sequence, level, room| {
+            frame(
+                sequence,
+                2,
+                &[
+                    entry(KEYS[0], &[level; 2], &[level; 2], 2),
+                    entry("route_2_1", &[room; 2], &[room; 2], 2),
+                    entry(KEYS[1], &[level; 2], &[level; 2], 2),
+                ],
+            )
+        };
+        for (source, room) in [(0.3, f64::NAN), (f64::NAN, 0.3)] {
+            let mut stock = layout();
+            let mut returns = Meters::default();
+            returns.bind_returns([("room", 2, 1)].into_iter());
+            for bytes in [
+                packet(10, 0.1, 0.1),
+                packet(12, source, room),
+                packet(11, 1.2, 1.2),
+                packet(13, 0.2, 0.2),
+            ] {
+                stock.publish_frame(&bytes, Some(&mut returns));
+            }
+            for group in [&mut stock, &mut returns] {
+                let (window, bad) = group.take();
+                assert!(bad);
+                let window = window.unwrap();
+                assert_eq!(window.sequence, 13);
+                assert!(window.lanes.iter().all(|lane| lane[2] == 0.2));
+            }
+            // A transport rotation discards samples, not the subscription
+            // floor. A wrapped sequence cannot restart an existing reader.
+            let now = Instant::now();
+            stock.retire(now);
+            returns.retire(now);
+            stock.publish_frame(&packet(u32::MAX, source, room), Some(&mut returns));
+            stock.drained(now + PUBLICATION_INTERVAL);
+            returns.drained(now + PUBLICATION_INTERVAL);
+            for seq in [0, 1] {
+                stock.publish_frame(&packet(seq, 1.2, 1.2), Some(&mut returns));
+                assert_eq!(stock.take(), (None, true));
+                assert_eq!(returns.take(), (None, true));
+            }
+        }
+    }
+
+    #[test]
+    fn shared_returns_reject_stale_or_broken_lanes_without_losing_compiled_strips() {
+        let mut stock = layout();
+        let mut extra = Meters::default();
+        let packet = |seq, key: &str, value| {
+            frame(
+                seq,
+                2,
+                &[
+                    entry(KEYS[1], &[0.5; 2], &[0.8; 2], 2),
+                    entry(key, &[value; 2], &[value; 2], 2),
+                    entry(KEYS[0], &[0.3; 2], &[0.6; 2], 2),
+                ],
+            )
+        };
+        extra.bind_returns([("room", 2, 1)].into_iter());
+        extra.publish(&packet(1, "route_2_1", 0.9));
+        extra.bind_returns([("room", 2, 2)].into_iter());
+        for bytes in [
+            packet(2, "route_2_1", 0.9),
+            packet(3, "route_2_2", f64::NAN),
+            packet(4, "route_2_2", 0.2),
+        ] {
+            stock.publish_frame(&bytes, Some(&mut extra));
+            let (window, bad) = stock.take();
+            assert!(!bad);
+            let window = window.unwrap();
+            assert_eq!(window.lanes[0], [0.3, 0.6, 0.6]);
+            assert_eq!(window.lanes[2], [0.5, 0.8, 0.8]);
+            let update = extra.take_dynamic().unwrap();
+            if window.sequence == 4 {
+                assert_eq!(update.window.unwrap().lanes, [[0.2; 3]; 2]);
+            } else {
+                assert!(update.window.is_none());
+            }
+        }
+        let now = Instant::now();
+        extra.sync_transport(1, true, now);
+        extra.publish(&packet(5, "route_2_2", 1.));
+        extra.sync_transport(2, true, now);
+        assert!(extra.take_dynamic().unwrap().window.is_none());
     }
 
     #[test]

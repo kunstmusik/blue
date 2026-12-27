@@ -572,6 +572,8 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 
   - **273c.** [Clips and powered playback](specs/desktop-workbench/evidence.md#phase-273c-shared-mixer-handoff) adopt the confirmed shared routing plan, order startup mute ahead of level increases and keep the same writer when Score joins.
 
+  - **273d.** [Shared Subchannel meters](specs/desktop-workbench/evidence.md#phase-273d-shared-subchannel-readings) follow confirmed owners and reject stale frames across layout changes and Undo.
+
 - **273.5. Mixer and launcher test organization.** Immediately after the live Mixer work, extract substantial inline suites into `engine/live/mixer/tests.rs` and `engine/server/launcher/tests.rs`. Preserve existing child suites, shared fixtures, visibility and production behavior. Group by behavior where useful. Compare discovered tests, ignored audio cases, include paths and CI filters before and after. Isolate concurrent Clips capture folders after a test collision in Phase 270t. Record the convention in root AGENTS.md, run desktop verification and independently review the separate maintenance commit. See the [Phase 217 engineering audit](specs/rust-development/evidence.md).
 
 ### Parallel platform work

@@ -639,6 +639,7 @@ enum OrchestraEdit {
 }
 
 type Answer = Result<EngineState, EngineError>;
+type ClipPoll = (ClipSessionState, Option<DynamicMeters>);
 enum Command {
     ObserveAutomated(
         u64,
@@ -660,7 +661,7 @@ enum Command {
     ),
     StopSharedAudition(SyncSender<Result<(), EngineError>>),
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
-    ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
+    ClipsState(SyncSender<Result<ClipPoll, EngineError>>),
     Clips(
         ClipAction,
         Option<Arc<ClipSessionState>>,
@@ -1443,6 +1444,23 @@ impl EngineSession {
                         "Stale shared Mixer routing layout".into(),
                     ));
                 }
+                if let Some(request) = &config.shared_meters {
+                    let (width, keys) = observation::meter_manifest(request)?;
+                    if width != 2
+                        || !score
+                            .startup
+                            .meter_binding_map
+                            .as_ref()
+                            .is_some_and(|layout| {
+                                layout.nchnls == 2
+                                    && layout.entries.iter().map(|entry| &entry.csd_key).eq(&keys)
+                            })
+                    {
+                        return Err(EngineError::InvalidInput(
+                            "Meter request differs from the shared Mixer startup".into(),
+                        ));
+                    }
+                }
                 let (companion, events) = split_csd(&startup.csd_text)?;
                 if events != startup_score {
                     return Err(EngineError::InvalidInput(
@@ -2097,13 +2115,26 @@ impl EngineSession {
     /// Immutable authority for a single observed command. Retaining the
     /// allocation here prevents modification, forgery or cross-session reuse.
     pub fn observe_clips(&mut self) -> Result<Arc<ClipSessionState>, EngineError> {
-        let state = Arc::new(self.clips_state()?);
+        self.observe_clips_with_meters().map(|(state, _)| state)
+    }
+
+    /// The same immutable command authority and any new Subchannel readings
+    /// from that very poll. No second observation may overtake the snapshot.
+    pub fn observe_clips_with_meters(
+        &mut self,
+    ) -> Result<(Arc<ClipSessionState>, Option<DynamicMeters>), EngineError> {
+        let (state, returns) = self.poll_clips()?;
+        let state = Arc::new(state);
         self.latest_clip_poll = Some(state.clone());
-        Ok(state)
+        Ok((state, returns))
     }
 
     /// Read the launcher clock, authoritative Track sources and new effects.
     pub fn clips_state(&mut self) -> Result<ClipSessionState, EngineError> {
+        self.poll_clips().map(|(state, _)| state)
+    }
+
+    fn poll_clips(&mut self) -> Result<ClipPoll, EngineError> {
         self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self.commands.send(Command::ClipsState(send)).is_err() {

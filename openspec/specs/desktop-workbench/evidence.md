@@ -3344,3 +3344,9 @@ The shared worker activates the desktop writer only after admission. Unsupported
 The ordinary tests in `engine/server/launcher.rs` cover startup transitions, fallback and handoff. Queue tests cover a refused bypass, rejected attenuation, topology recovery and stale replies. The paced `powered_clips_keep_held_notes_through_a_parallel_send_and_history` test uses a controlled project and workbench commands. It checks held Clips, the measured effect of a parallel Send and travel through history. Score joins the same run and the Tracks return to Score. A pitch and level check follows the 440 Hz Score tone through further history. Parking and relaunch retain the session. The [host capture](../host-execution/evidence.md#phase-273b-shared-mixer-transactions) checks both stereo lanes independently.
 
 Ran desktop and host focused tests with silent output on macOS, the portable and desktop verification commands, workspace tests, lint and strict OpenSpec checks alongside the matching compiler and host changes. These are typed gestures and captured audio. No new visual controls, physical devices or native plugins were involved.
+
+## Phase 273d Shared Subchannel readings
+
+The desktop publishes additional Subchannel samples through the same meter pass as the compiled Mixer. Its normal rotation, clearing and pending peak rules apply when owners disappear, return with a new identity, park or stop. The launcher's ordinary tests for `shared_return_peaks_follow_only_the_confirmed_incarnation_and_stint` and `pass_rotates_on_replay_and_clears_to_idle_on_park_completion_and_drop` check owner, peak and transport changes. The [shared stream check](../host-execution/evidence.md#phase-273d-shared-meter-stream) compares actual levels.
+
+Verified alongside the shared Mixer tests on macOS with the silent engine. The result uses the existing Mixer meter presentation. No physical meter, audio device or display-capture claim.

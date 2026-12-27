@@ -6807,3 +6807,13 @@ On an eligible shared launcher the desktop SHALL admit the live Mixer with the s
 - **WHEN** a structural change was deferred during launcher startup and a composer later edits a supported fader or mute
 - **THEN** the control acts on the sounding layout without publishing the deferred change
 - **AND** restoring the original layout makes later eligible edits available again
+
+### Requirement: Display shared Subchannel meters
+
+When a qualified metered shared launcher owns a new Subchannel the desktop SHALL display only samples for that confirmed owner. It SHALL clear retired readings and reject stale peak resets without a project edit.
+
+#### Scenario: Restore a Subchannel on the same pass
+
+- **WHEN** a sounding Subchannel disappears and is restored through Undo
+- **THEN** the restored strip awaits fresh measurements and cannot inherit the removed strip's peaks
+- **AND** the original source and Master meters continue reporting
