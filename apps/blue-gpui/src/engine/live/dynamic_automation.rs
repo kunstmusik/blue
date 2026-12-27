@@ -57,13 +57,14 @@ impl Site {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Change {
     pub(super) epoch: u64,
     revision: u32,
     target: DynamicMixerTarget,
     site: Site,
     topology: Arc<()>,
-    definition: Option<EngineAutomation>,
+    definition: Option<Arc<EngineAutomation>>,
     needs_owner: bool,
 }
 
@@ -86,13 +87,43 @@ pub(super) struct Lanes {
     handles: Option<Arc<[DynamicMixerControl]>>,
     known: Vec<DynamicMixerTarget>,
     restricted: bool,
+    pub(super) deferred_manual: Option<u32>,
     awaiting_gate: bool,
     released: Group,
     pending: BTreeMap<String, Reservation>,
-    active: BTreeMap<String, (DynamicMixerTarget, Site)>,
+    active: BTreeMap<String, Change>,
 }
 
 impl Lanes {
+    pub(super) fn restricted(&self) -> bool {
+        self.restricted
+    }
+
+    pub(super) fn retained(&self) -> Option<Vec<Change>> {
+        (!self.active.is_empty()
+            && self.pending.is_empty()
+            && !self.awaiting_gate
+            && !self.topology_pending
+            && self.active.values().all(|c| self.known.contains(&c.target)))
+        .then(|| self.active.values().cloned().collect())
+    }
+
+    pub(super) fn matches_required(&self, targets: &[DynamicMixerTarget]) -> bool {
+        self.active.len() == targets.len()
+            && targets.iter().all(|t| {
+                self.active
+                    .get(&t.parameter_id)
+                    .is_some_and(|c| &c.target == t)
+            })
+    }
+
+    pub(super) fn defer_manual(&mut self, revision: u32) {
+        // A refused assignment can still leave the authored route image
+        // preview-only. A live lane is not required for the amount fence.
+        self.restrict();
+        self.deferred_manual.get_or_insert(revision);
+    }
+
     pub(super) fn restrict(&mut self) {
         self.restricted = true;
         self.released.clear();
@@ -135,6 +166,9 @@ impl Lanes {
             self.known = targets;
             self.released.clear();
             self.restricted = !fresh;
+            if fresh {
+                self.deferred_manual = None;
+            }
         }
     }
 
@@ -167,7 +201,7 @@ impl Lanes {
 
     fn owns(&self, target: &DynamicMixerTarget, site: &Site) -> Result<bool, DeliveryError> {
         match self.active.get(&target.parameter_id) {
-            Some((old, path)) if old != target || path != site => Err(DeliveryError::Fenced),
+            Some(old) if &old.target != target || &old.site != site => Err(DeliveryError::Fenced),
             Some(_) => Ok(true),
             None => Ok(false),
         }
@@ -187,11 +221,28 @@ impl Lanes {
         }
         if change.definition.is_some() {
             self.released.remove(id);
-            self.active
-                .insert(id.clone(), (change.target.clone(), change.site.clone()));
+            self.active.insert(id.clone(), change.clone());
         } else if self.active.remove(id).is_some() && fresh && self.restricted {
             self.released.insert(id.clone());
         }
+    }
+}
+
+impl Change {
+    pub(super) fn retained_by(
+        &self,
+        queue: &Queue,
+        state: &EngineLiveState,
+        doc: &ProjectDocument,
+        old: &blue_data::project::LiveMixerRoutingOwners,
+        new: &blue_data::project::LiveMixerRoutingOwners,
+    ) -> bool {
+        new.required_automation().contains(&self.target)
+            && new.retains_automation_site(old, &self.target)
+            && Site::resolve(doc, &self.target).as_ref() == Some(&self.site)
+            && queue
+                .projection(state.enabled_dynamic_automation(&self.target))
+                .is_ok_and(|definition| Some(&definition) == self.definition.as_deref())
     }
 }
 
@@ -242,13 +293,13 @@ impl Live {
                 || pending.is_some_and(|p| {
                     !Arc::ptr_eq(&p.topology, &lanes.topology) || &p.target != target
                 })
-                || active.is_some_and(|(old, _)| old != target)
+                || active.is_some_and(|old| &old.target != target)
             {
                 return Ok(None);
             }
             let retained = pending
                 .map(|p| &p.site)
-                .or_else(|| active.map(|(_, site)| site));
+                .or_else(|| active.map(|old| &old.site));
             if lanes.restricted && retained.is_none() && !lanes.released.contains(id) {
                 return Ok(None);
             }
@@ -290,13 +341,42 @@ impl Live {
             target,
             topology,
             site,
-            definition,
+            definition: definition.map(Arc::new),
             needs_owner,
         }))
     }
 }
 
 impl Delivery {
+    pub(super) fn unresolved_group(&self) -> bool {
+        self.deferred
+            .iter()
+            .any(|g| g.iter().any(|id| self.confirmed_dynamic.contains_key(id)))
+    }
+
+    // Rebind only the actual sounding writer. A release from the old
+    // topology cannot count toward a later manual handback.
+    pub(super) fn refresh_retained(&mut self, queue: &Queue) -> Result<(), String> {
+        let desired = queue.desired()?;
+        let lanes = &desired.dynamic_lanes;
+        if lanes.restricted {
+            return Ok(());
+        }
+        for (id, last) in &mut self.confirmed_dynamic {
+            if last.epoch == desired.epoch
+                && lanes.known.contains(&last.target)
+                && lanes.active.get(id).is_some_and(|active| {
+                    active.revision == last.revision
+                        && active.target == last.target
+                        && active.site == last.site
+                })
+            {
+                last.topology = lanes.topology.clone();
+            }
+        }
+        Ok(())
+    }
+
     // A grouped edit has no native batch writer. Undo can nevertheless
     // restore exactly what is still sounding, without a single engine call.
     pub(super) fn compare_dynamic_group(
@@ -495,9 +575,11 @@ mod tests {
                 index: 0,
                 destination: "room".into(),
             },
-            definition: assign.then(|| EngineAutomation {
-                curve: blue_data::project::EngineCurve::Linear,
-                points: vec![(0., 0.5), (1., 0.5)],
+            definition: assign.then(|| {
+                Arc::new(EngineAutomation {
+                    curve: blue_data::project::EngineCurve::Linear,
+                    points: vec![(0., 0.5), (1., 0.5)],
+                })
             }),
         }
     }

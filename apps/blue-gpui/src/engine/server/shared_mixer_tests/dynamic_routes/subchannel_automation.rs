@@ -52,10 +52,14 @@ enum Action {
     Drag(Lane, f64),
     Select(Lane),
     Assign(Lane),
-    Ramp(Lane, f64),
+    Ramp(Lane, f64, f64),
     Move(Lane, f64),
     Release(Lane),
     Mute(bool),
+    AddSubchannel,
+    ParallelLevel(f64),
+    AddPost,
+    PostAmount(f64),
     Undo,
     Redo,
 }
@@ -72,6 +76,28 @@ fn commit(history: &mut ProjectHistory, action: Action) {
             history.travel(matches!(action, Redo)).unwrap().unwrap();
             return;
         }
+        AddSubchannel | ParallelLevel(_) | AddPost | PostAmount(_) => {
+            let channels = doc.mixer_snapshot().channels;
+            let edit = match action {
+                AddSubchannel => MixerEdit::AddSubchannel {},
+                ParallelLevel(level) => MixerEdit::SetChannelLevel {
+                    target: channels[2].id.clone(),
+                    level,
+                },
+                AddPost => MixerEdit::AddSend {
+                    channel: channels[0].id.clone(),
+                    tap: MixerTap::Post,
+                    destination: channels[2].id.clone(),
+                },
+                PostAmount(amount) => MixerEdit::SetSendAmount {
+                    target: channels[0].post[0].id.clone(),
+                    amount,
+                },
+                _ => unreachable!(),
+            };
+            let label = edit.label();
+            (ProjectOperation::Mixer(doc.mixer_patch(edit)), label)
+        }
         Mute(muted) => {
             let edit = MixerEdit::SetChannelGates {
                 target: doc.mixer_snapshot().channels[1].id.clone(),
@@ -81,10 +107,10 @@ fn commit(history: &mut ProjectHistory, action: Action) {
             let label = edit.label();
             (ProjectOperation::Mixer(doc.mixer_patch(edit)), label)
         }
-        Select(lane) | Assign(lane) | Ramp(lane, _) | Move(lane, _) | Release(lane) => {
+        Select(lane) | Assign(lane) | Ramp(lane, _, _) | Move(lane, _) | Release(lane) => {
             let (owner, id) = lane.target(doc);
-            // Even the first ramp arrives well after beat two. A curve
-            // started at its edit instead of the pass clock will fail.
+            // These times are relative to the pass, even for a point
+            // added after the playhead has already moved beyond it.
             let edit = match action {
                 Select(_) => AutomationEdit::Select { owner, id },
                 Assign(_) => AutomationEdit::Assign {
@@ -92,11 +118,11 @@ fn commit(history: &mut ProjectHistory, action: Action) {
                     id,
                     enable: true,
                 },
-                Ramp(_, value) => AutomationEdit::InsertPoint {
+                Ramp(_, time, value) => AutomationEdit::InsertPoint {
                     owner,
                     id,
                     index: 1,
-                    time: 2.,
+                    time,
                     value,
                 },
                 Move(_, value) => AutomationEdit::MovePoint {
@@ -120,7 +146,6 @@ fn commit(history: &mut ProjectHistory, action: Action) {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
 fn held_score_follows_subchannel_level_balance_and_send_automation() {
-    const STEP: f64 = 0.5;
     let source = gain(-6.);
     // Both the source and its Pre Send feed the Subchannel. Balance
     // attenuates one side linearly, without mixing the two input tones.
@@ -142,12 +167,12 @@ fn held_score_follows_subchannel_level_balance_and_send_automation() {
         (Setup(5), manual),
         (Drag(Level, -15.), mix(-15., 0.5, 0.25)),
         (Assign(Level), manual),
-        (Ramp(Level, -12.), mix(-12., 0.5, 0.25)),
+        (Ramp(Level, 2., -12.), mix(-12., 0.5, 0.25)),
         (Drag(Balance, 0.875), mix(-12., 0.875, 0.25)),
         (Assign(Balance), mix(-12., 0.5, 0.25)),
-        (Ramp(Balance, 0.25), mix(-12., 0.25, 0.25)),
+        (Ramp(Balance, 2., 0.25), mix(-12., 0.25, 0.25)),
         (Assign(Amount), mix(-12., 0.25, 0.25)),
-        (Ramp(Amount, 0.625), mix(-12., 0.25, 0.625)),
+        (Ramp(Amount, 2., 0.625), mix(-12., 0.25, 0.625)),
         (Select(Level), mix(-12., 0.25, 0.625)),
         (Move(Level, -3.), mix(-3., 0.25, 0.625)),
         (Undo, mix(-12., 0.25, 0.625)),
@@ -168,11 +193,66 @@ fn held_score_follows_subchannel_level_balance_and_send_automation() {
         (Drag(Balance, 0.125), mix(-9., 0.125, 0.625)),
         (Release(Amount), manual),
     ];
+    verify_held_automation(actions);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn held_score_keeps_completed_lanes_while_editing_a_parallel_send() {
+    let source = gain(-6.);
+    // The original input and Pre Send go through one automated Subchannel.
+    // Only the new Post Send traverses the second, unpanned Subchannel.
+    let main = |db, pre| (source + pre) * gain(db);
+    let old = main(-9., 0.25);
+    let amount = main(-9., 0.625);
+    let automated = main(-12., 0.625);
+    let alongside = |main, extra| [main + extra, 0.5 * main + extra];
+    let post = |db, amount| source * gain(db) * amount;
+    let quiet = post(-12., 0.75);
+    let dry = alongside(automated, 0.);
+    let wet = alongside(automated, post(-12., 1.));
+    let revised = alongside(automated, quiet);
+    verify_held_automation([
+        (Setup(0), [source; 2]),
+        (Setup(1), [source; 2]),
+        (Setup(2), [source; 2]),
+        (Setup(3), [main(-9., 0.); 2]),
+        (Setup(4), [main(-9., 1.); 2]),
+        (Setup(5), [old; 2]),
+        (Assign(Amount), [old; 2]),
+        (Ramp(Amount, 2., 0.625), [amount; 2]),
+        (Assign(Level), [amount; 2]),
+        (Ramp(Level, 2., -12.), [automated; 2]),
+        (Assign(Balance), [automated; 2]),
+        (Ramp(Balance, 2., 0.25), dry),
+        (AddSubchannel, dry),
+        (ParallelLevel(-12.), dry),
+        (AddPost, wet),
+        (Undo, dry),
+        (Redo, wet),
+        (PostAmount(0.75), revised),
+        (ParallelLevel(-3.), alongside(automated, post(-3., 0.75))),
+        (Undo, revised),
+        (Redo, alongside(automated, post(-3., 0.75))),
+        (ParallelLevel(-12.), revised),
+        (Mute(true), [quiet; 2]),
+        (Mute(false), revised),
+        (Select(Amount), revised),
+        (Move(Amount, 0.125), alongside(main(-12., 0.125), quiet)),
+        (Release(Amount), alongside(main(-12., 0.25), quiet)),
+        (Release(Level), alongside(old, quiet)),
+        (Release(Balance), [old + quiet; 2]),
+    ]);
+}
+
+const STEP: f64 = 0.5;
+
+fn capture_automation(actions: &[Action]) -> [Vec<f64>; 2] {
     let dir = tempfile::tempdir().unwrap();
     let mut player = Player::default();
     player.test_capture_path = Some(dir.path().join("subchannel-automation.pcm"));
     let mut history = ProjectHistory::new(held_score(
-        18,
+        (actions.len() as f64 * STEP).ceil() as u32 + 1,
         r#"<mixer panningEnabled="true" panLawDb="-3">"#,
     ));
     let doc = history.document();
@@ -194,7 +274,7 @@ fn held_score_follows_subchannel_level_balance_and_send_automation() {
         let (first, epoch) = run.get_or_insert_with(|| (token.clone(), server.latest.epoch));
         assert!(Arc::ptr_eq(first, &token));
         assert_eq!(*epoch, server.latest.epoch);
-        let action = actions[index].0;
+        let action = actions[index];
         if let Drag(lane, value) = action {
             let doc = history.document();
             let lease = player
@@ -236,6 +316,11 @@ fn held_score_follows_subchannel_level_balance_and_send_automation() {
         "{messages}"
     );
 
+    stereo
+}
+
+fn verify_held_automation<const N: usize>(actions: [(Action, [f64; 2]); N]) {
+    let stereo = capture_automation(&actions.map(|(action, _)| action));
     let mut left = vec![1.];
     let mut right = vec![1.];
     for (_, [l, r]) in actions {
@@ -243,4 +328,58 @@ fn held_score_follows_subchannel_level_balance_and_send_automation() {
         right.push(r);
     }
     verify_stereo_windows(&stereo, [&left, &right], STEP, 0.3125);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn held_score_follows_a_moving_send_curve_across_parallel_route_adoption() {
+    // The newly assigned Pre amount rises from 0.25 at beat zero to
+    // 0.875 at 6.5. The parallel Post is present in windows 11 and 13.
+    let stereo = capture_automation(&[
+        Setup(0),
+        Setup(1),
+        Setup(2),
+        Setup(3),
+        Setup(4),
+        Setup(5),
+        Assign(Amount),
+        Ramp(Amount, 6.5, 0.875),
+        AddSubchannel,
+        ParallelLevel(-12.),
+        AddPost,
+        Undo,
+        Redo,
+        Release(Amount),
+    ]);
+    let source = gain(-6.);
+    for signal in &stereo {
+        let dry = window(signal, 0.3125, 0.125);
+        for i in 8..=14 {
+            let start = i as f64 * STEP + 0.3125;
+            let post = if matches!(i, 11 | 13 | 14) {
+                source * gain(-12.)
+            } else {
+                0.
+            };
+            let error = window(signal, start, 0.125)
+                .iter()
+                .zip(dry)
+                .enumerate()
+                .map(|(n, (sample, reference))| {
+                    let t = start + n as f64 / RATE as f64;
+                    let pre = if i == 14 {
+                        0.25
+                    } else {
+                        0.25 + 0.625 * (t / 6.5).min(1.)
+                    };
+                    let scale = (source + pre) * gain(-9.) + post;
+                    (sample - reference * scale).abs()
+                })
+                .fold(0., f64::max);
+            // Allow for a 64-frame control block and alignment to the first
+            // nonzero sample. Resetting or freezing the ramp fails this bound.
+            println!("moving Send window {i} peak error {error}");
+            assert!(error < 1e-5, "moving Send window {i}: {error}");
+        }
+    }
 }

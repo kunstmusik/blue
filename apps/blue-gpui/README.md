@@ -1356,9 +1356,14 @@ regain manual control. Undo and Redo follow the same changes.
 With a compatible engine, that Send can play alongside automation on a new
 Subchannel’s level and, with panning enabled, Balance. The Score chooser
 offers level and Send. Balance playback supports an assigned line, but the
-chooser does not yet offer it. Muting the strip leaves the curves in place.
-Edits affecting several lines at once or changing routing may require the
-next Play. Restart playback to hear deferred changes, including on older engines.
+chooser does not yet offer it.
+
+Once the engine has confirmed those curves, you can add a parallel Subchannel
+or Send and adjust it during ordinary Score playback. Moving the automated
+Send or changing the signal path that feeds it can require replay. If Blue
+defers a level change, undo that change or restore the last confirmed levels
+before changing the routes. A group edit affecting several automation lines
+can also require the next Play.
 
 Click the output under a strip to choose a
 Subchannel or Master. A warning marks an unresolved or ambiguous destination.

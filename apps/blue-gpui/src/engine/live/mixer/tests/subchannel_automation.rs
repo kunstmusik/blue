@@ -38,13 +38,16 @@ impl Score {
                     panic!("expected a route receipt")
                 };
                 assert_eq!(update.switch_barrier(), gate);
+                let mut revision = None;
                 queue.deliver_routing_with(update, &Log::default(), |candidate, _| {
+                    revision = Some(candidate.revision());
                     count += 1;
                     gain_receipt(candidate.revision(), u64::from(candidate.revision()))
                 })?;
                 let mut state = queue.lock();
                 let targets = state.gate_owners.as_ref().unwrap().controls().to_vec();
-                state.dynamic_lanes.refresh(gate, true, targets);
+                let fresh = revision.unwrap() >= state.dynamic_floor;
+                state.dynamic_lanes.refresh(gate, fresh, targets);
                 state.dynamic_lanes.topology_pending = false;
                 state.dynamic_pending = false;
                 Ok(())
@@ -489,4 +492,365 @@ fn failed_handback_revokes_compiled_preview_and_defers_automation_before_delete(
     score.automate(assign(&level));
     assert_eq!(score.drain(None), [(Kind::Level, Some(level.amount))]);
     assert!(!score.worker.blocks_opening());
+}
+
+#[test]
+fn add_a_parallel_send_and_travel_history_without_losing_the_sounding_balance() {
+    let mut score = Score::start();
+    let pan = score.target(Kind::Pan);
+    score.automate(assign(&pan));
+    assert_eq!(score.drain(None), [(Kind::Pan, Some(pan.amount))]);
+    compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+    score.route(false);
+    let channels = score.history.document().mixer_snapshot().channels;
+    let other = channels[2].id.clone();
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelLevel {
+            target: other.clone(),
+            level: -12.,
+        },
+    );
+    score.route(false);
+    compiled_edit(
+        &mut score,
+        MixerEdit::AddSend {
+            channel: channels[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: other,
+        },
+    );
+    score.route(false);
+    for redo in [false, true] {
+        score.history.travel(redo).unwrap().unwrap();
+        let kind = score.history.live_change(!redo).unwrap();
+        assert!(!score.live.commit(score.history.document(), kind));
+        score.route(false);
+    }
+    let target = score.history.document().mixer_snapshot().channels[0].post[0]
+        .id
+        .clone();
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetSendAmount {
+            target,
+            amount: 0.75,
+        },
+    );
+    score.route(false);
+    let queue = score.live.queue();
+    assert!(queue.take_notice().is_none());
+    assert_eq!(score.target(Kind::Pan), pan);
+    assert!(queue.lock().dynamic_lanes.locked(&pan.parameter_id));
+    score.automate(move_balance(&pan, 0.25));
+    assert_eq!(score.drain(None), [(Kind::Pan, Some(0.25))]);
+    score.automate(release(&pan));
+    assert_eq!(score.drain(None), [(Kind::Pan, None)]);
+    assert!(!queue.lock().dynamic_lanes.locked(&pan.parameter_id));
+}
+
+#[test]
+fn a_pending_assignment_or_refused_point_cannot_authorize_a_parallel_graph() {
+    for pending in [true, false] {
+        let mut score = Score::start();
+        let pan = score.target(Kind::Pan);
+        let queue = score.live.queue();
+        score.automate(assign(&pan));
+        if !pending {
+            assert_eq!(score.drain(None), [(Kind::Pan, Some(pan.amount))]);
+            score.automate(move_balance(&pan, 0.25));
+            assert_eq!(score.drain(Some(Kind::Pan)), [(Kind::Pan, Some(0.25))]);
+            queue.take_notice();
+        }
+        compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        assert!(
+            !queue
+                .lock()
+                .pending
+                .iter()
+                .any(|p| matches!(p, Pending::Routing(_)))
+        );
+        if pending {
+            assert_eq!(score.drain(None), [(Kind::Pan, Some(pan.amount))]);
+            // Receiving the curve now cannot silently retry the refused
+            // Subchannel through a later manual fader edit.
+            let new_strip = score.history.document().mixer_snapshot().channels[2]
+                .id
+                .clone();
+            compiled_edit(
+                &mut score,
+                MixerEdit::SetChannelLevel {
+                    target: new_strip,
+                    level: -9.,
+                },
+            );
+            assert!(score.drain(None).is_empty());
+            score.history.travel(false).unwrap().unwrap();
+            score.live.commit(
+                score.history.document(),
+                score.history.live_change(true).unwrap(),
+            );
+            assert!(score.drain(None).is_empty());
+        }
+        score.history.travel(false).unwrap().unwrap();
+        let undo = score.history.live_change(true).unwrap();
+        score.live.commit(score.history.document(), undo);
+        if pending {
+            score.route(false);
+        } else {
+            assert!(score.drain(None).is_empty());
+            score.history.travel(false).unwrap().unwrap();
+            score.follow(true);
+            assert_eq!(score.drain(None), [(Kind::Pan, Some(pan.amount))]);
+        }
+        score.automate(release(&pan));
+        assert_eq!(score.drain(None), [(Kind::Pan, None)]);
+    }
+}
+
+#[test]
+fn delayed_point_or_add_receipt_cannot_promote_a_deferred_subchannel_boost() {
+    for adding in [false, true] {
+        let mut score = Score::start();
+        let queue = score.live.queue();
+        let pan = score.target(Kind::Pan);
+        score.automate(assign(&pan));
+        assert_eq!(score.drain(None), [(Kind::Pan, Some(pan.amount))]);
+        if adding {
+            compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+        } else {
+            score.automate(move_balance(&pan, 0.25));
+        }
+        let channels = score.history.document().mixer_snapshot().channels;
+        let target = channels[if adding { 2 } else { 1 }].id.clone();
+        compiled_edit(
+            &mut score,
+            MixerEdit::SetChannelLevel { target, level: 12. },
+        );
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        if adding {
+            score.route(false);
+        } else {
+            assert_eq!(score.drain(None), [(Kind::Pan, Some(0.25))]);
+        }
+        assert!(queue.lock().dynamic_lanes.restricted());
+        compiled_edit(
+            &mut score,
+            MixerEdit::AddSend {
+                channel: channels[0].id.clone(),
+                tap: MixerTap::Post,
+                destination: channels[1].id.clone(),
+            },
+        );
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        assert!(score.drain(None).is_empty());
+        for restored in [false, true] {
+            score.history.travel(false).unwrap().unwrap();
+            let kind = score.history.live_change(true).unwrap();
+            score.live.commit(score.history.document(), kind);
+            if restored {
+                score.route(false);
+            } else {
+                assert!(score.drain(None).is_empty());
+            }
+        }
+        assert!(!queue.lock().dynamic_lanes.restricted());
+        score.automate(release(&pan));
+        assert_eq!(score.drain(None), [(Kind::Pan, None)]);
+    }
+}
+
+#[test]
+fn undo_output_restores_balance_site_even_after_independent_compiled_fader_change() {
+    let mut score = Score::start();
+    let queue = score.live.queue();
+    let pan = score.target(Kind::Pan);
+    score.automate(assign(&pan));
+    assert_eq!(score.drain(None), [(Kind::Pan, Some(pan.amount))]);
+    compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+    score.route(false);
+    let channels = score.history.document().mixer_snapshot().channels;
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelLevel {
+            target: channels[0].id.clone(),
+            level: -3.,
+        },
+    );
+    let mut writes = vec![];
+    score
+        .worker
+        .drain(&score.live.plan, &queue, |write| {
+            let Write::Controls(controls) = write else {
+                panic!("compiled fader republished the route")
+            };
+            writes.extend(controls.into_iter().map(|(_, value)| value));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(writes, [-3.]);
+
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetOutput {
+            target: pan.owner.clone(),
+            destination: channels[2].id.clone(),
+        },
+    );
+    assert!(queue.take_notice().unwrap().contains("next Play"));
+    assert!(score.drain(None).is_empty());
+    score.history.travel(false).unwrap().unwrap();
+    let undo = score.history.live_change(true).unwrap();
+    assert_eq!(undo, LiveEdit::MixerRouting);
+    assert!(!score.live.commit(score.history.document(), undo));
+    score.route(false);
+    compiled_edit(
+        &mut score,
+        MixerEdit::AddSend {
+            channel: channels[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: channels[2].id.clone(),
+        },
+    );
+    score.route(false);
+    assert!(queue.lock().dynamic_lanes.locked(&pan.parameter_id));
+    score.automate(move_balance(&pan, 0.25));
+    assert_eq!(score.drain(None), [(Kind::Pan, Some(0.25))]);
+}
+
+#[test]
+fn a_rejected_assignment_cannot_lend_a_deferred_boost_to_a_later_strict_graph() {
+    let mut score = Score::start();
+    let queue = score.live.queue();
+    let pan = score.target(Kind::Pan);
+    let level = score.target(Kind::Level);
+    score.automate(assign(&pan));
+    assert_eq!(
+        score.drain(Some(Kind::Pan)),
+        [(Kind::Pan, Some(pan.amount))]
+    );
+    queue.take_notice();
+    assert!(!queue.lock().dynamic_lanes.locked(&pan.parameter_id));
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelLevel {
+            target: pan.owner.clone(),
+            level: 12.,
+        },
+    );
+    assert!(score.drain(None).is_empty());
+    assert!(queue.take_notice().unwrap().contains("next Play"));
+    score.automate(release(&pan));
+    assert!(score.drain(None).is_empty());
+    queue.take_notice();
+
+    let channel = score.history.document().mixer_snapshot().channels[0]
+        .id
+        .clone();
+    compiled_edit(
+        &mut score,
+        MixerEdit::AddSend {
+            channel,
+            tap: MixerTap::Post,
+            destination: pan.owner.clone(),
+        },
+    );
+    assert_blocked_graph(&mut score);
+    assert_eq!(score.target(Kind::Level), level);
+    let correction = MixerEdit::SetChannelLevel {
+        target: level.owner,
+        level: level.amount,
+    };
+    restore_then_add_a_new_route(&mut score, correction);
+}
+
+#[test]
+fn a_deferred_send_amount_stays_fenced_after_the_last_curve_is_released() {
+    let mut score = Score::start();
+    let channels = score.history.document().mixer_snapshot().channels;
+    compiled_edit(
+        &mut score,
+        MixerEdit::AddSend {
+            channel: channels[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: channels[1].id.clone(),
+        },
+    );
+    score.route(false);
+    let target = score.target(Kind::Send).owner;
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetSendAmount {
+            target: target.clone(),
+            amount: 0.1,
+        },
+    );
+    score.route(false);
+    let level = score.target(Kind::Level);
+    score.automate(assign(&level));
+    assert_eq!(score.drain(None).len(), 1);
+    score.automate(AutomationEdit::MovePoint {
+        owner: level.owner.clone(),
+        id: level.parameter_id.clone(),
+        index: 0,
+        time: 0.,
+        value: -6.,
+    });
+    compiled_edit(&mut score, MixerEdit::SetSendAmount { target, amount: 1. });
+    assert!(
+        score
+            .live
+            .queue()
+            .take_notice()
+            .unwrap()
+            .contains("next Play")
+    );
+    assert_eq!(score.drain(None), [(Kind::Level, Some(-6.))]);
+    score.automate(release(&level));
+    assert_eq!(score.drain(None), [(Kind::Level, None)]);
+    compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+    assert_blocked_graph(&mut score);
+    assert_eq!(score.target(Kind::Send).amount, 0.1);
+    let correction = MixerEdit::SetSendAmount {
+        target: score.target(Kind::Send).owner,
+        amount: 0.1,
+    };
+    restore_then_add_a_new_route(&mut score, correction);
+}
+
+fn assert_blocked_graph(score: &mut Score) {
+    let queue = score.live.queue();
+    let mut checked = false;
+    score
+        .worker
+        .drain(&score.live.plan, &queue, |write| {
+            let Write::Routing(update) = write else {
+                panic!("unexpected writer")
+            };
+            checked = true;
+            queue.deliver_routing_with(update, &Log::default(), |_, _| panic!("unconfirmed boost"))
+        })
+        .unwrap();
+    assert!(checked);
+    assert!(
+        queue
+            .take_notice()
+            .unwrap()
+            .contains("Restore the confirmed Mixer levels")
+    );
+}
+
+fn restore_then_add_a_new_route(score: &mut Score, correction: MixerEdit) {
+    // Undo the rejected graph edit. The unconfirmed gain is still authored
+    // and must be corrected before another graph may advance.
+    score.history.travel(false).unwrap().unwrap();
+    let kind = score.history.live_change(true).unwrap();
+    score.live.commit(score.history.document(), kind);
+    assert_blocked_graph(score);
+    compiled_edit(score, correction);
+    score.route(false);
+    assert!(!score.live.queue().lock().dynamic_lanes.restricted());
+    compiled_edit(score, MixerEdit::AddSubchannel {});
+    score.route(false);
 }

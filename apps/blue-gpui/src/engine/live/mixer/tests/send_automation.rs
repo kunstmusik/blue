@@ -47,7 +47,7 @@ fn unconfirmed_send_automation_never_reaches_a_compiled_writer_or_a_route_token(
 }
 
 #[test]
-fn send_lane_survives_a_refused_sibling_and_orders_assignment_and_release_after_gates() {
+fn send_lane_survives_a_sibling_toggle_and_orders_assignment_and_release_after_gates() {
     exercise_send_lane(SendSequence::Confirmed);
 }
 
@@ -126,6 +126,12 @@ fn exercise_send_lane(sequence: SendSequence) {
                 Write::DynamicAutomation(target, curve) => {
                     assert_eq!(target.owner, owner);
                     order.push(if curve.is_some() { "assign" } else { "release" });
+                    Ok(())
+                }
+                Write::Controls(values) => {
+                    assert_eq!(values.len(), 1);
+                    assert_eq!(values[0].1, -3.);
+                    order.push("fader");
                     Ok(())
                 }
                 _ => panic!("wrong writer"),
@@ -212,6 +218,15 @@ fn exercise_send_lane(sequence: SendSequence) {
     }
     if sequence == SendSequence::Destination {
         assert_eq!(drain(&live), ["assign"]);
+        let kind = dynamic::edit(
+            &mut doc,
+            MixerEdit::SetChannelLevel {
+                target: channels[0].id.clone(),
+                level: -3.,
+            },
+        );
+        assert!(!live.commit(&doc, kind));
+        assert_eq!(drain(&live), ["fader"]);
         let destination = MixerEdit::SetSendDestination {
             target: owner.clone(),
             destination: channels.last().unwrap().id.clone(),
@@ -236,24 +251,44 @@ fn exercise_send_lane(sequence: SendSequence) {
         doc.replay(&muted.inverse).unwrap();
         live.commit(&doc, LiveEdit::Gates);
         assert_eq!(drain(&live), ["gate"]);
-        doc.replay(&moved.inverse).unwrap();
-        assert!(live.commit(&doc, LiveEdit::MixerRouting));
-        queue.take_notice();
+        let restored = doc.replay(&moved.inverse).unwrap();
+        assert!(!live.commit(&doc, restored.inverse.live_edit().unwrap()));
+        assert_eq!(drain(&live), ["route"]);
+        assert!(!queue.lock().dynamic_lanes.restricted());
+        let kind = dynamic::edit(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: channels[0].id.clone(),
+                tap: MixerTap::Post,
+                destination: channels.last().unwrap().id.clone(),
+            },
+        );
+        assert!(!live.commit(&doc, kind));
+        assert_eq!(drain(&live), ["route"]);
+        assert!(queue.lock().dynamic_lanes.locked(&id));
+        assert!(queue.take_notice().is_none());
     } else {
         if sequence == SendSequence::Confirmed {
             assert_eq!(drain(&live), ["gate", "assign"]);
         }
-        let edit = MixerEdit::SetSendAmount {
+        let edit = MixerEdit::SetEntryEnabled {
             target: channels[0].post[0].id.clone(),
-            amount: 0.3,
+            enabled: false,
         };
         let change = doc
             .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
             .unwrap()
             .unwrap();
-        assert!(live.commit(&doc, LiveEdit::MixerSendAmount));
+        let pending = sequence == SendSequence::Pending;
+        assert_eq!(live.commit(&doc, LiveEdit::MixerSendEnabled), pending);
+        if !pending {
+            assert_eq!(drain(&live), ["route"]);
+        }
         doc.replay(&change.inverse).unwrap();
-        live.commit(&doc, LiveEdit::MixerSendAmount);
+        assert_eq!(live.commit(&doc, LiveEdit::MixerSendEnabled), pending);
+        if !pending {
+            assert_eq!(drain(&live), ["route"]);
+        }
         queue.take_notice();
         if sequence == SendSequence::Confirmed {
             lane(

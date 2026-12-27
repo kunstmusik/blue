@@ -544,6 +544,10 @@ impl Live {
         if self.queue.check().is_err() {
             return;
         }
+        let deferred_manual = !self.live_input
+            && next
+                .as_ref()
+                .is_ok_and(|next| self.state.deferred_dynamic_manual_to(next));
         let state = self.state.at_revision(doc.revision());
         // The notice below covers this edit, so a later one needn't repeat it.
         self.state = Arc::new(match &next {
@@ -557,7 +561,11 @@ impl Live {
         desired.changed |= desired.preview.take().is_some();
         if routing.is_some_and(|r| r.is_dynamic()) {
             desired.dynamic_floor = doc.revision();
-            desired.dynamic_lanes.restrict();
+            if deferred_manual {
+                desired.dynamic_lanes.defer_manual(doc.revision());
+            } else {
+                desired.dynamic_lanes.restrict();
+            }
             desired.dynamic_controls = None;
             desired.routed_queued = None;
         }
@@ -630,8 +638,23 @@ impl Live {
             LiveEdit::Bypass => routing.is_some(),
             _ => false,
         };
+        let parallel = routing
+            .as_deref()
+            .filter(|_| {
+                dynamic
+                    && !self.live_input
+                    && matches!(
+                        original,
+                        LiveEdit::MixerStructure
+                            | LiveEdit::MixerRouting
+                            | LiveEdit::MixerSendAmount
+                            | LiveEdit::MixerSendEnabled
+                            | LiveEdit::Manual
+                    )
+            })
+            .and_then(|layout| self.parallel_route(doc, layout));
         if mixer_only {
-            return self.commit_mixer(doc, kind);
+            return self.commit_mixer(doc, kind, parallel);
         }
         // Unsupported routing engines use the ordinary compiled amount channel.
         let kind = if kind == LiveEdit::MixerSendAmount {
@@ -639,9 +662,14 @@ impl Live {
         } else {
             kind
         };
-        let next = self
-            .project(doc, routing.as_deref())
-            .map_err(|e| e.to_string())?;
+        let (next, parallel_routes) = match parallel {
+            Some((next, candidate)) => (next, Some(candidate)),
+            None => (
+                self.project(doc, routing.as_deref())
+                    .map_err(|e| e.to_string())?,
+                None,
+            ),
+        };
         // What this edit changed decides the notice and the automation group.
         // What is written follows from all that the pass still lacks.
         let change = self
@@ -707,9 +735,17 @@ impl Live {
         // New Subchannel levels have no channel in the compiled orchestra.
         // Keep ordinary writes when the current graph cannot be admitted.
         let dynamic_level = dynamic && kind == LiveEdit::Manual;
-        let routes = (routing.as_deref())
-            .filter(|_| !self.held_layout && (structural || dynamic_level))
-            .and_then(|layout| mixer::routes(&self.queue, layout, doc));
+        let routes = parallel_routes.or_else(|| {
+            routing
+                .as_deref()
+                .filter(|_| !self.held_layout && (structural || dynamic_level))
+                .and_then(|layout| mixer::routes(&self.queue, layout, doc))
+        });
+        let deferred_manual = dynamic_level
+            && routes.is_none()
+            && change.deferred.is_some()
+            && !self.live_input
+            && self.state.deferred_dynamic_manual_to(&next);
         let republish = structural || dynamic_level && routes.is_some();
         let switches_changed =
             dynamic && structural && routes.is_none() && self.state.mixer_switches_changed(&next);
@@ -800,6 +836,15 @@ impl Live {
             || left_out
         {
             desired.notice = Some(DEFERRED.into());
+        }
+        // A manual fader may have been projected for preview while its
+        // curve or graph was awaiting a receipt. Do not let a later whole
+        // route publication silently install that deferred amount.
+        if deferred_manual {
+            desired.dynamic_lanes.defer_manual(doc.revision());
+            desired.dynamic_floor = doc.revision();
+            desired.dynamic_controls = None;
+            desired.routed_queued = None;
         }
         // Without an admitted route owner its parts wait.
         let inserts = matches!(desired.mixer, mixer::Mailbox::Active(_));
@@ -1638,8 +1683,10 @@ impl Delivery {
                     // makes any of their strips audible.
                     let declined = self.apply(plan, queue, self.committed.clone(), &mut send)?;
                     self.pending_restore &= !declined.is_empty();
-                    update.block_open =
-                        !declined.is_empty() || self.blocks_opening() || !self.declined.is_empty();
+                    update.block_open = !declined.is_empty()
+                        || self.blocks_opening()
+                        || !self.declined.is_empty()
+                        || update.changes_topology() && self.unresolved_group();
                     // The native block uses overrides only at their original
                     // audible revision. Restoring before adoption would
                     // momentarily play the starting volume on fader release.
@@ -1649,6 +1696,7 @@ impl Delivery {
                     dynamic_preview::restore(&mut self.dynamic, &mut |c, v| {
                         send(Write::Dynamic(c, v))
                     })?;
+                    self.refresh_retained(queue)?;
                     if let Some(sends) = queue.take_applied_routed() {
                         self.committed_routed = sends.clone();
                         self.sounding_routed = sends;

@@ -58,9 +58,17 @@ pub(super) fn routes(
     doc: &ProjectDocument,
 ) -> Option<Routes> {
     let candidate = queue.compiled(doc.live_mixer_routing_update(layout)).ok()?;
+    Some(project_routes(doc, candidate, false))
+}
+
+fn project_routes(
+    doc: &ProjectDocument,
+    candidate: LiveMixerRoutingCandidate,
+    parallel: bool,
+) -> Routes {
     // Retain is a request to leave the installed rack alone, even when
     // the model last projected a different rack before rejection.
-    Some(Routes {
+    Routes {
         transfer: candidate.warm_transfer(),
         cold: candidate.cold_placements(),
         private_gain: candidate.cold_private_gain_owner(),
@@ -83,10 +91,9 @@ pub(super) fn routes(
         graph: candidate.graph().clone(),
         rack: (!candidate.retain_effect()).then(|| candidate.effect().clone()),
         mutes: candidate.strip_mutes().to_vec(),
-        return_decision: candidate
-            .preserve_return_projection()
+        return_decision: (parallel || candidate.preserve_return_projection())
             .then(|| Box::new(candidate)),
-    })
+    }
 }
 
 /// A retained processor keeps its original owner after leaving Master Post.
@@ -116,28 +123,37 @@ pub(super) fn rack(queue: &Queue, doc: &ProjectDocument) -> Rack {
     })
 }
 
-/// Only fresh returns read levels from the route graph. The ordinary
-/// writer retains the compiled source, Master and fixed return faders.
-fn same_routes(a: &Routes, b: &Routes) -> bool {
+/// Compiled source and Master faders have independent writers. The
+/// dynamic graph still owns Subchannel levels and every attachment.
+fn same_graph(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph, dynamic: bool) -> bool {
     let unlevelled = |graph: &LiveMixerRoutingGraph| {
         let mut graph = graph.clone();
         for strip in &mut graph.strips {
-            if a.dynamic_keys.is_none() || strip.role != 1 {
+            if !dynamic || strip.role != 1 {
                 strip.level_db = 0.;
             }
         }
         graph
     };
+    unlevelled(a) == unlevelled(b)
+}
+
+fn same_routes(a: &Routes, b: &Routes) -> bool {
     a.dynamic_keys == b.dynamic_keys
         && a.transfer == b.transfer
         && a.cold == b.cold
         && a.private_gain == b.private_gain
         && a.parked == b.parked
-        && a.return_decision.is_some() == b.return_decision.is_some()
+        && a.return_decision
+            .as_ref()
+            .is_some_and(|c| c.preserve_return_projection())
+            == b.return_decision
+                .as_ref()
+                .is_some_and(|c| c.preserve_return_projection())
         && a.pinned_taps == b.pinned_taps
         && a.mutes == b.mutes
         && a.rack == b.rack
-        && unlevelled(&a.graph) == unlevelled(&b.graph)
+        && same_graph(&a.graph, &b.graph, a.dynamic_keys.is_some())
 }
 
 /// Whether the two graphs open and close the same routes.
@@ -407,8 +423,12 @@ pub(super) struct RoutingUpdate {
     barrier: bool,
 }
 
-#[cfg(test)]
 impl RoutingUpdate {
+    pub(super) fn changes_topology(&self) -> bool {
+        self.layout.is_dynamic() && !self.decision.as_ref().is_some_and(|c| c.gates_only())
+    }
+
+    #[cfg(test)]
     pub(super) fn switch_barrier(&self) -> bool {
         self.gate && self.barrier && self.decision.as_ref().is_some_and(|c| c.gates_only())
     }
@@ -672,28 +692,90 @@ impl Live {
         }
     }
 
+    // Resolve against a detached copy of the last receipt. Never lend a
+    // pending assignment or the project's most recent refused point.
+    pub(super) fn parallel_route(
+        &self,
+        doc: &ProjectDocument,
+        layout: &LiveMixerRoutingStartup,
+    ) -> Option<(EngineLiveState, Routes)> {
+        let (previous, active) = {
+            let desired = self.queue.desired().ok()?;
+            if self.held_layout
+                || self.epoch != desired.epoch
+                || desired.shared_routes.is_some()
+                || !matches!(desired.mixer, Mailbox::Active(_))
+                || desired.pending_switch.is_some()
+            {
+                return None;
+            }
+            (
+                desired.gate_owners.clone()?,
+                desired.dynamic_lanes.retained()?,
+            )
+        };
+        let candidate = self
+            .queue
+            .compiled(doc.live_mixer_routing_with_automation(layout, &self.plan))
+            .ok()?;
+        let mut copy = candidate.clone();
+        let resolved = copy.resolve_dynamic(&previous, 256, 1024).ok()?;
+        {
+            // After a refusal, only an exact return to the audible graph
+            // may clear the restriction. A fader cannot retry a refused path.
+            let desired = self.queue.desired().ok()?;
+            if desired.dynamic_lanes.restricted()
+                && (!desired
+                    .audible_graph
+                    .as_ref()
+                    .is_some_and(|old| same_graph(old, copy.graph(), true))
+                    || previous.controls() != resolved.controls())
+            {
+                return None;
+            }
+        }
+        let state = self
+            .queue
+            .projection(layout.state_with_automation(&self.plan, doc))
+            .ok()?;
+        if resolved.required_automation().len() != active.len()
+            || !active
+                .iter()
+                .all(|lane| lane.retained_by(&self.queue, &state, doc, &previous, &resolved))
+        {
+            return None;
+        }
+        Some((state, project_routes(doc, candidate, true)))
+    }
+
     pub(super) fn commit_mixer(
         &mut self,
         doc: &ProjectDocument,
         kind: LiveEdit,
+        parallel: Option<(EngineLiveState, Routes)>,
     ) -> Result<(), String> {
         if doc.document_id() != self.plan.document || self.revision >= doc.revision() {
             return Err("Stale live mixer edit.".into());
         }
         let routing = self.queue.routing();
         self.queue.check()?;
-        let next = match (kind, &routing) {
-            (
-                LiveEdit::MixerRouting
-                | LiveEdit::MixerEffects
-                | LiveEdit::MixerSendAmount
-                | LiveEdit::MixerSendEnabled
-                | LiveEdit::Bypass
-                | LiveEdit::Gates,
-                Some(startup),
-            ) => startup.installed_controls(&self.plan, doc),
-            (LiveEdit::MixerEffects, None) => self.plan.running_state(doc),
-            _ => return Err("This change requires a different mixer layout.".into()),
+        let (next, parallel_routes) = if let Some((state, candidate)) = parallel {
+            (Ok(state), Some(candidate))
+        } else {
+            let next = match (kind, &routing) {
+                (
+                    LiveEdit::MixerRouting
+                    | LiveEdit::MixerEffects
+                    | LiveEdit::MixerSendAmount
+                    | LiveEdit::MixerSendEnabled
+                    | LiveEdit::Bypass
+                    | LiveEdit::Gates,
+                    Some(startup),
+                ) => startup.installed_controls(&self.plan, doc),
+                (LiveEdit::MixerEffects, None) => self.plan.running_state(doc),
+                _ => return Err("This change requires a different mixer layout.".into()),
+            };
+            (next, None)
         };
         let next = self.queue.projection(next);
         self.queue.check()?;
@@ -704,10 +786,12 @@ impl Live {
             .and_then(|next| self.queue.projection(self.state.update_to(next)).ok())
             .is_some_and(|change| change.deferred.is_some());
         let snapshot = Box::new(doc.clone());
-        let routes = routing
-            .as_deref()
-            .filter(|_| !self.held_layout)
-            .and_then(|layout| routes(&self.queue, layout, doc));
+        let routes = parallel_routes.or_else(|| {
+            routing
+                .as_deref()
+                .filter(|_| !self.held_layout)
+                .and_then(|layout| routes(&self.queue, layout, doc))
+        });
         let rack = queued_rack(&self.queue, doc, routes.as_ref());
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
@@ -1281,6 +1365,45 @@ impl Queue {
                         state.return_transferred,
                     )
                 };
+                if layout.is_dynamic() && !gates_only {
+                    let state = self.desired().map_err(delivery_failure)?;
+                    // Even after the last curve is released, a strict
+                    // proposal must not carry a deferred fader into audio.
+                    // Older work already ordered before that edit may land.
+                    if state
+                        .dynamic_lanes
+                        .deferred_manual
+                        .is_some_and(|at| revision > at)
+                        && !resolved.as_ref().is_some_and(|(next, graph)| {
+                            same_graph(graph, &confirmed_graph, true)
+                                && state
+                                    .gate_owners
+                                    .as_ref()
+                                    .is_some_and(|old| old.controls() == next.controls())
+                        })
+                    {
+                        return Err(DeliveryError::Rejected(
+                            "Restore the confirmed Mixer levels before changing routes.".into(),
+                        ));
+                    }
+                    let required = resolved
+                        .as_ref()
+                        .map_or(&[][..], |(next, _)| next.required_automation());
+                    if !state.dynamic_lanes.matches_required(required)
+                        || !required.is_empty()
+                            && !state.gate_owners.as_ref().is_some_and(|previous| {
+                                resolved.as_ref().is_some_and(|(next, _)| {
+                                    required
+                                        .iter()
+                                        .all(|t| next.retains_automation_site(previous, t))
+                                })
+                            })
+                    {
+                        return Err(DeliveryError::Rejected(
+                            "The Mixer automation owner changed before publication.".into(),
+                        ));
+                    }
+                }
                 // Dynamic candidates are in authored order. The host resolves
                 // them once against the most recent confirmed identities.
                 if !candidate.is_dynamic() {

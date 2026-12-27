@@ -161,10 +161,12 @@ fn previews_during_send_automation_do_not_silently_consume_committed_level_and_b
         assert!(state.dynamic_preview(&room, id, value));
         mix(&mut doc, op);
         let after = startup.installed_controls(&plan, &doc).unwrap();
+        assert!(state.deferred_dynamic_manual_to(&after));
         let update = state.update_for_edit(&after, LiveEdit::Manual).unwrap();
         assert_eq!(update.deferred, Some(LiveControlError::Unsupported));
         assert!(update.values.is_empty());
         let publishable = startup.state_with_automation(&plan, &doc).unwrap();
+        assert!(!state.deferred_dynamic_manual_to(&publishable));
         let routed = state
             .update_for_edit(&publishable, LiveEdit::Manual)
             .unwrap();
@@ -867,4 +869,43 @@ fn moving_a_processor_across_a_send_changes_its_site_even_at_the_same_index() {
     let changed = proposed(&doc, &startup, &plan, &installed);
     assert!(changed.required_automation().contains(target));
     assert!(!changed.retains_automation_site(&installed, target));
+}
+
+#[test]
+fn deferred_route_amounts_exclude_compiled_faders() {
+    let (mut doc, plan, startup, send) = added_send(PROJECT);
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let id = doc
+        .mixer_control_parameter_id(&room.id, None)
+        .unwrap()
+        .to_owned();
+    edit(
+        &mut doc,
+        AutomationEdit::Assign {
+            owner: room.id,
+            id,
+            enable: true,
+        },
+    );
+    let before = startup.installed_controls(&plan, &doc).unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: send.owner,
+            amount: 1.0,
+        },
+    );
+    let after = startup.installed_controls(&plan, &doc).unwrap();
+    assert!(before.deferred_dynamic_manual_to(&after));
+    assert!(
+        !before.deferred_dynamic_manual_to(&startup.state_with_automation(&plan, &doc).unwrap())
+    );
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.id,
+            level: -3.,
+        },
+    );
+    assert!(!after.deferred_dynamic_manual_to(&startup.installed_controls(&plan, &doc).unwrap()));
 }

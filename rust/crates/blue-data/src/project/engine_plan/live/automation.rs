@@ -176,6 +176,29 @@ pub(super) fn same_lane(before: &AutomationParameter, after: &AutomationParamete
 }
 
 impl EngineLiveState {
+    /// A changed amount in a preview-only route image must not ride a later
+    /// graph publication, even after the last automation owner goes away.
+    pub fn deferred_dynamic_manual_to(&self, after: &Self) -> bool {
+        matches!(
+            after.dynamic_routes,
+            DynamicRoutes::Ordinary {
+                publishable: false,
+                ..
+            }
+        ) && matched(self, after).any(|(old, p)| {
+            old.manual.unwrap_or(old.fixed) != p.manual.unwrap_or(p.fixed)
+                && (after.routed_levels.get(&p.owner) == Some(&p.id)
+                    || after
+                        .routed_pans
+                        .get(&p.owner)
+                        .is_some_and(|ids| ids.contains(&p.id))
+                    || after
+                        .routed_sends
+                        .as_ref()
+                        .is_some_and(|sends| sends.contains(&p.owner)))
+        })
+    }
+
     /// Include every touched owner even if another member of the same
     /// gesture cannot project. The host uses this to fence partial retries.
     pub fn changed_automation_ids(
