@@ -2,8 +2,8 @@
 //! See the live routing contract and @blue/data's csd-live-routing.ts (MIT).
 use super::{
     COMPLETE, CompileError, Layout, LiveMixerCandidate, MAX_SITES, ProjectDocument, emit_bank,
-    emit_post, error, smooth_master, uses_reserved_names, validate_sample_rate,
-    validate_send_profile,
+    emit_post, error, shared_manual_layout, smooth_master, uses_reserved_names,
+    validate_sample_rate, validate_send_profile,
 };
 use crate::project::{
     EngineLiveState, EnginePlan, LiveControlError, MixerTap,
@@ -570,7 +570,7 @@ impl LiveMixerRoutingStartup {
                 plan.bind_ordinary_panners(&mut state);
             }
             // validate_controls checked the private launcher catalog. Bind only
-            // the dry shared routing companion to its project-beat clock.
+            // the shared routing companion to its project-beat clock.
             if self.shared && plan.shared_mixer.is_some() {
                 state.bind_shared_route_clock(
                     self.binding.0.clone(),
@@ -1246,7 +1246,7 @@ impl ProjectDocument {
         self.shared_routing(score, plan, false)
     }
 
-    /// Opt in to new processor tokens on the same initially dry launcher.
+    /// Opt in to new processor tokens on the same processor-free launcher.
     /// Keep the Send-only companion available for engines that decline this one.
     pub fn prepare_shared_cold_mixer_routing(
         &self,
@@ -1272,21 +1272,15 @@ impl ProjectDocument {
             || assignment.number().is_none()
             || !shared_source(&assignment.instrument.text)
             || !assignment.instrument.always_on.trim().is_empty()
-            || !mixer.enabled
-            || mixer.panning
-            || !mixer.subs.is_empty()
-            || mixer.sources.len() != 1
+            || !shared_manual_layout(mixer)
             || mixer.sources[0].name != assignment.id
-            || mixer.channels().any(|(_, strip)| {
-                strip.output != "Master" || strip.chains.iter().any(|chain| !chain.is_empty())
-            })
             || plan
                 .controls
                 .iter()
                 .any(|control| control.manual_locked || control.automation.is_some())
         {
             return Err(error(
-                "Shared routing requires the original dry stereo launcher and manual controls.",
+                "Shared routing requires the original stereo launcher with manual controls and either dry strips or one source Send to an empty Subchannel.",
             ));
         }
         self.prepare_routing(plan, true, cold, true)

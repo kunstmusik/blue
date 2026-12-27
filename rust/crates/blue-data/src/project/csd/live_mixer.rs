@@ -713,6 +713,33 @@ impl ProjectDocument {
     }
 }
 
+// A shared startup is either dry or has exactly one source Send to one
+// empty Subchannel. Keep this narrower than the running dynamic graph.
+pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
+    let [source] = mixer.sources.as_slice() else {
+        return false;
+    };
+    if !mixer.enabled
+        || mixer.panning
+        || mixer.channels().any(|(slot, channel)| {
+            channel.output != "Master"
+                || channel.automation.iter().any(|lane| lane.enabled)
+                || (slot != MixerChannelSlot::Source(0)
+                    && channel.chains.iter().any(|chain| !chain.is_empty()))
+        })
+    {
+        return false;
+    }
+    let mut entries = source.chains.iter().flatten();
+    match (mixer.subs.as_slice(), entries.next()) {
+        ([], None) => true,
+        ([sub], Some(Entry::Send(send))) => {
+            entries.next().is_none() && send.target == sub.name && !send.automation.enabled
+        }
+        _ => false,
+    }
+}
+
 fn bare_panned_mixer(mixer: &Mixer) -> bool {
     mixer.subs.is_empty()
         && mixer.channels().all(|(_, channel)| {

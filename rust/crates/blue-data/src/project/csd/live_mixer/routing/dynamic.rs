@@ -51,6 +51,7 @@ pub(super) struct Startup {
     switches: Vec<(bool, bool)>,
     revision: u32,
     pinned: Vec<(NodeId, String)>,
+    route_keys: Vec<String>,
     bindings: Vec<Binding>,
 }
 
@@ -95,6 +96,7 @@ impl Startup {
             switches: switches(mixer),
             revision: doc.revision,
             pinned,
+            route_keys: doc.dynamic_route_keys(),
             bindings: bindings(doc, mixer, strips, graph)?,
         })
     }
@@ -654,7 +656,74 @@ pub struct LiveMixerRoutingOwners {
     last_incarnation: u64,
 }
 
+impl ProjectDocument {
+    /// Ordered identities for comparing authored route revisions. Each
+    /// Subchannel precedes its own Sends, with Pre before Post on every strip.
+    pub fn dynamic_route_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        let Some(project) = self.project() else {
+            return keys;
+        };
+        for (slot, channel) in project.mixer.channels() {
+            if matches!(slot, MixerChannelSlot::Submix(_)) {
+                keys.push(self.mixer_channel_id(self.identities.mixer_channel_key(slot)));
+            }
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                let entries = self.identities.mixer_entry_keys(slot, tap);
+                for (&key, entry) in entries.iter().zip(&channel.chains[tap.slot()]) {
+                    if matches!(entry, Entry::Send(_)) {
+                        keys.push(self.mixer_entry_id(key));
+                    }
+                }
+            }
+        }
+        keys
+    }
+}
+
 impl LiveMixerRoutingStartup {
+    /// The authored identities at compilation, before any pending edits.
+    /// Fixed routing has no dynamic identity comparison.
+    pub fn dynamic_route_keys(&self) -> Option<Vec<String>> {
+        self.dynamic
+            .as_ref()
+            .map(|profile| profile.route_keys.clone())
+    }
+
+    /// Check restoration after a pending shared startup edit. Manual levels,
+    /// Send amounts and mute/solo gates have independent delivery paths.
+    pub fn matches_shared_startup_layout(&self, doc: &ProjectDocument) -> bool {
+        let Some(profile) = &self.dynamic else {
+            return false;
+        };
+        let Ok(project) = doc.compilable() else {
+            return false;
+        };
+        let mixer = &project.mixer;
+        if !self.shared
+            || !profile.matches(self)
+            || doc.document != self.strips.document
+            || doc.revision < profile.revision
+            || self.assignment_layout_changed(doc)
+            || !shared_manual_layout(mixer)
+        {
+            return false;
+        }
+        let keys = Keys::new(doc, mixer);
+        if keys.strips != self.strips.strip_keys || keys.sends != self.strips.send_keys {
+            return false;
+        }
+        // The only permitted destination is the same keyed Subchannel.
+        // Compare the source tap and switch even when its gate is closed.
+        for (tap, chain) in mixer.sources[0].chains.iter().enumerate() {
+            if let [Entry::Send(send)] = chain.as_slice() {
+                return self.graph.chains[tap] == [SEND_OFFSET]
+                    && self.startup_sends.get(&send.id) == Some(&send.enabled);
+            }
+        }
+        self.graph.sends.is_empty()
+    }
+
     pub fn dynamic_owners(&self) -> Option<LiveMixerRoutingOwners> {
         let profile = self.dynamic.as_ref()?;
         if !profile.matches(self) {

@@ -1,4 +1,6 @@
-use blue_data::project::{ClipHost, ProjectDocument};
+use blue_data::project::{
+    ClipHost, MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
+};
 
 fn launcher(number: u32) -> String {
     let study = include_str!("../../../fixtures/automation-gain.blue");
@@ -42,6 +44,8 @@ fn only_the_shared_mixer_changes_and_it_follows_the_writing_instrument() {
             assert!(routed.matches_shared_plan(&score, &plan));
             assert!(!routed.matches_plan(&plan));
             assert!(routed.is_dynamic());
+            assert!(doc.dynamic_route_keys().is_empty());
+            assert_eq!(routed.dynamic_route_keys(), Some(Vec::new()));
             routed.live_state(&plan, &doc).unwrap();
             let header = format!("\tinstr {mixer}\t;Blue Mixer Instrument");
             let prefix = stock.split_once(&header).unwrap().0;
@@ -273,12 +277,369 @@ fn score_first_preserves_duration_substitutions_in_both_global_scores() {
     }
 }
 
+fn mix(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
+    doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+        .unwrap()
+        .unwrap()
+}
+
+fn saved_send(tap: MixerTap) -> ProjectDocument {
+    let mut doc = load(&score_and_clips());
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: sub.id.clone(),
+            level: -12.,
+        },
+    );
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap,
+            destination: sub.id,
+        },
+    );
+    let source = &doc.mixer_snapshot().channels[0];
+    let entry = source.pre.iter().chain(&source.post).next().unwrap();
+    let parameter = entry.send.as_ref().unwrap().parameter_id.clone();
+    let target = entry.id.clone();
+    mix(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target,
+            amount: 0.375,
+        },
+    );
+    let reopened = load(&doc.project().unwrap().save_xml());
+    let source = &reopened.mixer_snapshot().channels[0];
+    let entry = source.pre.iter().chain(&source.post).next().unwrap();
+    assert_eq!(entry.send.as_ref().unwrap().parameter_id, parameter);
+    reopened
+}
+
+#[test]
+fn startup_route_keys_follow_authored_strip_and_tap_order_through_undo() {
+    for tap in [MixerTap::Pre, MixerTap::Post] {
+        let mut doc = saved_send(tap);
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let fixed = doc.prepare_live_mixer_routing(&ordinary).unwrap();
+        assert_eq!(fixed.dynamic_route_keys(), None);
+        let [source, sub, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let send = source.pre.iter().chain(&source.post).next().unwrap();
+        let saved = vec![send.id.clone(), sub.id.clone()];
+        assert_eq!(doc.dynamic_route_keys(), saved);
+        assert_eq!(startup.dynamic_route_keys().unwrap(), saved);
+        let addition = mix(&mut doc, MixerEdit::AddSubchannel {});
+        let second = doc.mixer_snapshot().channels[2].id.clone();
+        let source_send = mix(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: source.id,
+                tap: if tap == MixerTap::Post {
+                    MixerTap::Pre
+                } else {
+                    MixerTap::Post
+                },
+                destination: second.clone(),
+            },
+        );
+        let sub_send = mix(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: sub.id.clone(),
+                tap: MixerTap::Post,
+                destination: master.id,
+            },
+        );
+        let [source, sub, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+        assert_eq!(
+            doc.dynamic_route_keys(),
+            [
+                source.pre[0].id.clone(),
+                source.post[0].id.clone(),
+                sub.id,
+                sub.post[0].id.clone(),
+                second
+            ]
+        );
+        assert_eq!(startup.dynamic_route_keys().unwrap(), saved);
+        for change in [sub_send, source_send, addition] {
+            doc.replay(&change.inverse).unwrap();
+        }
+        assert_eq!(
+            doc.dynamic_route_keys(),
+            startup.dynamic_route_keys().unwrap()
+        );
+    }
+}
+
+#[test]
+fn saved_source_send_keeps_its_compiled_slot_alongside_a_new_path() {
+    for tap in [MixerTap::Pre, MixerTap::Post] {
+        let doc = saved_send(tap);
+        let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let entry = source.pre.iter().chain(&source.post).next().unwrap();
+        let parameter = &entry.send.as_ref().unwrap().parameter_id;
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        for metering in [true, false] {
+            let (score, plan) = doc.prepare_clips(metering, Default::default()).unwrap();
+            assert_eq!(
+                ordinary.can_share_mixer_with_launcher(&doc, &plan),
+                !metering
+            );
+            let stock = &score.startup.csd_text;
+            let (prefix, _) = stock.split_once("\tinstr BlueMixer").unwrap();
+            assert!(prefix.contains("ga_bluemix_0_0 +="));
+            let plain = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+            let cold = doc
+                .prepare_shared_cold_mixer_routing(&score, &plan)
+                .unwrap();
+            for startup in [plain, cold] {
+                assert!(startup.matches_shared_plan(&score, &plan));
+                assert!(startup.matches_shared_startup_layout(&doc));
+                assert!(startup.csd_text.starts_with(prefix));
+                assert!(
+                    startup
+                        .csd_text
+                        .ends_with(stock.split_once("<CsScore>").unwrap().1)
+                );
+                assert_eq!(startup.graph.strips[1].level_db, -12.);
+                assert_eq!(startup.graph.sends[0].destination, 1);
+                assert_eq!(startup.graph.sends[0].amount, 0.375);
+                assert_eq!(startup.send_token(&entry.id), Some(1024));
+                let owners = startup.dynamic_owners().unwrap();
+                let [saved] = owners.controls() else {
+                    panic!("expected one compiled Send")
+                };
+                assert_eq!((&saved.owner, &saved.parameter_id), (&entry.id, parameter));
+                assert_eq!(
+                    (saved.token, saved.incarnation, saved.amount),
+                    (1024, 1, 0.375)
+                );
+                let state = startup.live_state(&plan, &doc).unwrap();
+                assert!(state.dynamic_preview(&entry.id, parameter, 0.5));
+                let level = doc.mixer_control_parameter_id(&sub.id, None).unwrap();
+                assert!(state.manual_preview(&sub.id, level, -3.).is_ok());
+                assert!(!state.dynamic_preview(&sub.id, level, -3.));
+                let mut changed = doc.clone();
+                mix(&mut changed, MixerEdit::AddSubchannel {});
+                let destination = changed.mixer_snapshot().channels[2].id.clone();
+                mix(
+                    &mut changed,
+                    MixerEdit::AddSend {
+                        channel: source.id.clone(),
+                        tap: MixerTap::Pre,
+                        destination,
+                    },
+                );
+                let next = changed
+                    .live_mixer_routing_update(&startup)
+                    .unwrap()
+                    .resolve_dynamic(&owners, 8, 8)
+                    .unwrap();
+                assert_eq!(next.controls().len(), 3);
+                assert!(next.controls().contains(saved));
+                assert!(
+                    next.controls()
+                        .iter()
+                        .filter(|t| *t != saved)
+                        .all(|t| t.incarnation > 1)
+                );
+            }
+            assert_eq!(&plan.playback.csd_text, stock);
+            assert_eq!(
+                plan.playback.mixer_gate_bindings.as_ref().unwrap().gates,
+                score.startup.mixer_gate_bindings.as_ref().unwrap().gates
+            );
+            if metering {
+                let mut wrong = plan.clone();
+                wrong.playback.meter_binding_map = None;
+                assert!(doc.prepare_shared_mixer_routing(&score, &wrong).is_err());
+            }
+            assert_eq!(plan.playback.meter_binding_map.is_some(), metering);
+            let mut changed = plan.clone();
+            changed
+                .controls
+                .iter_mut()
+                .find(|c| c.parameter_id == *parameter)
+                .unwrap()
+                .value = 0.625;
+            assert!(doc.prepare_shared_mixer_routing(&score, &changed).is_err());
+        }
+    }
+}
+
+#[test]
+fn saved_pre_and_post_send_companions_match_stock_gates_by_identity() {
+    for (tap, name) in [(MixerTap::Pre, "pre"), (MixerTap::Post, "post")] {
+        let saved = saved_send(tap);
+        let [source, sub, _] = saved.mixer_snapshot().channels.try_into().unwrap();
+        let entry = source.pre.iter().chain(&source.post).next().unwrap();
+        let send_key = format!("send:{}", entry.send.as_ref().unwrap().parameter_id);
+        // Send, source output, Subchannel output, Master output.
+        for (case, edit, expected) in [
+            (
+                "source muted",
+                MixerEdit::SetChannelGates {
+                    target: source.id.clone(),
+                    muted: Some(true),
+                    solo: None,
+                },
+                [0, 0, 1, 1],
+            ),
+            (
+                "Subchannel solo",
+                MixerEdit::SetChannelGates {
+                    target: sub.id.clone(),
+                    muted: None,
+                    solo: Some(true),
+                },
+                [1, 0, 1, 1],
+            ),
+            (
+                "disabled Send",
+                MixerEdit::SetEntryEnabled {
+                    target: entry.id.clone(),
+                    enabled: false,
+                },
+                [0, 1, 1, 1],
+            ),
+        ] {
+            let enabled = !matches!(edit, MixerEdit::SetEntryEnabled { enabled: false, .. });
+            let mut doc = saved.clone();
+            mix(&mut doc, edit);
+            let doc = load(&doc.project().unwrap().save_xml());
+            let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+            let stock = &score.startup.mixer_gate_bindings.as_ref().unwrap().gates;
+            assert_eq!(stock.len(), 4);
+            let initial = |key: &str| {
+                stock
+                    .iter()
+                    .find(|gate| gate.locator.entry_identity == key)
+                    .unwrap()
+            };
+            let send = initial(&send_key);
+            assert_eq!(send.locator.chain_kind, Some(name));
+            assert_eq!(send.locator.target_name.as_deref(), Some(sub.name.as_str()));
+            let channels = doc.mixer_snapshot().channels;
+            let output = |index: usize| {
+                let id = doc
+                    .mixer_control_parameter_id(&channels[index].id, None)
+                    .unwrap();
+                initial(&format!("output:{id}")).initial
+            };
+            let gates = [send.initial, output(0), output(1), output(2)];
+            assert_eq!(gates, expected, "{name} {case}");
+            for startup in [
+                doc.prepare_shared_mixer_routing(&score, &plan).unwrap(),
+                doc.prepare_shared_cold_mixer_routing(&score, &plan)
+                    .unwrap(),
+            ] {
+                let graph = startup.graph;
+                assert_eq!(graph.sends[0].enabled, enabled);
+                assert_eq!(
+                    [
+                        graph.sends[0].gate,
+                        graph.strips[0].gate,
+                        graph.strips[1].gate,
+                        graph.strips[2].gate
+                    ],
+                    gates.map(f64::from),
+                    "{name} {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts() {
+    let mut doc = saved_send(MixerTap::Post);
+    let [source, sub, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let send = source.post[0].id.clone();
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: send.clone(),
+            amount: 0.25,
+        },
+    );
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: sub.id.clone(),
+            level: -6.,
+        },
+    );
+    assert!(startup.matches_shared_startup_layout(&doc));
+    assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
+    for edit in [
+        MixerEdit::MoveEntry {
+            target: send.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+        MixerEdit::SetEntryEnabled {
+            target: send.clone(),
+            enabled: false,
+        },
+        MixerEdit::SetSendDestination {
+            target: send.clone(),
+            destination: master.id,
+        },
+        MixerEdit::SetOutput {
+            target: source.id.clone(),
+            destination: sub.id.clone(),
+        },
+        MixerEdit::AddSubchannel {},
+        MixerEdit::SetPanningEnabled { enabled: true },
+        MixerEdit::AddSend {
+            channel: source.id.clone(),
+            tap: MixerTap::Pre,
+            destination: sub.id.clone(),
+        },
+    ] {
+        let supported = matches!(
+            edit,
+            MixerEdit::MoveEntry { .. } | MixerEdit::SetEntryEnabled { .. }
+        );
+        let change = mix(&mut doc, edit);
+        assert!(!startup.matches_shared_startup_layout(&doc));
+        if !supported {
+            let (other, fresh) = doc.prepare_clips(false, Default::default()).unwrap();
+            assert!(doc.prepare_shared_mixer_routing(&other, &fresh).is_err());
+            assert!(
+                doc.prepare_shared_cold_mixer_routing(&other, &fresh)
+                    .is_err()
+            );
+        }
+        doc.replay(&change.inverse).unwrap();
+        assert!(startup.matches_shared_startup_layout(&doc));
+    }
+    mix(&mut doc, MixerEdit::RemoveEntry { target: send });
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap: MixerTap::Post,
+            destination: sub.id,
+        },
+    );
+    assert!(!startup.matches_shared_startup_layout(&doc));
+}
+
 mod route_curves {
     use super::*;
     use blue_data::project::{
         AutomationEdit, DynamicMixerKind, DynamicMixerTarget, LiveControlError,
-        LiveMixerRoutingOwners, LiveMixerRoutingStartup, MixerEdit, MixerTap, ProjectChange,
-        ProjectOperation,
+        LiveMixerRoutingOwners, LiveMixerRoutingStartup,
     };
 
     fn study() -> ProjectDocument {
@@ -298,12 +659,6 @@ mod route_curves {
                 "<renderStartTime>1</renderStartTime><renderEndTime>3</renderEndTime></blueData>",
             );
         load(&xml)
-    }
-
-    fn mix(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
-        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
-            .unwrap()
-            .unwrap()
     }
 
     fn edit(doc: &mut ProjectDocument, edit: AutomationEdit) -> ProjectChange {
