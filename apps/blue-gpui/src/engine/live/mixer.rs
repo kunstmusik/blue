@@ -16,6 +16,9 @@ use std::sync::{
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {
+    // Authored positions can look identical after replacing a return or Send.
+    // The host alone assigns physical slots and incarnations.
+    dynamic_keys: Option<Vec<String>>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -49,6 +52,20 @@ pub(super) fn routes(
     // Retain is a request to leave the installed rack alone, even when
     // the model last projected a different rack before rejection.
     Some(Routes {
+        dynamic_keys: candidate.is_dynamic().then(|| {
+            let mut keys = Vec::new();
+            for strip in doc.mixer_snapshot().channels {
+                if strip.kind == MixerChannelKind::Submix {
+                    keys.push(strip.id);
+                }
+                for entry in strip.pre.into_iter().chain(strip.post) {
+                    if entry.send.is_some() {
+                        keys.push(entry.id);
+                    }
+                }
+            }
+            keys
+        }),
         parked: candidate.parked_return(),
         pinned_taps: candidate.pinned_send_taps().to_vec(),
         graph: candidate.graph().clone(),
@@ -75,15 +92,20 @@ pub(super) fn rack(queue: &Queue, doc: &ProjectDocument) -> Rack {
     })
 }
 
-/// Whether the route owner has nothing new to hear. Strip levels are the
-/// ordinary writer's, so they don't count.
+/// Only fresh returns read levels from the route graph. The ordinary
+/// writer retains the compiled source, Master and fixed return faders.
 fn same_routes(a: &Routes, b: &Routes) -> bool {
     let unlevelled = |graph: &LiveMixerRoutingGraph| {
         let mut graph = graph.clone();
-        graph.strips.iter_mut().for_each(|s| s.level_db = 0.0);
+        for strip in &mut graph.strips {
+            if a.dynamic_keys.is_none() || strip.role != 1 {
+                strip.level_db = 0.;
+            }
+        }
         graph
     };
-    a.parked == b.parked
+    a.dynamic_keys == b.dynamic_keys
+        && a.parked == b.parked
         && a.return_decision.is_some() == b.return_decision.is_some()
         && a.pinned_taps == b.pinned_taps
         && a.mutes == b.mutes
@@ -167,7 +189,17 @@ impl MixerStartup {
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
             Err(_) => return Ok(None),
         };
-        let routing = match doc.prepare_live_mixer_routing(plan) {
+        // Start with an empty rack. Existing Send previews and Master Post
+        // control owners retain their established fixed delivery path.
+        let empty = doc.mixer_snapshot().channels.iter().all(|strip| {
+            strip.kind != MixerChannelKind::Submix && strip.pre.is_empty() && strip.post.is_empty()
+        });
+        let routed = if empty {
+            doc.prepare_dynamic_mixer_routing(plan)
+        } else {
+            doc.prepare_live_mixer_routing(plan)
+        };
+        let routing = match routed {
             Ok(routing) => routing,
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
             Err(_) => return Ok(Some(Self::Effects(fixed))),
@@ -254,9 +286,31 @@ impl super::Desired {
         layout: Arc<LiveMixerRoutingStartup>,
         doc: &ProjectDocument,
         next: Option<Routes>,
+        switches_changed: bool,
     ) -> Result<(), String> {
         if !matches!(self.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
+        }
+        if layout.is_dynamic() && next.is_none() {
+            // A folded preparation edit can contain both an unsupported
+            // assignment and a switch for an existing audible channel.
+            self.notice = Some(super::DEFERRED.into());
+            if !switches_changed {
+                return Ok(());
+            }
+            self.routed_queued = None;
+            let switches = doc
+                .live_mixer_routing_gates(&layout)
+                .map_err(|e| e.to_string())?;
+            self.queue_route(
+                layout,
+                Box::new(doc.clone()),
+                true,
+                true,
+                Some(Box::new(switches)),
+            )?;
+            self.changed = true;
+            return Ok(());
         }
         if let (Some(last), Some(next)) = (&self.routed_queued, &next)
             && same_routes(last, next)
@@ -305,7 +359,9 @@ impl super::Desired {
         // decision and the route that it must follow, even under pressure.
         // Only that revision can authorize its gate, tap or destination
         // change. These barriers share the hard 128-write bound below.
-        if !replace && routes >= 4 {
+        // Keep dynamic barriers intact: dropping one can undo a close,
+        // change an owner lifetime or reorder a level across a control.
+        if !layout.is_dynamic() && !replace && routes >= 4 {
             let count = self.pending.len();
             let ordinary = |i| matches!(self.pending.get(i), Some(Pending::Routing(r)) if !protected(&r.decision));
             let superseded = (0..count).find(|&i| {
@@ -396,8 +452,21 @@ impl Live {
         }
         if let Some(layout) = routing {
             let gate = kind == LiveEdit::Gates;
-            let barrier = gate || kind == LiveEdit::MixerSendEnabled;
-            desired.queue_route(layout, snapshot, gate, barrier, return_decision(&routes))?;
+            if layout.is_dynamic() && !gate && (routes.is_none() || next.is_err()) {
+                return Err("This edit needs a different Mixer compilation.".into());
+            }
+            let barrier = gate || kind == LiveEdit::MixerSendEnabled || layout.is_dynamic();
+            let decision = if gate && layout.is_dynamic() {
+                // The worker applies only the switches to the last accepted
+                // graph, even if other edits are waiting for playback.
+                Some(Box::new(
+                    doc.live_mixer_routing_gates(&layout)
+                        .map_err(|err| err.to_string())?,
+                ))
+            } else {
+                return_decision(&routes)
+            };
+            desired.queue_route(layout, snapshot, gate, barrier, decision)?;
             desired.routed_queued = routes.or(desired.routed_queued.take());
         } else {
             desired
@@ -473,37 +542,54 @@ impl Queue {
         };
         state.awaiting_mixer = false;
         state.unadmitted = None;
+        state.admission_switches.clear();
+    }
+}
+
+impl super::Desired {
+    pub(super) fn has_new_switch(&self) -> bool {
+        self.unadmitted.is_some()
+            && matches!(self.pending.back(), Some(Pending::Controls(batch)) if batch.gates.is_some())
+            && self
+                .admission_switches
+                .last()
+                .is_none_or(|(at, _)| *at != self.pending.len())
     }
 
-    /// The admitted routing. Switches made before admission can't reach it as
-    /// ordinary writes, so meanwhile keep the newest project for it to
-    /// publish. One lock, so admission can't fall between the two.
-    pub(super) fn routing_or_remember(
-        &self,
+    /// Record the same revision as the pending controls, under the queue
+    /// lock. Score preparation can fold switches into a single Compiled edit.
+    pub(super) fn remember_mixer(
+        &mut self,
         doc: &ProjectDocument,
         kind: LiveEdit,
-    ) -> Option<Arc<LiveMixerRoutingStartup>> {
-        let mut state = self.desired().ok()?;
+        previous_switch: bool,
+    ) {
         let switch = matches!(
             kind,
-            LiveEdit::Gates
+            LiveEdit::Compiled
+                | LiveEdit::Gates
                 | LiveEdit::Bypass
                 | LiveEdit::MixerSendEnabled
                 | LiveEdit::MixerSendAmount
                 | LiveEdit::MixerEffects
                 | LiveEdit::MixerRouting
+                | LiveEdit::MixerStructure
                 | LiveEdit::Mixed { .. }
         );
-        if state.awaiting_mixer && (switch || state.unadmitted.is_some()) {
-            state.unadmitted = Some(Box::new(doc.clone()));
+        if self.awaiting_mixer && (switch || self.unadmitted.is_some()) {
+            if previous_switch && let Some(previous) = self.unadmitted.take() {
+                self.admission_switches.push((self.pending.len(), previous));
+            }
+            self.unadmitted = Some(Box::new(doc.clone()));
             #[cfg(test)]
             {
-                state.snapshots += 1;
+                self.snapshots += 1;
             }
         }
-        state.routing.clone()
     }
+}
 
+impl Queue {
     pub(super) fn routing(&self) -> Option<Arc<LiveMixerRoutingStartup>> {
         self.desired().ok()?.routing.clone()
     }
@@ -521,6 +607,7 @@ impl Queue {
             .clone(),
         );
         let unadmitted = state.unadmitted.take();
+        let switches = std::mem::take(&mut state.admission_switches);
         let MixerStartup::Routing(route, ..) = startup else {
             if let MixerStartup::Effects(fixed) = startup {
                 state.master_pre_owner = fixed.master_pre_owner().map(str::to_owned);
@@ -548,6 +635,7 @@ impl Queue {
         state.routed_queued = match &unadmitted {
             Some(document) => routes(self, route, document),
             None => Some(Routes {
+                dynamic_keys: route.is_dynamic().then(Vec::new),
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -564,21 +652,43 @@ impl Queue {
                 update.values.retain(|value| !route.owns_send(&value.owner));
             }
         }
+        // Keep an earlier mute before a later gain change. Insert in
+        // reverse order so the original queue positions remain valid.
+        if route.is_dynamic() {
+            for (at, document) in switches.into_iter().rev() {
+                let Ok(switch) = document.live_mixer_routing_gates(route) else {
+                    state.notice = Some(super::DEFERRED.into());
+                    continue;
+                };
+                let update = RoutingUpdate {
+                    decision: Some(Box::new(switch)),
+                    block_open: false,
+                    layout: route.clone(),
+                    desired: Arc::new(AtomicU32::new(document.revision())),
+                    document,
+                    gate: true,
+                    barrier: true,
+                };
+                let offset = at.min(state.pending.len());
+                state.pending.insert(offset, Pending::Routing(update));
+            }
+        }
         if let Some(document) = unadmitted {
-            let desired = state.routing_fence.get_or_insert_with(Default::default);
-            let desired = desired.clone();
-            desired.store(document.revision(), Ordering::Release);
-            state.routing_fence = None;
-            let decision = return_decision(&state.routed_queued);
-            state.pending.push_back(Pending::Routing(RoutingUpdate {
-                decision,
-                block_open: false,
-                layout: route.clone(),
-                document,
-                desired,
-                gate: true,
-                barrier: true,
-            }));
+            let decision = if route.is_dynamic() && state.routed_queued.is_none() {
+                state.notice = Some(super::DEFERRED.into());
+                let Ok(switch) = document.live_mixer_routing_gates(route) else {
+                    return;
+                };
+                Some(Box::new(switch))
+            } else {
+                return_decision(&state.routed_queued)
+            };
+            if state
+                .queue_route(route.clone(), document, true, true, decision)
+                .is_err()
+            {
+                state.notice = Some(super::DEFERRED.into());
+            }
             state.changed = true;
         }
     }
@@ -714,10 +824,16 @@ impl Queue {
             return Ok(());
         }
         let mut deferred_definition = false;
+        // The final startup image may combine controls and gates. If
+        // attenuation failed, keep only closures on the confirmed buses.
         let candidate = match decision {
+            _ if gate && block_open && layout.is_dynamic() => {
+                self.compiled(document.live_mixer_routing_gates(&layout))
+            }
             Some(proposal) => Ok(*proposal),
             None => self.compiled(document.live_mixer_routing_update(&layout)),
         };
+        let gates_only = candidate.as_ref().is_ok_and(|c| c.gates_only());
         self.delivery_check()?;
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
@@ -737,9 +853,13 @@ impl Queue {
                         state.return_transferred,
                     )
                 };
-                candidate
-                    .resolve_confirmed_routes(&confirmed_graph, &mutes, transferred)
-                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                // Dynamic candidates are in authored order. The host resolves
+                // them once against the most recent confirmed identities.
+                if !candidate.is_dynamic() {
+                    candidate
+                        .resolve_confirmed_routes(&confirmed_graph, &mutes, transferred)
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                }
                 let transferred = candidate.transferred_after_receipt(transferred);
                 let mutes = candidate.strip_mutes().to_vec();
                 let rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
@@ -747,7 +867,11 @@ impl Queue {
                     self.check_open(next, block_open)?;
                 }
                 let graph = candidate.graph().clone();
-                if block_open && opens_gate(&confirmed_graph, &graph) {
+                if block_open && gates_only {
+                    candidate.restrict_gate_openings();
+                } else if block_open
+                    && (layout.is_dynamic() || opens_gate(&confirmed_graph, &graph))
+                {
                     return Err(DeliveryError::Rejected(
                         "Mixer gates cannot open because a control value was declined.".into(),
                     ));
@@ -758,6 +882,11 @@ impl Queue {
             });
         // What the engine applied is audible even if a newer edit superseded it.
         let outcome = outcome.and_then(|(applied, graph, rack, mutes, transferred)| {
+            // Gate-only requests are resolved by the host against its
+            // confirmed graph. Never install the placeholder as a receipt.
+            if gates_only {
+                return Ok(applied);
+            }
             let mut state = self.desired().map_err(delivery_failure)?;
             // A mute under Solo can be a confirmed no-op on the wire.
             state.confirmed_mutes = mutes;
@@ -783,13 +912,16 @@ impl Queue {
                         .any(|p| p.binding.is_some() && !p.enabled);
                     state.audible_rack = Some(rack);
                 }
-                state.applied_routed = Some(
-                    graph
-                        .sends
-                        .iter()
-                        .map(|send| (send.token, send.amount))
-                        .collect(),
-                );
+                // Only startup Sends have previewable token addresses.
+                if !layout.is_dynamic() {
+                    state.applied_routed = Some(
+                        graph
+                            .sends
+                            .iter()
+                            .map(|send| (send.token, send.amount))
+                            .collect(),
+                    );
+                }
                 state.audible_graph = Some(graph);
             }
             Ok(applied)
@@ -911,6 +1043,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    mod dynamic;
     mod gain_automation;
     mod return_removal;
     use super::*;
@@ -1442,9 +1575,11 @@ mod tests {
         );
         let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
         let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
-        let admitted = MixerStartup::prepare(&doc, &plan).unwrap();
+        // Explicitly exercise fixed fallback even when a native worker
+        // would also offer dynamic routing for this initially empty rack.
+        let admitted = MixerStartup::Effects(doc.prepare_live_mixer_startup(&plan).unwrap());
         let MixerStartup::Effects(startup) = &admitted else {
-            panic!()
+            unreachable!()
         };
         let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
         let queue = live.queue();
@@ -4845,7 +4980,10 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                 };
                 // Keep the change, or what redoes it, once the pass has it.
                 let (change, forward) = change.unwrap();
-                let kind = change.inverse.live_edit().unwrap();
+                let kind = match change.inverse.live_edit().unwrap() {
+                    LiveEdit::MixerStructure => LiveEdit::Compiled,
+                    other => other,
+                };
                 pass.follow(&change);
                 if forward {
                     pass.applied.push(change);
@@ -4904,6 +5042,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                         (Some(graph), rack) => {
                             if kind == LiveEdit::Compiled {
                                 let before = Routes {
+                                    dynamic_keys: None,
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],
@@ -4912,6 +5051,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                                     mutes: prior_mutes,
                                 };
                                 let after = Routes {
+                                    dynamic_keys: None,
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],

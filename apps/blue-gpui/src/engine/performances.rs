@@ -45,9 +45,10 @@ impl Player {
                         panic!("startup: {error}");
                     }
                     let startup = live::MixerStartup::prepare(document, &plan).unwrap();
-                    if let Err(error) = document.prepare_live_mixer_routing(&plan) {
-                        panic!("routing: {error}");
-                    }
+                    assert!(
+                        matches!(&startup, live::MixerStartup::Routing(..)),
+                        "test expected a negotiated routing companion"
+                    );
                     live.queue().activate_mixer(&startup);
                     if let live::MixerStartup::Routing(layout, _, state) = startup {
                         live.routed = Some((layout, state));

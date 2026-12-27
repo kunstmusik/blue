@@ -31,6 +31,8 @@ pub enum LiveEdit {
     Stored,
     MixerEffects,
     MixerRouting,
+    /// Return and Send topology outside the fixed companion's move policy.
+    MixerStructure,
     MixerSendAmount,
     MixerSendEnabled,
     Automation,
@@ -211,21 +213,26 @@ impl UndoOperation {
                 MixerEdit::RenameSubchannel { .. } | MixerEdit::RenameGroup { .. } => {
                     Some(LiveEdit::Stored)
                 }
-                // The pass keeps the strips, effects and Sends it compiled.
-                // These are heard at the next Play. No arm may be a wildcard,
-                // so that no Mixer edit can end a pass.
+                MixerEdit::MoveEntry { target, .. }
+                | MixerEdit::MoveEntryTo { target, .. }
+                | MixerEdit::RemoveEntry { target }
+                    if mixer_send(document, target) =>
+                {
+                    Some(LiveEdit::MixerStructure)
+                }
                 MixerEdit::AddSubchannel {}
                 | MixerEdit::RemoveSubchannel { .. }
-                | MixerEdit::MoveEntry { .. }
+                | MixerEdit::AddSend { .. }
+                | MixerEdit::MoveSend { .. }
+                | MixerEdit::DuplicateSend { .. }
+                | MixerEdit::PasteSend { .. } => Some(LiveEdit::MixerStructure),
+                // Other effect sites keep their compiled definitions.
+                MixerEdit::MoveEntry { .. }
                 | MixerEdit::MoveEntryTo { .. }
                 | MixerEdit::RemoveEntry { .. }
                 | MixerEdit::AddEffect { .. }
                 | MixerEdit::DuplicateEffect { .. }
-                | MixerEdit::PasteEffect { .. }
-                | MixerEdit::AddSend { .. }
-                | MixerEdit::MoveSend { .. }
-                | MixerEdit::DuplicateSend { .. }
-                | MixerEdit::PasteSend { .. } => Some(LiveEdit::Compiled),
+                | MixerEdit::PasteEffect { .. } => Some(LiveEdit::Compiled),
             },
             Self::Layer {
                 target,

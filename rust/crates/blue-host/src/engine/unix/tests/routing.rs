@@ -79,7 +79,13 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-dynamic" {
+            if mode == "routing-dynamic-gates" {
+                let mut expected = graph(2);
+                if self.audible == 0 {
+                    expected.strips[0].gate = 0.0;
+                }
+                assert_eq!(proposed_graph, graph_bytes(expected));
+            } else if mode == "routing-dynamic" {
                 // The new return is third in authored order but occupies
                 // the fourth physical slot. Master must remain at slot 2.
                 assert_eq!(proposed_graph.len(), 2 + 4 * 37 + 2);
@@ -144,6 +150,7 @@ impl Script {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
+            0x48 if mode == "routing-dynamic-gates" && request == 2 => 7,
             0x48 if matches!(
                 mode,
                 "routing-reject" | "routing-pre-retry" | "routing-dynamic"
@@ -824,13 +831,17 @@ fn stale_send_preview_checks_the_acknowledged_tap_after_a_move() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
-#[test]
-#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
-fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_it() {
-    use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
-
-    let private = Private::new().unwrap();
-    let (config, trace) = scripted(&private, "routing-dynamic");
+fn dynamic_session(
+    private: &Private,
+    mode: &str,
+) -> (
+    EngineSession,
+    blue_data::project::ProjectDocument,
+    blue_data::project::LiveMixerRoutingStartup,
+    std::path::PathBuf,
+) {
+    use blue_data::project::ProjectDocument;
+    let (config, trace) = scripted(private, mode);
     let mut doc = ProjectDocument::default();
     let xml = include_str!("../../../../../../fixtures/automation-gain.blue").replace(
         "<channel>\n      <name>Master</name>",
@@ -851,6 +862,59 @@ fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_i
     )
     .unwrap();
     run.routing_binding = Some(startup.binding());
+    (run, doc, startup, trace)
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn restoring_the_confirmed_mute_allows_a_fresh_unmute_after_native_decline() {
+    use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+
+    let private = Private::new().unwrap();
+    let (mut run, mut doc, startup, trace) = dynamic_session(&private, "routing-dynamic-gates");
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let set_mute = |doc: &mut ProjectDocument, muted| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(
+            MixerEdit::SetChannelGates {
+                target: source.clone(),
+                muted: Some(muted),
+                solo: None,
+            },
+        )))
+        .unwrap()
+        .unwrap()
+    };
+    let mut publish = |doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_gates(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+    };
+    set_mute(&mut doc, true);
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 1);
+    let declined = set_mute(&mut doc, false);
+    assert!(matches!(publish(&doc), Err(DeliveryError::Rejected(_))));
+    doc.replay(&declined.inverse).unwrap();
+    assert!(publish(&doc).unwrap().is_none());
+    set_mute(&mut doc, false);
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 2);
+    run.stop().unwrap();
+    let writes: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|code| (0x48..=0x4c).contains(code))
+        .collect();
+    assert_eq!(writes, [0x48, 0x49, 0x48, 0x48, 0x49]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_it() {
+    use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+
+    let private = Private::new().unwrap();
+    let (mut run, mut doc, startup, trace) = dynamic_session(&private, "routing-dynamic");
     let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
         run.publish_current_routing_and_effect(
             doc.live_mixer_routing_update(&startup).unwrap(),
@@ -870,6 +934,18 @@ fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_i
     // An unrelated edit cannot retry the refused opening. A return
     // to the acknowledged topology clears the fence without a wire write.
     let source = doc.mixer_snapshot().channels[0].id.clone();
+    // The gate projection ignores the declined new return. An exact
+    // switch match cannot clear a refusal of the topology itself.
+    let another = edit(&mut doc, MixerEdit::AddSubchannel {});
+    assert!(
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_gates(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+        .unwrap()
+        .is_none()
+    );
+    doc.replay(&another.inverse).unwrap();
     let level = edit(
         &mut doc,
         MixerEdit::SetChannelLevel {

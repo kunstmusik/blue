@@ -639,6 +639,10 @@ impl ProjectHistory {
         use blue_data::project::LiveEdit::{self, *};
         let parts = |kind| match kind {
             Compiled => Some((true, false, false)),
+            // A pure route edit keeps its own classification. When a draft
+            // or another edit shares the step, retain the replay warning
+            // unless every constituent is known to be live.
+            MixerStructure => Some((true, true, false)),
             Manual | Gates | Bypass | Automation | MixerSendAmount | MixerSendEnabled => {
                 Some((false, false, false))
             }
@@ -994,7 +998,7 @@ mod tests {
             history.adopt(copy, inverse, kinds, "Tool edit").unwrap();
             let whole = Some(LiveEdit::Mixed {
                 structural,
-                routes: false,
+                routes: structural,
                 effects: false,
             });
             assert_eq!(history.live_change(false), whole);

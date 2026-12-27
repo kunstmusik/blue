@@ -106,6 +106,9 @@ pub struct EngineLiveState {
     uncompiled: Vec<String>,
     waiting_rack: Option<u64>,
     routed_sends: Option<Arc<HashSet<String>>>,
+    /// Only a return created during this run has a native fader. Its pan
+    /// controls and the compiled faders still follow their ordinary policy.
+    routed_levels: HashMap<String, String>,
     /// Only startup owners still on their compiled strip and tap may preview.
     previewable_sends: HashSet<String>,
     machines: Arc<Machines>,
@@ -394,6 +397,7 @@ impl EnginePlan {
             uncompiled,
             waiting_rack: None,
             routed_sends: None,
+            routed_levels: HashMap::new(),
             previewable_sends: HashSet::new(),
         })
     }
@@ -733,6 +737,17 @@ impl EngineLiveState {
         })
     }
 
+    /// A folded edit may change a strip switch while its new routing
+    /// cannot be installed. Only switches on surviving owners qualify.
+    pub fn mixer_switches_changed(&self, after: &Self) -> bool {
+        Arc::ptr_eq(&self.generation, &after.generation)
+            && after.switches.iter().any(|(id, now)| {
+                self.switches
+                    .get(id)
+                    .is_some_and(|old| old.value() != now.value())
+            })
+    }
+
     /// Compare a later projection of this pass, keeping no traffic for a
     /// return to the same effective gate vector. Read values only from the
     /// later state. A value without a write is reported, never a reason to
@@ -798,6 +813,7 @@ impl EngineLiveState {
             }
             let value = current.manual.unwrap_or(current.fixed);
             if old.manual.unwrap_or(old.fixed) == value
+                || after.routed_levels.get(&current.owner) == Some(&current.id)
                 || after
                     .routed_sends
                     .as_ref()
@@ -894,6 +910,24 @@ impl EngineLiveState {
         self.waiting_rack = rack;
         self.uncompiled.extend(routes);
         self
+    }
+
+    /// Applied only after the entire authored routing candidate qualifies.
+    /// The graph takes all Sends, all switches and the new returns' levels.
+    /// Keep their parameters for identity and automation comparisons without
+    /// inventing any preview channels or ordinary control writers.
+    pub(in crate::project) fn with_dynamic_routes(
+        mut self,
+        sends: HashSet<String>,
+        levels: HashMap<String, String>,
+    ) -> Self {
+        self.routed_levels = levels;
+        self.uncompiled.retain(|entry| !entry.starts_with("send:"));
+        for switch in self.switches.values_mut() {
+            switch.heard = true;
+            switch.unheard_sound = None;
+        }
+        self.with_native_routes(Arc::new(sends), HashSet::new())
     }
 
     pub(in crate::project) fn with_native_routes(

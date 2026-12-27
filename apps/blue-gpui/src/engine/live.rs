@@ -87,6 +87,7 @@ fn needs_replay(kind: LiveEdit) -> bool {
     matches!(
         kind,
         LiveEdit::Compiled
+            | LiveEdit::MixerStructure
             | LiveEdit::Mixed {
                 structural: true,
                 ..
@@ -143,6 +144,9 @@ struct Desired {
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
     /// The project as edited while a live mixer was not yet admitted.
     unadmitted: Option<Box<ProjectDocument>>,
+    /// Earlier switches separated from the final pre-admission image by
+    /// controls. Their positions refer to the undrained startup queue.
+    admission_switches: Vec<(usize, Box<ProjectDocument>)>,
     /// A live mixer is being prepared for this pass and not yet admitted.
     awaiting_mixer: bool,
     #[cfg(test)]
@@ -455,9 +459,35 @@ impl Live {
     }
 
     fn try_commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
-        let routing = self.queue.routing_or_remember(doc, kind);
-        self.queue.check()?;
+        let routing = {
+            let mut desired = self.queue.desired()?;
+            // These two commands have no ordinary write. Admission will
+            // consume the snapshot or retain the existing fallback notice.
+            if desired.awaiting_mixer
+                && matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting)
+            {
+                let previous_switch = desired.has_new_switch();
+                desired.remember_mixer(doc, kind, previous_switch);
+                return Err("The live mixer has not been admitted yet.".into());
+            }
+            desired.routing.clone()
+        };
+        self.try_commit_with_routing(doc, kind, routing)
+    }
+
+    fn try_commit_with_routing(
+        &mut self,
+        doc: &ProjectDocument,
+        original: LiveEdit,
+        routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
+    ) -> Result<(), String> {
         let waiting = routing.is_none();
+        let dynamic = routing.as_ref().is_some_and(|r| r.is_dynamic());
+        let kind = match original {
+            LiveEdit::MixerStructure if dynamic => LiveEdit::MixerRouting,
+            LiveEdit::MixerStructure => LiveEdit::Compiled,
+            kind => kind,
+        };
         let mixer_only = match kind {
             LiveEdit::MixerEffects | LiveEdit::MixerRouting => true,
             LiveEdit::Gates | LiveEdit::MixerSendAmount | LiveEdit::MixerSendEnabled => {
@@ -521,10 +551,16 @@ impl Live {
         delta.curved = change.curved;
         self.refresh_routed(doc, waiting);
         // A step that may also switch gates or Sends needs the route owner.
-        let republish = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
+        let structural = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
+        // Fresh return levels have no channel in the compiled orchestra.
+        // Keep ordinary writes when the current graph cannot be admitted.
+        let dynamic_level = dynamic && kind == LiveEdit::Manual;
         let routes = (routing.as_deref())
-            .filter(|_| republish)
+            .filter(|_| structural || dynamic_level)
             .and_then(|layout| mixer::routes(&self.queue, layout, doc));
+        let republish = structural || dynamic_level && routes.is_some();
+        let switches_changed =
+            dynamic && structural && routes.is_none() && self.state.mixer_switches_changed(&next);
         let rack = mixer::rack(&self.queue, doc);
         let assignment_change = kind == LiveEdit::Compiled
             && !self.live_input
@@ -532,6 +568,13 @@ impl Live {
                 .as_ref()
                 .is_some_and(|layout| layout.assignment_layout_changed(doc));
         let mut desired = self.queue.desired()?;
+        // Admission may have filtered the old control queue while we were
+        // projecting. Nothing from this edit has been published yet. Redo
+        // the projection once with the admitted owner, outside the lock.
+        if waiting && let Some(admitted) = desired.routing.clone() {
+            drop(desired);
+            return self.try_commit_with_routing(doc, original, Some(admitted));
+        }
         // The next loop pass takes the same queue.
         self.epoch = desired.epoch;
         let mut edits = Vec::new();
@@ -545,9 +588,22 @@ impl Live {
         if !delta.values.is_empty() || delta.gates.is_some() || !delta.curved.is_empty() {
             edits.push(Pending::Controls(delta));
         }
-        if desired.pending.len() + edits.len() > 128 && !merge_values(&mut desired, &mut edits) {
+        // Reserve one slot for each deferred gate image and one for the
+        // final mixer image. A control must never pass a startup mute.
+        // A merge below may add the *new* gate to the last value batch.
+        // Capture its predecessor while it still identifies the old edit.
+        let previous_switch = desired.has_new_switch();
+        let reserve = if desired.awaiting_mixer {
+            1 + desired.admission_switches.len() + usize::from(previous_switch)
+        } else {
+            0
+        };
+        if desired.pending.len() + edits.len() + reserve > 128
+            && !merge_values(&mut desired, &mut edits)
+        {
             return Err("Too many pending live controls.".into());
         }
+        desired.remember_mixer(doc, original, previous_switch);
         self.revision = doc.revision();
         self.bindings_current = true;
         self.state = Arc::new(next);
@@ -597,7 +653,7 @@ impl Live {
         }
         if edits.is_empty() {
             if republish && let Some(layout) = routing {
-                desired.publish_routes(layout, doc, routes)?;
+                desired.publish_routes(layout, doc, routes, switches_changed)?;
             }
             return Ok(());
         }
@@ -607,7 +663,7 @@ impl Live {
         desired.pending.extend(edits);
         desired.changed = true;
         if republish && let Some(layout) = routing {
-            desired.publish_routes(layout, doc, routes)?;
+            desired.publish_routes(layout, doc, routes, switches_changed)?;
         }
         Ok(())
     }
@@ -1049,6 +1105,13 @@ impl Player {
             }
         }
         (values, gates, curves)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_single_route(&self) -> bool {
+        let pending =
+            std::mem::take(&mut self.live.as_ref().expect("a writer").queue.lock().pending);
+        pending.len() == 1 && matches!(pending.front(), Some(Pending::Routing(_)))
     }
 
     /// Drain the gate vectors waiting for the worker.

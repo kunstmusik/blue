@@ -105,6 +105,13 @@ impl Limits {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    None,
+    Gates,
+    Routes,
+}
+
 pub(in crate::engine::unix) struct Session {
     startup: Startup,
     limits: Limits,
@@ -115,7 +122,7 @@ pub(in crate::engine::unix) struct Session {
     rate: u32,
     last_frame: Option<u64>,
     audible: LiveMixerRoutingGraph,
-    refused_routes: bool,
+    refusal: Refusal,
     return_transferred: bool,
     effect: EffectChain,
     capacity: RackCapacity,
@@ -154,7 +161,7 @@ impl Peer<'_> {
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
                 self.routing = Some(Session {
                     audible: startup.graph.clone(),
-                    refused_routes: false,
+                    refusal: Refusal::None,
                     return_transferred: false,
                     startup,
                     limits: observed.limits,
@@ -264,6 +271,7 @@ impl Session {
         // Allocation is speculative. A failed or fenced transaction must
         // leave the worker's last confirmed owners intact.
         let mut next_owners = None;
+        let mut gates_only = false;
         let (mut graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
                 candidate.retain_unavailable_effects(
@@ -273,6 +281,10 @@ impl Session {
                     return Err(DeliveryError::Unsupported);
                 }
                 if let Some(owners) = &self.startup.owners {
+                    gates_only = candidate.gates_only();
+                    if gates_only && self.refusal != Refusal::None {
+                        candidate.restrict_gate_openings();
+                    }
                     let proposed = candidate
                         .resolve_dynamic(
                             owners,
@@ -325,7 +337,7 @@ impl Session {
                     strip.level_db = compiled.level_db;
                 }
             }
-            if self.refused_routes && graph != self.audible {
+            if self.refusal != Refusal::None && !gates_only && graph != self.audible {
                 return Err(DeliveryError::Rejected(
                     "Restore the last confirmed Mixer routes or restart playback before applying more route changes.".into(),
                 ));
@@ -367,7 +379,19 @@ impl Session {
             // A Solo can mask an authored mute without changing any wire gate.
             // Identical dynamic slots and incarnations are already confirmed.
             // Keep their updated removal guards even without a native write.
-            self.refused_routes = false;
+            // A gate-only candidate deliberately reuses installed routing.
+            // It can prove a switch restoration, never a route restoration.
+            if !gates_only
+                || (self.refusal == Refusal::Gates
+                    && self
+                        .startup
+                        .owners
+                        .as_ref()
+                        .zip(next_owners.as_ref())
+                        .is_some_and(|(current, next)| current.same_switches(next)))
+            {
+                self.refusal = Refusal::None;
+            }
             self.startup.owners = next_owners;
             self.startup.mutes = mutes;
             self.return_transferred = transferred;
@@ -422,7 +446,11 @@ impl Session {
                 if next_owners.is_some() && graph != self.audible {
                     // A later edit may still contain the entire declined
                     // opening. Wait for a confirmed return to the safe graph.
-                    self.refused_routes = true;
+                    self.refusal = if gates_only && self.refusal != Refusal::Routes {
+                        Refusal::Gates
+                    } else {
+                        Refusal::Routes
+                    };
                 }
                 let detail = if receipt.detail.is_empty() {
                     "The running mixer could not prepare or adopt the route.".into()
@@ -450,7 +478,9 @@ impl Session {
         self.startup.mutes = mutes;
         self.return_transferred = transferred;
         self.startup.owners = next_owners;
-        self.refused_routes = false;
+        if !gates_only {
+            self.refusal = Refusal::None;
+        }
         self.audible = graph;
         self.effect.adopt(effect);
         if rack.is_some() && !retained_rack {

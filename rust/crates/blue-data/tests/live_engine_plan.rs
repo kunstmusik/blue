@@ -421,7 +421,7 @@ fn distinguishes_linked_audio_gate_changes_from_event_and_routing_changes() {
         .unwrap();
     assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
     let change = mixer(&mut document, MixerEdit::AddSubchannel {});
-    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::MixerStructure));
     assert_eq!(
         plan.live_state(&document).unwrap_err(),
         LiveControlError::BindingChanged

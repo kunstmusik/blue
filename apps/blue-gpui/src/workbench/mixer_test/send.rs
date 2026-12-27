@@ -517,3 +517,90 @@ fn move_source_send(cx: &mut TestAppContext, play: bool) {
     });
     assert_eq!(saved.to_disk_csd().unwrap(), disk);
 }
+
+// GPUI dispatch and the actual history labels, with a queue in place of
+// the device. The companion PCM exercise separately checks delivery.
+#[gpui::test]
+fn desktop_commands_route_new_returns_and_keep_send_identity_on_history(cx: &mut TestAppContext) {
+    use crate::engine::TestPerformance;
+    let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue");
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, xml, SOURCE_PRE);
+    let player = cx.update(|cx| {
+        let player = shell.read(cx).player.clone();
+        let doc = project.read(cx).history().unwrap().document().clone();
+        player.update(cx, |p, _| {
+            p.install_test_performance(TestPerformance::Routed, &doc, dir.path())
+        });
+        player
+    });
+    let check = |cx: &TestAppContext, step: &str| {
+        cx.read(|cx| {
+            let playing = player.read(cx);
+            assert!(playing.test_sounds(TestPerformance::Routed), "{step}");
+            assert!(playing.take_single_route(), "{step}");
+        });
+    };
+    let initial = mixer(cx, &project);
+    assert_eq!(initial.channels.len(), 2);
+    click(&mut view, "mixer-add-subchannel");
+    check(cx, "add return");
+    let room = mixer(cx, &project).channels[1].id.clone();
+    assert_history(cx, &project, true, Some("Add Subchannel"));
+    menu(&mut view, SOURCE_PRE);
+    click(&mut view, "mixer-add-send");
+    click(&mut view, "mixer-send-choice-0");
+    check(cx, "add Pre Send");
+    let first = mixer(cx, &project);
+    assert_eq!(
+        first.channels[0].pre[0]
+            .send
+            .as_ref()
+            .unwrap()
+            .destination
+            .as_ref(),
+        Some(&room)
+    );
+    click(&mut view, SOURCE_SEND);
+    project_key(&mut view, "d");
+    check(cx, "duplicate Send");
+    let pair = mixer(cx, &project);
+    assert_eq!(pair.channels[0].pre.len(), 2);
+    assert_ne!(pair.channels[0].pre[0].id, pair.channels[0].pre[1].id);
+    project_key(&mut view, "z");
+    check(cx, "Undo");
+    assert_eq!(mixer(cx, &project), first);
+    project_key(&mut view, "shift-z");
+    check(cx, "Redo");
+    assert_eq!(mixer(cx, &project), pair);
+    click(&mut view, SOURCE_SEND);
+    key(&mut view, "space");
+    check(cx, "disable");
+    let off = mixer(cx, &project);
+    assert!(!off.channels[0].pre[0].enabled && off.channels[0].pre[1].enabled);
+    assert_eq!(off.channels[0].pre[0].id, first.channels[0].pre[0].id);
+    click(&mut view, SOURCE_SEND);
+    key(&mut view, "alt-down");
+    check(cx, "reorder");
+    assert_eq!(entry(cx, &project).id, pair.channels[0].pre[1].id);
+    open(&mut view);
+    click(&mut view, DESTINATION);
+    key(&mut view, "end");
+    key(&mut view, "enter");
+    check(cx, "retarget");
+    assert_eq!(entry(cx, &project).name, "Master");
+    click(&mut view, CLOSE);
+    menu(&mut view, SOURCE_SEND);
+    click(&mut view, "mixer-move-send");
+    click(&mut view, "mixer-send-choice-0");
+    check(cx, "move to post");
+    let moved = mixer(cx, &project);
+    assert_eq!(moved.channels[0].post[0].id, pair.channels[0].pre[1].id);
+    click(&mut view, "mixer-entry-0-post-0");
+    key(&mut view, "delete");
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Remove");
+        view.run_until_parked();
+    }
+    check(cx, "remove");
+    assert!(mixer(cx, &project).channels[0].post.is_empty());
+}

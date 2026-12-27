@@ -2,7 +2,10 @@
 //! As in Electron's live-routing-reconciliation.ts, startup slots are reserved
 //! for the entire performance and current slots through the next receipt.
 use super::*;
-use crate::project::{BlueData, mixer::compiled_writer_targets};
+use crate::project::{
+    BlueData,
+    mixer::{compiled_writer_targets, gates::ChannelRoutes},
+};
 
 pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
     if !mixer.enabled
@@ -76,6 +79,51 @@ impl Startup {
         self.graph == startup.graph && startup.post_site == self.graph.strips.len() * 2 - 1
     }
 
+    pub(super) fn gates(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        if doc.document != startup.strips.document
+            || doc.revision < self.revision
+            || !self.matches(startup)
+        {
+            return Err(error(
+                "Dynamic gates belong to a different Mixer compilation.",
+            ));
+        }
+        let mixer = &doc.compilable()?.mixer;
+        // Only switches and their stable owners are proposals. The startup
+        // graph is a placeholder until the worker obtains its last receipt.
+        let strips = mixer
+            .channels()
+            .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
+            .collect();
+        Ok(LiveMixerRoutingCandidate {
+            dynamic: Some(Box::new(Projection {
+                keys: Keys {
+                    strips,
+                    sends: Vec::new(),
+                },
+                switches: switches(mixer),
+                gates: GatePolicy::Only,
+                resolved: false,
+            })),
+            fallback: None,
+            parked: false,
+            pinned_taps: Vec::new(),
+            outside_post: Box::default(),
+            retained: None,
+            mutes: startup.mutes.clone(),
+            graph: self.graph.clone(),
+            effect: startup.initial.clone(),
+            retain_effect: true,
+            revision: doc.revision,
+            binding_generation: startup.binding_generation.clone(),
+            binding: startup.binding.clone(),
+        })
+    }
+
     pub(super) fn candidate(
         &self,
         startup: &LiveMixerRoutingStartup,
@@ -124,6 +172,7 @@ impl Startup {
             dynamic: Some(Box::new(Projection {
                 keys,
                 switches: switches(mixer),
+                gates: GatePolicy::Routes,
                 resolved: false,
             })),
             fallback: None,
@@ -167,10 +216,18 @@ impl Keys {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GatePolicy {
+    Routes,
+    Only,
+    NoOpenings,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Projection {
     keys: Keys,
     switches: Vec<(bool, bool)>,
+    gates: GatePolicy,
     resolved: bool,
 }
 
@@ -258,6 +315,13 @@ struct Confirmed {
 }
 
 impl LiveMixerRoutingOwners {
+    /// A wire-identical gate update can still change a Solo or masked mute.
+    /// Compare only after matching the installed route image.
+    pub fn same_switches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.binding.0, &other.binding.0)
+            && self.confirmed.switches == other.confirmed.switches
+    }
+
     fn check_removal(
         &self,
         strips: &Bank,
@@ -373,7 +437,110 @@ fn allocate(
     Ok(next)
 }
 
+impl Confirmed {
+    /// Rebuild just the mute/solo inputs of the native graph. Missing owners
+    /// keep their last switches. An uninstalled sibling cannot take a slot,
+    /// even if it has the same name or occupies the same authored ordinal.
+    fn with_gates(&self, projection: &Projection, owners: &Bank) -> Result<Self, CompileError> {
+        let mut next = self.clone();
+        let graph = &mut next.graph;
+        let ordinals: HashMap<_, _> = graph
+            .strips
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.slot, i))
+            .collect();
+        for (key, &value) in projection.keys.strips.iter().zip(&projection.switches) {
+            if let Some(owner) = owners.get(key) {
+                next.switches[ordinals[&owner.slot]] = value;
+            }
+        }
+        let mut channels = vec![Channel::default(); next.switches.len()];
+        for (channel, &(muted, solo)) in channels.iter_mut().zip(&next.switches) {
+            channel.muted = muted;
+            channel.solo = solo;
+        }
+        let refs: Vec<_> = channels.iter().collect();
+        let tokens: HashMap<_, _> = graph
+            .sends
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.token, i))
+            .collect();
+        let mut enabled = Vec::new();
+        let routes: Vec<_> = graph
+            .strips
+            .iter()
+            .map(|strip| {
+                let pre = usize::from(strip.slot) * 2;
+                let sends = graph.chains[pre..pre + 2]
+                    .iter()
+                    .flatten()
+                    .filter_map(|token| {
+                        let index = tokens[token];
+                        let send = &graph.sends[index];
+                        if !send.enabled {
+                            return None;
+                        }
+                        enabled.push(index);
+                        Some(Some(ordinals[&send.destination]))
+                    })
+                    .collect();
+                ChannelRoutes {
+                    sends,
+                    output: Some(if strip.role == 2 {
+                        ordinals[&strip.slot]
+                    } else {
+                        ordinals[&strip.output]
+                    }),
+                }
+            })
+            .collect();
+        let mut values = compute_for_channels(&refs, &routes).gates.into_iter();
+        let mut enabled = enabled.into_iter();
+        let mut update = |gate: &mut f64| -> Result<(), CompileError> {
+            let value = f64::from(
+                values
+                    .next()
+                    .ok_or_else(|| error("Missing confirmed Mixer gate."))?,
+            );
+            if projection.gates == GatePolicy::NoOpenings && value > *gate {
+                return Err(error("A pending Mixer change prevents opening this gate."));
+            }
+            *gate = value;
+            Ok(())
+        };
+        for (strip, route) in graph.strips.iter_mut().zip(routes) {
+            for _ in route.sends {
+                let i = enabled
+                    .next()
+                    .ok_or_else(|| error("Missing confirmed Mixer Send."))?;
+                update(&mut graph.sends[i].gate)?;
+            }
+            update(&mut strip.gate)?;
+        }
+        Ok(next)
+    }
+}
+
 impl LiveMixerRoutingCandidate {
+    /// Before resolution this candidate has no proposed topology. Never
+    /// deduplicate it using its placeholder graph or send it as a rack edit.
+    pub fn gates_only(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|p| p.gates != GatePolicy::Routes)
+    }
+
+    /// A failed level or routing barrier cannot be bypassed by an unmute.
+    pub fn restrict_gate_openings(&mut self) {
+        if let Some(p) = self.dynamic.as_mut()
+            && p.gates == GatePolicy::Only
+        {
+            p.gates = GatePolicy::NoOpenings;
+        }
+    }
+
     pub fn is_dynamic(&self) -> bool {
         self.dynamic.is_some()
     }
@@ -396,6 +563,30 @@ impl LiveMixerRoutingCandidate {
             || max_sends > usize::from(SEND_OFFSET)
         {
             return Err(error("Stale Mixer routing candidate or invalid capacity."));
+        }
+        if self.gates_only() {
+            if owners
+                .strips
+                .values()
+                .any(|o| usize::from(o.slot) >= max_strips)
+                || owners
+                    .sends
+                    .values()
+                    .any(|o| usize::from(o.slot - SEND_OFFSET) >= max_sends)
+            {
+                return Err(error(
+                    "Mixer capacity no longer covers its installed gates.",
+                ));
+            }
+            let confirmed = owners.confirmed.with_gates(projection, &owners.strips)?;
+            self.graph = confirmed.graph.clone();
+            self.mutes = confirmed.switches.iter().map(|&(mute, _)| mute).collect();
+            self.dynamic.as_mut().unwrap().resolved = true;
+            return Ok(LiveMixerRoutingOwners {
+                revision: self.revision,
+                confirmed: Arc::new(confirmed),
+                ..owners.clone()
+            });
         }
         let keys = &projection.keys;
         let mut last = owners.last_incarnation;
@@ -528,3 +719,6 @@ impl LiveMixerRoutingGraph {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod gates;

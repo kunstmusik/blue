@@ -81,7 +81,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
     let copied = document.copy_send(&send).unwrap();
 
     let table = [
-        (MixerEdit::AddSubchannel {}, Compiled),
+        (MixerEdit::AddSubchannel {}, MixerStructure),
         (
             MixerEdit::RenameSubchannel {
                 target: room.clone(),
@@ -93,7 +93,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
             MixerEdit::RemoveSubchannel {
                 target: room.clone(),
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::SetOutput {
@@ -247,7 +247,30 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 tap,
                 destination: delay.clone(),
             },
-            Compiled,
+            MixerStructure,
+        ),
+        (
+            MixerEdit::MoveEntry {
+                target: send.clone(),
+                tap,
+                index: 0,
+            },
+            MixerStructure,
+        ),
+        (
+            MixerEdit::MoveEntryTo {
+                target: send.clone(),
+                channel: delay.clone(),
+                tap: MixerTap::Pre,
+                index: 0,
+            },
+            MixerStructure,
+        ),
+        (
+            MixerEdit::RemoveEntry {
+                target: send.clone(),
+            },
+            MixerStructure,
         ),
         (
             MixerEdit::MoveSend {
@@ -255,7 +278,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 channel: source.clone(),
                 tap: MixerTap::Pre,
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::SetSendDestination {
@@ -275,7 +298,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
             MixerEdit::DuplicateSend {
                 target: send.clone(),
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::PasteSend {
@@ -284,7 +307,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 after: None,
                 send: copied,
             },
-            Compiled,
+            MixerStructure,
         ),
     ];
 

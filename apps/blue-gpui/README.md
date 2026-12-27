@@ -1477,8 +1477,10 @@ knob can stay in place while you change eligible Post effects. Adjust its
 gain or bypass it during ordinary Play. Moving it to another position
 or routing the mix through a live graph requires replay.
 
+For a supported stereo Score starting with an empty Mixer rack, direct outputs to Master and no returns or Sends, add a subchannel during Play. Route the source to it, or add a Pre or Post Send. The new levels and Send edits take effect when committed. Undo and Redo use the same playback pass. If a route cannot be confirmed, the last accepted mix stays in use and Blue reports the problem.
+
 The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
-and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. A routed source can start with up to two manual Pre Sends. Adjust either Send independently. With both taps occupied, moving a Send between taps requires replay. Adding a destination after Play also requires replay. Until then the last confirmed path keeps sounding.
+and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. A routed source can start with up to two manual Pre Sends. Adjust either Send independently. With both taps occupied, moving a Send between taps requires replay. On these preconfigured studies, adding a destination after Play also requires replay. Until then the last confirmed path keeps sounding.
 See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)
 for the supported routing and scheduled BlueSynthBuilder profiles.
 

@@ -4261,7 +4261,7 @@ mod tests {
         let patch = doc.mixer_patch(MixerEdit::AddSubchannel {});
         let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
         let kind = change.inverse.live_edit().unwrap();
-        assert_eq!(kind, blue_data::project::LiveEdit::Compiled);
+        assert_eq!(kind, blue_data::project::LiveEdit::MixerStructure);
         player.reconcile(Some((&doc, kind)));
         assert!(player.server.as_ref().unwrap().launcher.is_some());
         assert!(player.meter_matches(&layout(&id, started), &id, doc.revision()));

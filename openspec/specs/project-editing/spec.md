@@ -2270,3 +2270,13 @@ A document MUST allow one identity-preserving move of an effect or Send to a val
 - **WHEN** an effect or Send move would change the target of an authored call to a local opcode or a numbered effect wrapper, or leave a writer on or after its destination bus
 - **THEN** the move is refused before publication
 - **AND** the binding comparison includes both ordinary rendering and playback with eligible bypassed effects behind closed gates
+
+### Requirement: Classify topology edits across history
+
+History SHALL retain enough information to tell a return or Send edit from an unrelated structural edit across commit, Undo and Redo.
+
+#### Scenario: Preserve the need to replay unrelated edits
+
+- **WHEN** a route-only edit is eligible for a running companion but a separate structural change also requires playback compilation
+- **THEN** the latter change cannot be reported as live solely because a route was accepted
+- **AND** a fixed companion retains its existing delivery policy

@@ -439,6 +439,11 @@ impl LiveMixerRoutingStartup {
                 .is_none_or(|profile| profile.matches(self))
     }
 
+    /// Only this companion can propose uncompiled returns and Sends.
+    pub fn is_dynamic(&self) -> bool {
+        self.dynamic.is_some()
+    }
+
     pub fn binding(&self) -> LiveMixerRoutingBinding {
         self.binding.clone()
     }
@@ -491,14 +496,33 @@ impl LiveMixerRoutingStartup {
             // This pass owns a separate receipt-driven allocation. Staging
             // the fixed projection here could park freshly created edges or
             // reject every control on a project without initial returns.
-            if strict {
-                profile
-                    .candidate(self, doc, project)
-                    .map_err(|_| LiveControlError::BindingChanged)?;
+            let qualified = profile.candidate(self, doc, project).is_ok();
+            if strict && !qualified {
+                return Err(LiveControlError::BindingChanged);
             }
-            return Ok(plan
-                .validate_controls(doc, Some(&self.startup_sends), true)?
-                .with_native_routes(self.send_owners.clone(), HashSet::new()));
+            let state = plan.validate_controls(doc, Some(&self.startup_sends), true)?;
+            if !qualified {
+                // Unsupported topology cannot take ownership, but a rejected
+                // candidate must not stop the installed control writers.
+                return Ok(state.with_native_routes(self.send_owners.clone(), HashSet::new()));
+            }
+            let mixer = &project.mixer;
+            let sends = fixed_send_keys(doc, mixer)
+                .map(|key| doc.mixer_entry_id(key))
+                .collect();
+            let levels = mixer
+                .subs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, channel)| {
+                    let key = doc
+                        .identities
+                        .mixer_channel_key(MixerChannelSlot::Submix(index));
+                    (!self.strips.strip_keys.contains(&key))
+                        .then(|| (doc.mixer_channel_id(key), channel.ids[LEVEL_INDEX].clone()))
+                })
+                .collect();
+            return Ok(state.with_dynamic_routes(sends, levels));
         }
         let mut staged = self.strips.stage(doc)?;
         if strict {
@@ -1186,6 +1210,19 @@ impl ProjectDocument {
         startup: &LiveMixerRoutingStartup,
     ) -> Result<LiveMixerRoutingGraph, CompileError> {
         startup.qualified(self).map(|candidate| candidate.graph)
+    }
+
+    /// For a mute/solo operation only. The worker rebases these switches
+    /// onto its confirmed routing and retains every processor and level.
+    pub fn live_mixer_routing_gates(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        startup
+            .dynamic
+            .as_ref()
+            .ok_or_else(|| error("Dynamic routing is required for independent gates."))?
+            .gates(startup, self)
     }
 
     /// Qualify the authored route and effects together for one native revision.
