@@ -648,21 +648,31 @@ impl Session {
         if placement.is_some() != confirmed.is_some() || (gates_only && placement != confirmed) {
             return Err(DeliveryError::Unsupported);
         }
-        // A saved delay can drain after its Send moves to Master. Do not
-        // repurpose its site, the Send, or a compiled source during this pass.
-        if self.startup.initial_site != self.startup.post_site {
-            let expected = Some((self.startup.initial_site, 0));
-            if confirmed != expected
-                || placement != expected
+        let saved_delay = self.startup.initial_site != self.startup.post_site;
+        let master = Some((self.startup.post_site, 0));
+        if saved_delay {
+            let saved = Some((self.startup.initial_site, 0));
+            if (confirmed != saved && confirmed != master)
+                || (placement != saved && placement != master)
                 || !preserves_saved_delay(&self.startup.graph, &graph)
             {
                 return Err(DeliveryError::Unsupported);
             }
+            // A parallel path or retarget is only supported while the delay
+            // stays at the original Subchannel Pre site.
+            if (placement == master || confirmed == master)
+                && (graph.strips.len() != self.startup.graph.strips.len()
+                    || !graph.sends[0].enabled
+                    || graph.sends[0].destination != self.startup.graph.sends[0].destination)
+            {
+                return Err(DeliveryError::Unsupported);
+            }
         }
-        // Master Post carries the entire ordinary rack. Leaving it or
-        // returning to it is only a move of the original, sounding token.
+        // An ordinary Master Post rack can otherwise change in place. A
+        // saved Subchannel delay stays pinned to its original token even
+        // while it occupies the Master Post site.
         let away = |position: (usize, usize)| position.0 != self.startup.post_site;
-        let transfer = placement.is_some_and(away) || confirmed.is_some_and(away);
+        let transfer = saved_delay || placement.is_some_and(away) || confirmed.is_some_and(away);
         if transfer {
             if !installed_warm(&self.effect, &self.startup.initial) {
                 return Err(DeliveryError::Rejected(
@@ -689,6 +699,12 @@ impl Session {
                 if let Some(compiled) = self.startup.graph.strips.get(usize::from(strip.slot)) {
                     strip.level_db = compiled.level_db;
                 }
+            }
+            if saved_delay
+                && placement != confirmed
+                && (graph != self.audible || mutes != self.startup.mutes)
+            {
+                return Err(DeliveryError::Unsupported);
             }
             if self.refusal != Refusal::None
                 && !gates_only
@@ -756,6 +772,9 @@ impl Session {
             moved = changed;
         }
         if transfer && (retained_rack || !warm_token(&effect.tokens)) {
+            return Err(DeliveryError::Unsupported);
+        }
+        if saved_delay && placement == master && effect.tokens.as_slice() != [0] {
             return Err(DeliveryError::Unsupported);
         }
         // Only an explicit restoration to the confirmed rack can clear a

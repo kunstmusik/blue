@@ -108,6 +108,9 @@ impl Startup {
                 {
                     return false;
                 }
+                if !mixer.master.chains[MixerTap::Post.slot()].is_empty() && site != &saved.site {
+                    return false;
+                }
                 retained = true;
             } else if !keys.strips[..sources].contains(&strip) || Some(site.destination) != extra {
                 return false;
@@ -130,26 +133,39 @@ impl Startup {
         let refusal = || error("Replay to change the retained Mixer processor or its writers.");
         let initial = &startup.strips.startup_rack.processors[0];
         if self.saved_delay() {
-            // Unlike a movable Master Post rack, this processor must remain
-            // at the exact saved site even when its incoming Send moves away.
-            let slot = MixerChannelSlot::Submix(0);
             let mixer = &project.mixer;
             let Some(sub) = mixer.subs.first() else {
                 return Err(refusal());
             };
-            let [entry @ Entry::Effect(fx)] = sub.chains[MixerTap::Pre.slot()].as_slice() else {
+            // Even away from home the original receiving strip must survive.
+            let home = MixerChannelSlot::Submix(0);
+            if self.warm.map(|p| p.strip) != Some(doc.identities.mixer_channel_key(home))
+                || !mixer.master.chains[MixerTap::Pre.slot()].is_empty()
+            {
+                return Err(refusal());
+            }
+            let (slot, tap, entry) = match (
+                sub.chains[MixerTap::Pre.slot()].as_slice(),
+                mixer.master.chains[MixerTap::Post.slot()].as_slice(),
+            ) {
+                ([entry], []) => (home, MixerTap::Pre, entry),
+                ([], [entry]) if mixer.subs.len() == 1 => {
+                    (MixerChannelSlot::Master, MixerTap::Post, entry)
+                }
+                _ => return Err(refusal()),
+            };
+            let Entry::Effect(fx) = entry else {
                 return Err(refusal());
             };
-            let [key] = doc.identities.mixer_entry_keys(slot, MixerTap::Pre) else {
+            let [key] = doc.identities.mixer_entry_keys(slot, tap) else {
                 return Err(refusal());
             };
             let placement = Placement {
                 strip: doc.identities.mixer_channel_key(slot),
-                tap: MixerTap::Pre,
+                tap,
                 before: 0,
             };
-            if self.warm != Some(placement)
-                || !mixer.master.chains.iter().all(Vec::is_empty)
+            if (slot == MixerChannelSlot::Master && !fx.enabled)
                 || doc.mixer_entry_id(*key) != initial.key
                 || !delay::independent_sources(project)
                 || LiveMixerDelay::qualify_shared(project, fx).as_ref() != initial.stateful.as_ref()
@@ -227,6 +243,24 @@ impl LiveMixerRoutingCandidate {
             return None;
         }
         let ordinal = strips.iter().position(|key| *key == placement.strip)?;
+        Some((ordinal * 2 + placement.tap.slot(), placement.before))
+    }
+}
+
+impl LiveMixerRoutingStartup {
+    /// Initial authored transfer in the same coordinates as
+    /// `LiveMixerRoutingCandidate::warm_transfer`. Master Post is implicit.
+    pub fn startup_warm_transfer(&self) -> Option<(usize, usize)> {
+        let profile = self.dynamic.as_ref()?;
+        if !profile.saved_delay() {
+            return None;
+        }
+        let placement = profile.warm?;
+        let ordinal = self
+            .strips
+            .strip_keys
+            .iter()
+            .position(|key| *key == placement.strip)?;
         Some((ordinal * 2 + placement.tap.slot(), placement.before))
     }
 }

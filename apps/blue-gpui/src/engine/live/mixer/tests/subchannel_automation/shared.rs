@@ -35,11 +35,20 @@ fn dry_launcher() -> Score {
 }
 
 fn launch(xml: &str) -> Score {
+    launch_routed(xml, false)
+}
+
+fn launch_routed(xml: &str, delay: bool) -> Score {
     let mut doc = ProjectDocument::default();
     let report = doc.load_xml(xml, "shared.blue", "shared");
     assert!(report.ok, "{report:?}");
     let (clips, plan) = doc.prepare_clips(true, Default::default()).unwrap();
-    let layout = Arc::new(doc.prepare_shared_mixer_routing(&clips, &plan).unwrap());
+    let layout = Arc::new(if delay {
+        doc.prepare_shared_delay_mixer_routing(&clips, &plan)
+            .unwrap()
+    } else {
+        doc.prepare_shared_mixer_routing(&clips, &plan).unwrap()
+    });
     let state = plan.live_state(&doc).unwrap();
     let routed = layout.live_state(&plan, &doc).unwrap();
     let mut live = Live::new_live_input(Arc::new(plan), state, Queue::default());
@@ -531,4 +540,97 @@ fn restoring_a_refused_path_ignores_only_compiled_subchannel_levels() {
     score.route(false);
     assert_eq!(score.target(Kind::Level), level);
     assert!(queue.lock().dynamic_lanes.deferred_topology.is_none());
+}
+
+#[test]
+fn saved_delay_queue_distinguishes_the_first_move_to_master_post() {
+    let mut doc = ProjectDocument::default();
+    let xml = crate::test_support::saved_shared_delay(&shared_xml(), true);
+    assert!(doc.load_xml(&xml, "delay.blue", "delay").ok);
+    let (clips, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = Arc::new(
+        doc.prepare_shared_delay_mixer_routing(&clips, &plan)
+            .unwrap(),
+    );
+    let queue = Queue::default();
+    queue.activate_routing(&layout);
+    let [_, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let patch = doc.mixer_patch(MixerEdit::MoveEntryTo {
+        target: room.pre[0].id.clone(),
+        channel: master.id,
+        tap: MixerTap::Post,
+        index: 0,
+    });
+    doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    let moved = routes(&queue, &layout, &doc).unwrap();
+    let state = queue.lock();
+    let saved = state.routed_queued.as_ref().unwrap();
+    assert_eq!(saved.transfer, Some((2, 0)));
+    assert_eq!(moved.transfer, None);
+    assert_eq!(saved.graph, moved.graph);
+    assert_eq!(saved.rack, moved.rack);
+    assert!(!same_routes(saved, &moved));
+}
+
+#[test]
+fn removing_a_sibling_cannot_publish_a_refused_saved_delay_move() {
+    let xml = crate::test_support::saved_shared_delay(&shared_xml(), true);
+    let mut score = launch_routed(&xml, true);
+    let queue = score.live.queue();
+    let [source, room, master] = score
+        .history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .try_into()
+        .unwrap();
+    let move_delay = |channel: &str, tap| MixerEdit::MoveEntryTo {
+        channel: channel.into(),
+        target: room.pre[0].id.clone(),
+        tap,
+        index: 0,
+    };
+    compiled_edit(
+        &mut score,
+        MixerEdit::AddEffect {
+            channel: source.id,
+            tap: MixerTap::Pre,
+            edits: vec![],
+        },
+    );
+    let sibling = score.history.document().mixer_snapshot().channels[0].pre[0]
+        .id
+        .clone();
+    compiled_edit(&mut score, move_delay(&master.id, MixerTap::Post));
+    assert!(queue.lock().pending.is_empty());
+    assert_eq!(
+        queue.lock().blocked_cold_inserts,
+        Some(score.history.document().revision())
+    );
+    compiled_edit(&mut score, MixerEdit::RemoveEntry { target: sibling });
+    let Some(Pending::Routing(update)) = queue.lock().pending.pop_front() else {
+        panic!("expected a newly valid routing proposal")
+    };
+    queue
+        .deliver_routing_with(update, &Log::default(), |_, _| {
+            panic!("removing a sibling published the refused move")
+        })
+        .unwrap();
+    assert!(queue.lock().cold_delivery_refusal.is_some());
+    assert_eq!(
+        queue.lock().gate_owners.as_ref().unwrap().warm_placement(),
+        Some((2, 0))
+    );
+
+    compiled_edit(&mut score, move_delay(&room.id, MixerTap::Pre));
+    score.route(false);
+    assert!(queue.lock().blocked_cold_inserts.is_none());
+    assert!(queue.lock().cold_delivery_refusal.is_none());
+    compiled_edit(&mut score, move_delay(&master.id, MixerTap::Post));
+    assert!(queue.lock().pending_inserts.upgrade().is_some());
+    score.route(false);
+    assert_eq!(
+        queue.lock().gate_owners.as_ref().unwrap().warm_placement(),
+        Some((5, 0))
+    );
 }

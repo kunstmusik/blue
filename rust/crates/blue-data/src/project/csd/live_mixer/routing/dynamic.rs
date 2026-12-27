@@ -713,6 +713,7 @@ fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMi
 /// replaces this value, after native status confirms the exact candidate.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingOwners {
+    saved_delay: bool,
     cold_sites: Arc<[(String, usize, usize)]>,
     binding: LiveMixerRoutingBinding,
     startup: Arc<(Bank, Bank)>,
@@ -875,6 +876,7 @@ impl LiveMixerRoutingStartup {
             Arc::default()
         };
         Some(LiveMixerRoutingOwners {
+            saved_delay: profile.saved_delay(),
             cold_sites: Arc::default(),
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
@@ -1044,10 +1046,23 @@ impl LiveMixerRoutingOwners {
                 send.destination = master;
             }
         }
-        for (strip, candidate) in expected.strips.iter_mut().zip(&next.strips) {
+        for strip in &mut expected.strips {
             if strip.output == retired.slot {
                 strip.output = master;
             }
+        }
+        if !self.matches_routed_graph(expected, next) {
+            return Err(refusal());
+        }
+        Ok(())
+    }
+
+    fn matches_routed_graph(
+        &self,
+        mut expected: LiveMixerRoutingGraph,
+        next: &LiveMixerRoutingGraph,
+    ) -> bool {
+        for (strip, candidate) in expected.strips.iter_mut().zip(&next.strips) {
             // Startup slots form a permanently reserved dense prefix.
             // Compiled levels have their own writer. New Subchannel levels
             // and every Send amount are part of the routed revision.
@@ -1055,10 +1070,7 @@ impl LiveMixerRoutingOwners {
                 strip.level_db = candidate.level_db;
             }
         }
-        if expected != *next {
-            return Err(refusal());
-        }
-        Ok(())
+        expected == *next
     }
 }
 
@@ -1314,6 +1326,19 @@ impl LiveMixerRoutingCandidate {
         if !graph.valid_dynamic_layout() {
             return Err(error("Invalid physical Mixer routing layout."));
         }
+        // A saved delay transfer is one edit against the last receipt.
+        // In particular, do not combine it with a gate, bypass or path edit.
+        if owners.saved_delay
+            && projection.warm != owners.confirmed.warm
+            && (!owners.matches_routed_graph(owners.confirmed.graph.clone(), &graph)
+                || owners.confirmed.switches != projection.switches
+                || self.retain_effect
+                || !matches!(self.effect.processors.as_slice(), [p] if p.enabled))
+        {
+            return Err(error(
+                "Apply the saved delay move separately from other Mixer changes.",
+            ));
+        }
         owners.check_removal(&strips, &graph, projection)?;
         let cold_sites = if let Some(image) = &projection.cold {
             image.resolve(&strips, owners)?
@@ -1353,6 +1378,7 @@ impl LiveMixerRoutingCandidate {
         self.graph = graph;
         self.dynamic.as_mut().unwrap().resolved = true;
         Ok(LiveMixerRoutingOwners {
+            saved_delay: owners.saved_delay,
             cold_sites,
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),

@@ -1,4 +1,4 @@
-//! Compare both delay tails across a single acknowledged Send retarget.
+//! Check saved stereo delay history across Send and processor changes.
 use super::*;
 use blue_data::project::EffectEdit;
 use blue_host::engine::{Curve, CurveKind};
@@ -81,32 +81,11 @@ fn a_saved_pre_delay_drains_across_a_held_clip_retarget_and_restore() {
             .prepare_shared_delay_mixer_routing(&score, &plan)
             .unwrap();
         let path = format!("delay-{rate}.pcm");
-        let mut session = EngineSession::prepare_clips_with_routing(
-            root.config(&path),
-            &score,
-            &plan,
-            &startup,
-            1,
-            None,
-        )
-        .unwrap();
-        let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
-        let ticket = session
-            .reserve_clips(
-                &[ClipLaunch {
-                    track_key: low.track_key,
-                    instance_id: low.instance_id,
-                    entry: ClipEntry::FromStart,
-                }],
-                ClipGrid::Immediate,
-                true,
-            )
-            .unwrap();
-        let initial = applied(&mut session, ticket);
+        let (mut session, low, initial) = launch_delay(&root, &path, &score, &plan, &startup);
         let start = frame(&initial);
         let settle = |session: &mut EngineSession, at| {
             let state = state_after(session, at + 6400);
-            check_held(&state, &initial, low);
+            check_held(&state, &initial, &low);
             assert_eq!((state.sample_rate, state.ksmps), (f64::from(rate), 64));
         };
         settle(&mut session, start);
@@ -259,4 +238,188 @@ fn check_capture(path: &Path, rate: u32, times: [u64; 7]) {
             check(enabled + i, raw(enabled + i));
         }
     }
+}
+
+fn launch_delay(
+    root: &Capture,
+    path: &str,
+    score: &blue_data::project::PreparedClipScore,
+    plan: &blue_data::project::EnginePlan,
+    startup: &blue_data::project::LiveMixerRoutingStartup,
+) -> (EngineSession, PreparedClip, ClipEffect) {
+    let mut session =
+        EngineSession::prepare_clips_with_routing(root.config(path), score, plan, startup, 1, None)
+            .unwrap();
+    let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let ticket = session
+        .reserve_clips(
+            &[ClipLaunch {
+                track_key: low.track_key,
+                instance_id: low.instance_id,
+                entry: ClipEntry::FromStart,
+            }],
+            ClipGrid::Immediate,
+            true,
+        )
+        .unwrap();
+    let initial = applied(&mut session, ticket);
+    (session, low.clone(), initial)
+}
+
+fn to_master(doc: &mut ProjectDocument) -> blue_data::project::ProjectChange {
+    let [_, sub, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    apply_edit(
+        doc,
+        MixerEdit::MoveEntryTo {
+            target: sub.pre[0].id.clone(),
+            channel: master.id,
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn a_saved_subchannel_delay_keeps_both_tails_at_master_post_and_on_undo() {
+    let root = Capture::new();
+    let path = "move.pcm";
+    let mut doc = study_delay(RATE);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let (mut session, low, initial) = launch_delay(&root, path, &score, &plan, &startup);
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    let start = frame(&initial);
+    state_after(&mut session, start + 6400);
+    let change = |session: &mut EngineSession, doc: &ProjectDocument, revision| {
+        let at = adopt(
+            session,
+            doc,
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            revision,
+        );
+        assert_eq!(at % BLOCK, 0);
+        let state = state_after(session, at + 6400);
+        check_held(&state, &initial, &low);
+        let current = session.confirmed_dynamic_routes().unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].target(), controls[0].target());
+        at as usize
+    };
+    let moved = to_master(&mut doc);
+    let at_master = change(&mut session, &doc, 1);
+    doc.replay(&moved.inverse).unwrap();
+    let back = change(&mut session, &doc, 2);
+    session.stop().unwrap();
+    let bytes = fs::read(root.0.join(path)).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    let frames = bytes[16..].as_chunks::<16>().0;
+    let sub = 10f64.powf(-6. / 20.);
+    let master = 10f64.powf(-6. / 20.);
+    let source = 0.12 * 10f64.powf(-3. / 20.);
+    let at_post = |n| (at_master..back).contains(&n);
+    for (lane, scale, lag, gain) in [(0usize, 1., 624, 0.125), (1, 0.5, 912, -0.25)] {
+        let tone = |n: usize| {
+            let phase =
+                std::f64::consts::TAU * 220. * (n - start as usize) as f64 / f64::from(RATE);
+            source * scale * phase.sin()
+        };
+        for boundary in [at_master, back] {
+            // After ten milliseconds the transition correction is over.
+            // Until the 13/19 ms delay elapses, every wet sample must
+            // still have entered through the previous placement.
+            let mut tail_peak = 0_f64;
+            for (n, frame) in frames
+                .iter()
+                .enumerate()
+                .take(boundary + 3200)
+                .skip(boundary + 480)
+            {
+                let input = if at_post(n - lag) {
+                    (1. + 0.5 * sub) * master
+                } else {
+                    0.5
+                };
+                let (dry, output) = if at_post(n) {
+                    (0., 1.)
+                } else {
+                    (tone(n) * master, sub * master)
+                };
+                let wet = tone(n - lag) * input * gain * output;
+                let actual = f64::from_le_bytes(frame[lane * 8..lane * 8 + 8].try_into().unwrap());
+                assert!(
+                    (actual - dry - wet).abs() < 1e-4,
+                    "lane {lane} at {n}, boundary {boundary}: {actual} vs {}",
+                    dry + wet
+                );
+                if n < boundary + lag {
+                    tail_peak = tail_peak.max((actual - dry).abs());
+                }
+            }
+            assert!(tail_peak > 0.001, "lost lane {lane} at {boundary}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn moving_cannot_reenable_the_confirmed_bypassed_delay() {
+    let root = Capture::new();
+    let mut doc = study_delay(RATE);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let (mut session, low, initial) = launch_delay(&root, "refusal.pcm", &score, &plan, &startup);
+    let target = doc.mixer_snapshot().channels[1].pre[0].id.clone();
+    let switch = |enabled| MixerEdit::SetEntryEnabled {
+        target: target.clone(),
+        enabled,
+    };
+    apply_edit(&mut doc, switch(false));
+    let disabled = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        1,
+    );
+    state_after(&mut session, disabled + 6400);
+    // Re-enable in the document only. The host still owns a bypassed
+    // processor and must refuse the combined switch and move.
+    let enabled = apply_edit(&mut doc, switch(true));
+    let moved = to_master(&mut doc);
+    let publish = |session: &mut EngineSession, doc: &ProjectDocument| {
+        session.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+    };
+    assert!(matches!(
+        publish(&mut session, &doc),
+        Err(DeliveryError::Unsupported)
+    ));
+    doc.replay(&moved.inverse).unwrap();
+    let disabled_again = doc.replay(&enabled.inverse).unwrap();
+    assert!(publish(&mut session, &doc).unwrap().is_none());
+    doc.replay(&disabled_again.inverse).unwrap();
+    let restored = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        2,
+    );
+    state_after(&mut session, restored + 6400);
+    to_master(&mut doc);
+    let at = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        3,
+    );
+    check_held(&state_after(&mut session, at + 6400), &initial, &low);
+    session.stop().unwrap();
 }

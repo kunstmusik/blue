@@ -287,3 +287,34 @@ pub(crate) fn saved_shared_send(xml: &str, tap: blue_data::project::MixerTap) ->
     );
     doc.project().unwrap().checked_save_xml().unwrap()
 }
+
+/// One saved Post Send through a stereo delay, optionally using a
+/// behaviorally equivalent definition outside the retained template.
+pub(crate) fn saved_shared_delay(voices: &str, routed: bool) -> String {
+    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectDocument, ProjectOperation};
+    const DELAY: &str = "aout1 delay ain1 * 0.125, 0.013\naout2 delay ain2 * -0.25, 0.019";
+
+    let xml = saved_shared_send(voices, MixerTap::Post);
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "delay.blue", "delay").ok);
+    let patch = doc.mixer_patch(MixerEdit::AddEffect {
+        channel: doc.mixer_snapshot().channels[1].id.clone(),
+        tap: MixerTap::Pre,
+        edits: vec![EffectEdit::Definition {
+            name: "Stereo delay".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            // Reversing two independent statements preserves the sound
+            // but falls outside the exact retained-processor template.
+            code: if routed {
+                DELAY.into()
+            } else {
+                DELAY.lines().rev().collect::<Vec<_>>().join("\n")
+            },
+            comments: String::new(),
+        }],
+    });
+    doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    doc.project().unwrap().checked_save_xml().unwrap()
+}

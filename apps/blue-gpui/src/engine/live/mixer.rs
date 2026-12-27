@@ -480,8 +480,6 @@ impl RoutingUpdate {
 }
 
 impl super::Desired {
-    // Initially empty racks and a single movable bound gain are disjoint
-    // startup profiles. Both use the same ordered insert refusal barrier.
     fn bound_gain(&self) -> bool {
         self.routing.as_ref().is_some_and(|layout| {
             layout.is_dynamic()
@@ -489,8 +487,18 @@ impl super::Desired {
         })
     }
 
-    pub(super) fn tracks_insert_refusals(&self) -> bool {
+    // Moving a saved delay uses the same placement barrier as bound gain.
+    // Bypass changes at its confirmed site keep their own switch barrier.
+    fn tracks_warm_moves(&self) -> bool {
         self.bound_gain()
+            || self
+                .routing
+                .as_ref()
+                .is_some_and(|layout| layout.startup_warm_transfer().is_some())
+    }
+
+    pub(super) fn tracks_insert_refusals(&self) -> bool {
+        self.tracks_warm_moves()
             || self
                 .gate_owners
                 .as_ref()
@@ -504,7 +512,7 @@ impl super::Desired {
                 .as_ref()
                 .zip(self.gate_owners.as_ref())
                 .is_some_and(|(layout, owners)| {
-                    if self.bound_gain() {
+                    if self.tracks_warm_moves() {
                         !doc.live_mixer_routing_gates(layout)
                             .is_ok_and(|proposal| owners.matches_warm_placement(&proposal))
                     } else {
@@ -1213,7 +1221,9 @@ impl Queue {
             Some(document) => routes(self, route, document),
             None => Some(Routes {
                 dynamic_keys: route.dynamic_route_keys(),
-                transfer: None,
+                // A saved delay can start off Master. Position alone can
+                // distinguish a later move in same_routes.
+                transfer: route.startup_warm_transfer(),
                 cold: Vec::new(),
                 private_gain: None,
                 parked: false,
@@ -1523,7 +1533,11 @@ impl Queue {
                         || !c.retain_effect() && rack.as_ref() != Some(c.effect()))
             })
         });
-        let insert_change = cold_change || gain_change;
+        let delay_move = layout.startup_warm_transfer().is_some()
+            && candidate.as_ref().is_ok_and(|c| {
+                !c.gates_only() && !owners.as_ref().is_some_and(|o| o.matches_warm_placement(c))
+            });
+        let insert_change = cold_change || gain_change || delay_move;
         let mut deferred_inserts = false;
         if block_open && layout.is_dynamic() {
             if owners.as_ref().and_then(|o| o.warm_placement()).is_some()

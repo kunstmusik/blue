@@ -1412,6 +1412,12 @@ delay finishes sounding. Bypass the delay separately. You can also add one
 empty Subchannel feeding Master and one new manual Send to it. Changes
 to that path leave the saved delay on its original Subchannel.
 
+With just the original path active, you can also drag the enabled
+delay from Subchannel Pre to Master Post and back. Keep the Send and
+its destination unchanged during the move. Undo returns the delay
+to its previous position. If Blue defers a move, undo it before
+trying again.
+
 A delay outside that format can still run in the compiled Mixer, with route changes
 waiting for the next Play.
 

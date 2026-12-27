@@ -1,44 +1,19 @@
 //! The same independent delays, played by the stock Mixer and by the
 //! qualified shared routing companion, must match until the Send moves.
+mod movement;
 mod parallel;
 use super::*;
-use crate::test_support::saved_shared_send;
-use blue_data::project::EffectEdit;
-
-const DELAY: &str = "aout1 delay ain1 * 0.125, 0.013\naout2 delay ain2 * -0.25, 0.019";
-
 fn saved_delay(routed: bool) -> String {
     // A single attack rises well above the settled right channel even during
     // bypass. Keep the two simultaneous markers within the capture range.
     let voices = routed_voices().replace("aAttack linseg 0.03", "aAttack linseg 0.5");
-    let xml = saved_shared_send(&voices, MixerTap::Post);
-    let mut doc = ProjectDocument::default();
-    assert!(doc.load_xml(&xml, "delay.blue", "delay").ok);
-    let patch = doc.mixer_patch(MixerEdit::AddEffect {
-        channel: doc.mixer_snapshot().channels[1].id.clone(),
-        tap: MixerTap::Pre,
-        edits: vec![EffectEdit::Definition {
-            name: "Stereo delay".into(),
-            inputs: 2,
-            outputs: 2,
-            modern: true,
-            // Reversing two independent statements preserves the sound
-            // but falls outside the exact retained-processor template.
-            code: if routed {
-                DELAY.into()
-            } else {
-                DELAY.lines().rev().collect::<Vec<_>>().join("\n")
-            },
-            comments: String::new(),
-        }],
-    });
-    doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-    doc.project().unwrap().checked_save_xml().unwrap()
+    crate::test_support::saved_shared_delay(&voices, routed)
 }
 
 #[derive(Clone, Copy)]
 enum Output {
     Delay,
+    MasterDelay,
     Parallel(f64),
     Bypass,
     Master,
@@ -131,16 +106,18 @@ fn measure(
         let left = f64::from_le_bytes(f[..8].try_into().unwrap());
         for (sample, scale, lag, wet) in [(left, 1., 624, 0.125), (right(f), 0.5, 912, -0.25)] {
             let dry = source(frame);
-            let sent = match output {
-                Output::Delay | Output::Parallel(_) => gain * wet * source(frame - lag),
-                Output::Bypass => gain * dry,
-                Output::Master => dry,
+            let rendered = match output {
+                Output::Delay => dry + amount * gain * wet * source(frame - lag),
+                Output::Parallel(level) => {
+                    (1. + level) * dry + amount * gain * wet * source(frame - lag)
+                }
+                // The Subchannel now contributes an unprocessed copy.
+                // The one delay on Master Post hears the entire sum.
+                Output::MasterDelay => (1. + amount * gain) * wet * source(frame - lag),
+                Output::Bypass => (1. + amount * gain) * dry,
+                Output::Master => (1. + amount) * dry,
             };
-            let parallel = match output {
-                Output::Parallel(level) => level * dry,
-                _ => 0.,
-            };
-            let expected = scale * gain * (dry + amount * sent + parallel);
+            let expected = scale * gain * rendered;
             assert!(
                 (sample - expected).abs() < 0.0001,
                 "{label}, frame {frame}, delay {lag}: {sample} vs {expected}"
@@ -305,14 +282,13 @@ fn exercise_delay(cx: &mut TestAppContext, routed: bool) {
             assert_eq!(saved.parameter_id, send.1);
             assert_eq!(saved.destination.as_ref(), Some(&room));
         });
-        // Moving this linear delay across only its own static fader
-        // could sound identical. Master Post would process the dry path
-        // as well, so the captured mix must distinguish the two sites.
+        // Moving across the same static fader can sound identical. Source
+        // Pre would instead process the direct path as well as the Send.
         apply(&shell, cx, |doc| {
             ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::MoveEntryTo {
                 target: effect.clone(),
-                channel: master.clone(),
-                tap: MixerTap::Post,
+                channel: doc.mixer_snapshot().channels[0].id.clone(),
+                tap: MixerTap::Pre,
                 index: 0,
             }))
             .into()
@@ -323,12 +299,12 @@ fn exercise_delay(cx: &mut TestAppContext, routed: bool) {
             let strips = history.document().mixer_snapshot().channels;
             assert!(strips[1].pre.is_empty());
             assert_eq!(strips[2].id, master);
-            assert_eq!(strips[2].post[0].id, effect);
+            assert_eq!(strips[0].pre[0].id, effect);
         });
         measure(
             &mut witness,
             cx,
-            "Master Post move deferred",
+            "source Pre move deferred",
             0.375,
             Output::Delay,
             true,
@@ -347,8 +323,36 @@ fn exercise_delay(cx: &mut TestAppContext, routed: bool) {
             assert!(!history.dirty());
             let strips = history.document().mixer_snapshot().channels;
             assert_eq!(strips[1].pre[0].id, effect);
-            assert!(strips[2].post.is_empty());
+            assert!(strips[0].pre.is_empty());
+            let entry = &strips[0].post[0];
+            assert_eq!(entry.id, send.0);
+            assert_eq!(entry.send.as_ref().unwrap().parameter_id, send.1);
         });
+        let restored = cx.update(|_, cx| {
+            let doc = project.read(cx).history().unwrap().document();
+            player
+                .read(cx)
+                .preview(doc.document_id(), doc.revision(), values(0.375))
+                .unwrap()
+        });
+        assert!(restored.update(values(0.125)));
+        measure(
+            &mut witness,
+            cx,
+            "preview after deferred move",
+            0.125,
+            Output::Delay,
+            false,
+        );
+        drop(restored);
+        measure(
+            &mut witness,
+            cx,
+            "cancel after deferred move",
+            0.375,
+            Output::Delay,
+            false,
+        );
         apply(&shell, cx, |doc| {
             ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
                 target: send.0.clone(),

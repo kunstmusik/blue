@@ -406,3 +406,183 @@ fn parallel_path_cannot_replace_or_redirect_the_protected_owners() {
     );
     assert!(doc.live_mixer_routing_update(&layout).is_err());
 }
+
+fn move_to_master(doc: &mut ProjectDocument) -> ProjectChange {
+    let channels = doc.mixer_snapshot().channels;
+    let master = channels.len() - 1;
+    mix(
+        doc,
+        MixerEdit::MoveEntryTo {
+            target: channels[master - 1].pre[0].id.clone(),
+            channel: channels[master].id.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    )
+}
+
+#[test]
+fn saved_delay_moves_to_master_and_back_on_the_same_receipt_lineage() {
+    for paired in [false, true] {
+        let mut doc = saved(paired);
+        let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+        let layout = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let home = layout.post_site - 3;
+        assert_eq!(layout.startup_warm_transfer(), Some((home, 0)));
+        let initial = layout.dynamic_owners().unwrap();
+        let mut stale = doc.live_mixer_routing_update(&layout).unwrap();
+        let moved = move_to_master(&mut doc);
+        assert!(!layout.matches_shared_startup_layout(&doc));
+        let mut transfer = doc.live_mixer_routing_update(&layout).unwrap();
+        assert!(!initial.matches_warm_placement(&transfer));
+        assert_eq!(transfer.warm_transfer(), None);
+        let master = transfer.resolve_dynamic(&initial, 8, 8).unwrap();
+        assert_eq!(master.warm_placement(), Some((layout.post_site, 0)));
+        assert_eq!(master.controls(), initial.controls());
+        assert_eq!(transfer.graph(), &layout.graph);
+        assert_eq!(transfer.effect().processors, layout.initial().processors);
+        assert!(stale.resolve_dynamic(&master, 8, 8).is_err());
+        layout.live_state(&plan, &doc).unwrap();
+
+        let redo = doc.replay(&moved.inverse).unwrap();
+        assert!(layout.matches_shared_startup_layout(&doc));
+        let mut returning = doc.live_mixer_routing_update(&layout).unwrap();
+        assert_eq!(returning.warm_transfer(), Some((home, 0)));
+        let restored = returning.resolve_dynamic(&master, 8, 8).unwrap();
+        assert_eq!(restored.warm_placement(), initial.warm_placement());
+        assert_eq!(restored.controls(), initial.controls());
+        doc.replay(&redo.inverse).unwrap();
+        let mut again = doc.live_mixer_routing_update(&layout).unwrap();
+        let next = again.resolve_dynamic(&restored, 8, 8).unwrap();
+        assert_eq!(next.warm_placement(), master.warm_placement());
+        assert_eq!(next.controls(), master.controls());
+    }
+}
+
+#[test]
+fn transfer_refuses_combined_edits_and_unrelated_receipts() {
+    let mut doc = saved(false);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let owners = layout.dynamic_owners().unwrap();
+    let foreign = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap()
+        .dynamic_owners()
+        .unwrap();
+    let [source, sub, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let effect = sub.pre[0].id.clone();
+    let send = source.post[0].id.clone();
+    let moved = move_to_master(&mut doc);
+    assert!(
+        doc.live_mixer_routing_update(&layout)
+            .unwrap()
+            .resolve_dynamic(&foreign, 8, 8)
+            .is_err()
+    );
+    for edit in [
+        MixerEdit::SetChannelGates {
+            target: master.id.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+        MixerEdit::SetSendAmount {
+            target: send.clone(),
+            amount: 0.75,
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        let mut candidate = doc.live_mixer_routing_update(&layout).unwrap();
+        assert!(candidate.resolve_dynamic(&owners, 8, 8).is_err());
+        doc.replay(&change.inverse).unwrap();
+    }
+    for edit in [
+        MixerEdit::AddSubchannel {},
+        MixerEdit::SetEntryEnabled {
+            target: send.clone(),
+            enabled: false,
+        },
+        MixerEdit::SetSendDestination {
+            target: send,
+            destination: master.id,
+        },
+        MixerEdit::SetEntryEnabled {
+            target: effect.clone(),
+            enabled: false,
+        },
+        MixerEdit::EditEffect {
+            target: effect.clone(),
+            edits: definition(&CODE.replace("0.013", "0.014")),
+        },
+        MixerEdit::MoveEntryTo {
+            target: effect.clone(),
+            channel: source.id,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        assert!(doc.live_mixer_routing_update(&layout).is_err());
+        doc.replay(&change.inverse).unwrap();
+    }
+    let master = doc
+        .live_mixer_routing_update(&layout)
+        .unwrap()
+        .resolve_dynamic(&owners, 8, 8)
+        .unwrap();
+    doc.replay(&moved.inverse).unwrap();
+    let bypass = mix(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: effect,
+            enabled: false,
+        },
+    );
+    assert!(
+        doc.live_mixer_routing_update(&layout)
+            .unwrap()
+            .resolve_dynamic(&master, 8, 8)
+            .is_err()
+    );
+    doc.replay(&bypass.inverse).unwrap();
+    let restored = doc
+        .live_mixer_routing_update(&layout)
+        .unwrap()
+        .resolve_dynamic(&master, 8, 8)
+        .unwrap();
+    assert_eq!(restored.warm_placement(), owners.warm_placement());
+}
+
+#[test]
+fn standalone_compiled_fader_edits_do_not_stale_the_delay_route_receipt() {
+    for index in 0..3 {
+        let mut doc = saved(false);
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let layout = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let owners = layout.dynamic_owners().unwrap();
+        let target = doc.mixer_snapshot().channels[index].id.clone();
+        mix(
+            &mut doc,
+            MixerEdit::SetChannelLevel {
+                target,
+                level: -9.0,
+            },
+        );
+        // The compiled writer publishes separately. Keep the last routing
+        // receipt, which still reflects the startup level.
+        layout.live_state(&plan, &doc).unwrap();
+        assert_ne!(layout.graph.strips[index].level_db, -9.0);
+        move_to_master(&mut doc);
+        let mut transfer = doc.live_mixer_routing_update(&layout).unwrap();
+        let moved = transfer.resolve_dynamic(&owners, 8, 8).unwrap();
+        assert_eq!(moved.warm_placement(), Some((layout.post_site, 0)));
+        assert_eq!(transfer.graph().strips[index].level_db, -9.0);
+        assert_eq!(moved.controls(), owners.controls());
+    }
+}
