@@ -15,21 +15,64 @@ use gpui_kit::{
     },
     *,
 };
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Preview {
+    // Cancelling a ticket cannot interrupt a synchronous generator.
+    // Only the completion of that generator releases its slot.
+    running: bool,
     pending: Option<Pending>,
+    #[cfg(test)]
+    pub(super) launches: usize,
+    #[cfg(test)]
+    pub(super) panic_next: bool,
 }
 
 struct Pending {
     ticket: Rc<()>,
     _inputs: Vec<Subscription>,
+    waiting: Option<TestRequest>,
+}
+
+struct TestRequest {
+    ticket: Rc<()>,
+    request: u64,
+    host: AnyWindowHandle,
+    root: EntityId,
+    focus: Option<FocusHandle>,
+    prompt: Option<u64>,
+    baseline: Arc<Resource>,
+    values: Arc<Values>,
+}
+
+impl TestRequest {
+    fn dialog(
+        &self,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Rc<score_preview::State>> {
+        if crate::window_content_id(window, cx) != Some(self.root)
+            || window.focused(cx) != self.focus
+            || item.project.read(cx).prompt_epoch() != self.prompt
+            || item.draft.as_ref()?.values(cx) != *self.values
+        {
+            return None;
+        }
+        item.test_dialog(self.request, window, cx)
+    }
 }
 
 impl Preview {
     pub(super) fn ticket(&self) -> Option<Rc<()>> {
         self.pending.as_ref().map(|run| run.ticket.clone())
+    }
+
+    fn current(&self, ticket: &Rc<()>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|run| Rc::ptr_eq(&run.ticket, ticket))
     }
 
     pub(super) fn cancel(&mut self) {
@@ -65,12 +108,7 @@ impl Item {
         ticket: &Rc<()>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .score_test
-            .pending
-            .as_ref()
-            .is_some_and(|run| Rc::ptr_eq(&run.ticket, ticket))
-        {
+        if self.score_test.current(ticket) {
             self.cancel_library_test(cx);
             return true;
         }
@@ -179,30 +217,83 @@ impl Item {
                 }
             }));
         }
-        self.score_test.pending = Some(Pending {
+        let test = TestRequest {
             ticket: ticket.clone(),
+            request,
+            host,
+            root,
+            focus,
+            prompt,
+            baseline,
+            values: Arc::new(values),
+        };
+        let pending = self.score_test.pending.insert(Pending {
+            ticket,
             _inputs: inputs,
+            waiting: None,
         });
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { (generate(&baseline, &values), values) });
+        if self.score_test.running {
+            pending.waiting = Some(test);
+        } else {
+            self.run_library_test(test, cx);
+        }
+    }
+
+    fn run_library_test(&mut self, test: TestRequest, cx: &mut Context<Self>) {
+        debug_assert!(!self.score_test.running);
+        self.score_test.running = true;
+        #[cfg(test)]
+        {
+            self.score_test.launches += 1;
+        }
+        let baseline = test.baseline.clone();
+        let values = test.values.clone();
+        #[cfg(test)]
+        let panic_next = std::mem::take(&mut self.score_test.panic_next);
+        let task = cx.background_executor().spawn(async move {
+            // Only the isolated generator can unwind here. The editor and
+            // publication guards stay on the foreground executor.
+            std::panic::catch_unwind(|| {
+                #[cfg(test)]
+                assert!(!panic_next, "injected generator failure");
+                generate(&baseline, &values)
+            })
+            .ok()
+        });
         cx.spawn(async move |item, cx| {
-            let (result, values) = task.await;
-            if host
+            let result = task.fallible().await.flatten().unwrap_or_else(|| {
+                Err("Library score generation stopped. Try Test again.".to_owned())
+            });
+            // Release independently of the old frame. A new ticket can
+            // belong to a different window after docking or switching items.
+            let Ok(next) = item.update(cx, |item, _| {
+                item.score_test.running = false;
+                item.score_test.pending.as_mut()?.waiting.take()
+            }) else {
+                return;
+            };
+            let (test, result) = match next {
+                Some(next) => (next, None),
+                None => (test, Some(result)),
+            };
+            let ticket = test.ticket.clone();
+            if test
+                .host
                 .update(cx, |_, window, cx| {
                     let _ = item.update(cx, |item, cx| {
-                        if item.cancel_library_ticket(&ticket, cx)
-                            && crate::window_content_id(window, cx) == Some(root)
-                            && window.focused(cx) == focus
-                            && item.project.read(cx).prompt_epoch() == prompt
-                            && let Some(dialog) = item.test_dialog(request, window, cx)
-                            && item
-                                .draft
-                                .as_ref()
-                                .is_some_and(|draft| draft.values(cx) == values)
-                        {
-                            score_preview::show(result, &dialog, window, cx);
+                        if !item.score_test.current(&ticket) {
+                            return;
+                        }
+                        if let Some(result) = result {
+                            item.cancel_library_test(cx);
+                            if let Some(dialog) = test.dialog(item, window, cx) {
+                                score_preview::show(result, &dialog, window, cx);
+                            }
+                        } else if test.dialog(item, window, cx).is_some() {
+                            item.run_library_test(test, cx);
+                        } else {
+                            item.cancel_library_test(cx);
                         }
                     });
                 })

@@ -3145,3 +3145,11 @@ The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,475 ordina
 [Permission tests](../../../apps/blue-gpui/src/script_permission/tests.rs) count preparation work and exercise a newly selected helper, grant withdrawal and a competing edit. Staged recordings in simulation are disposable. These deterministic work counts establish removal of duplicate preparation. No latency, engine output or physical input was measured.
 
 The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,480 ordinary tests and 141 opt-in tests skipped.
+
+## Phase 260f Bounded library previews
+
+The [Library Item Editor](../../../apps/blue-gpui/src/workbench/library_item/score_test.rs) owns one active generator and at most one waiting request. Editing, cancellation or replacement invalidates presentation immediately. A running pure generator still has to finish before the next one starts. Dropping an old frame alone does not free its slot. Completion checks identity and ownership again before publishing. A failed worker releases its slot without authorizing an obsolete dialog.
+
+The [headless tests](../../../apps/blue-gpui/src/workbench/library_item/editing_tests/score_test.rs) cover repeated edits while work is held, cancellation, a current failure, retry and a delayed failure during handoff to another item with identical values. The launch checks are deterministic. Different editors remain independent. They do not measure system load or actual window-manager teardown.
+
+The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,482 ordinary tests and 141 opt-in tests skipped.

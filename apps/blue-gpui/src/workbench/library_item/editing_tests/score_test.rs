@@ -367,3 +367,161 @@ fn library_score_test_checks_zoom_publication_and_detached_prompts(cx: &mut Test
         assert!(!start(window, cx));
     });
 }
+
+#[gpui::test]
+fn library_score_test_only_launches_the_latest_waiting_draft(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let mut node = super::super::tests::user_node();
+    node.library_type = LibraryType::SoundObject;
+    let phrase = fixture_content(node, ResourceKind::SoundObject, XML);
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            assert!(owner.present_item(phrase, window, cx));
+            owner.library_panels().unwrap().item.clone()
+        })
+    });
+    view.run_until_parked();
+    let code = cx.read(|cx| {
+        item.read(cx)
+            .draft
+            .as_ref()
+            .unwrap()
+            .visible_text()
+            .unwrap()
+            .clone()
+    });
+    view.update(|window, cx| code.update(cx, |field, cx| field.focus(window, cx)));
+    view.run_until_parked();
+
+    // One foreground turn holds the first completion until all requests
+    // have arrived. Changing time behavior retires the ticket synchronously.
+    view.update(|window, cx| {
+        item.update(cx, |item, cx| {
+            item.start_library_test(item.request, window, cx);
+            let stale = item.score_test.ticket().unwrap();
+            for i in 0..32 {
+                let current = item
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .short_value(Key::SoundBehavior, cx)
+                    .unwrap();
+                let next = if current == "Scale" {
+                    "Repeat"
+                } else {
+                    "Scale"
+                };
+                item.choose_sound_behavior(item.request, next, window, cx);
+                assert!(item.score_test.ticket().is_none());
+                code.update(cx, |field, cx| {
+                    field.set_value(format!("i1 0 1 {} 0.2", 700 + i), window, cx)
+                });
+                item.start_library_test(item.request, window, cx);
+                assert!(item.score_test.ticket().is_some());
+                assert!(!item.cancel_library_ticket(&stale, cx));
+                assert_eq!(item.score_test.launches, 1);
+            }
+        });
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(item.read(cx).score_test.launches, 2);
+        assert!(item.read(cx).score_test.ticket().is_none());
+        assert!(result(&item, cx).contains("\t731\t"));
+        assert!(item.read(cx).dirty(cx));
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert_eq!(
+            window.focused(cx),
+            Some(gpui::Focusable::focus_handle(&code, cx))
+        );
+    });
+
+    // Each burst may launch only the first job. Retire its queued retry
+    // by Cancel, a programmatic change without Change, then editor close.
+    for round in 0..3 {
+        view.update(|window, cx| {
+            item.update(cx, |item, cx| {
+                item.start_library_test(item.request, window, cx);
+                let first = item.score_test.ticket().unwrap();
+                assert!(item.cancel_library_ticket(&first, cx));
+                item.start_library_test(item.request, window, cx);
+                let waiting = item.score_test.ticket().unwrap();
+                match round {
+                    0 => assert!(item.cancel_library_ticket(&waiting, cx)),
+                    1 => code.update(cx, |field, cx| {
+                        field.set_value("i1 0 1 999 0.2", window, cx);
+                    }),
+                    _ => item.clear(cx),
+                }
+            });
+        });
+        view.run_until_parked();
+        view.update(|window, cx| {
+            assert_eq!(item.read(cx).score_test.launches, 3 + round);
+            assert!(item.read(cx).score_test.ticket().is_none());
+            assert!(!window.has_active_dialog(cx));
+        });
+    }
+}
+
+#[gpui::test]
+fn library_score_test_releases_failed_generation_for_retry_and_item_handoff(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let phrase = |id: &str| {
+        let mut node = super::super::tests::user_node();
+        node.id = id.to_owned();
+        node.library_type = LibraryType::SoundObject;
+        fixture_content(node, ResourceKind::SoundObject, XML)
+    };
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            assert!(owner.present_item(phrase("first"), window, cx));
+            owner.library_panels().unwrap().item.clone()
+        })
+    });
+    view.run_until_parked();
+    let fail = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        item.update(cx, |item, cx| {
+            item.score_test.panic_next = true;
+            item.start_library_test(item.request, window, cx);
+            item.score_test.ticket().unwrap()
+        })
+    };
+    view.update(|window, cx| {
+        fail(window, cx);
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(item.read(cx).score_test.ticket().is_none());
+        assert!(result(&item, cx).contains("Try Test again"));
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+
+    // Retry on the original item. Switch before its failure can reach
+    // the foreground and test a different item with identical fields.
+    view.update(|window, cx| {
+        let old = fail(window, cx);
+        shell.update(cx, |owner, cx| {
+            assert!(owner.present_item(phrase("second"), window, cx))
+        });
+        item.update(cx, |item, cx| {
+            item.start_library_test(item.request, window, cx);
+            assert!(item.score_test.ticket().is_some());
+            assert!(!item.cancel_library_ticket(&old, cx));
+            assert_eq!(item.score_test.launches, 2);
+        });
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(item.read(cx).score_test.launches, 3);
+        assert!(item.read(cx).score_test.ticket().is_none());
+        assert_eq!(item.read(cx).library_test_source().unwrap().id, "second");
+        assert!(result(&item, cx).contains("\t440\t"));
+    });
+}
