@@ -633,6 +633,8 @@ Enable **Use Seed** for RandomAdd and RandomMultiply before rendering. The seed 
 
 ### Score selection transforms
 
+**Export…** keeps the SoundObject’s authored time units. A standalone XML file has no project tempo, meter or sample rate. If the default reader (4/4, 60 BPM and 44.1 kHz) would shift a start, duration or repeat point, Blue explains the problem before you choose a file. Use beat units for the affected timing, including objects inside a group, and try again. Check the destination timing map when importing into another project.
+
 Copy one AudioClip in this project, then right-click a Track clip or a
 selection of Track clips and choose **Replace with AudioClip in Buffer**.
 Each replacement keeps its destination start and position in the Track.

@@ -349,6 +349,40 @@ fn resolve(
     Coordinate::from_authored(authored, duration, context).map_err(|_| EditError::TimingCoordinate)
 }
 
+pub(super) fn check_standalone_timing(object: &Object) -> Result<(), EditError> {
+    // A small absolute shift can change how many repeats fit. Allow only
+    // conversion roundoff relative to the size of the resolved beat.
+    fn same_beat(left: f64, right: f64) -> bool {
+        (left - right).abs() <= 8. * f64::EPSILON * left.abs().max(right.abs())
+    }
+
+    fn check(node: ScoreNode<'_>, standalone: &TimeContext) -> Result<(), EditError> {
+        if let ScoreNodeKind::Placement(object) = node.0 {
+            let before = ObjectTimes::from_object(object);
+            // Resolve without re-encoding. Equivalent tempo maps can differ by
+            // a few floating-point steps when converting seconds to beats.
+            let after = before.prepare(standalone, false)?;
+            if !same_beat(before.start.beats, after.start.beats)
+                || !same_beat(before.duration.beats, after.duration.beats)
+                || before
+                    .repeat
+                    .zip(after.repeat)
+                    .is_some_and(|(a, b)| !same_beat(a.beats, b.beats))
+            {
+                return Err(EditError::StandaloneTimingMismatch);
+            }
+        }
+        for child in node.stored_children() {
+            check(child, standalone)?;
+        }
+        Ok(())
+    }
+
+    // Match Object::read_live_cell, used for standalone SoundObject resources.
+    let standalone = TimeContext::new(Default::default()).expect("valid default time context");
+    check(ScoreNode(ScoreNodeKind::Placement(object)), &standalone)
+}
+
 fn close_beat(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9_f64.max(16. * f64::EPSILON * left.abs().max(right.abs()))
 }

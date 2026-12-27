@@ -97,8 +97,20 @@ impl ProjectDocument {
         edit::standalone_xml(object, &project.score.context)
     }
 
-    /// Export one independently movable placement using its runtime key.
+    /// Serialize a detached placement with its project's timing context.
     pub fn placed_sound_object_xml(&self, target: &str) -> Result<String, EditError> {
+        let object = self.placement_for_transfer(target)?;
+        let project = self.project().ok_or(EditError::NoProject)?;
+        edit::standalone_xml(object, &project.score.context)
+    }
+
+    /// A standalone file carries no source timing maps. Require the authored
+    /// coordinates to resolve to the same beats in the resource reader.
+    pub fn check_standalone_timing(&self, target: &str) -> Result<(), EditError> {
+        super::timing_geometry::check_standalone_timing(self.placement_for_transfer(target)?)
+    }
+
+    fn placement_for_transfer(&self, target: &str) -> Result<&Object, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         let id = target.strip_prefix("placement:").unwrap_or(target);
         let key = target_key(&self.document, id).ok_or(EditError::InvalidScoreTarget)?;
@@ -109,11 +121,10 @@ impl ProjectDocument {
         if project.score.in_pattern_group(&path) {
             return Err(EditError::PatternPlacement);
         }
-        let object = project
+        project
             .score
             .placed_object(&path)
-            .ok_or(EditError::MissingScoreTarget)?;
-        edit::standalone_xml(object, &project.score.context)
+            .ok_or(EditError::MissingScoreTarget)
     }
 
     fn library_object(&self, id: &str) -> Option<&Object> {

@@ -585,6 +585,13 @@ fn export_single_score_object_rejects_stale_owner_and_existing_file(cx: &mut Tes
     select(&mut view, &timeline, vec![ids[0].clone()]);
     open_menu(&mut view);
     click(&mut view, "score-export");
+    cx.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+
+    open_menu(&mut view);
+    click(&mut view, "score-export");
+    assert!(cx.did_prompt_for_new_path());
     let path = dir.path().join("score.xml");
     cx.simulate_new_path_selection(|_| Some(path.clone()));
     view.run_until_parked();
@@ -626,7 +633,7 @@ fn export_rejects_sound_object_invalid_in_standalone_meter(cx: &mut TestAppConte
     let xml = SINE.replacen(
         "<score>",
         concat!("<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>",
-            "<meter><numBeats>6</numBeats><beatLength>8</beatLength></meter></measureMeterPair></meterMap></timeContext>"),
+            "<meter><numBeats>7</numBeats><beatLength>8</beatLength></meter></measureMeterPair></meterMap></timeContext>"),
         1,
     ).replacen(
         "<startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
@@ -638,10 +645,19 @@ fn export_rejects_sound_object_invalid_in_standalone_meter(cx: &mut TestAppConte
     let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
     let id =
         cx.read(|cx| super::selection::object_selection_target(&root_objects(&project, cx)[0]));
-    select(&mut view, &timeline, vec![id]);
+    select(&mut view, &timeline, vec![id.clone()]);
     open_menu(&mut view);
     click(&mut view, "score-export");
     assert!(!cx.did_prompt_for_new_path());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Cannot export SoundObject");
+    assert!(detail.contains("startTime"), "{detail}");
+    assert!(detail.contains("beat exceeds active meter"), "{detail}");
+    assert_eq!(
+        cx.read(|cx| project.read(cx).score_selection().to_vec()),
+        vec![id]
+    );
+    cx.simulate_prompt_answer("OK");
 }
 
 #[gpui::test]
@@ -727,6 +743,48 @@ fn copied_track_audio_rejects_foreign_or_retargeted_clip_menus(cx: &mut TestAppC
     open_menu_at(&mut view, other);
     assert!(view.debug_bounds("score-copy").is_some());
     assert!(view.debug_bounds("score-replace-with-buffer").is_none());
+}
+
+#[gpui::test]
+fn export_blocks_a_valid_but_shifted_bar_before_the_picker(cx: &mut TestAppContext) {
+    let xml = SINE
+        .replacen(
+            "<score>",
+            concat!(
+                "<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>",
+                "<meter><numBeats>3</numBeats><beatLength>4</beatLength></meter>",
+                "</measureMeterPair></meterMap></timeContext>"
+            ),
+            1,
+        )
+        .replacen(
+            "<startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
+            "<startTime type=\"BBT\"><bar>2</bar><beat>1</beat><ticks>0</ticks></startTime>",
+            1,
+        );
+    let (dir, shell, project, mut view) = setup(cx, &xml);
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let id =
+        cx.read(|cx| super::selection::object_selection_target(&root_objects(&project, cx)[0]));
+    select(&mut view, &timeline, vec![id.clone()]);
+    open_menu(&mut view);
+    click(&mut view, "score-export");
+    assert!(!cx.did_prompt_for_new_path());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Cannot export SoundObject");
+    assert!(detail.contains("4/4"), "{detail}");
+    assert!(detail.contains("beat units"), "{detail}");
+    assert_eq!(
+        cx.read(|cx| project.read(cx).score_selection().to_vec()),
+        vec![id]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("score.blue")).unwrap(),
+        xml
+    );
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    cx.simulate_prompt_answer("OK");
 }
 
 const INTERLEAVED: &str =

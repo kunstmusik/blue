@@ -55,6 +55,217 @@ fn target(change: &ProjectChange) -> String {
     targets[0].clone()
 }
 
+fn timed_placement(beats: u8, unit: u8, body: &str) -> ProjectDocument {
+    let meter = format!(
+        "<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>\
+         <meter><numBeats>{beats}</numBeats><beatLength>{unit}</beatLength></meter>\
+         </measureMeterPair></meterMap></timeContext>"
+    );
+    let mut xml = SINE.replacen("<score>", &meter, 1);
+    let start = xml
+        .find("<soundObject type=\"blue.soundObject.GenericScore\">")
+        .unwrap();
+    let end = xml[start..].find("</soundObject>").unwrap() + start + "</soundObject>".len();
+    xml.replace_range(start..end, body);
+    load(&xml)
+}
+
+#[test]
+fn export_checks_root_and_nested_positions_without_changing_local_copy_or_history() {
+    for (beats, unit, bar, beat, expected) in
+        [(3, 4, 2, 1, 3.0), (7, 8, 2, 1, 3.5), (7, 8, 1, 6, 2.5)]
+    {
+        let child = format!(
+            r#"<soundObject type="GenericScore"><startTime type="BBT"><bar>{bar}</bar><beat>{beat}</beat><ticks>0</ticks></startTime><score>i1 0 2</score></soundObject>"#
+        );
+        let group = format!(
+            r#"<soundObject type="PolyObject"><soundLayer>{child}</soundLayer></soundObject>"#
+        );
+        for (body, nested) in [(&child, false), (&group, true)] {
+            let document = timed_placement(beats, unit, body);
+            let before = save(&document);
+            let revision = document.revision();
+            let timeline = document.keyed_score_timeline();
+            let root = &timeline[0].layers[0].objects[0];
+            let timed = if nested {
+                &root.layers[0].objects[0]
+            } else {
+                root
+            };
+            assert_eq!(timed.start_beat, expected);
+            let id = root.key.to_opaque_id();
+            assert!(
+                document
+                    .placed_sound_object_xml(&id)
+                    .unwrap()
+                    .contains("BBT")
+            );
+            assert_eq!(
+                document.check_standalone_timing(&id),
+                Err(if beat == 6 {
+                    EditError::TimingCoordinate
+                } else {
+                    EditError::StandaloneTimingMismatch
+                })
+            );
+            assert_eq!(save(&document), before);
+            assert_eq!(document.revision(), revision);
+            assert_eq!(document.keyed_score_timeline(), timeline);
+        }
+    }
+}
+
+#[test]
+fn export_checks_the_original_stored_inside_a_frozen_object() {
+    let body = r#"<soundObject type="FrozenSoundObject"><frozenWaveFileName>f.wav</frozenWaveFileName>
+        <soundObject type="GenericScore">
+            <startTime type="BBT"><bar>2</bar><beat>1</beat><ticks>0</ticks></startTime>
+            <score>i1 0 2</score>
+        </soundObject></soundObject>"#;
+    let document = timed_placement(3, 4, body);
+    let id = document.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    assert!(
+        document
+            .placed_sound_object_xml(&id)
+            .unwrap()
+            .contains("BBT")
+    );
+    assert_eq!(
+        document.check_standalone_timing(&id),
+        Err(EditError::StandaloneTimingMismatch)
+    );
+}
+
+#[test]
+fn export_tolerates_seconds_conversion_noise_but_rejects_a_real_tempo_change() {
+    for tempo in [60, 120] {
+        let map = format!(
+            r#"<score><timeContext><tempoMap><enabled>true</enabled>
+            <tempoPoint beat="0" tempo="{tempo}"/><tempoPoint beat="0.2" tempo="{tempo}"/>
+            </tempoMap></timeContext>"#
+        );
+        let xml = SINE.replacen("<score>", &map, 1).replacen(
+            "<startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
+            r#"<startTime type="SECONDS"><totalSeconds>0.9</totalSeconds></startTime>"#,
+            1,
+        );
+        let document = load(&xml);
+        let root = &document.keyed_score_timeline()[0].layers[0].objects[0];
+        let id = root.key.to_opaque_id();
+        assert!((root.start_beat - 0.9 * f64::from(tempo) / 60.).abs() < 1e-12);
+        let xml = document.placed_sound_object_xml(&id).unwrap();
+        assert!(xml.contains(r#"<startTime type="SECONDS">"#));
+        assert!(xml.contains("<totalSeconds>0.9</totalSeconds>"));
+        if tempo == 60 {
+            document.check_standalone_timing(&id).unwrap();
+        } else {
+            assert_eq!(
+                document.check_standalone_timing(&id),
+                Err(EditError::StandaloneTimingMismatch)
+            );
+        }
+    }
+}
+
+#[test]
+fn export_rejects_a_seconds_repeat_that_would_fit_one_more_iteration() {
+    let xml = SINE
+        .replacen(
+            "<score>",
+            r#"<score><timeContext><tempoMap><enabled>true</enabled>
+        <tempoPoint beat="0" tempo="60.00000003"/></tempoMap></timeContext>"#,
+            1,
+        )
+        .replacen(
+            "<score>i1 0 2 440 0.2</score>",
+            r#"<timeBehavior>1</timeBehavior>
+        <repeatPoint type="SECONDS"><totalSeconds>1</totalSeconds></repeatPoint>
+        <score>i1 0 1</score>"#,
+            1,
+        );
+    let document = load(&xml);
+    let id = document.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(
+        document.check_standalone_timing(&id),
+        Err(EditError::StandaloneTimingMismatch)
+    );
+}
+
+#[test]
+fn export_rejects_a_frame_start_that_depends_on_the_project_sample_rate() {
+    let xml = SINE
+        .replace("<sampleRate>44100</sampleRate>", "<sampleRate>48000</sampleRate>")
+        .replacen(
+            "<startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
+            r#"<startTime type="FRAME"><frameNumber>48000</frameNumber></startTime>"#,
+            1,
+        );
+    let document = load(&xml);
+    let root = &document.keyed_score_timeline()[0].layers[0].objects[0];
+    assert_eq!(root.start_beat, 1.);
+    assert_eq!(
+        document.check_standalone_timing(&root.key.to_opaque_id()),
+        Err(EditError::StandaloneTimingMismatch)
+    );
+}
+
+#[test]
+fn export_checks_duration_and_repeat_independently() {
+    for field in ["subjectiveDuration", "repeatPoint"] {
+        let body = format!(
+            r#"<soundObject type="GenericScore"><startTime>1</startTime>
+                <{field} type="BBT"><bars>1</bars><beats>0</beats><ticks>0</ticks></{field}>
+                <score>i1 0 2</score></soundObject>"#
+        );
+        let document = timed_placement(3, 4, &body);
+        let id = document.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        assert_eq!(
+            document.check_standalone_timing(&id),
+            Err(EditError::StandaloneTimingMismatch)
+        );
+    }
+}
+
+#[test]
+fn export_preserves_authored_units_when_meters_resolve_to_equal_beats() {
+    for (beats, unit, start) in [
+        (7, 8, "<startTime>3.5</startTime>"),
+        (
+            3,
+            4,
+            r#"<startTime type="BBT"><bar>1</bar><beat>2</beat><ticks>0</ticks></startTime>"#,
+        ),
+        (
+            4,
+            4,
+            r#"<startTime type="BBT"><bar>2</bar><beat>1</beat><ticks>0</ticks></startTime>"#,
+        ),
+    ] {
+        let body = format!(
+            r#"<soundObject type="GenericScore">{start}<score>i1 0 2</score></soundObject>"#
+        );
+        let document = timed_placement(beats, unit, &body);
+        let id = document.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        document.check_standalone_timing(&id).unwrap();
+        let exported = document.placed_sound_object_xml(&id).unwrap();
+        let reopened = timed_placement(4, 4, &exported);
+        let before = document.keyed_score_timeline();
+        let after = reopened.keyed_score_timeline();
+        assert_eq!(
+            before[0].layers[0].objects[0].start_beat,
+            after[0].layers[0].objects[0].start_beat
+        );
+    }
+}
+
 #[test]
 fn shared_edits_propagate_only_to_links_and_history_preserves_identity() {
     let mut document = load(SINE);

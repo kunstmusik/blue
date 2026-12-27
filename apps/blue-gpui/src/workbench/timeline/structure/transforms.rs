@@ -144,25 +144,25 @@ impl Timeline {
         if !owner.matches(self, window, cx) {
             return;
         }
-        let xml = self
-            .project
-            .read(cx)
-            .history()
-            .map(|history| history.document().placed_sound_object_xml(&target));
-        let xml = match xml {
-            Some(Ok(xml)) => xml,
-            Some(Err(error)) => {
-                drop(window.prompt(
-                    PromptLevel::Warning,
-                    "Cannot export SoundObject",
-                    Some(&error.to_string()),
-                    &["OK"],
-                    cx,
-                ));
-                return;
-            }
-            None => return,
+        let Some(history) = self.project.read(cx).history() else {
+            return;
         };
+        let document = history.document();
+        let warn = |detail: &str, window: &mut Window, cx: &mut Context<Self>| {
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "Cannot export SoundObject",
+                Some(detail),
+                &["OK"],
+                cx,
+            ));
+        };
+        let xml = match document.placed_sound_object_xml(&target) {
+            Ok(xml) => xml,
+            Err(error) => return warn(&error.to_string(), window, cx),
+        };
+        // Keep the reader's field path and reason for invalid coordinates.
+        // Only compare beat positions once the standalone file is valid.
         let resource = blue_data::project::read_resource_xml(
             &xml,
             &blue_data::project::ResourceSource {
@@ -180,14 +180,10 @@ impl Timeline {
                 .find(|d| d.issue.severity == "error")
                 .map(|d| format!("{}: {}", d.issue.path, d.issue.message))
                 .unwrap_or_else(|| "The standalone SoundObject cannot be read.".into());
-            drop(window.prompt(
-                PromptLevel::Warning,
-                "Cannot export SoundObject",
-                Some(&detail),
-                &["OK"],
-                cx,
-            ));
-            return;
+            return warn(&detail, window, cx);
+        }
+        if let Err(error) = document.check_standalone_timing(&target) {
+            return warn(&error.to_string(), window, cx);
         }
         let Some(prompt) = self
             .project
