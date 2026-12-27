@@ -1,9 +1,11 @@
 use super::{controls::button, *};
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
-    Disableable,
+    Disableable, Size as InputSize,
     input::{Editor, EditorState},
 };
+
+const EDITOR_GAP: f32 = 4.;
 
 #[derive(Clone)]
 enum Kind {
@@ -331,7 +333,7 @@ impl BlueLive {
             .min_h_0()
             .min_w_0()
             .flex_1()
-            .gap(unit(4.))
+            .gap(unit(EDITOR_GAP))
             .child(div().blue_text(TextRole::Callout).child(caption))
             .child(
                 div()
@@ -471,17 +473,29 @@ impl BlueLive {
             }))
     }
 
-    pub(super) fn score_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn score_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        const PADDING: f32 = 6.;
+        // Yield space to the wrapped toolbar and minimum grid before scrolling
+        // Live Space. Keep the caption, two lines of source and actions.
+        let scalable = 2. * PADDING
+            + TextRole::Callout.line_height()
+            + 2. * EDITOR_GAP
+            + 2. * TextRole::Body.line_height()
+            + controls::BUTTON_HEIGHT;
+        // The top rule, wrapper and Kit input borders and padding stay in pixels.
+        let fixed = px(1.) + (px(2.) + InputSize::default().input_py()) * 2.;
+        let minimum = unit(scalable).to_pixels(window.rem_size()) + fixed;
         self.score.as_ref().map(|draft| {
             div()
                 .flex()
                 .flex_col()
                 .h(unit(158.))
-                .flex_none()
+                .min_h(minimum)
+                .flex_initial()
                 .border_t_1()
                 .border_color(rgb(palette::SURFACE_EDGE))
                 .bg(rgb(palette::SURFACE))
-                .p(unit(6.))
+                .p(unit(PADDING))
                 .child(self.editor(draft, false, cx))
                 .into_any_element()
         })

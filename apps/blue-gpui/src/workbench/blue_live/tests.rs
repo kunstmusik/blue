@@ -587,3 +587,117 @@ fn live_script_draft_applies_through_history(cx: &mut TestAppContext) {
     );
     assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
+
+#[gpui::test]
+fn live_source_draft_actions_fit_and_scroll_at_high_zoom(cx: &mut TestAppContext) {
+    use crate::zoom;
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    view.simulate_resize(size(px(1200.), px(768.)));
+    let panel = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.clone().unwrap()
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "blue-live-cell-0-0");
+    // Create a GenericScore and open the same inline editor as script cells.
+    for _ in 0..2 {
+        view.simulate_keystrokes("enter");
+        view.run_until_parked();
+    }
+    view.simulate_input("; revised sketch");
+    view.run_until_parked();
+    let check_actions = |view: &mut VisualTestContext| {
+        let space = view.debug_bounds("blue-live-space").unwrap();
+        for id in ["blue-live-apply-text", "blue-live-revert-text"] {
+            let button = view.debug_bounds(id).unwrap();
+            assert!(
+                button.is_contained_within(&space),
+                "{id}: {button:?} in {space:?}"
+            );
+        }
+    };
+    check_actions(&mut view);
+    view.simulate_resize(size(px(900.), px(650.)));
+    for _ in 0..2 {
+        view.dispatch_action(zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(zoom::percent), 120);
+    check_actions(&mut view);
+    assert!(cx.read(|cx| panel.read(cx).has_draft(cx)));
+    click(&mut view, "blue-live-apply-text");
+    assert!(!cx.read(|cx| panel.read(cx).has_draft(cx)));
+
+    for _ in 0..8 {
+        view.dispatch_action(zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(zoom::percent), 200);
+    let space = view.debug_bounds("blue-live-space").unwrap();
+    view.simulate_event(gpui::ScrollEvent {
+        position: space.origin + point(px(2.), px(2.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    check_actions(&mut view);
+    click(&mut view, "blue-live-revert-text");
+    assert!(view.debug_bounds("blue-live-score-editor").is_none());
+}
+
+#[gpui::test]
+fn live_script_keeps_a_visible_source_line_in_a_short_dock_at_half_zoom(cx: &mut TestAppContext) {
+    let xml = PROJECT.replace(
+        "</blueData>",
+        r#"<liveData><liveObjectBins columns="1" rows="1"><bin>
+        <liveObject uniqueId="script"><enabled>false</enabled>
+        <soundObject type="blue.soundObject.PythonObject" onLoadProcessable="false">
+        <name>Sketch</name><timeBehavior>2</timeBehavior><pythonCode># sketch</pythonCode>
+        </soundObject></liveObject></bin></liveObjectBins></liveData></blueData>"#,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let panel = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.clone().unwrap()
+        })
+    });
+    view.simulate_resize(size(px(900.), px(400.)));
+    for _ in 0..5 {
+        view.dispatch_action(crate::zoom::ZoomOut);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(crate::zoom::percent), 50);
+    click(&mut view, "blue-live-cell-0-0");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    view.simulate_input("# revised");
+    view.run_until_parked();
+
+    // Force the editor to its minimum, allowing for platform menu heights.
+    let chrome = px(400.) - view.debug_bounds("blue-live-space").unwrap().size.height;
+    view.simulate_resize(size(px(900.), chrome + px(120.)));
+    view.run_until_parked();
+    let space = view.debug_bounds("blue-live-space").unwrap();
+    assert!(view.debug_bounds("blue-live-revert-text").unwrap().bottom() > space.bottom());
+    view.simulate_event(gpui::ScrollEvent {
+        position: space.origin + point(px(2.), px(2.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-400.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let live = panel.read(cx);
+        assert!(live.has_draft(cx));
+        let input = live.score.as_ref().unwrap().input.read(cx);
+        let caret = input.prepaint_caret_geometry().unwrap();
+        let bounds = caret.input_bounds();
+        assert!(bounds.size.height >= caret.line_height(), "{bounds:?}");
+        assert!(
+            bounds.is_contained_within(&space),
+            "{bounds:?} in {space:?}"
+        );
+    });
+}

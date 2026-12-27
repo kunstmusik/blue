@@ -105,7 +105,7 @@ impl BlueLive {
                     .child(self.sets(view, scope, cx))
                     .child(self.grid(view, scope, window, cx)),
             )
-            .children(self.score_view(cx))
+            .children(self.score_view(window, cx))
     }
 
     fn sets(

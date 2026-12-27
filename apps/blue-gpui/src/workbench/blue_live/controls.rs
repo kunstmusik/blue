@@ -330,13 +330,15 @@ fn label(text: &'static str) -> Div {
         .child(text)
 }
 
+pub(super) const BUTTON_HEIGHT: f32 = 24.;
+
 pub(super) fn button(id: &'static str, title: impl Into<SharedString>) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
         .blue_label(title)
         .compact()
         .flex_none()
-        .h(unit(24.))
+        .h(unit(BUTTON_HEIGHT))
         .px(unit(10.))
         .rounded(px(3.))
         .border_1()

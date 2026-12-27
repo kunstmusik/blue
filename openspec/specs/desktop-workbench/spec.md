@@ -6271,3 +6271,19 @@ Blue SHALL offer Check Playback for a selected scene or occupied cell while tran
 - **WHEN** a supported clip passes the check in a 900 × 650 content area at 120% zoom with the default layout
 - **THEN** Output identifies the target and displays short separate lines for the check result and outstanding launch work
 - **AND** the wrapped Score control stays visible above the grid without changing the document or transport
+
+### Requirement: Edit scripted Blue Live cells
+
+Blue SHALL edit scripted Blue Live cells.
+
+#### Scenario: Scoped workspace action
+
+- **WHEN** the composer chooses to select an existing Python, JavaScript, or Clojure cell and Apply its source draft
+- **THEN** Blue SHALL store the new source as one undoable edit and retain the existing authorization state
+- **AND** Blue SHALL preserve the earlier source on cancellation, stale selection or undo
+
+#### Scenario: Keep draft actions reachable
+
+- **WHEN** a composer edits a disabled script cell at 120% zoom in a 900 × 650 default window
+- **THEN** both Apply and Close remain visible beneath the source without covering the selected cell
+- **AND** when a higher zoom cannot fit all content, scrolling reaches both commands without changing or submitting the draft
