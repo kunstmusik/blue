@@ -580,7 +580,13 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 
   - **273g.** [Shared voice checks](specs/desktop-workbench/evidence.md#phase-273g-shared-voices-across-mixer-edits) use simulated MIDI input, preview and Blue Live on the same pass with Clips. Check release, Undo, Redo, retirement and replay.
 
-- **273.5. Mixer and launcher test organization.** Immediately after the live Mixer work, extract substantial inline suites into `engine/live/mixer/tests.rs` and `engine/server/launcher/tests.rs`. Preserve existing child suites, shared fixtures, visibility and production behavior. Group by behavior where useful. Compare discovered tests, ignored audio cases, include paths and CI filters before and after. Isolate concurrent Clips capture folders after a test collision in Phase 270t. Record the convention in root AGENTS.md, run desktop verification and independently review the separate maintenance commit. See the [Phase 217 engineering audit](specs/rust-development/evidence.md).
+- **273.5. Mixer and launcher test organization.** The [suite extraction](specs/rust-development/evidence.md#phase-2735-mixer-and-launcher-test-organization) retains the test names, behavior-based children, relative fixtures, visibility and opt-in filters. Silent Clips captures allocate independent directories. See also the [Phase 217 engineering audit](specs/rust-development/evidence.md).
+
+#### Live controls after the routing changes
+
+- **274. Restore Balance on a new Subchannel.** Verify that switching back from a mode that requires replay can resume the live control while retaining the inactive width and independent left and right settings.
+- **275. Automation during an ordinary Score.** Follow a new Send from acknowledged manual control through curve assignment, edit and release. Check Undo and Redo, retained gates, refused writes and a continuous held note. Qualify host ownership, clock projection and the workbench in separate changes. Keep unconfirmed topology and shared sessions out of the initial scope.
+- **Further live Mixer checks.** Qualify automation on new Subchannel levels and Balance, coupled graph and curve edits, and then shared playback. Treat additional panner coordinates, new Orchestra and Track owners, more processor families and Mixer enablement separately. Preserve the [gesture matrix](specs/desktop-workbench/live-mixer-gestures.md), the last confirmed sound and Mixer-last scheduling across each extension.
 
 ### Parallel platform work
 

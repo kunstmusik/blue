@@ -11,8 +11,9 @@ use blue_host::engine::{
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const RATE: u32 = 48_000;
@@ -69,13 +70,20 @@ fn graph() -> PreparedClipScore {
 struct Capture(PathBuf);
 impl Capture {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory = env::temp_dir().join(format!("blue-clips-{}-{nonce}", std::process::id()));
-        fs::create_dir(&directory).unwrap();
-        Self(directory)
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self::allocate(&env::temp_dir(), &NEXT)
+    }
+
+    fn allocate(root: &Path, sequence: &AtomicUsize) -> Self {
+        loop {
+            let id = sequence.fetch_add(1, Ordering::Relaxed);
+            let directory = root.join(format!("blue-clips-{}-{id}", std::process::id()));
+            match fs::create_dir(&directory) {
+                Ok(()) => return Self(directory),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("Cannot create {}: {error}", directory.display()),
+            }
+        }
     }
 
     fn config(&self, name: &str) -> EngineConfig {
@@ -95,6 +103,27 @@ impl Drop for Capture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn concurrent_captures_skip_existing_directories_and_clean_up_only_their_own() {
+    let root = Capture::new();
+    let occupied = root.0.join(format!("blue-clips-{}-0", std::process::id()));
+    fs::create_dir(&occupied).unwrap();
+    let marker = occupied.join("keep");
+    fs::write(&marker, "untouched").unwrap();
+
+    let sequence = AtomicUsize::new(0);
+    let (first, second) = thread::scope(|scope| {
+        let worker = scope.spawn(|| Capture::allocate(&root.0, &sequence));
+        let second = Capture::allocate(&root.0, &sequence);
+        (worker.join().unwrap(), second)
+    });
+    assert_ne!(first.0, second.0);
+    assert!(first.0.is_dir() && second.0.is_dir());
+    drop((first, second));
+    assert_eq!(fs::read_to_string(marker).unwrap(), "untouched");
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
 
 fn wait<T>(session: &mut EngineSession, mut ready: impl FnMut(ClipSessionState) -> Option<T>) -> T {
