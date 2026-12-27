@@ -6,7 +6,7 @@ mod state;
 pub(super) mod view;
 
 use super::{MixerPanel, Stamp};
-use crate::engine::{MeterLayout, MeterObservation, Player};
+use crate::engine::{MeterLayout, MeterObservation, MeterPassId, Player};
 use gpui_kit::*;
 use std::{collections::HashMap, time::Instant};
 
@@ -33,6 +33,12 @@ impl Meters {
 
     fn peak_focus(&self, target: &str) -> Option<&FocusHandle> {
         self.focus.get(target).map(|pair| &pair[1])
+    }
+
+    fn unavailable_for(&self, target: &str) -> bool {
+        // An active pass can still have healthy stock meters while a return
+        // has no valid window. Only idle or measured zero means silence.
+        self.unavailable || (self.state.pass().is_some() && self.state.strip(target).is_none())
     }
 
     fn reset(&mut self) {
@@ -111,11 +117,21 @@ impl MixerPanel {
         }
     }
 
-    fn clear_meter(&mut self, target: &str, cx: &mut Context<Self>) {
+    fn clear_meter(
+        &mut self,
+        target: &str,
+        pass: MeterPassId,
+        csd_key: &str,
+        cx: &mut Context<Self>,
+    ) {
         let meters = &mut self.meters;
-        if let Some(pass) = meters.state.pass()
+        if meters.state.pass() == Some(pass)
+            && meters
+                .state
+                .strip(target)
+                .is_some_and(|strip| strip.csd_key == csd_key)
             && let Some(player) = meters.player.upgrade()
-            && let Some(sequence) = player.read(cx).clear_meter_peaks(pass, target)
+            && let Some(sequence) = player.read(cx).clear_meter_peaks(pass, target, csd_key)
         {
             let before = meters.state.serial();
             meters.state.clear_strip(target, sequence);

@@ -883,6 +883,11 @@ impl Request {
                 failed.count += machines.observe(&state.output, &mut base, &self.queue);
                 self.queue.check()?;
                 if let Some(meters) = &self.meters {
+                    if let Some(dynamic) = &state.dynamic_meters
+                        && let Err(reason) = meters.publish_dynamic(dynamic)
+                    {
+                        capture(reason.as_bytes(), self.log.clone());
+                    }
                     if state.meters_unavailable {
                         meters.invalidate();
                         capture(

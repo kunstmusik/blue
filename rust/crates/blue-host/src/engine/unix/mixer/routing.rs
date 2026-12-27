@@ -177,17 +177,37 @@ impl Peer<'_> {
                 effect.delay_layout = startup
                     .delay_layout
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
+                let (limits, generation, rate) =
+                    (observed.limits, observed.mixer.generation, snapshot.rate);
+                if let Some(owners) = startup.owners.as_ref()
+                    && self.observations.meter_request().is_some()
+                {
+                    // A newly installed return can grow PUB before the
+                    // topology receipt. Never truncate its first frame.
+                    self.meter_buffer
+                        .resize(crate::engine::unix::meters::STEREO_BUFFER, 0);
+                    self.meters.return_clock(rate, state.ksmps);
+                    self.meters.compiled_returns(
+                        startup
+                            .graph
+                            .strips
+                            .iter()
+                            .filter(|strip| strip.role == 1)
+                            .map(|strip| (strip.slot, strip.incarnation)),
+                    );
+                    self.meters.bind_returns(owners.fresh_returns());
+                }
                 self.routing = Some(Session {
                     audible: startup.graph.clone(),
                     refusal: Refusal::None,
                     return_transferred: false,
                     startup,
-                    limits: observed.limits,
-                    generation: observed.mixer.generation,
+                    limits,
+                    generation,
                     base: 0,
                     request: 0,
                     quantum: state.ksmps,
-                    rate: snapshot.rate,
+                    rate,
                     last_frame: None,
                     capacity: RackCapacity::default(),
                     effect,
@@ -497,6 +517,11 @@ impl Session {
         self.startup.mutes = mutes;
         self.return_transferred = transferred;
         // The native revision supersedes all outstanding transient writes.
+        if let Some(owners) = next_owners.as_ref()
+            && peer.observations.meter_request().is_some()
+        {
+            peer.meters.bind_returns(owners.fresh_returns());
+        }
         self.startup.controls = bind_controls(next_owners.as_deref());
         self.startup.owners = next_owners;
         if !gates_only {

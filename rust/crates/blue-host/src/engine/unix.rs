@@ -1662,7 +1662,11 @@ impl<'a> Peer<'a> {
                         };
                         if let Some(reading) = window {
                             state.meters = reading;
+                            if state.running {
+                                state.dynamic_meters = self.meters.take_dynamic();
+                            }
                         } else {
+                            self.meters = meters::Meters::default();
                             self.observations.disable_meters();
                             state.meters_unavailable = true;
                         }

@@ -1,8 +1,11 @@
-//! Advisory shared-session mixer meters on the peer. One pass reads meters
-//! through one path, so this state only exists when the launch requested a
-//! `shared_meters` layout. Frames come from the private PUB endpoint and any
-//! content defect retires the readings instead of failing the transport.
-use crate::engine::{EngineError, MeterWindow, observation::meter_manifest, protocol};
+//! Shared sessions read their full layout from PUB. An ordinary metered
+//! routing pass uses PUB only for fresh returns, alongside the separately
+//! acknowledged stock window. Defective readings never stop the transport.
+use crate::engine::{
+    DynamicMeterBinding, DynamicMeters, EngineError, MeterWindow, observation::meter_manifest,
+    protocol,
+};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One publication interval at the engine's 36 Hz cap.
@@ -11,6 +14,11 @@ const PUBLICATION_INTERVAL: Duration = Duration::from_millis(30);
 /// The receive buffer starts small and grows to the size a truncated read
 /// reports, never beyond the protocol ceiling.
 pub(super) const INITIAL_BUFFER: usize = 256;
+const MAX_ENTRIES: usize = 512;
+pub(super) const STEREO_BUFFER: usize = 8 + MAX_ENTRIES * (64 + 2 * 16);
+// Allow in-flight PUB data to drain, but never retain a silent stream
+// indefinitely while the independent stock meter request still succeeds.
+const RETURN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// The parsed `"1:{outputs}:{keys}"` layout: keys in request order, each
 /// with `outputs` meter lanes.
@@ -21,6 +29,36 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    fn matches_returns(&self, frame: &protocol::MeterFrame<'_>, compiled: &[String]) -> bool {
+        let mut seen = vec![false; self.keys.len()];
+        for index in 0..frame.count() {
+            let Some(entry) = frame.entry(index) else {
+                return false;
+            };
+            if !entry.key.starts_with(b"route_")
+                || compiled.iter().any(|k| k.as_bytes() == entry.key)
+            {
+                continue;
+            }
+            let Some(slot) = self.keys.iter().position(|key| key.as_bytes() == entry.key) else {
+                return false;
+            };
+            if std::mem::replace(&mut seen[slot], true)
+                || entry
+                    .rms
+                    .chunks_exact(8)
+                    .chain(entry.peak.chunks_exact(8))
+                    .any(|bytes| {
+                        let value = f64::from_le_bytes(bytes.try_into().unwrap());
+                        value < 0. || !(value as f32).is_finite()
+                    })
+            {
+                return false;
+            }
+        }
+        seen.into_iter().all(|found| found)
+    }
+
     fn lanes(&self) -> usize {
         self.keys.len() * self.outputs
     }
@@ -31,6 +69,17 @@ impl Layout {
 #[derive(Default)]
 pub(super) struct Meters {
     layout: Option<Layout>,
+    dynamic: Option<Arc<[DynamicMeterBinding]>>,
+    // Several acknowledgements may arrive between two PUB frames.
+    previous: std::collections::VecDeque<Layout>,
+    // Undelivered maxima, in current binding order. No synthetic samples
+    // or previous RMS values are exposed while waiting for the first frame.
+    carried: Vec<f32>,
+    // The native publisher also reports reserved startup slots, whose
+    // actual peaks belong to the stock subscription.
+    compiled_returns: Vec<String>,
+    return_timeout: Duration,
+    return_deadline: Option<Instant>,
     sequence: u64,
     pending: Option<MeterWindow>,
     unavailable: bool,
@@ -47,6 +96,85 @@ impl Meters {
         Ok(())
     }
 
+    pub(super) fn compiled_returns(&mut self, slots: impl Iterator<Item = (u16, u64)>) {
+        self.compiled_returns = slots
+            .map(|(slot, incarnation)| format!("route_{slot}_{incarnation}"))
+            .collect();
+    }
+
+    /// PUB is throttled and only advances on a new audio block. Allow
+    /// three blocks even at slow control rates before retiring the display.
+    pub(super) fn return_clock(&mut self, rate: u32, ksmps: u32) {
+        self.return_timeout =
+            Duration::from_secs_f64(3. * f64::from(ksmps) / f64::from(rate.max(1)));
+    }
+
+    /// Rebind only at authenticated adoption. Never carry a pending peak
+    /// across a replacement, even if Undo restores the original project ID.
+    pub(super) fn bind_returns<'a>(&mut self, owners: impl Iterator<Item = (&'a str, u16, u64)>) {
+        let mut bindings: Vec<_> = owners
+            .map(|(owner, token, incarnation)| DynamicMeterBinding {
+                owner: owner.into(),
+                token,
+                incarnation,
+            })
+            .collect();
+        bindings.sort_unstable_by_key(|b| b.token);
+        if self.dynamic.as_deref() == Some(bindings.as_slice()) {
+            return;
+        }
+        let old = self.dynamic.as_deref().unwrap_or_default();
+        let mut carried = vec![0.; bindings.len() * 2];
+        for (i, binding) in bindings.iter().enumerate() {
+            let Some(j) = old.iter().position(|prior| prior == binding) else {
+                continue;
+            };
+            for lane in 0..2 {
+                let index = j * 2 + lane;
+                carried[2 * i + lane] = self
+                    .pending
+                    .as_ref()
+                    .map(|w| w.lanes[index][2])
+                    .or_else(|| self.carried.get(index).copied())
+                    .unwrap_or_default();
+            }
+        }
+        self.pending = None;
+        self.carried = carried;
+        if let Some(old) = self.layout.take() {
+            // Allow for in-flight samples at 36 Hz or slow control rates.
+            // Bound storage even when receipts outpace publications.
+            if self.previous.len() == 16 {
+                self.previous.pop_front();
+            }
+            self.previous.push_back(old);
+        }
+        if bindings.is_empty() {
+            self.forget();
+        } else {
+            self.return_deadline
+                .get_or_insert_with(|| Instant::now() + self.return_timeout.max(RETURN_TIMEOUT));
+        }
+        self.layout = (!bindings.is_empty()).then(|| Layout {
+            outputs: 2,
+            keys: bindings
+                .iter()
+                .map(|b| format!("route_{}_{}", b.token, b.incarnation))
+                .collect(),
+        });
+        self.dynamic = Some(bindings.into());
+    }
+
+    pub(super) fn take_dynamic(&mut self) -> Option<DynamicMeters> {
+        let bindings = self.dynamic.clone()?;
+        let (window, unavailable) = self.take();
+        Some(DynamicMeters {
+            bindings,
+            window,
+            unavailable,
+        })
+    }
+
     /// Consume the pending window and the unavailability flag for the next
     /// observation. An unacknowledged defect stays visible to the caller.
     pub(super) fn take(&mut self) -> (Option<MeterWindow>, bool) {
@@ -61,6 +189,9 @@ impl Meters {
     }
 
     fn forget(&mut self) {
+        self.previous.clear();
+        self.carried.clear();
+        self.return_deadline = None;
         self.pending = None;
         self.unavailable = false;
     }
@@ -86,6 +217,9 @@ impl Meters {
 
     /// A subscriber drain that began at `started` has finished.
     pub(super) fn drained(&mut self, started: Instant) {
+        if self.return_deadline.is_some_and(|until| started >= until) {
+            self.defect();
+        }
         if self.discard_until.is_some_and(|until| started >= until) {
             self.discard_until = None;
         }
@@ -95,7 +229,7 @@ impl Meters {
         if self.discard_until.is_some() {
             return;
         }
-        self.pending = None;
+        self.forget();
         self.unavailable = true;
     }
 
@@ -116,11 +250,23 @@ impl Meters {
         let Some(frame) = protocol::meter_frame(payload) else {
             return self.defect();
         };
-        if frame.nchnls != layout.outputs
+        if frame.count() > MAX_ENTRIES
+            || frame.nchnls != layout.outputs
             || frame.sequence == 0
             || u64::from(frame.sequence) <= self.sequence
         {
             return self.defect();
+        }
+        // The route receipt and PUB travel on independent sockets. Accept
+        // no samples from a complete old topology. A partial current frame
+        // or malformed surviving lane must still invalidate the readings.
+        if self
+            .previous
+            .iter()
+            .any(|old| old != layout && old.matches_returns(&frame, &self.compiled_returns))
+        {
+            self.sequence = u64::from(frame.sequence);
+            return;
         }
         // Slot of each layout key inside the frame, in request order.
         let mut mapped: Vec<Option<Vec<(f32, f32)>>> = vec![None; layout.keys.len()];
@@ -133,7 +279,17 @@ impl Meters {
                 .iter()
                 .position(|key| key.as_bytes() == entry.key)
             else {
-                // Route meters and other foreign channels are skipped.
+                // Ordinary sessions skip extra channels. Dynamic returns
+                // require the exact physical layout, even after a removal.
+                if self.dynamic.is_some()
+                    && entry.key.starts_with(b"route_")
+                    && !self
+                        .compiled_returns
+                        .iter()
+                        .any(|k| k.as_bytes() == entry.key)
+                {
+                    return self.defect();
+                }
                 continue;
             };
             if mapped[slot].is_some() {
@@ -168,6 +324,10 @@ impl Meters {
         if self.discard_until.is_some() {
             return;
         }
+        if self.dynamic.is_some() {
+            self.previous.clear();
+            self.return_deadline = Some(Instant::now() + self.return_timeout.max(RETURN_TIMEOUT));
+        }
         let previous = self.pending.take();
         let mut lanes = Vec::with_capacity(layout.lanes());
         for (slot, readings) in mapped.iter().enumerate() {
@@ -179,10 +339,12 @@ impl Meters {
                 let held = previous
                     .as_ref()
                     .and_then(|window| window.lanes.get(base + lane))
-                    .map_or(peak, |old| old[2].max(peak));
+                    .map_or(peak, |old| old[2].max(peak))
+                    .max(self.carried.get(base + lane).copied().unwrap_or_default());
                 lanes.push([rms, peak, held]);
             }
         }
+        self.carried.clear();
         self.pending = Some(MeterWindow {
             sequence: self.sequence,
             lanes,
@@ -244,6 +406,217 @@ mod tests {
                 entry(KEYS[0], &rms, &peak, 2),
             ],
         )
+    }
+
+    #[test]
+    fn dynamic_binding_rejects_reused_slots_and_retires_stale_peaks() {
+        let mut reader = Meters::default();
+        assert!(reader.take_dynamic().is_none());
+        let bind = [("room", 3, 1), ("hall", 2, 5)];
+        reader.bind_returns(bind.into_iter());
+        let room = entry("route_3_1", &[0.9, 0.4], &[1., 0.7], 2);
+        let hall = entry("route_2_5", &[0.1, 0.2], &[0.2, 0.3], 2);
+        reader.publish(&frame(10, 2, &[room.clone(), hall.clone()]));
+        let first = reader.take_dynamic().unwrap();
+        let lanes = first.window.unwrap().lanes;
+        assert_eq!((lanes[0][0], lanes[2][0]), (0.1, 0.9));
+        reader.publish(&frame(11, 2, &[room.clone(), hall]));
+        reader.bind_returns(bind.into_iter().rev());
+        assert!(Arc::ptr_eq(
+            &first.bindings,
+            reader.dynamic.as_ref().unwrap()
+        ));
+        reader.bind_returns(std::iter::empty());
+        let empty = reader.take_dynamic().unwrap();
+        assert!(empty.bindings.is_empty() && empty.window.is_none());
+        reader.bind_returns([("room", 3, 6)].into_iter());
+        let restored = entry("route_3_6", &[0.1, 0.05], &[0.15, 0.08], 2);
+        for bad in [
+            frame(11, 2, std::slice::from_ref(&restored)),
+            frame(12, 2, &[room]),
+            frame(13, 2, &[restored.clone(), restored.clone()]),
+            frame(14, 2, &[entry("route_3_6", &[f64::NAN], &[0.], 2)]),
+            frame(15, 1, &[entry("route_3_6", &[0.1], &[0.2], 1)]),
+        ] {
+            reader.publish(&bad);
+            let rejected = reader.take_dynamic().unwrap();
+            assert!(rejected.unavailable && rejected.window.is_none());
+        }
+        reader.publish(&frame(
+            16,
+            2,
+            &[entry("sub_Master", &[1.], &[1.], 2), restored],
+        ));
+        let latest = reader.take_dynamic().unwrap();
+        assert_eq!(latest.bindings[0].incarnation, 6);
+        assert_eq!(latest.window.unwrap().lanes[0], [0.1, 0.15, 0.15]);
+    }
+
+    #[test]
+    fn adding_a_return_keeps_the_survivors_pending_maximum_across_delayed_pub() {
+        let mut reader = Meters::default();
+        let room = ("room", 3, 1);
+        let hall = ("hall", 2, 5);
+        reader.bind_returns([room].into_iter());
+        let quiet = entry("route_3_1", &[0.1, 0.2], &[0.2, 0.3], 2);
+        reader.publish(&frame(
+            1,
+            2,
+            &[entry("route_3_1", &[0.7, 0.1], &[1.2, 0.4], 2)],
+        ));
+        reader.bind_returns([room, hall].into_iter());
+        reader.publish(&frame(2, 2, &[entry("route_3_1", &[1., 1.], &[2., 2.], 2)]));
+        let waiting = reader.take_dynamic().unwrap();
+        assert!(!waiting.unavailable && waiting.window.is_none());
+        let other = entry("route_2_5", &[0.1, 0.1], &[0.4, 0.5], 2);
+        reader.publish(&frame(3, 2, &[other.clone(), quiet.clone()]));
+        let next = reader.take_dynamic().unwrap();
+        assert!(!next.unavailable);
+        let window = next.window.unwrap();
+        assert_eq!(window.sequence, 3);
+        assert_eq!(window.lanes[0], [0.1, 0.4, 0.4]);
+        assert_eq!(window.lanes[2], [0.1, 0.2, 1.2]);
+        assert_eq!(window.lanes[3], [0.2, 0.3, 0.4]);
+
+        // Reuse Hall's physical slot. A delayed frame from the previous
+        // graph and the old maximum must not reach its replacement.
+        reader.publish(&frame(
+            4,
+            2,
+            &[other.clone(), entry("route_3_1", &[0.2], &[1.1], 2)],
+        ));
+        reader.bind_returns([room, ("replacement", 2, 6)].into_iter());
+        reader.publish(&frame(5, 2, &[other, quiet.clone()]));
+        let new = entry("route_2_6", &[0.01], &[0.03], 2);
+        reader.publish(&frame(6, 2, &[new.clone(), quiet.clone()]));
+        let changed = reader.take_dynamic().unwrap();
+        assert!(!changed.unavailable);
+        let window = changed.window.unwrap();
+        assert_eq!(window.lanes[0], [0.01, 0.03, 0.03]);
+        assert_eq!(window.lanes[2], [0.1, 0.2, 1.1]);
+
+        // After a removal, the complete old layout includes all surviving
+        // keys. It is still not a reading for the newly adopted topology.
+        reader.bind_returns([room].into_iter());
+        reader.publish(&frame(7, 2, &[new, quiet]));
+        let waiting = reader.take_dynamic().unwrap();
+        assert!(!waiting.unavailable && waiting.window.is_none());
+    }
+
+    #[test]
+    fn ignore_only_the_exact_reserved_return_alongside_a_fresh_meter() {
+        let mut reader = Meters::default();
+        reader.compiled_returns([(1, 7)].into_iter());
+        let room = ("room", 3, 1);
+        let reserved = entry("route_1_7", &[0.], &[0.], 2);
+        let fresh = entry("route_3_1", &[0.1], &[0.5], 2);
+        reader.bind_returns([room].into_iter());
+        reader.publish(&frame(1, 2, &[reserved.clone(), fresh.clone()]));
+        assert_eq!(reader.take().0.unwrap().lanes[0][2], 0.5);
+        reader.bind_returns([room, ("other", 4, 2)].into_iter());
+        reader.publish(&frame(2, 2, &[reserved.clone(), fresh.clone()]));
+        assert_eq!(reader.take(), (None, false));
+        let other = entry("route_4_2", &[0.1], &[0.2], 2);
+        reader.publish(&frame(3, 2, &[reserved, fresh.clone(), other.clone()]));
+        assert_eq!(reader.take().0.unwrap().lanes[2][2], 0.2);
+        reader.publish(&frame(
+            4,
+            2,
+            &[entry("route_1_8", &[0.], &[0.], 2), fresh, other],
+        ));
+        assert_eq!(reader.take(), (None, true));
+    }
+
+    #[test]
+    fn rapid_return_edits_ignore_inflight_subsets_and_supersets() {
+        let owners = [("a", 1, 1), ("b", 2, 1), ("c", 3, 1)];
+        let samples = |n: usize, peak: f64| {
+            (1..=n)
+                .map(|slot| entry(&format!("route_{slot}_1"), &[0.1], &[peak], 2))
+                .collect::<Vec<_>>()
+        };
+        for (initial, current) in [(1, 3), (3, 1)] {
+            let mut reader = Meters::default();
+            reader.bind_returns(owners[..initial].iter().copied());
+            reader.publish(&frame(1, 2, &samples(initial, 1.1)));
+            reader.bind_returns(owners[..2].iter().copied());
+            reader.bind_returns(owners[..current].iter().copied());
+            for (seq, count) in [(2, initial), (3, 2)] {
+                reader.publish(&frame(seq, 2, &samples(count, 2.)));
+                assert_eq!(reader.take(), (None, false));
+            }
+            reader.publish(&frame(4, 2, &samples(current, 0.2)));
+            let (window, unavailable) = reader.take();
+            assert!(!unavailable);
+            assert_eq!(window.unwrap().lanes[0], [0.1, 0.2, 1.1]);
+            // The first current sample closes the grace period.
+            reader.publish(&frame(5, 2, &samples(initial, 2.)));
+            assert_eq!(reader.take(), (None, true));
+        }
+    }
+
+    #[test]
+    fn missing_malformed_and_retired_transitions_never_resurrect_peaks() {
+        let mut reader = Meters::default();
+        let room = ("room", 3, 1);
+        let hall = ("hall", 2, 5);
+        let quiet = entry("route_3_1", &[0.1], &[0.2], 2);
+        let other = entry("route_2_5", &[0.1], &[0.3], 2);
+        reader.bind_returns([room].into_iter());
+        reader.publish(&frame(1, 2, &[entry("route_3_1", &[0.7], &[1.2], 2)]));
+        reader.bind_returns([room, hall].into_iter());
+        let until = reader.return_deadline.unwrap();
+        reader.publish(&frame(2, 2, std::slice::from_ref(&quiet)));
+        reader.publish(&frame(3, 2, std::slice::from_ref(&quiet)));
+        reader.drained(until);
+        assert_eq!(reader.take(), (None, true));
+        reader.publish(&frame(4, 2, &[quiet.clone(), other.clone()]));
+        assert_eq!(reader.take().0.unwrap().lanes[2][2], 0.2);
+        reader.bind_returns([room].into_iter());
+        reader.bind_returns([room, hall].into_iter());
+        reader.publish(&frame(5, 2, &[entry("route_3_1", &[f64::NAN], &[1.2], 2)]));
+        assert_eq!(reader.take(), (None, true));
+        reader.publish(&frame(
+            6,
+            2,
+            &[entry("route_3_1", &[0.7], &[1.2], 2), other],
+        ));
+        reader.bind_returns([room].into_iter());
+        let now = Instant::now();
+        reader.retire(now);
+        reader.drained(now + PUBLICATION_INTERVAL);
+        reader.publish(&frame(7, 2, &[quiet]));
+        assert_eq!(reader.take().0.unwrap().lanes[0][2], 0.2);
+    }
+
+    #[test]
+    fn return_timeout_allows_slow_blocks_and_recurring_layouts() {
+        let mut reader = Meters::default();
+        reader.return_clock(8000, 4096);
+        let owners = [("room", 3, 1), ("hall", 2, 5)];
+        let now = Instant::now();
+        reader.bind_returns(owners[..1].iter().copied());
+        reader.bind_returns(owners.into_iter());
+        reader.bind_returns(owners[..1].iter().copied());
+        reader.drained(now + Duration::from_millis(512));
+        assert_eq!(reader.take(), (None, false));
+        reader.publish(&frame(1, 2, &[entry("route_3_1", &[0.1], &[0.2], 2)]));
+        let deadline = reader.return_deadline.unwrap();
+        assert!(deadline >= now + Duration::from_millis(1536));
+        reader.drained(deadline - Duration::from_millis(1));
+        assert_eq!(reader.take().0.unwrap().sequence, 1);
+        reader.drained(deadline);
+        assert_eq!(reader.take(), (None, true));
+    }
+
+    #[test]
+    fn dynamic_buffer_fits_the_largest_stereo_publication() {
+        let mut bytes = vec![0; STEREO_BUFFER];
+        let entries = vec![entry("sub_Master", &[1.], &[1.], 2); 512];
+        for count in [3, 4, 512] {
+            let payload = frame(1, 2, &entries[..count]);
+            assert!(!grow_buffer(&mut bytes, payload.len()));
+        }
     }
 
     #[test]

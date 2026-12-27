@@ -49,8 +49,6 @@ pub(super) fn capture(
         .map_err(io::Error::other)
     };
     draw(app)?;
-    scroll.scroll_to_bottom();
-    draw(app)?;
     let mut save = |app: &mut VisualTestAppContext, name: &str| -> io::Result<()> {
         let scale = draw(app)?;
         let image = app.capture_screenshot(handle).map_err(io::Error::other)?;
@@ -61,6 +59,14 @@ pub(super) fn capture(
         png.persist_noclobber(folder.join(format!("{name}.png")))?;
         record(name, scale, image.width(), image.height())
     };
+    if send {
+        // Keep a separate view of the idle stereo meters. Opening the
+        // Send chooser scrolls past them in a shallow bottom dock.
+        scroll.set_offset(point(px(0.), -scroll.max_offset().y * 0.5));
+        save(app, "Meters")?;
+    }
+    scroll.scroll_to_bottom();
+    draw(app)?;
     save(app, "Mixer")?;
     let row = |index| rows.bounds_for_item(index).unwrap().center() + rows.offset();
     let first = row(0);

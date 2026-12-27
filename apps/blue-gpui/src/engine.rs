@@ -311,6 +311,8 @@ pub struct Player {
     #[cfg(test)]
     test_meter_frame: Option<MeterFrame>,
     #[cfg(test)]
+    test_meter_pass: Option<MeterPass>,
+    #[cfg(test)]
     test_input: Option<input::Port>,
     run: Option<Performance>,
     transport_epoch: u64,
@@ -763,6 +765,7 @@ impl Player {
         #[cfg(test)]
         {
             self.test_meter_frame = None;
+            self.test_meter_pass = None;
         }
         self.position = None;
         if let Some(startup) = self.score.take().and_then(|pass| pass.startup) {
@@ -806,10 +809,34 @@ impl Player {
         self.test_meter_frame = Some(frame);
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_test_meters(
+        &mut self,
+        layout: MeterLayout,
+        window: blue_host::engine::MeterWindow,
+    ) {
+        let pass = MeterPass::new(layout, 1);
+        pass.publish(&window).unwrap();
+        self.test_meter_pass = Some(pass);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish_test_returns(&self, update: blue_host::engine::DynamicMeters) {
+        self.test_meter_pass
+            .as_ref()
+            .unwrap()
+            .publish_dynamic(&update)
+            .unwrap();
+    }
+
     pub(crate) fn consume_meters(&self) -> MeterObservation {
         #[cfg(test)]
         if let Some(frame) = &self.test_meter_frame {
             return MeterObservation::Data(frame.clone());
+        }
+        #[cfg(test)]
+        if let Some(pass) = &self.test_meter_pass {
+            return pass.consume();
         }
         if self.server.is_none() && self.run.is_none() {
             return MeterObservation::Idle;
@@ -824,11 +851,20 @@ impl Player {
             .map_or(MeterObservation::Unmetered, MeterPass::consume)
     }
 
-    pub(crate) fn clear_meter_peaks(&self, pass: MeterPassId, strip_id: &str) -> Option<u64> {
-        self.meter_pass()?.clear_peaks(pass, strip_id)
+    pub(crate) fn clear_meter_peaks(
+        &self,
+        pass: MeterPassId,
+        strip_id: &str,
+        csd_key: &str,
+    ) -> Option<u64> {
+        self.meter_pass()?.clear_peaks(pass, strip_id, csd_key)
     }
 
     fn meter_pass(&self) -> Option<&MeterPass> {
+        #[cfg(test)]
+        if let Some(pass) = &self.test_meter_pass {
+            return Some(pass);
+        }
         if let Some(run) = &self.server {
             let server::Metering::Active(pass) = &run.latest.meters else {
                 return None;
@@ -1265,7 +1301,10 @@ mod tests {
                 max_peak: 1.
             }
         );
-        assert_eq!(player.clear_meter_peaks(frame.pass, "master"), Some(1));
+        assert_eq!(
+            player.clear_meter_peaks(frame.pass, "master", "sub_Master"),
+            Some(1)
+        );
         player.stop();
         assert!(matches!(player.consume_meters(), MeterObservation::Idle));
     }
@@ -1298,7 +1337,10 @@ mod tests {
             MeterObservation::Unavailable { pass, .. }
                 if pass.run == pass_id.run && pass.pass == pass_id.pass + 1
         ));
-        assert_eq!(player.clear_meter_peaks(pass_id, "master"), None);
+        assert_eq!(
+            player.clear_meter_peaks(pass_id, "master", "sub_Master"),
+            None
+        );
         player.stop();
         assert!(matches!(player.consume_meters(), MeterObservation::Idle));
     }

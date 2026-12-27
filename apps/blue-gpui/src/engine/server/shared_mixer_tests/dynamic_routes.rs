@@ -320,3 +320,154 @@ fn held_dynamic_return_and_send_previews_cancel_commit_and_reject_a_retired_drag
     );
     verify_windows(&stereo, &scales, STEP, 0.375);
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn dynamic_return_meters_track_stereo_pcm_clear_removal_and_restore_at_both_scales() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = Player::default();
+    let mut previous = None;
+    for scale in [1., 8.] {
+        let xml = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
+            .replace("44100", "48000")
+            .replace("0.16, 440", "0.16, 480\naSide poscil 0.08, 720")
+            .replace("aTone, aTone * 0.5", "aTone, aSide")
+            .replace(
+                "<zeroDbFS>1</zeroDbFS>",
+                &format!("<zeroDbFS>{scale}</zeroDbFS>"),
+            );
+        let mut history = ProjectHistory::new(metered(&xml));
+        let doc = history.document();
+        let stock = doc.mixer_snapshot().channels;
+        player.test_capture_path = Some(dir.path().join(format!("meters-{scale}.pcm")));
+        let request = play_as_workbench(
+            &mut player,
+            doc,
+            PlaybackSnapshot::for_test(doc.clone(), true),
+        );
+        assert_dynamic(&request);
+        assert!(request.meters.is_some());
+        let mut room = String::new();
+        let mut readings: Vec<crate::engine::MeterFrame> = Vec::new();
+        let mut stage = 0;
+        let mut cleared = None;
+        let mut active = None;
+        // Let the original Master peak accumulate unconsumed through
+        // insertion, routing via Room, and then a 9 dB return trim.
+        let edits = [(0.6, 1), (1.4, 3), (2.2, 2), (3.6, 8), (4.7, 9)];
+        let checkpoints = [3.1, 4.35, 5.5];
+        let stereo = perform_stereo(&mut player, request, |player, elapsed| {
+            if let Some(&(at, index)) = edits.get(stage)
+                && elapsed >= at
+            {
+                step(&mut history, index);
+                let edit = history.live_change(index == 9).unwrap();
+                let doc = history.document();
+                assert_eq!(
+                    player.reconcile(Some((doc, edit))),
+                    None,
+                    "{}",
+                    player.messages()
+                );
+                if index == 1 {
+                    room = doc.mixer_snapshot().channels[1].id.clone();
+                }
+                stage += 1;
+                return;
+            }
+            if active.is_none()
+                && let MeterObservation::Data(frame) = player.consume_meters()
+            {
+                active = Some(frame.pass);
+            }
+            if stage == 3 && elapsed >= 2.85 && cleared.is_none() {
+                // Clear Room only. Its next observation must be newer,
+                // while Master must still hold its earlier, louder peak.
+                let key = player.meter_pass().unwrap().return_key(&room).unwrap();
+                cleared = Some(
+                    player
+                        .clear_meter_peaks(active.unwrap(), &room, &key)
+                        .unwrap(),
+                );
+                return;
+            }
+            let i = readings.len();
+            if i == checkpoints.len() || elapsed < checkpoints[i] {
+                return;
+            }
+            let MeterObservation::Data(frame) = player.consume_meters() else {
+                return;
+            };
+            let doc = history.document();
+            assert!(player.meter_matches(&frame.layout, doc.document_id(), doc.revision()));
+            assert_eq!(Some(frame.pass), active);
+            let strips = frame.layout.strips();
+            for (strip, original) in strips.iter().zip(&stock) {
+                assert_eq!(strip.strip_id, original.id);
+            }
+            if i == 1 {
+                assert_eq!(strips.len(), 2);
+                assert_eq!(frame.dynamic, None);
+                assert!(
+                    player
+                        .clear_meter_peaks(
+                            frame.pass,
+                            &room,
+                            &readings[0].layout.strips()[2].csd_key
+                        )
+                        .is_none()
+                );
+            } else {
+                let (first, sequence, _) = frame.dynamic.unwrap();
+                assert_eq!(first, 2);
+                assert_eq!(strips.len(), 3);
+                assert_eq!(strips[first].strip_id, room);
+                if sequence <= cleared.unwrap() {
+                    return;
+                }
+            }
+            readings.push(frame);
+        });
+        assert_eq!(readings.len(), 3, "{}", player.messages());
+        assert!(matches!(player.consume_meters(), MeterObservation::Idle));
+        assert_ne!(
+            readings[0].layout.strips()[2].csd_key,
+            readings[2].layout.strips()[2].csd_key
+        );
+        for pair in readings.windows(2) {
+            assert_eq!(pair[0].pass, pair[1].pass);
+            assert!(pair[0].sequence < pair[1].sequence);
+        }
+        if let Some(retired) = previous.replace(readings[0].pass) {
+            assert_ne!(retired.run, readings[0].pass.run);
+        }
+        for (i, frame) in readings.iter().enumerate() {
+            for (lane, signal) in stereo.iter().enumerate() {
+                // BLUEMAST records raw spout. A return feeding Master
+                // directly has exactly the inverse of Master's trim.
+                let samples = window(signal, checkpoints[i] - 0.15, 0.2);
+                let peak = samples.iter().copied().map(f64::abs).fold(0., f64::max);
+                let rms =
+                    (samples.iter().map(|v| v * v).sum::<f64>() / samples.len() as f64).sqrt();
+                let input = [0.16, 0.08][lane];
+                let trim = if i == 1 { 1. } else { gain(-9.) };
+                close(peak, input * trim * gain(-6.));
+                close(f64::from(frame.lanes[lane].peak), input / scale);
+                close(f64::from(frame.lanes[2 + lane].peak), peak / scale);
+                if i != 1 {
+                    // In both cases a louder Master reading precedes
+                    // the change (insertion and, later, removal/Undo).
+                    close(
+                        f64::from(frame.lanes[2 + lane].max_peak),
+                        input * gain(-6.) / scale,
+                    );
+                    let level = frame.lanes[4 + lane];
+                    let reference = rms / (gain(-6.) * scale);
+                    close(f64::from(level.peak), peak / (gain(-6.) * scale));
+                    close(f64::from(level.max_peak), peak / (gain(-6.) * scale));
+                    assert!((f64::from(level.rms) - reference).abs() < 0.08 * reference);
+                }
+            }
+        }
+    }
+}

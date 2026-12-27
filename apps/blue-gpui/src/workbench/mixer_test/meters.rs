@@ -382,6 +382,7 @@ fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
                     max_peak: peak,
                 };
                 player.set_test_meter_frame(MeterFrame {
+                    dynamic: None,
                     pass: MeterPassId { run: 1, pass: 1 },
                     layout: layout.clone(),
                     sequence,
@@ -418,6 +419,7 @@ fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
         cx.update(|cx| {
             player.update(cx, |player, cx| {
                 player.set_test_meter_frame(MeterFrame {
+                    dynamic: None,
                     pass: MeterPassId { run: 1, pass: 1 },
                     layout: layout.clone(),
                     sequence,
@@ -433,4 +435,92 @@ fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
     }
     click(&mut view, "mixer-enabled");
     assert_eq!(peaks(&mut view)[0], "1 -inf dBFS");
+}
+
+#[gpui::test]
+fn return_rebinding_rejects_old_presses_and_distinguishes_missing_from_zero(
+    cx: &mut TestAppContext,
+) {
+    use crate::engine::{MeterLayout, MeterStrip};
+    use blue_host::engine::{DynamicMeterBinding, DynamicMeters, MeterWindow};
+
+    let (_dir, shell, project, mut view) = setup_with_xml(cx, &metered());
+    let (player, layout, bus) = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let channels = doc.mixer_snapshot().channels;
+        let strips = [0, 2]
+            .into_iter()
+            .map(|i| MeterStrip {
+                csd_key: format!("strip_{i}"),
+                strip_id: channels[i].id.clone(),
+            })
+            .collect();
+        (
+            shell.read(cx).player.clone(),
+            MeterLayout::new(doc.document_id().to_owned(), doc.revision(), 2, strips).unwrap(),
+            channels[1].id.clone(),
+        )
+    });
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.start_test_meters(
+                layout,
+                MeterWindow {
+                    sequence: 1,
+                    lanes: vec![[0.5; 3], [0.; 3], [0.25; 3], [0.; 3]],
+                },
+            );
+            cx.notify();
+        })
+    });
+    let publish = |view: &mut VisualTestContext, incarnation, sequence, peak: Option<f32>| {
+        view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                player.publish_test_returns(DynamicMeters {
+                    bindings: vec![DynamicMeterBinding {
+                        owner: bus.clone(),
+                        token: 4,
+                        incarnation,
+                    }]
+                    .into(),
+                    window: peak.map(|level| MeterWindow {
+                        sequence,
+                        lanes: vec![[level; 3]; 2],
+                    }),
+                    unavailable: peak.is_none(),
+                });
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+    };
+    let measured = ["1 -6.0 dBFS", "Bus -6.0 dBFS", "Master -12.0 dBFS"];
+    let unavailable = ["1 -6.0 dBFS", "Bus unavailable", "Master -12.0 dBFS"];
+    let silent = ["1 -6.0 dBFS", "Bus -inf dBFS", "Master -12.0 dBFS"];
+    publish(&mut view, 1, 1, Some(0.5));
+    assert_eq!(peaks(&mut view), measured);
+    // The GUI has already restored Bus. The worker may still have its old
+    // incarnation or no data when the user presses the strip.
+    for (selector, incarnation) in [("mixer-meter-1", 2), ("mixer-meter-peak-1", 3)] {
+        if incarnation == 3 {
+            publish(&mut view, 2, 0, None);
+            assert_eq!(peaks(&mut view), unavailable);
+        }
+        let at = view.debug_bounds(selector).unwrap().center();
+        view.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        view.run_until_parked();
+        publish(&mut view, incarnation, incarnation, Some(0.5));
+        view.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(peaks(&mut view), measured, "{selector}");
+        click(&mut view, selector);
+        assert_eq!(peaks(&mut view), silent, "{selector}");
+    }
+    publish(&mut view, 3, 0, None);
+    assert_eq!(peaks(&mut view), unavailable);
+    publish(&mut view, 3, 4, Some(0.));
+    assert_eq!(peaks(&mut view), silent);
+    publish(&mut view, 3, 5, Some(0.5));
+    assert_eq!(peaks(&mut view), measured);
+    assert_history(cx, &project, false, None);
 }

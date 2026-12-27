@@ -1531,9 +1531,11 @@ fn emit_fresh_return(output: &mut String, graph: &LiveMixerRoutingGraph, meters:
     for lane in 0..STEREO {
         writeln!(output, "aBlueReturn_{lane} *= kBlueRouteGate").unwrap();
         if meters {
+            // PUB returns raw values. Match ordinary MeterTaps normalization
+            // using Csound's effective full scale without altering the bus.
             writeln!(
                 output,
-                "blueMixerRouteMeter kBlueRouteSlot, {lane}, aBlueReturn_{lane}, kMeterTrig"
+                "blueMixerRouteMeter kBlueRouteSlot, {lane}, (aBlueReturn_{lane} / 0dbfs), kMeterTrig"
             )
             .unwrap();
         }

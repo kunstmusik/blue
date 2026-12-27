@@ -132,6 +132,7 @@ fn format_peak(db: f32) -> String {
 }
 
 pub(super) struct StripDisplay {
+    pub csd_key: String,
     lanes: Vec<LaneState>,
     max_peak_db: f32,
     numeric_peak: String,
@@ -139,8 +140,9 @@ pub(super) struct StripDisplay {
 }
 
 impl StripDisplay {
-    fn new(channels: usize) -> Self {
+    fn new(csd_key: String, channels: usize) -> Self {
         Self {
+            csd_key,
             lanes: (0..channels).map(|_| LaneState::default()).collect(),
             max_peak_db: f32::NEG_INFINITY,
             numeric_peak: "-inf".into(),
@@ -199,6 +201,7 @@ impl StripDisplay {
 pub(super) struct MeterDisplay {
     binding: Option<(MeterPassId, Arc<MeterLayout>)>,
     sequence: u64,
+    dynamic_sequence: u64,
     last_update: Option<Instant>,
     strips: HashMap<String, StripDisplay>,
     serial: u64,
@@ -209,18 +212,27 @@ impl MeterDisplay {
         if self.matches(pass, &layout) {
             return;
         }
-        self.sequence = 0;
-        self.last_update = None;
-        self.strips = layout
-            .strips()
-            .iter()
-            .map(|strip| {
-                (
-                    strip.strip_id.clone(),
-                    StripDisplay::new(layout.nchnls() as usize),
-                )
-            })
-            .collect();
+        let same_pass = self.binding.as_ref().filter(|(current, old)| {
+            *current == pass
+                && old.document() == layout.document()
+                && old.revision() == layout.revision()
+                && old.nchnls() == layout.nchnls()
+        });
+        if same_pass.is_none() {
+            self.sequence = 0;
+            self.dynamic_sequence = 0;
+            self.last_update = None;
+        }
+        let mut previous = std::mem::take(&mut self.strips);
+        for strip in layout.strips() {
+            let display = previous
+                .remove(&strip.strip_id)
+                .filter(|old| same_pass.is_some() && old.csd_key == strip.csd_key)
+                .unwrap_or_else(|| {
+                    StripDisplay::new(strip.csd_key.clone(), layout.nchnls() as usize)
+                });
+            self.strips.insert(strip.strip_id.clone(), display);
+        }
         self.binding = Some((pass, layout));
         self.serial += 1;
     }
@@ -254,38 +266,46 @@ impl MeterDisplay {
 
     pub fn ingest(&mut self, frame: &MeterFrame, now: Instant) {
         let channels = frame.layout.nchnls() as usize;
+        let (first_return, dynamic, invalidated) =
+            frame.dynamic.unwrap_or((frame.layout.strips().len(), 0, 0));
         if !self.matches(frame.pass, &frame.layout)
-            || frame.sequence <= self.sequence
+            || (frame.sequence <= self.sequence && dynamic <= self.dynamic_sequence)
             || frame.lanes.len() != channels * frame.layout.strips().len()
         {
             return;
         }
         let now = self.last_update.map_or(now, |last| now.max(last));
-        // An unavailable observation and its recovery can arrive between
-        // polls. Drop the old ballistics once, preserving explicit strip
-        // clears that may already cover the recovered window.
-        let mut changed = if self.sequence != 0 && self.sequence <= frame.invalidated_through {
-            for strip in self.strips.values_mut() {
-                strip.lanes.fill_with(LaneState::default);
-                strip.set_numeric_peak(f32::NEG_INFINITY);
-            }
-            self.last_update = Some(now);
-            true
-        } else {
-            self.advance_levels(now)
-        };
-        self.sequence = frame.sequence;
-
-        for (strip, samples) in frame
+        let mut changed = self.advance_levels(now);
+        // The compiled request and dynamic PUB stream can wake on different
+        // ticks. Neither may restart a peak hold on the other stream.
+        for (index, (strip, samples)) in frame
             .layout
             .strips()
             .iter()
             .zip(frame.lanes.chunks_exact(channels))
+            .enumerate()
         {
+            let (sequence, prior, through) = if index < first_return {
+                (frame.sequence, self.sequence, frame.invalidated_through)
+            } else {
+                (dynamic, self.dynamic_sequence, invalidated)
+            };
+            if sequence <= prior {
+                continue;
+            }
             if let Some(display) = self.strips.get_mut(&strip.strip_id) {
-                changed |= display.ingest(samples, frame.sequence, now);
+                // A defect can recover between polls. Preserve explicit
+                // clears, but discard any ballistics from before the gap.
+                if prior != 0 && prior <= through {
+                    display.lanes.fill_with(LaneState::default);
+                    display.set_numeric_peak(f32::NEG_INFINITY);
+                    changed = true;
+                }
+                changed |= display.ingest(samples, sequence, now);
             }
         }
+        self.sequence = self.sequence.max(frame.sequence);
+        self.dynamic_sequence = self.dynamic_sequence.max(dynamic);
         self.serial += u64::from(changed);
     }
 
@@ -363,6 +383,7 @@ mod tests {
 
         fn frame(&self, sequence: u64, levels: &[(f32, f32, f32)]) -> MeterFrame {
             MeterFrame {
+                dynamic: None,
                 pass: self.pass,
                 layout: self.layout.clone(),
                 sequence,
@@ -396,6 +417,63 @@ mod tests {
         fn lanes(&self, id: &str) -> Vec<LaneDisplay> {
             self.strip(id).lanes().collect()
         }
+    }
+
+    #[test]
+    fn topology_rebind_preserves_only_matching_strip_and_physical_key() {
+        let mut f = Fixture::new(1);
+        let layout = |pairs: &[(&str, &str)]| {
+            Arc::new(
+                MeterLayout::new(
+                    "document".into(),
+                    10,
+                    1,
+                    pairs
+                        .iter()
+                        .map(|&(strip_id, csd_key)| MeterStrip {
+                            strip_id: strip_id.into(),
+                            csd_key: csd_key.into(),
+                        })
+                        .collect(),
+                )
+                .unwrap(),
+            )
+        };
+        f.ingest(0, 10, &[(1., 1., 1.); 2]);
+        f.layout = layout(&[
+            ("instrument", "instrument"),
+            ("master", "master"),
+            ("a", "route_2_1"),
+            ("b", "route_3_1"),
+        ]);
+        f.display.bind(f.pass, f.layout.clone());
+        assert!(f.strip("master").is_clipped());
+        let mut first = f.frame(10, &[(1., 1., 1.); 4]);
+        first.dynamic = Some((2, 1, 0));
+        f.display.ingest(&first, f.start);
+        assert!(f.strip("a").is_clipped());
+        f.display.clear_strip("a", 1);
+        let mut stock = f.frame(11, &[(1., 1., 1.); 4]);
+        stock.dynamic = Some((2, 1, 0));
+        f.display.ingest(&stock, f.start);
+        assert!(!f.strip("a").is_clipped());
+        f.layout = layout(&[
+            ("instrument", "instrument"),
+            ("master", "master"),
+            ("b", "route_3_1"),
+            ("a", "route_2_2"),
+        ]);
+        f.display.bind(f.pass, f.layout.clone());
+        assert!(f.strip("b").is_clipped());
+        assert_eq!(f.strip("a").numeric_peak(), "-inf");
+        first.dynamic = Some((2, 3, 0));
+        f.display.ingest(&first, f.start);
+        assert_eq!(f.strip("a").numeric_peak(), "-inf");
+        let mut fresh = f.frame(11, &[(0., 0., 0.); 4]);
+        fresh.dynamic = Some((2, 2, 1));
+        f.display.ingest(&fresh, f.start);
+        assert!(!f.strip("b").is_clipped());
+        assert!(f.strip("master").is_clipped());
     }
 
     #[test]

@@ -4802,6 +4802,7 @@ mod tests {
             csound_errors: None,
             meters: Some(window(3)),
             meters_unavailable: false,
+            dynamic_meters: None,
             output: Vec::new(),
         };
         pass.observe_input(&mut live_state, &Log::default());

@@ -112,7 +112,14 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             let send = scenario.ends_with("-send");
             let fixture = if send {
                 let file = scratch.path().join("send.blue");
-                fs::write(&file, mixer_moves::SEND_STUDY)?;
+                fs::write(
+                    &file,
+                    mixer_moves::SEND_STUDY.replacen(
+                        "<mixer>",
+                        "<mixer><enableMeters>true</enableMeters>",
+                        1,
+                    ),
+                )?;
                 file
             } else {
                 fixture.clone()

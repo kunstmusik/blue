@@ -110,7 +110,11 @@ fn shared_meters_follow_held_stereo_pcm_after_stop_replay_level_and_undo() {
             && let MeterObservation::Data(frame) = player.consume_meters()
         {
             assert_ne!(frame.pass.run, retired.run);
-            assert!(player.clear_meter_peaks(retired, &channels[1].id).is_none());
+            assert!(
+                player
+                    .clear_meter_peaks(retired, &channels[1].id, &frame.layout.strips()[1].csd_key)
+                    .is_none()
+            );
             assert!(player.meter_matches(&frame.layout, doc.document_id(), doc.revision()));
             for (strip, channel) in frame.layout.strips().iter().zip(&channels) {
                 assert_eq!(strip.strip_id, channel.id);

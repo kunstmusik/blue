@@ -110,6 +110,7 @@ impl Startup {
                 switches: switches(mixer),
                 gates: GatePolicy::Only,
                 bindings: Vec::new(),
+                fresh_returns: Arc::default(),
                 resolved: false,
             })),
             fallback: None,
@@ -177,6 +178,13 @@ impl Startup {
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
                 bindings: bindings(doc, mixer, strips),
+                fresh_returns: mixer
+                    .channels()
+                    .filter(|(slot, _)| matches!(slot, MixerChannelSlot::Submix(_)))
+                    .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
+                    .filter(|key| !strips.strip_keys.contains(key))
+                    .map(|key| (key, doc.mixer_channel_id(key)))
+                    .collect(),
                 resolved: false,
             })),
             fallback: None,
@@ -233,6 +241,7 @@ pub(super) struct Projection {
     switches: Vec<(bool, bool)>,
     gates: GatePolicy,
     bindings: Vec<Binding>,
+    fresh_returns: Arc<[(NodeId, String)]>,
     resolved: bool,
 }
 
@@ -358,6 +367,7 @@ pub struct LiveMixerRoutingOwners {
     sends: Bank,
     confirmed: Arc<Confirmed>,
     controls: Arc<[DynamicMixerTarget]>,
+    fresh_returns: Arc<[(NodeId, String)]>,
     revision: u32,
     last_incarnation: u64,
 }
@@ -404,6 +414,7 @@ impl LiveMixerRoutingStartup {
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
             controls: controls(&profile.bindings, &strips, &sends),
+            fresh_returns: Arc::default(),
             strips,
             sends,
             confirmed: Arc::new(Confirmed {
@@ -426,6 +437,15 @@ struct Confirmed {
 }
 
 impl LiveMixerRoutingOwners {
+    /// Stable channel ID, physical slot and incarnation of each return without
+    /// a compiled meter. A missing manual fader binding does not hide a tap.
+    pub fn fresh_returns(&self) -> impl Iterator<Item = (&str, u16, u64)> {
+        self.fresh_returns.iter().map(|(key, id)| {
+            let owner = self.strips[key];
+            (id.as_str(), owner.slot, owner.incarnation)
+        })
+    }
+
     /// A wire-identical gate update can still change a Solo or masked mute.
     /// Compare only after matching the installed route image.
     pub fn same_switches(&self, other: &Self) -> bool {
@@ -754,12 +774,14 @@ impl LiveMixerRoutingCandidate {
             graph: graph.clone(),
             switches: projection.switches.clone(),
         });
+        let fresh_returns = projection.fresh_returns.clone();
         self.graph = graph;
         self.dynamic.as_mut().unwrap().resolved = true;
         Ok(LiveMixerRoutingOwners {
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),
             controls,
+            fresh_returns,
             strips,
             sends,
             confirmed,

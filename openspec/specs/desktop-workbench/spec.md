@@ -6684,3 +6684,13 @@ During an eligible stereo Score pass the desktop SHALL route transient return an
 - **WHEN** an owner is replaced, removed, refused or a run retires during a drag
 - **THEN** pending previews cannot write to a reused address, later replay or unconfirmed graph
 - **AND** delivery failure leaves the project recoverable
+
+### Requirement: Show meters for acknowledged Subchannels added during playback
+
+Mixer meters SHALL reflect measured output against the effective full-scale signal. A retired owner SHALL lose its current level and peak hold on removal or replacement.
+
+#### Scenario: Keep unaffected meters
+
+- **WHEN** an admitted Subchannel changes level and another is added or removed
+- **THEN** original channel holds are retained and cleared only by the normal clear action or retirement
+- **AND** new Subchannel results use only their own measured samples

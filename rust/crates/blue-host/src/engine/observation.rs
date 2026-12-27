@@ -210,6 +210,7 @@ mod tests {
             pass_id: Some(37),
             csound_errors: None,
             meters: None,
+            dynamic_meters: None,
             meters_unavailable: false,
             output: Vec::new(),
         }

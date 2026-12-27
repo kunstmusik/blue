@@ -371,12 +371,32 @@ pub struct EngineState {
     pub pass_id: Option<u64>,
     pub csound_errors: Option<u32>,
     pub meters: Option<MeterWindow>,
+    /// Separately sequenced advisory readings for confirmed fresh returns.
+    pub dynamic_meters: Option<DynamicMeters>,
     /// A complete reply retired the optional meter reader for this pass. For a
     /// session that reads shared meters, a defective frame retired the
     /// readings and a later valid frame restores them.
     pub meters_unavailable: bool,
     /// Bounded new diagnostic bytes received since the previous state poll.
     pub output: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicMeterBinding {
+    pub owner: String,
+    pub token: u16,
+    pub incarnation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DynamicMeters {
+    /// All current dynamic meter owners, even before their first reading.
+    pub bindings: Arc<[DynamicMeterBinding]>,
+    /// Stereo lanes in binding order. Sequence belongs to the event stream,
+    /// independent of the ordinary meter acknowledgement cursor.
+    pub window: Option<MeterWindow>,
+    /// A defect retired previous readings. A later window may already exist.
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

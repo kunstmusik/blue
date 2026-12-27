@@ -1,3 +1,4 @@
+use blue_host::engine::{DynamicMeterBinding, DynamicMeters};
 use std::{
     collections::HashSet,
     io::Read,
@@ -16,7 +17,7 @@ pub(crate) fn meter_layout_supported(strips: usize, nchnls: u32) -> bool {
         && strips * nchnls as usize <= MAX_VALUES
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct MeterStrip {
     pub csd_key: String,
     pub strip_id: String,
@@ -109,6 +110,9 @@ pub(crate) struct MeterLane {
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct MeterFrame {
+    /// Dynamic returns follow the compiled strips and use a separate PUB clock.
+    /// (first strip, sequence, invalidated through)
+    pub dynamic: Option<(usize, u64, u64)>,
     pub pass: MeterPassId,
     pub layout: Arc<MeterLayout>,
     pub sequence: u64,
@@ -136,9 +140,125 @@ pub(crate) enum MeterObservation {
 
 #[derive(Default)]
 struct Samples {
+    returns: Returns,
     sequence: u64,
     invalidated_through: u64,
     lanes: Vec<MeterLane>,
+}
+
+#[derive(Default)]
+struct Returns {
+    bindings: Option<Arc<[DynamicMeterBinding]>>,
+    layout: Option<Arc<MeterLayout>>,
+    lanes: Vec<MeterLane>,
+    sequence: u64,
+    invalidated_through: u64,
+}
+
+impl Returns {
+    fn invalidate(&mut self) {
+        self.invalidated_through = self.sequence;
+        self.lanes.clear();
+        self.layout = None;
+    }
+
+    fn publish(&mut self, base: &MeterLayout, update: &DynamicMeters) -> Result<(), String> {
+        let bindings = &update.bindings;
+        if let Some(window) = &update.window {
+            if window.sequence <= self.sequence {
+                return Err("Stale return meter reading.".into());
+            }
+            if window.lanes.len() != bindings.len() * 2
+                || window
+                    .lanes
+                    .iter()
+                    .flatten()
+                    .any(|v| !v.is_finite() || *v < 0.)
+            {
+                self.invalidate();
+                return Err("Invalid return meter reading.".into());
+            }
+        }
+        if update.unavailable {
+            self.invalidate();
+        }
+        if !self
+            .bindings
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, bindings))
+            || update.window.is_some() && self.lanes.len() != bindings.len() * 2
+        {
+            if let Err(error) = self.rebind(base, bindings, update.window.is_some()) {
+                self.invalidate();
+                return Err(error);
+            }
+            self.bindings = Some(bindings.clone());
+        }
+        if let Some(window) = &update.window {
+            self.sequence = window.sequence;
+            accumulate(&mut self.lanes, window);
+        }
+        Ok(())
+    }
+
+    // Only a changed binding list or the first valid window after a change
+    // needs new storage. Do not invent readings for newly installed owners.
+    fn rebind(
+        &mut self,
+        base: &MeterLayout,
+        bindings: &[DynamicMeterBinding],
+        fresh: bool,
+    ) -> Result<(), String> {
+        let invalid = || "Invalid return meter layout.".to_string();
+        if base.nchnls != 2 || bindings.len() > MAX_STRIPS - base.strips.len() {
+            return Err(invalid());
+        }
+        let mut strips = base.strips.clone();
+        let mut lanes = Vec::with_capacity(bindings.len() * 2);
+        let mut slots = HashSet::new();
+        for binding in bindings {
+            if binding.incarnation == 0 || !slots.insert(binding.token) {
+                return Err(invalid());
+            }
+            let key = format!("route_{}_{}", binding.token, binding.incarnation);
+            let previous = self.layout.as_ref().and_then(|old| {
+                old.strips[base.strips.len()..]
+                    .iter()
+                    .position(|strip| strip.strip_id == binding.owner && strip.csd_key == key)
+            });
+            if let Some(i) = previous {
+                lanes.extend_from_slice(&self.lanes[i * 2..i * 2 + 2]);
+            } else if fresh {
+                lanes.extend([MeterLane::default(); 2]);
+            } else {
+                continue;
+            }
+            strips.push(MeterStrip {
+                strip_id: binding.owner.clone(),
+                csd_key: key,
+            });
+        }
+        self.layout = if lanes.is_empty() {
+            None
+        } else {
+            Some(Arc::new(
+                MeterLayout::new(base.document.clone(), base.revision, 2, strips)
+                    .ok_or_else(invalid)?,
+            ))
+        };
+        self.lanes = lanes;
+        Ok(())
+    }
+}
+
+fn accumulate(lanes: &mut [MeterLane], window: &blue_host::engine::MeterWindow) {
+    for (lane, [rms, peak, maximum]) in lanes.iter_mut().zip(window.lanes.iter().copied()) {
+        *lane = MeterLane {
+            rms,
+            peak,
+            max_peak: lane.max_peak.max(maximum),
+        };
+    }
 }
 
 #[derive(Clone)]
@@ -187,17 +307,17 @@ impl MeterPass {
             return Err("Stale or mismatched meter reading.".into());
         }
         samples.lanes.resize(count, MeterLane::default());
-        for (lane, [rms, peak, maximum]) in
-            samples.lanes.iter_mut().zip(window.lanes.iter().copied())
-        {
-            *lane = MeterLane {
-                rms,
-                peak,
-                max_peak: lane.max_peak.max(maximum),
-            };
-        }
+        accumulate(&mut samples.lanes, window);
         samples.sequence = window.sequence;
         Ok(())
+    }
+
+    pub(super) fn publish_dynamic(&self, update: &DynamicMeters) -> Result<(), String> {
+        self.samples
+            .lock()
+            .map_err(|_| "Meter reader is unavailable")?
+            .returns
+            .publish(&self.layout, update)
     }
 
     pub(super) fn read(&self, mut pipe: impl Read) {
@@ -265,6 +385,7 @@ impl MeterPass {
             // new pass may accept an earlier sequence number again.
             samples.invalidated_through = samples.sequence;
             samples.lanes.clear();
+            samples.returns.invalidate();
         }
     }
 
@@ -275,12 +396,28 @@ impl MeterPass {
         if let Ok(mut samples) = self.samples.lock()
             && !samples.lanes.is_empty()
         {
+            let mut lanes = samples.lanes.clone();
+            let returns = &mut samples.returns;
+            lanes.extend_from_slice(&returns.lanes);
+            for lane in &mut returns.lanes {
+                lane.max_peak = 0.;
+            }
             let result = MeterFrame {
+                dynamic: returns.layout.as_ref().map(|_| {
+                    (
+                        self.layout.strips.len(),
+                        returns.sequence,
+                        returns.invalidated_through,
+                    )
+                }),
                 pass: self.id,
-                layout: self.layout.clone(),
+                layout: returns
+                    .layout
+                    .clone()
+                    .unwrap_or_else(|| self.layout.clone()),
                 sequence: samples.sequence,
                 invalidated_through: samples.invalidated_through,
-                lanes: samples.lanes.clone(),
+                lanes,
             };
             for lane in &mut samples.lanes {
                 lane.max_peak = 0.;
@@ -293,19 +430,43 @@ impl MeterPass {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn return_key(&self, strip_id: &str) -> Option<String> {
+        let samples = self.samples.lock().ok()?;
+        samples.returns.layout.as_ref()?.strips[self.layout.strips.len()..]
+            .iter()
+            .find(|s| s.strip_id == strip_id)
+            .map(|s| s.csd_key.clone())
+    }
+
     // Serialize clear against publication. The returned boundary lets the
     // display discard previously consumed peaks from the cleared strip.
-    pub(super) fn clear_peaks(&self, pass: MeterPassId, strip_id: &str) -> Option<u64> {
+    pub(super) fn clear_peaks(
+        &self,
+        pass: MeterPassId,
+        strip_id: &str,
+        csd_key: &str,
+    ) -> Option<u64> {
         if self.id != pass {
             return None;
+        }
+        let mut samples = self.samples.lock().ok()?;
+        if let Some(layout) = &samples.returns.layout
+            && let Some(strip) = layout.strips[self.layout.strips.len()..]
+                .iter()
+                .position(|s| s.strip_id == strip_id && s.csd_key == csd_key)
+        {
+            for lane in &mut samples.returns.lanes[strip * 2..strip * 2 + 2] {
+                lane.max_peak = 0.;
+            }
+            return Some(samples.returns.sequence);
         }
         let strip = self
             .layout
             .strips
             .iter()
-            .position(|strip| strip.strip_id == strip_id)?;
+            .position(|s| s.strip_id == strip_id && s.csd_key == csd_key)?;
         let width = self.layout.nchnls as usize;
-        let mut samples = self.samples.lock().ok()?;
         if let Some(lanes) = samples.lanes.get_mut(strip * width..(strip + 1) * width) {
             for lane in lanes {
                 lane.max_peak = 0.;
@@ -371,6 +532,90 @@ mod tests {
             panic!("expected valid data, got {observation:?}");
         };
         frame
+    }
+
+    fn returns(owners: &[(&str, u16, u64)], sequence: u64, levels: &[f32]) -> DynamicMeters {
+        DynamicMeters {
+            bindings: owners
+                .iter()
+                .map(|&(owner, token, incarnation)| DynamicMeterBinding {
+                    owner: owner.to_owned(),
+                    token,
+                    incarnation,
+                })
+                .collect(),
+            window: (sequence != 0).then(|| blue_host::engine::MeterWindow {
+                sequence,
+                lanes: levels.iter().map(|&v| [v, v, v]).collect(),
+            }),
+            unavailable: false,
+        }
+    }
+
+    #[test]
+    fn return_peaks_follow_only_the_same_identity_and_incarnation() {
+        let pass = meter_pass();
+        let original = pass.manifest().to_owned();
+        pass.read(packet(&pass, &[(37, [(0.25, 0.75); 4])]).as_slice());
+        let a = ("a", 2, 1);
+        let b = ("b", 3, 1);
+        let initial = returns(&[a, b], 4, &[1., 0.5, 0.8, 1.2]);
+        pass.publish_dynamic(&initial).unwrap();
+        pass.publish_dynamic(&returns(&[b, a], 0, &[])).unwrap();
+        assert_eq!(pass.clear_peaks(pass.id, "b", "route_3_1"), Some(4));
+        let frame = data(&pass);
+        assert_eq!(frame.sequence, 37);
+        assert_eq!(frame.dynamic, Some((2, 4, 0)));
+        assert_eq!(frame.layout.strips()[2].strip_id, "b");
+        assert_eq!(frame.layout.strips()[3].csd_key, "route_2_1");
+        assert_eq!(frame.lanes[0].max_peak, 0.75);
+        assert_eq!(frame.lanes[4].max_peak, 0.);
+        assert_eq!(frame.lanes[6].max_peak, 1.);
+        assert_eq!(data(&pass).lanes[6].max_peak, 0.);
+        pass.publish_dynamic(&returns(&[a, b], 5, &[2.; 4]))
+            .unwrap();
+        pass.publish_dynamic(&returns(&[("a", 2, 2), ("c", 3, 2)], 6, &[0.1; 4]))
+            .unwrap();
+        assert!(pass.publish_dynamic(&initial).is_err());
+        // The worker has rebound the same strip before the display has polled.
+        assert_eq!(pass.clear_peaks(pass.id, "a", "route_2_1"), None);
+        let frame = data(&pass);
+        assert_eq!(frame.layout.strips()[2].csd_key, "route_2_2");
+        assert_eq!(frame.layout.strips()[3].strip_id, "c");
+        assert_eq!(frame.lanes[6].max_peak, 0.1);
+        assert_eq!(frame.lanes[4].max_peak, 0.1);
+        assert_eq!(pass.clear_peaks(pass.id, "b", "route_3_1"), None);
+        pass.publish_dynamic(&returns(&[], 0, &[])).unwrap();
+        assert_eq!(data(&pass).lanes.len(), 4);
+        assert_eq!(pass.manifest(), original);
+        let next = pass.next().unwrap();
+        next.read(packet(&next, &[(1, [(0., 0.); 4])]).as_slice());
+        assert_eq!(next.clear_peaks(pass.id, "a", "route_2_2"), None);
+        assert!(data(&next).dynamic.is_none());
+    }
+
+    #[test]
+    fn invalid_dynamic_windows_retire_only_return_readings() {
+        let pass = meter_pass();
+        pass.read(packet(&pass, &[(1, [(0.25, 0.75); 4])]).as_slice());
+        let bindings = [("room", 4, 1)];
+        pass.publish_dynamic(&returns(&bindings, 91, &[1.; 2]))
+            .unwrap();
+        assert!(
+            pass.publish_dynamic(&returns(&bindings, 92, &[f32::NAN; 2]))
+                .is_err()
+        );
+        let frame = data(&pass);
+        assert_eq!(frame.lanes.len(), 4);
+        assert_eq!(frame.lanes[0].max_peak, 0.75);
+        pass.publish_dynamic(&returns(&bindings, 93, &[0.2; 2]))
+            .unwrap();
+        let mut next = returns(&bindings, 94, &[0.1; 2]);
+        next.unavailable = true;
+        pass.publish_dynamic(&next).unwrap();
+        let frame = data(&pass);
+        assert_eq!(frame.dynamic, Some((2, 94, 93)));
+        assert_eq!(frame.lanes[4].max_peak, 0.1);
     }
 
     #[test]
@@ -527,8 +772,8 @@ mod tests {
         let pass = meter_pass();
         let id = pass.id;
         pass.read(packet(&pass, &[(1, [(1., 1.); 4]), (3, [(0., 0.); 4])]).as_slice());
-        assert_eq!(pass.clear_peaks(id, "missing"), None);
-        assert_eq!(pass.clear_peaks(id, "0"), Some(3));
+        assert_eq!(pass.clear_peaks(id, "missing", "0"), None);
+        assert_eq!(pass.clear_peaks(id, "0", "0"), Some(3));
         assert_eq!(
             data(&pass)
                 .lanes
@@ -541,7 +786,7 @@ mod tests {
         assert_eq!(data(&pass).lanes[0].max_peak, 0.75);
 
         let next = pass.next().unwrap();
-        assert_eq!(next.clear_peaks(id, "0"), None);
+        assert_eq!(next.clear_peaks(id, "0", "0"), None);
         pass.read(packet(&pass, &[(5, [(2., 2.); 4])]).as_slice());
         assert!(matches!(
             next.consume(),

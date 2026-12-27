@@ -41,7 +41,7 @@ const ZERO_LABEL: u32 = 0xffb900;
 struct MeterTarget {
     scope: Scope,
     id: String,
-    pass: Option<MeterPassId>,
+    binding: Option<(MeterPassId, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -82,8 +82,10 @@ impl MeterTarget {
             return;
         }
         match action {
-            MeterAction::Clear if self.pass == panel.meters.state.pass() => {
-                panel.clear_meter(&self.id, cx);
+            MeterAction::Clear => {
+                if let Some((pass, key)) = &self.binding {
+                    panel.clear_meter(&self.id, *pass, key, cx);
+                }
             }
             MeterAction::Disable => panel.publish(
                 &self.scope,
@@ -201,16 +203,40 @@ impl MeterTarget {
             .occlude(true)
             .into_any_element()
     }
+
+    // GPUI retains presses by element ID across redraws. Undo can reuse a
+    // logical strip within this pass while the worker installs a new tap.
+    fn trigger_id(&self, name: &'static str) -> ElementId {
+        let id = &self.id;
+        match &self.binding {
+            Some((MeterPassId { run, pass }, key)) => {
+                format!("{name}-{run}-{pass}-{key}-{id}").into()
+            }
+            None => format!("{name}-unbound-{id}").into(),
+        }
+    }
 }
 
-fn trigger_id(name: &'static str, pass: Option<MeterPassId>) -> ElementId {
-    match pass {
-        Some(MeterPassId { run, pass }) => format!("{name}-{run}-{pass}").into(),
-        None => name.into(),
+fn meter_help(unavailable: bool) -> &'static str {
+    if unavailable {
+        "Meter readings unavailable. Shift+F10 opens meter options."
+    } else {
+        "Enter or Space clears this meter. Shift+F10 opens meter options."
     }
 }
 
 impl MixerPanel {
+    fn meter_target(&self, scope: &Scope, id: &str) -> MeterTarget {
+        let state = &self.meters.state;
+        MeterTarget {
+            scope: scope.clone(),
+            id: id.to_owned(),
+            binding: state
+                .pass()
+                .zip(state.strip(id).map(|strip| strip.csd_key.clone())),
+        }
+    }
+
     pub(in crate::workbench::mixer) fn meter_peak(
         &self,
         index: usize,
@@ -221,30 +247,31 @@ impl MixerPanel {
     ) -> Option<AnyElement> {
         let focus = self.meters.peak_focus(&channel.id)?;
         let reading = self.meters.state.strip(&channel.id);
+        let unavailable = self.meters.unavailable_for(&channel.id);
         let clipped = reading.is_some_and(|reading| reading.is_clipped());
-        let peak = if self.meters.unavailable {
+        let peak = if unavailable {
             "—"
         } else {
             reading.map_or("-inf", |reading| reading.numeric_peak())
         };
-        let hint = if self.meters.unavailable {
-            "Meter readings are unavailable for this performance"
+        let hint = if unavailable {
+            "Meter readings unavailable for this strip"
         } else {
             "Held peak in dBFS (Click to clear)"
         };
-        let label = if self.meters.unavailable {
+        let label = if unavailable {
             format!("Held peak for {display} unavailable")
         } else if clipped {
             format!("Held peak for {display} {peak} dBFS, clipped")
         } else {
             format!("Held peak for {display} {peak} dBFS")
         };
-        let pass = self.meters.state.pass();
+        let target = self.meter_target(scope, &channel.id);
         let peak = div()
-            .id(trigger_id("mixer-meter-peak", pass))
+            .id(target.trigger_id("mixer-meter-peak"))
             .debug_selector(move || format!("mixer-meter-peak-{index}"))
             .aria_label(label)
-            .aria_description("Enter or Space clears this meter. Shift+F10 opens meter options.")
+            .aria_description(meter_help(unavailable))
             .flex()
             .flex_none()
             .items_center()
@@ -276,14 +303,7 @@ impl MixerPanel {
             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
             .tooltip(move |window, cx| crate::style::hint(hint).build(window, cx))
             .child(peak.to_owned());
-        Some(
-            MeterTarget {
-                scope: scope.clone(),
-                id: channel.id.clone(),
-                pass,
-            }
-            .interactive(peak, focus, cx),
-        )
+        Some(target.interactive(peak, focus, cx))
     }
 
     pub(in crate::workbench::mixer) fn meter_area(
@@ -313,17 +333,15 @@ impl MixerPanel {
             readings.len()
         };
         let font = font(cx.theme().mono_font_family.clone());
-        let status = if self.meters.unavailable {
+        let unavailable = self.meters.unavailable_for(&channel.id);
+        let status = if unavailable {
             ", unavailable"
         } else if readings.iter().any(|lane| lane.clipped) {
             ", clipped"
         } else {
             ""
         };
-        let description = format!(
-            "{} Enter or Space clears this meter. Shift+F10 opens meter options.",
-            profile.description()
-        );
+        let description = format!("{} {}", profile.description(), meter_help(unavailable));
         let paint = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
@@ -331,9 +349,9 @@ impl MixerPanel {
             },
         )
         .size_full();
-        let pass = self.meters.state.pass();
+        let target = self.meter_target(scope, &channel.id);
         let meter = div()
-            .id(trigger_id("mixer-meter", pass))
+            .id(target.trigger_id("mixer-meter"))
             .debug_selector(move || format!("mixer-meter-{index}"))
             .aria_label(format!(
                 "Level meter for {display}, {}{status}",
@@ -345,17 +363,15 @@ impl MixerPanel {
             .flex_none()
             .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
             .tooltip(move |window, cx| {
-                crate::style::hint(format!("{} · Click to clear", profile.label)).build(window, cx)
+                let action = if unavailable {
+                    "Meter readings unavailable"
+                } else {
+                    "Click to clear"
+                };
+                crate::style::hint(format!("{} · {action}", profile.label)).build(window, cx)
             })
             .child(paint);
-        Some(
-            MeterTarget {
-                scope: scope.clone(),
-                id: channel.id.clone(),
-                pass,
-            }
-            .interactive(meter, focus, cx),
-        )
+        Some(target.interactive(meter, focus, cx))
     }
 }
 

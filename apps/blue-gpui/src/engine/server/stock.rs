@@ -172,6 +172,7 @@ fn stock_completion_requires_matching_rendered_frames_and_layout() {
         csound_errors: Some(0),
         meters: None,
         meters_unavailable: false,
+        dynamic_meters: None,
         output: Vec::new(),
     };
     assert!(confirmed_end(&terminal, 48000, 48000., 64));

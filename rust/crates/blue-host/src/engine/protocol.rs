@@ -329,6 +329,7 @@ pub(super) fn state_report(payload: &[u8]) -> Result<StateReport, EngineError> {
             })
             .transpose()?,
         meters: None,
+        dynamic_meters: None,
         meters_unavailable: false,
         output: Vec::new(),
         last_error: data["lastError"].as_str().ok_or_else(invalid)?.to_owned(),
