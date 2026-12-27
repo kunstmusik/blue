@@ -234,10 +234,10 @@ impl MixerPanel {
                     .min_w(unit(176.).to_pixels(window.rem_size()))
                     .item(
                         PopupMenuItem::element(|_, _| {
-                            crate::style::popup::label("Remove SubChannel")
+                            crate::style::popup::label("Remove Subchannel")
                                 .debug_selector(|| "mixer-remove-subchannel".into())
                         })
-                        .accessibility_label("Remove SubChannel")
+                        .accessibility_label("Remove Subchannel")
                         .on_click(move |_, window, cx| {
                             let _ = view.update(cx, |panel, cx| {
                                 panel.remove_subchannel(&scope, &target, window, cx);
@@ -330,7 +330,7 @@ impl MixerPanel {
         let target = target.to_owned();
         self.confirm_removal(
             scope,
-            "Remove subchannel?",
+            "Remove Subchannel?",
             &message,
             window,
             cx,

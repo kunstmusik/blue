@@ -31,7 +31,7 @@ pub enum LiveEdit {
     Stored,
     MixerEffects,
     MixerRouting,
-    /// Return and Send topology outside the fixed companion's move policy.
+    /// Subchannel and Send topology outside the fixed companion's move policy.
     MixerStructure,
     MixerSendAmount,
     MixerSendEnabled,

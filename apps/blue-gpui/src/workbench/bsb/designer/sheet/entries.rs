@@ -318,7 +318,7 @@ pub(super) fn widget_rows(widget: &BsbWidget) -> (&'static str, &'static str, Ve
         }
         BsbKind::SubChannelDropdown { .. } => {
             r.comment();
-            ("SubChannel Dropdown", "BSBSubChannelDropdown")
+            ("Subchannel Dropdown", "BSBSubChannelDropdown")
         }
         BsbKind::LineObject {
             width,

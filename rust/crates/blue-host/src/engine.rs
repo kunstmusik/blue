@@ -371,7 +371,7 @@ pub struct EngineState {
     pub pass_id: Option<u64>,
     pub csound_errors: Option<u32>,
     pub meters: Option<MeterWindow>,
-    /// Separately sequenced advisory readings for confirmed fresh returns.
+    /// Separately sequenced advisory readings for confirmed new Subchannels.
     pub dynamic_meters: Option<DynamicMeters>,
     /// A complete reply retired the optional meter reader for this pass. For a
     /// session that reads shared meters, a defective frame retired the
@@ -1828,7 +1828,7 @@ impl EngineSession {
         self.dynamic_controls.clone()
     }
 
-    /// Preview an acknowledged Send amount, fresh return level or Balance.
+    /// Preview an acknowledged Send amount, new Subchannel level or Balance.
     /// Restore with the binding's committed amount. Never rebase a stale handle.
     pub fn write_dynamic_mixer_control(
         &mut self,

@@ -182,7 +182,7 @@ impl Peer<'_> {
                 if let Some(owners) = startup.owners.as_ref()
                     && self.observations.meter_request().is_some()
                 {
-                    // A newly installed return can grow PUB before the
+                    // A newly installed Subchannel can grow PUB before the
                     // topology receipt. Never truncate its first frame.
                     self.meter_buffer
                         .resize(crate::engine::unix::meters::STEREO_BUFFER, 0);
@@ -369,7 +369,7 @@ impl Session {
         }
         if next_owners.is_some() {
             // Compiled faders retain their Csound channels. Only the new
-            // returns read graph levels. Do not issue a receipt for a stock
+            // Subchannels read graph levels. Do not issue a receipt for a stock
             // fader change or treat it as authorization to retry a refusal.
             for strip in &mut graph.strips {
                 if let Some(compiled) = self.startup.graph.strips.get(usize::from(strip.slot)) {
@@ -398,10 +398,10 @@ impl Session {
             && !self.effect.unchanged(&effect)
         {
             return Err(DeliveryError::Rejected(
-                "Return removal requires the confirmed Master chain.".into(),
+                "Subchannel removal requires the confirmed Master chain.".into(),
             ));
         }
-        // Compiled strip levels use ordinary channel writes. New returns
+        // Compiled strip levels use ordinary channel writes. New Subchannels
         // take their level from the graph, so compare the entire image.
         let unchanged = if next_owners.is_some() {
             graph == self.audible

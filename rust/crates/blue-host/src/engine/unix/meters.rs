@@ -1,5 +1,5 @@
 //! Shared sessions read their full layout from PUB. An ordinary metered
-//! routing pass uses PUB only for fresh returns, alongside the separately
+//! routing pass uses PUB only for new Subchannels, alongside the separately
 //! acknowledged stock window. Defective readings never stop the transport.
 use crate::engine::{
     DynamicMeterBinding, DynamicMeters, EngineError, MeterWindow, observation::meter_manifest,
@@ -279,7 +279,7 @@ impl Meters {
                 .iter()
                 .position(|key| key.as_bytes() == entry.key)
             else {
-                // Ordinary sessions skip extra channels. Dynamic returns
+                // Ordinary sessions skip extra channels. New Subchannels
                 // require the exact physical layout, even after a removal.
                 if self.dynamic.is_some()
                     && entry.key.starts_with(b"route_")

@@ -37,7 +37,11 @@ impl MixerPanel {
         Some(
             choices
                 .into_iter()
-                .filter_map(|choice| choice.issue.map(|issue| (choice.id, issue.to_string())))
+                .filter_map(|choice| {
+                    choice
+                        .issue
+                        .map(|issue| (choice.id, crate::history::routing_message(issue)))
+                })
                 .collect(),
         )
     }

@@ -23,7 +23,7 @@ pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
         })
     {
         return Err(error(
-            "Dynamic routing requires an enabled Mixer without automation, with effects only on Master Post and Sends only on sources and returns.",
+            "Dynamic routing requires an enabled Mixer without automation, with effects only on Master Post and Sends only on sources and Subchannels.",
         ));
     }
     Ok(())
@@ -48,7 +48,7 @@ impl Startup {
     ) -> Result<Self, CompileError> {
         let mixer = &project.mixer;
         // The compiled ingress outlives subsequent code edits. A dormant
-        // unresolved destination cannot become a new return by coincidence.
+        // unresolved destination cannot become a new Subchannel by coincidence.
         if strips.delay_layout.is_none()
             || project
                 .audio_post_code()
@@ -149,7 +149,7 @@ impl Startup {
         if mixer.panning != self.panning {
             return Err(error("Replay to change Mixer panning enablement."));
         }
-        // Panned startup has no returns. All later submixes use the
+        // Panned startup has no Subchannels. New Subchannels use the
         // generic path, which has a single Balance coordinate.
         if self.panning
             && mixer
@@ -283,10 +283,10 @@ pub enum DynamicMixerKind {
 pub struct DynamicMixerTarget {
     pub owner: String,
     pub parameter_id: String,
-    /// Send token or physical return slot.
+    /// Send token or physical Subchannel slot.
     pub token: u16,
     pub incarnation: u64,
-    /// Confirmed Send amount, return level (dB) or Balance (0 to 1).
+    /// Confirmed Send amount, Subchannel level (dB) or Balance (0 to 1).
     pub amount: f64,
     pub kind: DynamicMixerKind,
 }
@@ -479,7 +479,7 @@ struct Confirmed {
 }
 
 impl LiveMixerRoutingOwners {
-    /// Stable channel ID, physical slot and incarnation of each return without
+    /// Stable channel ID, physical slot and incarnation of each Subchannel without
     /// a compiled meter. A missing manual fader binding does not hide a tap.
     pub fn fresh_returns(&self) -> impl Iterator<Item = (&str, u16, u64)> {
         self.fresh_returns.iter().map(|(key, id)| {
@@ -516,7 +516,7 @@ impl LiveMixerRoutingOwners {
         };
         let refusal = || {
             error(
-                "Removing a return requires the confirmed routes and gates. Restore the return and apply other edits separately.",
+                "Removing a Subchannel requires the confirmed routes and gates. Restore the Subchannel and apply other edits separately.",
             )
         };
         if removed.next().is_some() || strips.len() + 1 != self.strips.len() {
@@ -560,7 +560,7 @@ impl LiveMixerRoutingOwners {
                 strip.output = master;
             }
             // Startup slots form a permanently reserved dense prefix.
-            // Compiled levels have their own writer. Dynamic return levels
+            // Compiled levels have their own writer. New Subchannel levels
             // and every Send amount are part of the routed revision.
             if usize::from(strip.slot) < self.startup.0.len() {
                 strip.level_db = candidate.level_db;

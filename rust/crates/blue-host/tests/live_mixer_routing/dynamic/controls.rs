@@ -39,7 +39,7 @@ fn dynamic_previews_restore_both_lanes_and_fence_reincarnated_targets() {
     );
     let tap = add_send(&mut doc, &source, MixerTap::Pre, &room, 0.25);
     let wet = dry + 0.25 * level(-9.);
-    audio.adopt(&doc, "new return and Send", wet);
+    audio.adopt(&doc, "new Subchannel and Send", wet);
     let old_room = binding(&audio, &room);
     let old_tap = binding(&audio, &tap);
 
@@ -56,10 +56,10 @@ fn dynamic_previews_restore_both_lanes_and_fence_reincarnated_targets() {
             target: room.clone(),
         },
     );
-    audio.adopt(&doc, "remove return", dry);
+    audio.adopt(&doc, "remove Subchannel", dry);
     assert!(audio.run.confirmed_dynamic_routes().unwrap().is_empty());
     doc.replay(&deleted.inverse).unwrap();
-    audio.adopt(&doc, "restore return", dry);
+    audio.adopt(&doc, "restore Subchannel", dry);
     doc.replay(&removed.inverse).unwrap();
     audio.adopt(&doc, "restore Send", wet);
 

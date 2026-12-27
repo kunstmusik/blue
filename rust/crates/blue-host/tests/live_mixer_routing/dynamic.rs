@@ -203,7 +203,7 @@ fn dynamic_return_and_parallel_taps_survive_removal_and_history() {
     let mut audio = Capture::start(&doc, dry, true);
     edit(&mut doc, MixerEdit::AddSubchannel {});
     let room = doc.mixer_snapshot().channels[1].id.clone();
-    audio.adopt(&doc, "empty return", dry);
+    audio.adopt(&doc, "empty Subchannel", dry);
     edit(
         &mut doc,
         MixerEdit::SetChannelLevel {
@@ -327,7 +327,7 @@ fn dynamic_compiled_and_new_sends_keep_distinct_sites_and_owners() {
         },
     );
     let moved = initial + 0.125 + 1.25 * f * 0.125;
-    audio.adopt(&doc, "return pre", moved);
+    audio.adopt(&doc, "Subchannel Pre", moved);
     edit(
         &mut doc,
         MixerEdit::SetEntryEnabled {
@@ -335,7 +335,7 @@ fn dynamic_compiled_and_new_sends_keep_distinct_sites_and_owners() {
             enabled: false,
         },
     );
-    audio.adopt(&doc, "disabled return tap", initial + 0.125);
+    audio.adopt(&doc, "disabled Subchannel tap", initial + 0.125);
     let remove = edit(
         &mut doc,
         MixerEdit::RemoveEntry {
@@ -353,7 +353,7 @@ fn dynamic_compiled_and_new_sends_keep_distinct_sites_and_owners() {
             enabled: true,
         },
     );
-    audio.adopt(&doc, "restored return tap", moved);
+    audio.adopt(&doc, "restored Subchannel tap", moved);
     audio.verify();
 }
 
@@ -382,7 +382,7 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
     edit(&mut doc, MixerEdit::AddSubchannel {});
     let room = doc.mixer_snapshot().channels[1].id.clone();
     add_send(&mut doc, &source.id, MixerTap::Post, &room, 0.25);
-    audio.adopt(&doc, "new return alongside Master Post", 1.25 * gain);
+    audio.adopt(&doc, "new Subchannel alongside Master Post", 1.25 * gain);
     audio.verify();
 }
 

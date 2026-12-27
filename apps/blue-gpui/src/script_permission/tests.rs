@@ -480,6 +480,17 @@ fn text_from_a_project_cannot_rearrange_a_prompt(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn only_the_complete_mixer_diagnostic_gets_desktop_wording() {
+    let portable = "/blueData/mixer: Unknown mixer subchannel.";
+    assert_eq!(
+        app_wording(portable.into()),
+        "/blueData/mixer: Unknown mixer Subchannel."
+    );
+    let authored = format!("My processor says {portable}");
+    assert_eq!(app_wording(authored.clone()), authored);
+}
+
+#[test]
 fn blue_words_the_command_line_advice() {
     let xml = javascript()
         .replace("JavaScriptObject", "PythonObject")

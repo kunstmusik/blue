@@ -9,7 +9,7 @@ fn read_return(audio: &mut Capture, room: &str, full_scale: f64) -> (u16, u64) {
         let state = audio.run.state().unwrap();
         assert!(
             state.running && Instant::now() < end,
-            "missing return reading: {state:?}"
+            "missing Subchannel reading: {state:?}"
         );
         assert_eq!(state.pass_id, Some(audio.pass));
         assert!(!state.meters_unavailable);
@@ -76,7 +76,7 @@ fn fresh_return_meters_use_effective_full_scale_and_follow_restoration() {
         );
         add_send(&mut doc, &source, MixerTap::Pre, &room, 0.5);
         let wet = 1. + 0.5 * level(-6.);
-        audio.adopt(&doc, "new return", wet);
+        audio.adopt(&doc, "new Subchannel", wet);
         let first = read_return(&mut audio, &room, scale);
         let removal = edit(
             &mut doc,
@@ -84,11 +84,11 @@ fn fresh_return_meters_use_effective_full_scale_and_follow_restoration() {
                 target: room.clone(),
             },
         );
-        audio.adopt(&doc, "return removed", 1.5);
+        audio.adopt(&doc, "Subchannel removed", 1.5);
         let empty = audio.run.state().unwrap().dynamic_meters.unwrap();
         assert!(empty.bindings.is_empty() && empty.window.is_none());
         doc.replay(&removal.inverse).unwrap();
-        audio.adopt(&doc, "restored return", wet);
+        audio.adopt(&doc, "restored Subchannel", wet);
         let restored = read_return(&mut audio, &room, scale);
         assert_eq!(restored.0, first.0);
         assert_ne!(restored.1, first.1);

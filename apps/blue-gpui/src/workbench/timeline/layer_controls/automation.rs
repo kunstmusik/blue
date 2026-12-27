@@ -514,8 +514,19 @@ impl Timeline {
     }
 }
 
+// The portable category matches Electron. Only translate its display label.
+fn mixer_category_label(kind: &str) -> &str {
+    match kind {
+        "Sub-Channels" => "Subchannels",
+        _ => kind,
+    }
+}
+
 fn line_path(parameter: &blue_data::project::AutomationParameter) -> String {
     let mut path = parameter.path.clone();
+    if parameter.kind == "mixer" && matches!(path.len(), 3 | 5) {
+        path[1] = mixer_category_label(&path[1]).to_owned();
+    }
     if parameter.kind == "arrangement" {
         path.pop();
         path.push(parameter.owner_label.clone());

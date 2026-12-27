@@ -275,7 +275,9 @@ impl Catalog {
                             if p.path.len()
                                 == if p.mixer_entry_index.is_some() { 5 } else { 3 } =>
                         {
-                            mixer.branch(kind, kind, None).branch(key, name, None)
+                            mixer
+                                .branch(kind, mixer_category_label(kind), None)
+                                .branch(key, name, None)
                         }
                         _ => mixer.branch(key, "Master", None),
                     };

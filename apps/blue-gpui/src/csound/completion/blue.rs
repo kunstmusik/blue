@@ -29,7 +29,7 @@ static INSTRUMENT: [Entry; 4] = [
     Entry {
         name: "blueMixerOut",
         syntax: "blueMixerOut a1 [, a2, ...]\nblueMixerOut \"subchannel\", a1 [, a2, ...]",
-        summary: "Send audio signals to the current instrument’s mixer channel or to a named subchannel.",
+        summary: "Send audio signals to the current instrument’s mixer channel or to a named Subchannel.",
     },
 ];
 

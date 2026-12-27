@@ -133,12 +133,12 @@ Generation MUST resolve the individual slider and axis names and their linked pa
 
 ### Requirement: Independent send inclusion and output reachability
 
-The compiler SHALL distinguish an included route from a path reaching Master. Muting an explicitly soloed return closes its outgoing gates while preserving inclusion of upstream sends to that solo.
+The compiler SHALL distinguish an included route from a path reaching Master. Muting an explicitly soloed Subchannel closes its outgoing gates while preserving inclusion of upstream sends to that solo.
 
 #### Scenario: Muted solo with a dry path
 
-- **WHEN** a single unmuted source sends to a muted soloed return and both outputs feed unmuted Master
-- **THEN** the ordered gates for send, source output, return output and Master output are 1, 0, 0, 0. The source indicates an included send with no reachable audible output and the rendered signal is silent
+- **WHEN** a single unmuted source sends to a muted soloed Subchannel and both outputs feed unmuted Master
+- **THEN** the ordered gates for send, source output, Subchannel output and Master output are 1, 0, 0, 0. The source indicates an included send with no reachable audible output and the rendered signal is silent
 
 ### Requirement: Media-aware mixer panning
 
@@ -166,7 +166,7 @@ Playback and disk generation SHALL follow the TypeScript reference for resolved 
 
 ### Requirement: Optional mixer meter generation
 
-Metered playback generation SHALL expose a deterministic map from compiled source, return and Master meter keys to their original strips and output count, together with matching gated RMS and sample-peak taps.
+Metered playback generation SHALL expose a deterministic map from compiled source, Subchannel and Master meter keys to their original strips and output count, together with matching gated RMS and sample-peak taps.
 
 #### Scenario: Request metered playback
 
@@ -175,8 +175,8 @@ Metered playback generation SHALL expose a deterministic map from compiled sourc
 
 #### Scenario: Colliding meter prefixes
 
-- **WHEN** two distinct return aliases share a truncated meter prefix and process in reverse dependency order relative to their stored positions
-- **THEN** each declaration, binding and tap uses the same uniquely suffixed key for the same return, even where allocating a second time after sorting would swap owners
+- **WHEN** two distinct Subchannel aliases share a truncated meter prefix and process in reverse dependency order relative to their stored positions
+- **THEN** each declaration, binding and tap uses the same uniquely suffixed key for the same Subchannel, even where allocating a second time after sorting would swap owners
 
 #### Scenario: Suppress instrumentation
 
@@ -793,7 +793,7 @@ Negotiated stereo routing SHALL admit up to two unautomated fixed Pre Sends per 
 
 #### Scenario: Reject an unsupported Pre chain
 
-- **WHEN** a source starts with three Pre Sends, an automated Pre Send or a return with a Pre Send
+- **WHEN** a source starts with three Pre Sends, an automated Pre Send or a Subchannel with a Pre Send
 - **THEN** that project retains ordinary playback without negotiating the route
 
 #### Scenario: Recalculate solo gates for a missing owner
@@ -1043,15 +1043,15 @@ The negotiated stereo routing companion SHALL sample a source's sole compiled Se
 - **THEN** independent route updates keep the original token at its last confirmed tap regardless of intermediate projections
 - **AND** removing the sibling permits the original Send to change taps again
 
-### Requirement: Qualified terminal return removal
+### Requirement: Qualified terminal Subchannel removal
 
-A running routing projection SHALL distinguish an eligible removal of the only stateless return from a general absent strip. It MUST preserve every compiled Send token and avoid adopting speculative changes.
+A running routing projection SHALL distinguish an eligible removal of the only stateless Subchannel from a general absent strip. It MUST preserve every compiled Send token and avoid adopting speculative changes.
 
 #### Scenario: Redirect distinct incoming paths
 
-- **WHEN** the only return has no processors, Sends, external inputs or protected gates and the committed mix removes it from a compatible graph
+- **WHEN** the only Subchannel has no processors, Sends, external inputs or protected gates and the committed mix removes it from a compatible graph
 - **THEN** the incoming outputs and Sends reach Master together with their original contributions
-- **AND** Undo can restore the same return while a different owner with its old name cannot claim that slot
+- **AND** Undo can restore the same Subchannel while a different owner with its old name cannot claim that slot
 
 #### Scenario: Previous edit rejected
 
@@ -1061,11 +1061,11 @@ A running routing projection SHALL distinguish an eligible removal of the only s
 
 ### Requirement: Run-local dynamic Mixer routing identities
 
-A qualified companion SHALL execute the current native Send order at each tap and support fresh return slots independently of the authored strip order. It MUST preserve compiled ingress and Master processing.
+A qualified companion SHALL execute the current native Send order at each tap and support slots for new Subchannels independently of the authored strip order. It MUST preserve compiled ingress and Master processing.
 
 #### Scenario: Add a bus during a held note
 
-- **WHEN** an eligible projection introduces a return and adds independent Sends across taps
+- **WHEN** an eligible projection introduces a Subchannel and adds independent Sends across taps
 - **THEN** each enabled path contributes once in the native schedule and disabled paths remain silent
 - **AND** the original source and Master keep their compiled slots and an ordinary render uses the saved graph
 
@@ -1077,11 +1077,11 @@ A qualified companion SHALL execute the current native Send order at each tap an
 
 ### Requirement: Expose confirmed dynamic Mixer targets
 
-The projection SHALL associate each dynamic return fader and eligible Send amount with its correct authored owner and parameter and its resolved physical incarnation.
+The projection SHALL associate the fader of each new Subchannel and eligible Send amount with its correct authored owner and parameter and its resolved physical incarnation.
 
 #### Scenario: Reorder and restore
 
-- **WHEN** surviving Sends change order or a removed return is restored
+- **WHEN** surviving Sends change order or a removed Subchannel is restored
 - **THEN** targets are mapped from the resolved identities, never from row numbers or names
 - **AND** compiled channel controls and automated parameters are not exposed as fresh dynamic faders
 

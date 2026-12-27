@@ -120,7 +120,7 @@ One call to `csoundPerformKsmps` renders `ksmps` sample frames. The performance 
    playback advances from native sample frames. The UI never drives the audio clock.
 3. Csound runs the source instruments. They feed the generated buses. The generated
    [BlueMixer](../packages/blue-data/src/blue-data/csd-mixer-codegen.ts) processes strips,
-   sends, submixes and master, writes the outputs and clears accumulators for reuse.
+   Sends, Subchannels and Master, writes the outputs and clears accumulators for reuse.
    A live insert runs **inside** this processing order at its pre- or post-fader position.
 4. Complete the mixer block, consume queued channel batches and sample the meter mirror.
    A published mixer change earns an applied receipt only after the dispatcher ran and
@@ -512,7 +512,7 @@ processors can reuse their original storage. A startup allocation can stay
 resident in Csound until the session ends.
 
 Moving an effect preserves its instance. A move, destination change or
-subchannel removal can change several inputs at once. `blueMixerTopologyChanged`
+Subchannel removal can change several inputs at once. `blueMixerTopologyChanged`
 flags the adoption block. The generated mixer adds the difference between
 the preceding output sample and the first sample of the new mix on each
 Master channel, then ramps this correction to zero over 10 ms. The same
@@ -536,7 +536,7 @@ pending. See the [routing engine contract](../specs/132-dynamic-mixer-routing/co
 Adding or enabling a Send opens its gate over 5 ms, beginning with the first
 control block. The independent performed CSD applies the same ramp.
 Disabling or deleting an enabled Send stops that tap on the accepted block.
-The return continues to process any tail. To avoid a click without running
+The destination Subchannel continues to process any tail. To avoid a click without running
 the old route twice, the mixer starts each Master lane at its last output
 sample and fades the correction to zero over 10 ms. The performed disk CSD
 uses the same boundary. Closing an already disabled Send needs no correction.
@@ -544,12 +544,12 @@ uses the same boundary. Closing an already disabled Send needs no correction.
 Score edits keep the installed strip and effect identities. Blue projects the
 current automation onto matching parameters and takes Extra Render Time from
 the project. Changing the compiled panning configuration requires reopening
-audio. A newly added stereo return has one live Balance control in version 1.
+audio. A new stereo Subchannel has one live Balance control in version 1.
 Stereo Pan and Dual Pan need additional controls, so Blue leaves those edits
 pending until the next audio session.
 
 Engines advertising `live-mixer-route-automation-v1` also accept automation
-for new Send amounts and return levels and balance. Main stages new curves
+for new Send amounts and for the levels and balance of new Subchannels. Main stages new curves
 before the route edit. The native automation manager resolves their names
 against the active graph and evaluates the current project beat on adoption.
 The slot and incarnation keep old curves away from replacements. Main retires
@@ -560,19 +560,19 @@ See the [port lifecycle](../specs/132-dynamic-mixer-routing/contracts/engine.md#
 
 The main process validates the complete proposed graph, including muted
 or disabled edges. One accepted revision changes the graph at a control
-block boundary. Sources run first. The mixer then processes returns in
+block boundary. Sources run first. The mixer then processes Subchannels in
 reverse postorder, traversing outputs before ordered Sends to match the
 saved mix. Master runs last. An earlier tap hears only the processing
 before its position. A separate output to the same bus adds a second path.
 
 The renderer identifies strips independently of their labels. A restored
-return needs a fresh native incarnation. Control messages from an earlier
+Subchannel needs a fresh native incarnation. Control messages from an earlier
 occupant cannot target the reused slot. Route meters also clear accumulated
 power and peak on reuse. The engine stores dynamic meter values in a bounded
-native buffer, avoiding Csound channels for unused returns. Fixed strips measure each block’s mean square with
+native buffer, avoiding Csound channels for unused Subchannels. Fixed strips measure each block’s mean square with
 `downsamp` over all `ksmps` samples. They average those values until the
 roughly 30 Hz peak update and take one square root. The raw display window
-matches the dynamic return meter and avoids a per-sample smoothed RMS
+matches the meter for a new Subchannel and avoids a per-sample smoothed RMS
 calculation. No meter participates in the Master signal path.
 
 ## What happens to instrument edits?
@@ -611,7 +611,7 @@ The generic `COMPILE_ORC` path rejects a runtime schedule or a running live mixe
 Where allowed, the engine joins the performer at a block boundary and rebuilds cached
 channel pointers around compilation. Live Orchestra and live effects each have a
 separate private definition protocol and both use the stock compiler. Editing
-effect source requires a fresh session. Live changes to subchannels and Sends
+effect source requires a fresh session. Live changes to Subchannels and Sends
 use the negotiated routing path.
 
 ## Verify a change

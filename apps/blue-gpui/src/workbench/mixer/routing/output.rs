@@ -155,7 +155,7 @@ impl MixerPanel {
             )
             .child(popup)
             .when_some(
-                channel.output_issue.as_ref().map(ToString::to_string),
+                channel.output_issue.map(crate::history::routing_message),
                 |el, reason| {
                     el.child(
                         div()
@@ -204,14 +204,14 @@ impl MixerPanel {
                 } else {
                     channel.output.clone()
                 },
-                issue: channel.output_issue.as_ref().map(ToString::to_string),
+                issue: channel.output_issue.map(crate::history::routing_message),
                 selected: true,
             });
         }
         rows.extend(channel.output_choices.iter().map(|choice| Row {
             destination: Some(choice.id.clone()),
             name: choice.name.clone(),
-            issue: choice.issue.as_ref().map(ToString::to_string),
+            issue: choice.issue.map(crate::history::routing_message),
             selected: Some(choice.id.as_str()) == channel.output_target.as_deref(),
         }));
         let active = rows

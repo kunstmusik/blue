@@ -731,7 +731,7 @@ The document SHALL apply an edit to one identified project effect as one reversi
 
 ### Requirement: Stable mixer channel targets
 
-Each source, return and Master SHALL have a stable key scoped to one open document. Mixer operations SHALL validate document, revision, target kind and identity before changing project data.
+Each source, Subchannel and Master SHALL have a stable key scoped to one open document. Mixer operations SHALL validate document, revision, target kind and identity before changing project data.
 
 #### Scenario: Two similar strips
 
@@ -752,9 +752,9 @@ Mute and solo SHALL preserve independent event flags. A linked Audio track and t
 - **WHEN** a channel is muted from Mixer and then unmuted from its linked Audio header
 - **THEN** both views agree after each edit, undo, redo and reload, while an unlinked Audio header remains inactive and Event flags survive
 
-#### Scenario: Solo return
+#### Scenario: Solo a Subchannel
 
-- **WHEN** an enabled send feeds a soloed, unmuted return while the source also goes dry to Master
+- **WHEN** an enabled send feeds a soloed, unmuted Subchannel while the source also goes dry to Master
 - **THEN** the send remains audible and the excluded direct output stays closed. Explicit mute takes precedence without clearing solo
 
 #### Scenario: Master and bypass
@@ -825,11 +825,11 @@ New, duplicated and pasted effects SHALL be validated as complete instances in t
 
 ### Requirement: Safe mixer output graphs
 
-Native and WASM routing edits SHALL validate the proposed graph before publication. Eligible destinations are unambiguous subchannels and Master. Every output and send edge participates, including bypassed and zero-amount sends.
+Native and WASM routing edits SHALL validate the proposed graph before publication. Eligible destinations are unambiguous Subchannels and Master. Every output and send edge participates, including bypassed and zero-amount sends.
 
 #### Scenario: Valid reverse display order
 
-- **WHEN** an acyclic return feeds a return displayed earlier
+- **WHEN** one Subchannel feeds another Subchannel displayed earlier
 - **THEN** the route is accepted and the next render processes dependencies in order, preserving displayed strip order
 
 #### Scenario: Reject feedback or ambiguity
@@ -844,21 +844,21 @@ Native and WASM routing edits SHALL validate the proposed graph before publicati
 
 ### Requirement: Subchannel lifecycle
 
-Adding, renaming or removing a subchannel SHALL be a single reversible change that accounts for incoming routes, owned chains, associated references and stable identity.
+Adding, renaming or removing a Subchannel SHALL be a single reversible change that accounts for incoming routes, owned chains, associated references and stable identity.
 
-#### Scenario: Rename and remove a return
+#### Scenario: Rename and remove a Subchannel
 
-- **WHEN** a return has incoming outputs and multiple pre and post sends and is renamed and then removed
+- **WHEN** a Subchannel has incoming outputs and multiple pre and post sends and is renamed and then removed
 - **THEN** rename retargets each path. Removal routes each path separately to Master. Undo restores the exact old destinations, strip position, parameters, entries and keys
 
 #### Scenario: Hidden references
 
 - **WHEN** an operation would silently rebind an unresolved name, break a legacy alias-routed output or delete an owned automation curve
-- **THEN** it is rejected without changing the project. A detached effect cannot later bind to a replacement return by name alone
+- **THEN** it is rejected without changing the project. A detached effect cannot later bind to a replacement Subchannel by name alone
 
 #### Scenario: Unsafe external reference
 
-- **WHEN** a return is still required by a linked track, a known named Csound writer, a stored channel selection or an assigned parameter that the edit would orphan
+- **WHEN** a Subchannel is still required by a linked track, a known named Csound writer, a stored channel selection or an assigned parameter that the edit would orphan
 - **THEN** the unsafe operation is declined with a reason and no code, assignment or widget is silently rewritten
 
 ### Requirement: Independent project sends
@@ -873,11 +873,11 @@ The document SHALL support creation, retargeting, manual level editing, cross-st
 #### Scenario: Copy and rename
 
 - **WHEN** a copied send’s destination is renamed before paste
-- **THEN** paste follows that return’s identity. The copy gets fresh entry and parameter IDs, the authored amount as its manual value and the original curve with automation disabled. It remains undoable even with curve points
+- **THEN** paste follows that Subchannel’s identity. The copy gets fresh entry and parameter IDs, the authored amount as its manual value and the original curve with automation disabled. It remains undoable even with curve points
 
 #### Scenario: Refuse an unsafe copy or edit
 
-- **WHEN** a copied return was deleted and replaced under the same name, a paste would close a cycle, or a manual write would compete with automation
+- **WHEN** a copied Send’s destination Subchannel was deleted and replaced under the same name, a paste would close a cycle, or a manual write would compete with automation
 - **THEN** the project, clipboard, selection and undo history remain unchanged
 
 ### Requirement: Project meter preferences
@@ -2273,7 +2273,7 @@ A document MUST allow one identity-preserving move of an effect or Send to a val
 
 ### Requirement: Classify topology edits across history
 
-History SHALL retain enough information to tell a return or Send edit from an unrelated structural edit across commit, Undo and Redo.
+History SHALL retain enough information to tell a Subchannel or Send edit from an unrelated structural edit across commit, Undo and Redo.
 
 #### Scenario: Preserve the need to replay unrelated edits
 

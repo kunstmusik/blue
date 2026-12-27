@@ -180,7 +180,7 @@ pub struct MixerChannel {
     pub output_target: Option<String>,
     /// The current route's diagnostic, if any.
     pub output_issue: Option<MixerRoutingIssue>,
-    /// Display-ordered returns followed by Master. Master has no choices.
+    /// Display-ordered Subchannels followed by Master. Master has no choices.
     pub output_choices: Vec<MixerOutputChoice>,
     pub muted: bool,
     pub solo: bool,
@@ -228,7 +228,7 @@ pub enum MixerEdit {
     RemoveSubchannel {
         target: String,
     },
-    /// Route a source or return to a return or Master, addressed by strip ID.
+    /// Route a source or Subchannel to a Subchannel or Master, addressed by strip ID.
     SetOutput {
         target: String,
         destination: String,

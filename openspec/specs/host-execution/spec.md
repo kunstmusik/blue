@@ -367,11 +367,11 @@ Blue SHALL allow a supported existing post-fader send to adopt level and enablem
 
 ### Requirement: Managed send routing revisions
 
-Blue SHALL retarget an eligible send between installed return destinations with graph validation.
+Blue SHALL retarget an eligible send between installed Subchannel destinations with graph validation.
 
 #### Scenario: Reroute
 
-- **WHEN** an installed send targets another compatible return
+- **WHEN** an installed send targets another compatible Subchannel
 - **THEN** its contribution reaches the selected destination
 
 #### Scenario: Feedback
@@ -637,7 +637,7 @@ The refused Send recovery SHALL be verified with refusals produced by Blue Engin
 #### Scenario: Full control queue
 
 - **WHEN** Blue Engine refuses a previewed Send because its control queue is full
-- **THEN** the captured return level comes back to the committed amount after the queue drains
+- **THEN** the captured Subchannel level comes back to the committed amount after the queue drains
 
 ### Requirement: BlueX7 values on a running performance
 
@@ -867,8 +867,8 @@ Project Audio SHALL retain the last confirmed route on rejection and scope trans
 
 #### Scenario: Fader isolation
 
-- **WHEN** the dry fader falls to zero with a Pre return enabled
-- **THEN** the Pre return retains its level and a parallel Post contribution falls to zero
+- **WHEN** the dry fader falls to zero with a Pre Send enabled
+- **THEN** the Pre Send retains its level and a parallel Post contribution falls to zero
 
 #### Scenario: Topology edit
 
@@ -1211,12 +1211,12 @@ The managed Score session SHALL accept a qualified single source Send tap move a
 #### Scenario: Adopt a tap change under a held note
 
 - **WHEN** the composer moves a sole compiled Post Send to Pre on its original source and the engine confirms the revision
-- **THEN** the return receives the signal before the fader and a new amount preview addresses the same Send
+- **THEN** the Subchannel receives the signal before the fader and a new amount preview addresses the same Send
 - **AND** cancelling that preview restores the committed amount and Undo restores the Post contribution
 
 #### Scenario: A refused move loses its owner
 
-- **WHEN** the engine refuses a move and the Send disappears before an unrelated return edit
+- **WHEN** the engine refuses a move and the Send disappears before an unrelated Subchannel edit
 - **THEN** the running projection retains the confirmed tap, amount, destination and enabled state
 - **AND** an unrelated supported change may still be adopted
 
@@ -1226,13 +1226,13 @@ The managed Score session SHALL accept a qualified single source Send tap move a
 - **THEN** a retry requires the acknowledged chain sites and writer ownership, including any confirmed tap move
 - **AND** a different reported site fences the retry
 
-### Requirement: Single audible boundary for terminal return removal
+### Requirement: Single audible boundary for terminal Subchannel removal
 
-During eligible live return removal the managed Score SHALL preserve the pass and change incoming contributions at one native boundary.
+During eligible live Subchannel removal the managed Score SHALL preserve the pass and change incoming contributions at one native boundary.
 
 #### Scenario: Direct output and parallel Send
 
-- **WHEN** a held source sends both direct and parallel signals into the same eligible return and that return is removed
+- **WHEN** a held source sends both direct and parallel signals into the same eligible Subchannel and that Subchannel is removed
 - **THEN** both contributions reach Master at one receipt with one 10 ms output correction
 - **AND** Undo and Redo change both paths together with no retrigger or duplicate signal
 
@@ -1248,17 +1248,17 @@ A managed routing worker SHALL allocate physical routes against the confirmed pa
 
 #### Scenario: Capture parallel routes
 
-- **WHEN** a running held source is redirected through an added return and receives a parallel Send
+- **WHEN** a running held source is redirected through an added Subchannel and receives a parallel Send
 - **THEN** both channels reflect the expected direct and parallel contributions after the bounded transition without another performance
 - **AND** removal and restoration update the sound under the same pass
 
 ### Requirement: Bind dynamic controls to the confirmed owner
 
-The managed worker SHALL accept a dynamic control only for an eligible return level or Send amount in the current acknowledged pass. Numeric addresses alone MUST NOT authorize a write.
+The managed worker SHALL accept a dynamic control only for an eligible Subchannel level or Send amount in the current acknowledged pass. Numeric addresses alone MUST NOT authorize a write.
 
 #### Scenario: Retired address
 
-- **WHEN** a return or Send is deleted, restored or replaced and a preview arrives from the previous binding
+- **WHEN** a Subchannel or Send is deleted, restored or replaced and a preview arrives from the previous binding
 - **THEN** the worker refuses the old target before sending a command
 - **AND** only the current binding controls the sounding owner
 

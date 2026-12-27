@@ -91,7 +91,7 @@ The native and WASM readers MUST bound both parsed node count and expansion of i
 
 ### Requirement: Bundled project interchange
 
-The portable reader SHALL support the historical and current forms needed by the bundled project inventory. Typed owners MUST preserve dropdowns, subchannel dropdowns, file selectors, line widgets, line and tracker objects, ObjectBuilder and Sound migrations, tuning, Python and switch processors, ordered layer parameter IDs and empty arrangements. Reusable class rules MUST also apply to standalone loads. Readers MUST validate members before publication and never execute embedded code.
+The portable reader SHALL support the historical and current forms needed by the bundled project inventory. Typed owners MUST preserve dropdowns, Subchannel dropdowns, file selectors, line widgets, line and tracker objects, ObjectBuilder and Sound migrations, tuning, Python and switch processors, ordered layer parameter IDs and empty arrangements. Reusable class rules MUST also apply to standalone loads. Readers MUST validate members before publication and never execute embedded code.
 
 #### Scenario: Bundled originals
 
@@ -148,7 +148,7 @@ A project SHALL preserve an explicitly empty channel name on a uniquely linked, 
 
 #### Scenario: Invalid name in another role
 
-- **WHEN** a required name is absent, the empty name has no resolved Track association or the empty name belongs to an Orchestra channel, return or Master
+- **WHEN** a required name is absent, the empty name has no resolved Track association or the empty name belongs to an Orchestra channel, Subchannel or Master
 - **THEN** loading reports the affected channel and cannot replace the previous accepted document
 
 ### Requirement: Preserve automation-bearing instruments

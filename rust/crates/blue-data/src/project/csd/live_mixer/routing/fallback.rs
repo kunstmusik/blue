@@ -233,7 +233,7 @@ pub(super) fn check_base(
         Ok(())
     } else {
         Err(error(
-            "The live return no longer matches its confirmed routes. Master fallback waits for the next Play.",
+            "The live Subchannel no longer matches its confirmed routes. Master fallback waits for the next Play.",
         ))
     }
 }
@@ -371,7 +371,7 @@ impl RouteEdit {
         // several Send gates. Verify the full gate image immediately before
         // this edit rather than restricting the resulting changes by slot.
         // Solo follows the old destinations. A route back into a
-        // previously excluded return legitimately opens its gate.
+        // previously excluded Subchannel legitimately opens its gate.
         let mut shadow = mixer.clone();
         let channels = shadow
             .sources

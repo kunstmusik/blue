@@ -544,10 +544,14 @@ test(
     assert.throws(() => apply(output(bus.id, monitor.id)), {
       message: 'This route would create mixer feedback',
     });
-    assert.throws(() => apply(output(bus.id, source.id)), /choose a subchannel or master/i);
+    assert.throws(() => apply(output(bus.id, source.id)), {
+      message: 'Choose a subchannel or Master as the mixer destination',
+    });
     assert.throws(() => apply(output(master.id, bus.id)), /master/i);
     assert.throws(() => apply(output(source.id, 'Bus')), /destination|target/i);
-    assert.throws(() => apply(remove(master.id)), /subchannel/i);
+    assert.throws(() => apply(remove(master.id)), {
+      message: 'Select a subchannel to rename or remove',
+    });
     assert.throws(() => apply(rename(bus.id, 'Monitor')), /name|alias|destination/i);
     for (const invalid of [
       [document, revision, ['addSubchannel']],
@@ -700,7 +704,9 @@ test(
     const pending = doc.compile({ disk: true });
     assert.throws(() => apply(amount(original.id, 0.3)), /under automation/i);
     assert.throws(() => apply(add(master.id, bus.id)), /Master cannot route/i);
-    assert.throws(() => apply(add(source.id, source.id)), /choose a subchannel or master/i);
+    assert.throws(() => apply(add(source.id, source.id)), {
+      message: 'Choose a subchannel or Master as the mixer destination',
+    });
     assert.throws(() => apply(move(original.id, bus.id)), /feedback/i);
     assert.throws(() => apply(move(original.id, master.id)), /Master cannot route/i);
     for (const bad of [Infinity, NaN, -0.01, 1.01, null, '0.2'])

@@ -27,6 +27,12 @@ impl From<EditError> for CommandError {
     }
 }
 
+// The portable diagnostics are also JavaScript API messages. Only adapt
+// fixed Mixer text here, never a project name or a runtime diagnostic.
+pub(crate) fn routing_message(issue: blue_data::project::MixerRoutingIssue) -> String {
+    issue.to_string().replace("subchannel", "Subchannel")
+}
+
 impl std::fmt::Display for CommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -37,6 +43,16 @@ impl std::fmt::Display for CommandError {
             Self::InstrumentDraftMismatch => {
                 f.write_str("Instrument draft does not match its target")
             }
+            Self::Edit(EditError::MixerRouting(issue)) => f.write_str(&routing_message(*issue)),
+            Self::Edit(EditError::MixerBsbReference) => f.write_str("Select a different Subchannel in BlueSynthBuilder before changing this one"),
+            Self::Edit(error @ (EditError::InvalidBsbChannel
+                | EditError::InvalidMixerSend
+                | EditError::InvalidMixerSubchannelName
+                | EditError::MixerSubchannelRequired
+                | EditError::MixerRouteRetargeting
+                | EditError::MixerTrackReference
+                | EditError::MixerWriterReference
+                | EditError::MixerUnresolvedWriter)) => f.write_str(&error.to_string().replace("subchannel", "Subchannel")),
             Self::Edit(error) => error.fmt(f),
         }
     }
@@ -702,6 +718,26 @@ impl ProjectHistory {
 mod tests {
     use super::*;
     use crate::test_support::SINE;
+
+    #[test]
+    fn mixer_messages_use_desktop_labels_without_changing_portable_errors() {
+        let issue = blue_data::project::MixerRoutingIssue::SourceDestination;
+        assert_eq!(
+            routing_message(issue),
+            "Choose a Subchannel or Master as the mixer destination"
+        );
+        for error in [
+            EditError::MixerRouting(issue),
+            EditError::MixerSubchannelRequired,
+            EditError::MixerBsbReference,
+        ] {
+            assert!(error.to_string().contains("subchannel"));
+            let message = CommandError::Edit(error).to_string();
+            assert!(message.contains("Subchannel"));
+            assert!(!message.contains("this return"));
+        }
+    }
+
     impl ProjectHistory {
         fn commit(
             &mut self,

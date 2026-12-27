@@ -15,7 +15,7 @@ const TYPES: [(&str, BsbWidgetType); 15] = {
         ("CheckBox", CheckBox),
         ("Label", Label),
         ("Dropdown List", Dropdown),
-        ("SubChannel Dropdown List", SubChannelDropdown),
+        ("Subchannel Dropdown List", SubChannelDropdown),
         ("File Selector", FileSelector),
         ("XY Controller", XyController),
         ("Line Object", LineObject),

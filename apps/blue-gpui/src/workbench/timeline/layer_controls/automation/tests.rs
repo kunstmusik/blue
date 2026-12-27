@@ -221,6 +221,36 @@ fn target<'a>(folder: &'a Group, label: &str) -> &'a Target {
 }
 
 #[test]
+fn mixer_category_uses_subchannels_without_renaming_the_authored_strip() {
+    use blue_data::project::ProjectDocument;
+    let xml = GAIN.replacen(
+        "</channelList>",
+        r#"</channelList>
+        <channelList list="subChannels">
+          <channel><name>Sub-Channels</name><outChannel>Master</outChannel>
+            <parameter name="Volume" label="dB" uniqueId="bus-gain" min="-96" max="12" value="0" bdresolution="-1"/>
+          </channel>
+        </channelList>"#,
+        1,
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "labels.blue", "catalog").ok);
+    let score = doc.keyed_score_timeline();
+    let snapshot = doc.automation_snapshot();
+    let bus = snapshot
+        .parameters
+        .iter()
+        .find(|p| p.id == "bus-gain")
+        .unwrap();
+    assert_eq!(bus.path, ["Mixer", "Sub-Channels", "Sub-Channels"]);
+    assert_eq!(line_path(bus), "Mixer / Subchannels / Sub-Channels / dB");
+    let catalog = Catalog::new(snapshot, &score);
+    let menu = catalog.menu(&catalog.rows[&score[0].layers[0].key.to_opaque_id()]);
+    let category = group(group(&menu, "Mixer"), "Subchannels");
+    target(group(category, "Sub-Channels"), "dB");
+}
+
+#[test]
 fn catalog_preserves_track_link_and_qualifies_same_caption_chain_entries() {
     use blue_data::project::ProjectDocument;
     let linked = crate::workbench::mixer_test::linked_study_xml();

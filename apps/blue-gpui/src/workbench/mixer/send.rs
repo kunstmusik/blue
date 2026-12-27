@@ -94,7 +94,7 @@ impl Editor {
         if send.destination.is_none() {
             rows.push(Choice {
                 label: display_destination(&entry.name).to_owned(),
-                reason: send.issue.as_ref().map(ToString::to_string),
+                reason: send.issue.map(crate::history::routing_message),
                 operation: None,
                 selected: true,
             });
@@ -121,7 +121,7 @@ fn display_destination(name: &str) -> &str {
 fn destination_choice(choice: &MixerOutputChoice, operation: MixerEdit) -> Choice {
     Choice {
         label: choice.name.clone(),
-        reason: choice.issue.as_ref().map(ToString::to_string),
+        reason: choice.issue.map(crate::history::routing_message),
         operation: choice.issue.is_none().then_some(operation),
         selected: false,
     }

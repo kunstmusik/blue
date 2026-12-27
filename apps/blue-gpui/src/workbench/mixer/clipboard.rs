@@ -1,6 +1,7 @@
 //! The list captures its exact destination. Local effects keep routing
 //! provenance and project Cut remains local to its existing guarded history operation.
 use super::{Chain, MixerPanel, Workbench, inserts::Scope};
+use crate::history::CommandError;
 use crate::project::MixerClipboard;
 use crate::workbench::{
     PanelId, Playback, effects, file_drop,
@@ -570,7 +571,9 @@ impl Workbench {
             };
             match transfer {
                 Ok(effect) => Some(effect),
-                Err(error) => return files::alert(&error.to_string(), window, cx),
+                Err(error) => {
+                    return files::alert(&CommandError::Edit(error).to_string(), window, cx);
+                }
             }
         } else {
             None
@@ -611,7 +614,13 @@ impl Workbench {
                     }
                     let send = match history.document().copy_send(target) {
                         Ok(send) => send,
-                        Err(error) => return files::alert(&error.to_string(), window, cx),
+                        Err(error) => {
+                            return files::alert(
+                                &CommandError::Edit(error).to_string(),
+                                window,
+                                cx,
+                            );
+                        }
                     };
                     project.update(cx, |p, _| p.set_mixer_clipboard(MixerClipboard::Send(send)));
                     library_transfer::clear(cx);
@@ -619,7 +628,9 @@ impl Workbench {
                 }
                 let effect = match history.document().copy_effect(target) {
                     Ok(effect) => effect,
-                    Err(error) => return files::alert(&error.to_string(), window, cx),
+                    Err(error) => {
+                        return files::alert(&CommandError::Edit(error).to_string(), window, cx);
+                    }
                 };
                 if request.action == Action::Cut {
                     let remove = request.scope.operation(MixerEdit::RemoveEntry {

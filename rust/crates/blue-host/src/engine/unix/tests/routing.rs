@@ -1044,7 +1044,7 @@ fn dynamic_denial_preserves_restore_handle_and_stale_response_never_retries() {
     .unwrap();
     let controls = run.confirmed_dynamic_routes().unwrap();
     let [level] = &*controls else {
-        panic!("expected a single return")
+        panic!("expected a single Subchannel")
     };
     run.write_dynamic_mixer_control(level, -3.).unwrap();
     assert!(matches!(

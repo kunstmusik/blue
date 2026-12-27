@@ -187,7 +187,7 @@ impl BsbSurface {
                 {
                     "Select an item"
                 }
-                BsbKind::SubChannelDropdown { lock: None, .. } => "Select a subchannel",
+                BsbKind::SubChannelDropdown { lock: None, .. } => "Select a Subchannel",
                 _ => {
                     // Kit popovers are above the painted canvas. A later
                     // widget must still win the same overlap as a canvas hit.

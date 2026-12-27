@@ -110,7 +110,7 @@ pub(crate) struct MeterLane {
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct MeterFrame {
-    /// Dynamic returns follow the compiled strips and use a separate PUB clock.
+    /// New Subchannels follow the compiled strips and use a separate PUB clock.
     /// (first strip, sequence, invalidated through)
     pub dynamic: Option<(usize, u64, u64)>,
     pub pass: MeterPassId,
@@ -166,7 +166,7 @@ impl Returns {
         let bindings = &update.bindings;
         if let Some(window) = &update.window {
             if window.sequence <= self.sequence {
-                return Err("Stale return meter reading.".into());
+                return Err("Stale Subchannel meter reading.".into());
             }
             if window.lanes.len() != bindings.len() * 2
                 || window
@@ -176,7 +176,7 @@ impl Returns {
                     .any(|v| !v.is_finite() || *v < 0.)
             {
                 self.invalidate();
-                return Err("Invalid return meter reading.".into());
+                return Err("Invalid Subchannel meter reading.".into());
             }
         }
         if update.unavailable {
@@ -209,7 +209,7 @@ impl Returns {
         bindings: &[DynamicMeterBinding],
         fresh: bool,
     ) -> Result<(), String> {
-        let invalid = || "Invalid return meter layout.".to_string();
+        let invalid = || "Invalid Subchannel meter layout.".to_string();
         if base.nchnls != 2 || bindings.len() > MAX_STRIPS - base.strips.len() {
             return Err(invalid());
         }

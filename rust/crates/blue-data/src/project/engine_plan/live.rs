@@ -106,7 +106,7 @@ pub struct EngineLiveState {
     uncompiled: Vec<String>,
     waiting_rack: Option<u64>,
     routed_sends: Option<Arc<HashSet<String>>>,
-    /// Only returns created during this run use these native writers.
+    /// Only Subchannels added during playback use these native writers.
     routed_levels: HashMap<String, String>,
     routed_pans: HashMap<String, String>,
     dynamic_routes: bool,
@@ -951,7 +951,7 @@ impl EngineLiveState {
     }
 
     /// Applied only after the entire authored routing candidate qualifies.
-    /// The graph takes all Sends, all switches and the new returns' levels and Balance.
+    /// The graph takes all Sends, all switches and the new Subchannels’ levels and Balance.
     /// Keep their parameters for identity and automation comparisons without
     /// inventing any preview channels or ordinary control writers.
     pub(in crate::project) fn with_dynamic_routes(

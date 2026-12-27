@@ -836,7 +836,7 @@ The Mixer SHALL keep Master fixed, group tracks by list in project order and exp
 
 ### Requirement: Tapered mixer faders
 
-The Mixer SHALL support relative drag, accessible slider keys, double-click unity reset and exact numeric entry on source, return and Master strips. A completed change SHALL produce one history entry.
+The Mixer SHALL support relative drag, accessible slider keys, double-click unity reset and exact numeric entry on source, Subchannel and Master strips. A completed change SHALL produce one history entry.
 
 #### Scenario: Relative motion
 
@@ -891,14 +891,14 @@ The mixer SHALL offer New Effect, Duplicate, Copy, Cut and Paste on eligible cha
 - **WHEN** the user cuts an effect which has a pending performance edit
 - **THEN** the existing draft policy prevents loss. Only a successful removal updates the clipboard and retires its window
 
-### Requirement: Mixer output and return commands
+### Requirement: Mixer output and Subchannel commands
 
 The Mixer SHALL offer Add Subchannel, inline rename, removal and output selection. The UI and document SHALL agree about legal targets.
 
 #### Scenario: Manage a bus
 
-- **WHEN** a user adds a return, renames it by keyboard and removes it
-- **THEN** the new strip has an available default name and routes to Master. Escape cancels a rename. Successful deletion returns focus to an adjacent return or the add control
+- **WHEN** a user adds a Subchannel, renames it by keyboard and removes it
+- **THEN** the new strip has an available default name and routes to Master. Escape cancels a rename. Successful deletion returns focus to an adjacent Subchannel or the add control
 
 #### Scenario: Failed or obsolete action
 
@@ -1098,8 +1098,8 @@ Play SHALL start supported editable projects with their committed Score and acti
 
 #### Scenario: Preserve measured levels on the server
 
-- **WHEN** a project with enabled meters has a short overload or two distinct returns with colliding meter export names
-- **THEN** readings use actual Csound full scale, retain the short peak under delivery pressure and stay attributed to the correct return. An unavailable equivalent stream uses a compatible fallback only if it preserves the requested sound, automation and meter behavior
+- **WHEN** a project with enabled meters has a short overload or two distinct Subchannels with colliding meter export names
+- **THEN** readings use actual Csound full scale, retain the short peak under delivery pressure and stay attributed to the correct Subchannel. An unavailable equivalent stream uses a compatible fallback only if it preserves the requested sound, automation and meter behavior
 
 #### Scenario: Reject stale startup or meters
 
@@ -1191,7 +1191,7 @@ The desktop SHALL publish a compatible Mixer mute or solo change as one effectiv
 
 #### Scenario: Switch a linked gate
 
-- **WHEN** the user changes a linked Audio header, solos a return or mutes Master during eligible playback
+- **WHEN** the user changes a linked Audio header, solos a Subchannel or mutes Master during eligible playback
 - **THEN** the Mixer and linked Audio views agree and the audible direct and send paths follow one confirmed gate state without editing Event flags
 
 #### Scenario: Resolve a lost gate reply
@@ -1666,7 +1666,7 @@ The Player SHALL negotiate `live-mixer-routing-v1` and reconcile eligible commit
 
 #### Scenario: Keep the live Master effect when switching a destination
 
-- **WHEN** the source changes between an existing return and Master on an eligible session
+- **WHEN** the source changes between an existing Subchannel and Master on an eligible session
 - **THEN** the joint route and effect candidate retains the current Master Post owner and independent fader controls
 
 #### Scenario: Engine supports only fixed inserts
@@ -1786,7 +1786,7 @@ The desktop SHALL route compatible channels across multiple installed mixer dest
 
 #### Scenario: Reroute a channel
 
-- **WHEN** a channel moves between qualified submixes
+- **WHEN** a channel moves between qualified Subchannels
 - **THEN** its audio follows the new route while independent channels continue
 
 #### Scenario: Reject unsafe routing
@@ -6573,22 +6573,22 @@ Blue SHALL keep stereo Mixer controls and meters attached to their original stri
 
 - **WHEN** a routed Score previews and cancels a source level, commits another, mutes, restores via history and changes output
 - **THEN** the Pre Send remains independent of level, the direct and Post levels follow the source and mute closes all outgoing paths
-- **AND** the original Master and return meter identities report the resulting signals without a new pass or a stale preview write
+- **AND** the original Master and Subchannel meter identities report the resulting signals without a new pass or a stale preview write
 
-#### Scenario: Pan a return processed before or after its visible neighbor
+#### Scenario: Pan a Subchannel processed before or after its visible neighbor
 
-- **WHEN** an ordinary stereo Score with fixed routes changes a return's pan mode, law, boost, mute and level
+- **WHEN** an ordinary stereo Score with fixed routes changes a Subchannel's pan mode, law, boost, mute and level
 - **THEN** the correct compiled panner responds while the direct source stays unchanged and both stereo Master lanes agree with the corresponding metered mix
 
 ### Requirement: Shared Mixer and managed voice acceptance
 
 For an eligible stereo launcher project the desktop SHALL preserve a held Clip and independent managed input ownership through a Score join, selective Track return and supported Mixer edits. Audio acceptance MUST compare actual output with expected levels and timing separately from control or UI observations.
 
-#### Scenario: Return one Track and change a shared return level
+#### Scenario: Return one Track and change a shared Subchannel level
 
-- **WHEN** two looping Clips are playing under a held MIDI note, Score joins, one Track returns to Score and the composer adjusts a return fader with rapid Undo and Redo
+- **WHEN** two looping Clips are playing under a held MIDI note, Score joins, one Track returns to Score and the composer adjusts a Subchannel fader with rapid Undo and Redo
 - **THEN** the same managed MIDI lease remains active and the held note stays audible through join and selective return
-- **AND** the held Clip remains on its original phase and only the intended return contribution changes
+- **AND** the held Clip remains on its original phase and only the intended Subchannel contribution changes
 - **AND** the joined Score, supported Blue Live note, MIDI and preview voices follow their shared instrument fader and Undo without changing the held Clip level
 
 #### Scenario: Release only the intended owners
@@ -6637,13 +6637,13 @@ For a qualified stereo Score the desktop SHALL keep the same performance while a
 - **THEN** both channels follow the current writer on the same pass
 - **AND** the former preview cannot retake control and a new manual edit and Undo are audible
 
-### Requirement: Reconcile qualified return removal during Play
+### Requirement: Reconcile qualified Subchannel removal during Play
 
 The desktop SHALL distinguish a pending live fallback from retaining the last acknowledged graph, even when two projected graphs look alike.
 
 #### Scenario: Edit and reverse a running removal
 
-- **WHEN** a compatible return is removed during playback
+- **WHEN** a compatible Subchannel is removed during playback
 - **THEN** the desktop attempts live adoption without requiring replay and keeps the document edit undoable
 - **AND** Undo and Redo use the current owner and revision
 
@@ -6655,11 +6655,11 @@ The desktop SHALL distinguish a pending live fallback from retaining the last ac
 
 ### Requirement: Edit live Score topology from the Mixer
 
-The workbench SHALL use the dynamic routing companion on qualified regular stereo Score passes starting without returns or Sends. It MUST keep existing channel writers, pending controls, delivery failure reporting and project history independent of run-local bus identities.
+The workbench SHALL use the dynamic routing companion on qualified regular stereo Score passes starting without Subchannels or Sends. It MUST keep existing channel writers, pending controls, delivery failure reporting and project history independent of run-local bus identities.
 
-#### Scenario: Build a return on a running pass
+#### Scenario: Build a Subchannel during playback
 
-- **WHEN** a composer adds a return, chooses its level and directs an existing source or a new Send to it
+- **WHEN** a composer adds a Subchannel, chooses its level and directs an existing source or a new Send to it
 - **THEN** the active pass receives the qualified paths, including subsequent Send moves and copies, without a false replay notice
 - **AND** Undo and Redo restore the authored commands and reconcile audio using current ownership
 
@@ -6669,13 +6669,13 @@ The workbench SHALL use the dynamic routing companion on qualified regular stere
 - **THEN** the authored edit stays undoable, prior sound is protected and the desktop distinguishes deferred or failed delivery
 - **AND** stale results cannot authorize the next edit or send a preview to another owner
 
-### Requirement: Preview the acknowledged return or Send
+### Requirement: Preview the acknowledged Subchannel or Send
 
-During an eligible stereo Score pass the desktop SHALL route transient return and Send previews through the current confirmed control binding. Only the authored edit SHALL enter project history.
+During an eligible stereo Score pass the desktop SHALL route transient Subchannel and Send previews through the current confirmed control binding. Only the authored edit SHALL enter project history.
 
 #### Scenario: Preview then commit or cancel
 
-- **WHEN** a composer drags a newly created return level or Send amount after admission
+- **WHEN** a composer drags the level of a new Subchannel or Send amount after admission
 - **THEN** a preview reaches that control and cancellation restores its sounding value
 - **AND** a completed gesture commits once and follows normal undo and redo
 
@@ -6714,3 +6714,18 @@ The workbench SHALL use the current committed Balance value for cancellation and
 - **WHEN** the composer drags Balance, cancels, commits another value and undoes that edit
 - **THEN** previews and commits follow the same sounding Subchannel and a cancelled gesture leaves no history entry
 - **AND** unsupported fresh Stereo or Dual Pan targets wait for replay
+
+### Requirement: Use Subchannel for the Mixer bus
+
+The desktop SHALL identify a Mixer bus as a Subchannel whether it receives a strip's main output, a Send or both. It MAY call its use for parallel processing an effects return. This terminology SHALL NOT change authored names or serialized identities.
+
+#### Scenario: Find and remove a Subchannel
+
+- **WHEN** a composer uses Add Subchannel and opens the strip's removal command
+- **THEN** visible and accessible names, history, confirmation and desktop diagnostics use Subchannel
+- **AND** authored channel names remain intact, including names containing return or SubChannel
+
+#### Scenario: Keep portable diagnostics stable
+
+- **WHEN** the portable edit contract rejects an invalid destination
+- **THEN** existing API error strings remain available to callers while desktop feedback uses the desktop name

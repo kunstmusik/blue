@@ -544,7 +544,7 @@ fn muted_solo_return_keeps_upstream_send_gate_open_while_excluding_output() {
     let bus = snap.channels[1].id.clone();
     let master = snap.channels[2].id.clone();
 
-    // Solo return (unmuted): send open, source dry excluded, return & master open.
+    // Solo Subchannel (unmuted): send open, source dry excluded, Subchannel & Master open.
     submit(
         &mut doc,
         MixerEdit::SetChannelGates {
@@ -567,7 +567,7 @@ fn muted_solo_return_keeps_upstream_send_gate_open_while_excluding_output() {
     assert!(soloed.channels[0].has_included_send);
     assert!(soloed.channels[0].reaches_audible_output);
 
-    // Mute the soloed return: exact 4-gate vector [1, 0, 0, 0].
+    // Mute the soloed Subchannel: exact 4-gate vector [1, 0, 0, 0].
     submit(
         &mut doc,
         MixerEdit::SetChannelGates {
@@ -591,7 +591,7 @@ fn muted_solo_return_keeps_upstream_send_gate_open_while_excluding_output() {
     assert!(!muted_solo.channels[1].output_excluded_by_solo);
     assert!(muted_solo.channels[1].solo_effective);
 
-    // Unmute return and mute Master: output gates close while solo stays intact.
+    // Unmute Subchannel and mute Master: output gates close while solo stays intact.
     submit(
         &mut doc,
         MixerEdit::SetChannelGates {
@@ -629,7 +629,7 @@ fn muted_solo_return_keeps_upstream_send_gate_open_while_excluding_output() {
     assert!(!master_muted.channels[2].output_included);
     assert!(master_muted.channels[1].solo);
 
-    // Explicit mute on source overrides send inclusion without clearing solo on return.
+    // Explicit mute on source overrides send inclusion without clearing solo on Subchannel.
     submit(
         &mut doc,
         MixerEdit::SetChannelGates {
@@ -942,7 +942,7 @@ fn empty_linked_track_names_round_trip_and_reject_invalid_roles_or_links() {
             STUDY.replace("<name>1</name>", "<name></name>"),
         ),
         (
-            "empty subchannel",
+            "empty Subchannel",
             STUDY.replace("<name>Bus</name>", "<name></name>"),
         ),
         (

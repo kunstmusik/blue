@@ -84,7 +84,7 @@ impl Render for SendForm {
                                         .role(Role::Status)
                                         .blue_text(TextRole::Subheadline)
                                         .text_color(rgb(palette::WARNING))
-                                        .child(issue.to_string()),
+                                        .child(crate::history::routing_message(*issue)),
                                 )
                             }),
                     )

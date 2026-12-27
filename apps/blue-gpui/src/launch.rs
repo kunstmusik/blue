@@ -239,7 +239,12 @@ fn compile(options: Options, input: PathBuf, output: &Path) -> io::Result<()> {
         .map_err(|e| at(&input, invalid(format!("{e:?}"))))?;
     let csd = blue_host::compile_observed(&document, true, &host)
         .0
-        .map_err(|e| at(&input, io::Error::other(e)))?;
+        .map_err(|e| {
+            at(
+                &input,
+                io::Error::other(crate::project::compile_diagnostic(e)),
+            )
+        })?;
     publish(output, &csd).map_err(|e| at(output, e))?;
     println!("Compiled {} to {}", input.display(), output.display());
     Ok(())

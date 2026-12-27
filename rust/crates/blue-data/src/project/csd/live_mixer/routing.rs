@@ -442,7 +442,7 @@ impl LiveMixerRoutingStartup {
                 .is_none_or(|profile| profile.matches(self))
     }
 
-    /// Only this companion can propose uncompiled returns and Sends.
+    /// Only this companion can propose uncompiled Subchannels and Sends.
     pub fn is_dynamic(&self) -> bool {
         self.dynamic.is_some()
     }
@@ -498,7 +498,7 @@ impl LiveMixerRoutingStartup {
         if let Some(profile) = &self.dynamic {
             // This pass owns a separate receipt-driven allocation. Staging
             // the fixed projection here could park freshly created edges or
-            // reject every control on a project without initial returns.
+            // reject every control on a project without initial Subchannels.
             let qualified = profile.candidate(self, doc, project).is_ok();
             if strict && !qualified {
                 return Err(LiveControlError::BindingChanged);
@@ -699,14 +699,14 @@ enum RetainSend {
 }
 
 impl LiveMixerRoutingCandidate {
-    /// A one-revision request to park a stateless return. Compare this
+    /// A one-revision request to park a stateless Subchannel. Compare this
     /// intent too, even when the projected routes themselves are equal.
     pub fn master_fallback(&self) -> bool {
         self.fallback.is_some()
     }
 
     /// A projected graph can equal a restored graph and still follow
-    /// different audible routes until the return is restored explicitly.
+    /// different audible routes until the Subchannel is restored explicitly.
     pub fn parked_return(&self) -> bool {
         self.parked
     }
@@ -767,7 +767,7 @@ impl LiveMixerRoutingCandidate {
         self.resolve_confirmed_routes(confirmed, mutes, false)
     }
 
-    /// Whether the return is parked on this pass after a successful
+    /// Whether the Subchannel is parked on this pass after a successful
     /// receipt. Projected destinations alone cannot prove a transfer.
     pub fn transferred_after_receipt(&self, previously: bool) -> bool {
         self.master_fallback() || (previously && self.parked)
@@ -852,7 +852,7 @@ impl LiveMixerRoutingCandidate {
             match retain {
                 RetainSend::Nothing => continue,
                 // The original tap still owns its amount and bypass even if
-                // its desired return was created after Play.
+                // its desired Subchannel was created after Play.
                 RetainSend::Destination => {}
                 RetainSend::Entire => {
                     entry.level = send.amount;
@@ -1068,7 +1068,7 @@ pub struct LiveMixerRouteSend {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LiveMixerRouteStrip {
     pub slot: u16,
-    /// Source (0), return (1), or Master (2).
+    /// Source (0), Subchannel (1), or Master (2).
     pub role: u8,
     pub output: u16,
     pub incarnation: u64,
@@ -1088,7 +1088,7 @@ impl ProjectDocument {
     }
 
     /// Opt in to a native schedule with reserved compiled slots, movable
-    /// Sends and a generic DSP path for returns created during this run.
+    /// Sends and a generic DSP path for Subchannels created during this run.
     pub fn prepare_dynamic_mixer_routing(
         &self,
         plan: &EnginePlan,
@@ -1221,7 +1221,7 @@ impl ProjectDocument {
         Ok(startup)
     }
 
-    /// Source and return outputs and fixed Send controls can change. Ordinary
+    /// Source and Subchannel outputs and fixed Send controls can change. Ordinary
     /// faders retain their compiled channels.
     pub fn live_mixer_routing_candidate(
         &self,
@@ -1309,7 +1309,7 @@ fn project_graph(
     let channels: Vec<_> = mixer.channels().collect();
     if (!dynamic && mixer.subs.is_empty()) || channels.len() > MAX_SITES / 2 {
         return Err(error(
-            "Live routing needs existing returns within the engine strip capacity.",
+            "Live routing needs existing Subchannels within the engine strip capacity.",
         ));
     }
     // Sources are never destinations, so their names may repeat.
@@ -1334,7 +1334,7 @@ fn project_graph(
         })
     {
         return Err(error(
-            "Live routing needs an enabled Mixer with fixed Sends (at most two Pre per source, none on submixes) outside Master Post and no panning or mixer automation.",
+            "Live routing needs an enabled Mixer with fixed Sends (at most two Pre per source, none on Subchannels) outside Master Post and no panning or mixer automation.",
         ));
     }
     if target_name(&mixer.master.output) != mixer.master.name {
@@ -1404,7 +1404,7 @@ fn project_graph(
             },
             incarnation: SLOT_EPOCH,
             level_db: channel.values[LEVEL_INDEX],
-            // A panned pass starts without submixes. Compiled source and
+            // A panned pass starts without Subchannels. Compiled source and
             // Master panners keep their existing Csound channel owners.
             pan: if dynamic && mixer.panning && role == 1 {
                 channel.values[BALANCE_INDEX]
@@ -1531,7 +1531,7 @@ fn emit_route_tap(output: &mut String, graph: &LiveMixerRoutingGraph, tap: Mixer
     output.push_str("endif\nkBlueIndex += 1\nod\n");
 }
 
-// Only newly allocated returns can reach this branch. Scratch buses, gate
+// Only newly allocated Subchannels can reach this branch. Scratch buses, gate
 // ramps and meter accumulation belong to the native slot and incarnation.
 fn emit_fresh_return(
     output: &mut String,

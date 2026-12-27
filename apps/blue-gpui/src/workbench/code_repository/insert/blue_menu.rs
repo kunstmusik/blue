@@ -1,5 +1,5 @@
-//! Blue variable and Blue opcode insertion. Grouping, order and text follow
-//! Electron's csound-editor-menu.ts.
+//! Grouping, order and inserted text follow Electron's csound-editor-menu.ts.
+//! The blueMixerOut label capitalizes Subchannel to match the desktop Mixer.
 use super::{super::opcodes::menu::Node, InsertSnippet};
 use gpui_kit::component::native_menu::NativeMenu;
 
@@ -17,7 +17,7 @@ const VARIABLES: Rows = &[
 const OPCODES: Rows = &[
     ("blueMixerOut", "blueMixerOut asig1 [, asig2...]"),
     (
-        "blueMixerOut (subchannel)",
+        "blueMixerOut (Subchannel)",
         "blueMixerOut \"subchannelName\", asig1 ,asig2 [, asig3...]",
     ),
     ("blueMixerIn", "asig1 [, asig2...] blueMixerIn"),
@@ -103,7 +103,7 @@ mod tests {
             "<INSTR_ID>",
             "<INSTR_NAME>",
             "blueMixerOut",
-            "blueMixerOut (subchannel)",
+            "blueMixerOut (Subchannel)",
             "blueMixerIn",
         ];
         let texts = [

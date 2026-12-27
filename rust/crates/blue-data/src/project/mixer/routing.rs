@@ -42,7 +42,7 @@ impl fmt::Display for MixerRoutingIssue {
     }
 }
 
-/// A return or Master, and the reason to disable it for a particular strip.
+/// A Subchannel or Master, and the reason to disable it for a particular strip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MixerOutputChoice {
     pub id: String,

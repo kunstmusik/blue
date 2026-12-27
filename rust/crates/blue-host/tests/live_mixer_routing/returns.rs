@@ -176,7 +176,7 @@ fn return_rename_retarget_and_replay_distinguish_retained_and_new_strips() {
         bus * (1. + 0.25 * second),
     );
     edit(&mut doc, output(&delay.id, &master.id));
-    publish(&doc, "independent returns", true, bus + 0.25 * second);
+    publish(&doc, "independent Subchannels", true, bus + 0.25 * second);
     edit(&mut doc, target(&room.id));
     let combined = 1.25 * bus;
     publish(&doc, "output and Send to Hall", true, combined);
@@ -230,7 +230,7 @@ fn return_rename_retarget_and_replay_distinguish_retained_and_new_strips() {
     edit(&mut doc, MixerEdit::AddSubchannel {});
     let added = doc.mixer_snapshot().channels[2].id.clone();
     assert_ne!(added, room.id);
-    publish(&doc, "new return", false, combined);
+    publish(&doc, "new Subchannel", false, combined);
     edit(&mut doc, rename(&added));
     publish(&doc, "new Hall", false, combined);
     // The new return must be audible on replay even if a direct Send to

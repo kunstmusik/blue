@@ -543,7 +543,7 @@ fn desktop_commands_route_new_returns_and_keep_send_identity_on_history(cx: &mut
     let initial = mixer(cx, &project);
     assert_eq!(initial.channels.len(), 2);
     click(&mut view, "mixer-add-subchannel");
-    check(cx, "add return");
+    check(cx, "add Subchannel");
     let room = mixer(cx, &project).channels[1].id.clone();
     assert_history(cx, &project, true, Some("Add Subchannel"));
     menu(&mut view, SOURCE_PRE);

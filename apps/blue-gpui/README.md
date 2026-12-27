@@ -1324,7 +1324,7 @@ Use **M** to mute and **S** to solo each non-master strip. **Master** provides
 **M** alone. In Audio mode, linked Track headers and Mixer strips edit the same
 channel flags while Event flags stay separate. When solo excludes a source's dry
 output, the mute hint explains whether its send can still reach Master.
-A muted return can block an included send. When the mixer is bypassed, strip
+A muted Subchannel can block an included send. When the mixer is bypassed, strip
 gate buttons are disabled with an explanation and score headers control Event
 flags.
 
@@ -1336,7 +1336,7 @@ then Tab to the destination and press Space. **Alt+Up** and **Alt+Down**
 push one position. Right-click to bypass or remove the entry. A library
 drop still makes an independent copy. Some changes take effect on the next Play.
 Choose **Add Send** or focus a Pre or Post chain and press Insert or
-**Alt+Enter**. Pick a return or Master to create the send. Master cannot
+**Alt+Enter**. Pick a Subchannel or Master to create the send. Master cannot
 originate one. Double-click a send or press Enter to change the destination
 or adjust the linear amount. Space toggles bypass. Escape cancels the current
 gesture. Closing keeps accepted changes. Automation locks manual adjustment.
@@ -1344,31 +1344,31 @@ gesture. Closing keeps accepted changes. Automation locks manual adjustment.
 **Move Send** (**Alt+M**) preserves the parameter and automation across strips
 and taps. Duplicate or Copy and Paste within the project keeps the authored
 amount and curve on a new manual parameter. Cut is unavailable. A copied send
-follows a renamed return. Copy again if that return was removed and replaced.
+follows a renamed Subchannel. Copy again if that Subchannel was removed and replaced.
 If a source strip started routed stereo Score playback with just one eligible Send,
 move it between Pre and Post on that strip to hear the change as you play.
 Replay to hear a new Send or a transfer to another strip.
 
 Click the output under a strip to choose a
-subchannel or Master. A warning marks an unresolved or ambiguous destination.
-Select the intended return by its current name to repair a legacy spelling.
+Subchannel or Master. A warning marks an unresolved or ambiguous destination.
+Select the intended Subchannel by its current name to repair a legacy spelling.
 Feedback checks include disabled sends and sends set to zero.
 
 To try live routing, open a copy of the [gain study](../../rust/fixtures/automation-gain.blue).
 The tone lasts six beats. For a longer trial, extend the note and its Score
-object before Play. Add one subchannel and set its fader to −12 dB.
-Leave the source and return routed to Master, with stereo output,
+object before Play. Add one Subchannel and set its fader to −12 dB.
+Leave the source and Subchannel routed to Master, with stereo output,
 empty effect chains, manual levels, looping and panning off, and no mutes
 or solos. Start Play,
-then change the source output to the return. The tone should drop by 12 dB.
+then change the source output to the Subchannel. The tone should drop by 12 dB.
 Undo and Redo switch it back and forth. Output reports the applied frame.
 This needs a Blue Engine with live mixer routing support. Changing a send
 level keeps a healthy pass running.
 
-In the [single-return study](../../rust/fixtures/live-terminal-return.blue), both
+In the [single Subchannel study](../../rust/fixtures/live-terminal-return.blue), both
 the instrument output and its Send go through Room. During Score playback,
 remove Room to hear both paths switch to Master together. Undo restores Room.
-This works with one empty return, open paths, fixed Send owners and no active
+This works with one empty Subchannel, open paths, fixed Send owners and no active
 panning, processors, automation or independent writes into the bus. A refused
 transfer leaves the previous paths sounding. Replay to hear a new channel or a
 more complex change to the Mixer layout.
@@ -1378,10 +1378,12 @@ routed Score playback, Output explains that held notes and later Score notes
 keep their original assignments for this pass. Reusing a number does not
 give the new strip control of the old notes. Undo restores the original strip.
 
-Choose **Add Subchannel** to add a return routed to Master. Double-click
+A Subchannel can receive the main output of one or more channels for a submix.
+It can also receive Sends and serve as an effects return.
+Choose **Add Subchannel** to create a strip routed to Master. Double-click
 its name or press F2 to rename it. Enter or blur commits and Escape cancels.
-Right-click the name or press Delete to remove the return. Confirming redirects
-each incoming output and send to Master. Undo restores the return and its inserts.
+Right-click the name or press Delete to remove the Subchannel. Confirming redirects
+each incoming output and send to Master. Undo restores the Subchannel and its inserts.
 Blue may refuse a change that would break a linked track, writer, channel
 choice or automation curve. Finish pending edits first. Changes are heard on
 the next Play.
@@ -1477,10 +1479,10 @@ knob can stay in place while you change eligible Post effects. Adjust its
 gain or bypass it during ordinary Play. Moving it to another position
 or routing the mix through a live graph requires replay.
 
-For a supported stereo Score starting with an empty Mixer rack, direct outputs to Master and no returns or Sends, add a subchannel during Play. Route the source to it, or add a Pre or Post Send. Once Blue confirms a new route, drag the return fader or Send amount to hear a preview. Cancel to restore the committed mix or release to keep the edit. Undo and Redo use the same playback pass. If a route cannot be confirmed, the last accepted mix stays in use and Blue reports the problem.
+For a supported stereo Score starting with an empty Mixer rack, direct outputs to Master and no Subchannels or Sends, add a Subchannel during Play. Route the source to it, or add a Pre or Post Send. Once Blue confirms a new route, drag the Subchannel fader or Send amount to hear a preview. Cancel to restore the committed mix or release to keep the edit. Undo and Redo use the same playback pass. If a route cannot be confirmed, the last accepted mix stays in use and Blue reports the problem.
 
 The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
-and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. A routed source can start with up to two manual Pre Sends. Adjust either Send independently. With both taps occupied, moving a Send between taps requires replay. On these preconfigured studies, adding a destination after Play also requires replay. Until then the last confirmed path keeps sounding.
+and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre Send on its own. Both Sends support level, bypass and destination changes on this routed pass. A routed source can start with up to two manual Pre Sends. Adjust either Send independently. With both taps occupied, moving a Send between taps requires replay. On these preconfigured studies, adding a destination after Play also requires replay. Until then the last confirmed path keeps sounding.
 See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)
 for the supported routing and scheduled BlueSynthBuilder profiles.
 
@@ -1610,7 +1612,7 @@ You can also start with a clip or scene, then choose **Join Score** in Clips. Sc
 
 On the shared transport, the primary control switches to **Pause** and then **Resume**. Resume before launching another scene or returning a Track. With Project Audio powered, **Stop** parks the session for replay. Turn off Project Audio to end it. Ordinary playback and unpowered Stop still end the performance.
 
-While Clips and Score share a performance, **All Notes Off** releases managed input notes. **Stop All Clips** leaves the joined Score playing. The instrument fader affects notes using that instrument, including Blue Live and MIDI. A return fader changes the contribution through that return. Editing a fader with Project Audio off does not start playback.
+While Clips and Score share a performance, **All Notes Off** releases managed input notes. **Stop All Clips** leaves the joined Score playing. The instrument fader affects notes using that instrument, including Blue Live and MIDI. A Subchannel fader changes the contribution through that Subchannel. Editing a fader with Project Audio off does not start playback.
 
 ## Use local Track audio
 

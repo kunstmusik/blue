@@ -17,7 +17,9 @@ pub(crate) use playback::{
     PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore, meter_layout,
     metering_requested,
 };
-pub(crate) use session::{ClojureLibraryGrant, Grant, ProjectSession, SourceDirectory};
+pub(crate) use session::{
+    ClojureLibraryGrant, Grant, ProjectSession, SourceDirectory, compile_diagnostic,
+};
 mod unavailable;
 pub(crate) use unavailable::Unavailable;
 

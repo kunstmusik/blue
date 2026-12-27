@@ -17,6 +17,16 @@ use std::{
     },
 };
 
+/// Map only fixed compiler diagnostics. A longer string could contain
+/// user-authored text, including a literal copy of the diagnostic.
+pub(crate) fn compile_diagnostic(message: String) -> String {
+    if message == "/blueData/mixer: Unknown mixer subchannel." {
+        "/blueData/mixer: Unknown mixer Subchannel.".into()
+    } else {
+        message
+    }
+}
+
 enum Project {
     Editable(Box<ProjectHistory>),
     ReadOnly(Box<ProjectDocument>),
@@ -607,9 +617,11 @@ impl ProjectSession {
         self.diagnostics.truncate(self.warnings);
         match result {
             Some(Ok(csd)) => self.csd = Some(csd),
-            Some(Err(error)) => self
-                .diagnostics
-                .push(format!("Cannot generate CSD: {error}")),
+            Some(Err(error)) => {
+                let message = compile_diagnostic(error);
+                self.diagnostics
+                    .push(format!("Cannot generate CSD: {message}"));
+            }
             None => {}
         }
     }

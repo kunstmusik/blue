@@ -189,7 +189,7 @@ const MAX_EXTERNAL_COMMAND_CHARS: usize = 240;
 
 /// The command line's advice, in Blue's words.
 pub(crate) fn app_wording(message: String) -> String {
-    message
+    crate::project::compile_diagnostic(message)
         .replace(
             blue_host::JAVA_DISABLED,
             "Java execution disabled. Allow scripts for this project in Blue first.",
