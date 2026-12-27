@@ -166,6 +166,9 @@ struct Desired {
     admission_switches: Vec<(usize, Box<ProjectDocument>)>,
     /// A live mixer is being prepared for this pass and not yet admitted.
     awaiting_mixer: bool,
+    /// A valid transfer has no ordinary write. Wait for the negotiated
+    /// owner before deciding whether to report that it needs another Play.
+    awaiting_transfer: bool,
     #[cfg(test)]
     snapshots: usize,
     /// The sounding plan when it left out the code of effects that are off.
@@ -395,17 +398,27 @@ impl Live {
             desired.readback = None;
             desired.notice.take()
         };
-        if let Err(reason) = self.try_commit(doc, kind)
+        let result = self.try_commit(doc, kind);
+        if let Err(reason) = &result
             && self.queue.check().is_ok()
         {
-            self.defer(doc, &reason);
+            self.defer(doc, reason);
         }
         let Ok(mut desired) = self.queue.desired() else {
             return false;
         };
-        // A relocation holds the entire rack, including a subsequent switch
-        // on a sibling. Report that even when the previous notice was read.
+        // On a successful dynamic bypass commit, commit_mixer queued the
+        // current projection. A previous transfer cannot excuse a refusal.
+        let transferred = result.is_ok()
+            && kind == LiveEdit::Bypass
+            && desired
+                .routed_queued
+                .as_ref()
+                .is_some_and(mixer::Routes::transfers_delay);
+        // A relocation outside the supported routes holds the entire rack,
+        // including subsequent switches on siblings.
         if matches!(kind, LiveEdit::Bypass | LiveEdit::MixerEffects)
+            && !transferred
             && desired
                 .audible_rack
                 .as_ref()
@@ -572,6 +585,16 @@ impl Live {
             .map_err(|e| e.to_string())?;
         // Only this edit's knobs are worth a word, not all that stay unsaid.
         delta.curved = change.curved;
+        // Only the dedicated structure edit may defer its status. A
+        // Compiled or mixed revision can have unrelated inaudible edits.
+        let transfer = waiting
+            && original == LiveEdit::MixerStructure
+            && self.routed.as_ref().is_some_and(|(layout, _)| {
+                layout.is_dynamic()
+                    && doc
+                        .live_mixer_routing_update(layout)
+                        .is_ok_and(|candidate| candidate.warm_transfer().is_some())
+            });
         self.refresh_routed(doc, waiting);
         // A step that may also switch gates or Sends needs the route owner.
         let structural = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
@@ -584,7 +607,7 @@ impl Live {
         let republish = structural || dynamic_level && routes.is_some();
         let switches_changed =
             dynamic && structural && routes.is_none() && self.state.mixer_switches_changed(&next);
-        let rack = mixer::rack(&self.queue, doc);
+        let rack = mixer::queued_rack(&self.queue, doc, routes.as_ref());
         let assignment_change = kind == LiveEdit::Compiled
             && !self.live_input
             && routing
@@ -626,6 +649,10 @@ impl Live {
         {
             return Err("Too many pending live controls.".into());
         }
+        let negotiating = desired.awaiting_mixer && transfer && edits.is_empty();
+        if desired.awaiting_mixer && original == LiveEdit::MixerStructure {
+            desired.awaiting_transfer = negotiating;
+        }
         desired.remember_mixer(doc, original, previous_switch);
         self.revision = doc.revision();
         self.bindings_current = true;
@@ -643,9 +670,9 @@ impl Live {
             ));
         } else if assignment_change {
             desired.notice = Some(assignment_notice());
-        } else if (needs_replay(kind) && !transfers_return)
+        } else if (!negotiating
+            && ((needs_replay(kind) && !transfers_return) || change.deferred.is_some()))
             || kind == LiveEdit::Clips && self.live_input
-            || change.deferred.is_some()
             || left_out
         {
             desired.notice = Some(DEFERRED.into());

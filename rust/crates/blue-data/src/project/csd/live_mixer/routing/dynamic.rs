@@ -106,9 +106,23 @@ impl Startup {
         // A warm pass always has a confirmed site. An unqualified rack
         // leaves the proposed site unknown, so with_gates can only tighten
         // existing paths. Never publish the speculative graph or rack here.
-        let warm = self
-            .warm
-            .and_then(|_| self.candidate(startup, doc, project).ok()?.dynamic?.warm);
+        let warm = self.warm.and_then(|home| {
+            // A valid ordinary Master rack may include cold insertions or
+            // retirements. Preserve that path when the graph qualifies.
+            if let Ok(candidate) = self.candidate(startup, doc, project) {
+                return candidate.dynamic?.warm;
+            }
+            // Unrelated edits (e.g. an assignment toggle) can invalidate
+            // the graph. Prove just the retained owner and its logical site,
+            // still compared with the receipt before any gate can open.
+            if let Some((placement, _)) = self.processor(startup, doc, project).ok()? {
+                return Some(placement);
+            }
+            let strips = &startup.strips;
+            let rack = doc.qualified_post_chain(project, strips.private_gain.as_ref()).ok()?;
+            matches!(rack.processors.as_slice(), [p] if p.matches_owner(&strips.startup_rack.processors[0]))
+                .then_some(home)
+        });
         // Only switches and their stable owners are proposals. The startup
         // graph is a placeholder until the worker obtains its last receipt.
         let strips = mixer
@@ -212,7 +226,7 @@ impl Startup {
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
                 keys,
-                warm: processor.map(|(placement, _)| placement),
+                warm: processor.map(|(placement, _)| placement).or(self.warm),
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
                 bindings: bindings(doc, mixer, strips),
@@ -504,8 +518,9 @@ struct Confirmed {
 }
 
 impl LiveMixerRoutingOwners {
-    /// Physical site and preceding Send count for the single retained delay.
-    /// Only the host interleaves its processor token into the Send graph.
+    /// Physical site and preceding Send count for the transfer profile.
+    /// Master Post denotes ordinary rack delivery, not ownership of token
+    /// zero. The host checks the actual installed owner before any transfer.
     pub fn warm_placement(&self) -> Option<(usize, usize)> {
         self.confirmed
             .warm

@@ -31,7 +31,7 @@ pub enum LiveEdit {
     Stored,
     MixerEffects,
     MixerRouting,
-    /// Subchannel and Send topology outside the fixed companion's move policy.
+    /// Subchannel, Send or processor placement outside the fixed companion's move policy.
     MixerStructure,
     MixerSendAmount,
     MixerSendEnabled,
@@ -226,6 +226,13 @@ impl UndoOperation {
                 | MixerEdit::MoveSend { .. }
                 | MixerEdit::DuplicateSend { .. }
                 | MixerEdit::PasteSend { .. } => Some(LiveEdit::MixerStructure),
+                // Classify the move independently of a running pass. Its
+                // startup owner and the delivery receipt must still agree.
+                MixerEdit::MoveEntry { target, .. } | MixerEdit::MoveEntryTo { target, .. }
+                    if delay_move(document, target) =>
+                {
+                    Some(LiveEdit::MixerStructure)
+                }
                 // Other effect sites keep their compiled definitions.
                 MixerEdit::MoveEntry { .. }
                 | MixerEdit::MoveEntryTo { .. }
@@ -548,6 +555,25 @@ fn single_send_move(
             chains[0].len() + chains[1].len() == 1
                 && matches!(chains[location.tap.slot()].first(), Some(Entry::Send(_)))
         })
+}
+
+fn delay_move(document: &ProjectDocument, target: &str) -> bool {
+    let Ok((_, at)) = document.resolve_mixer_entry(target) else {
+        return false;
+    };
+    document.project().is_some_and(|project| {
+        project
+            .mixer
+            .channels()
+            .find(|(slot, _)| *slot == at.channel)
+            .is_some_and(|(_, channel)| {
+                matches!(
+                    channel.chains[at.tap.slot()].get(at.index),
+                    Some(Entry::Effect(effect)) if effect.enabled
+                        && crate::project::LiveMixerDelay::qualify(project, effect).is_some()
+                )
+            })
+    })
 }
 
 fn mixer_send(document: &ProjectDocument, target: &str) -> bool {

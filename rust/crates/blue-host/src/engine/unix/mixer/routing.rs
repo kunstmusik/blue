@@ -405,7 +405,16 @@ impl Session {
         if placement.is_some() != confirmed.is_some() || (gates_only && placement != confirmed) {
             return Err(DeliveryError::Unsupported);
         }
-        if placement.is_some() {
+        // Master Post carries the entire ordinary rack. Leaving it or
+        // returning to it is only a move of the original, sounding token.
+        let away = |position: (usize, usize)| position.0 != self.startup.post_site;
+        let transfer = placement.is_some_and(away) || confirmed.is_some_and(away);
+        if transfer {
+            if !installed_warm(&self.effect, &self.startup.initial) {
+                return Err(DeliveryError::Rejected(
+                    "Only the original sounding delay can move. Restore the Master Post rack or replay.".into(),
+                ));
+            }
             // Never let retention of an unavailable replacement authorize
             // moving the old processor. Only gate projections omit the rack.
             match (gates_only, &rack) {
@@ -439,6 +448,9 @@ impl Session {
             graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
             revision,
         )?;
+        if transfer && (retained_rack || effect.tokens != [0]) {
+            return Err(DeliveryError::Unsupported);
+        }
         if graph.sends.len() + effect.tokens.len() > self.limits.entries {
             return Err(DeliveryError::InvalidInput(
                 "Mixer chain entry capacity exceeded.".into(),
@@ -503,7 +515,8 @@ impl Session {
         // Both wire encoding and uncertain receipt recovery must see the
         // same physical row including the retained token.
         let materialized;
-        let (site, row) = if let Some((site, offset)) = placement {
+        let (site, row) = if let Some((site, offset)) = placement.filter(|&position| away(position))
+        {
             materialized = warm_row(&graph, site, offset, &effect.tokens)?;
             (site, materialized.as_slice())
         } else {
@@ -781,6 +794,13 @@ impl Session {
     }
 }
 
+/// Undo after retirement can restore the authored key and definition but
+/// must allocate a new cold token with its own, independent memory.
+fn installed_warm(chain: &EffectChain, initial: &LiveMixerCandidate) -> bool {
+    matches!((chain.owners.as_slice(), initial.processors.as_slice()),
+        ([owner], [startup]) if owner.token() == 0 && owner.processor == *startup)
+}
+
 /// A validated route graph contains only Send tokens. Count disabled
 /// Sends too, just as the native authored chain does.
 fn warm_row(
@@ -976,6 +996,38 @@ fn exact_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_bypass_preserves_transfer_authority_but_undo_after_retirement_cannot_revive_it() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "live-delay").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let mut initial = startup.initial().clone();
+        initial.processors.truncate(1);
+        let mut chain = EffectChain::startup(&initial);
+        chain.delay_layout = startup.cold_delay_layout();
+        let mut off = initial.clone();
+        off.processors[0].enabled = false;
+        let bypass = chain.propose(off).unwrap();
+        assert_eq!(bypass.tokens, [wire::BYPASS]);
+        chain.adopt(bypass);
+        assert!(!installed_warm(&chain, &initial));
+        let restore = chain.propose(initial.clone()).unwrap();
+        assert_eq!(restore.tokens, [0]);
+        chain.adopt(restore);
+        assert!(installed_warm(&chain, &initial));
+        let removal = chain.propose(LiveMixerCandidate::default()).unwrap();
+        chain.adopt(removal);
+        assert!(!installed_warm(&chain, &initial));
+        let undo = chain.propose(initial.clone()).unwrap();
+        assert_eq!(undo.tokens, [1]);
+        assert_eq!(undo.cold().len(), 1);
+        chain.reserve(&undo);
+        chain.adopt(undo);
+        assert!(!installed_warm(&chain, &initial));
+    }
 
     #[test]
     fn warm_delay_splices_once_into_sparse_rows_without_consuming_a_send() {

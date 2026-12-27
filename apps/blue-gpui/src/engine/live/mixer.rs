@@ -19,6 +19,9 @@ pub(super) struct Routes {
     // Authored positions can look identical after replacing a return or Send.
     // The host alone assigns physical slots and incarnations.
     dynamic_keys: Option<Vec<String>>,
+    // Authored site and Send offset. A placement-only edit can leave
+    // the graph, processor list and all switches unchanged.
+    transfer: Option<(usize, usize)>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -31,6 +34,10 @@ pub(super) struct Routes {
 pub(super) type Rack = Result<LiveMixerCandidate, (String, Vec<(String, bool)>)>;
 
 impl Routes {
+    pub(super) fn transfers_delay(&self) -> bool {
+        self.transfer.is_some()
+    }
+
     // The model still classifies removing a bus as a structural edit.
     // Only a verified proposal or restoring that exact parked owner
     // changes this pass immediately. Keep ordinary deferrals elsewhere.
@@ -52,6 +59,7 @@ pub(super) fn routes(
     // Retain is a request to leave the installed rack alone, even when
     // the model last projected a different rack before rejection.
     Some(Routes {
+        transfer: candidate.warm_transfer(),
         dynamic_keys: candidate.is_dynamic().then(|| {
             let mut keys = Vec::new();
             for strip in doc.mixer_snapshot().channels {
@@ -75,6 +83,18 @@ pub(super) fn routes(
             .preserve_return_projection()
             .then(|| Box::new(candidate)),
     })
+}
+
+/// A retained processor keeps its original owner after leaving Master Post.
+/// Reading just the authored Master chain would record a removal here.
+pub(super) fn queued_rack(queue: &Queue, doc: &ProjectDocument, routes: Option<&Routes>) -> Rack {
+    match routes
+        .filter(|r| r.transfer.is_some())
+        .and_then(|r| r.rack.as_ref())
+    {
+        Some(rack) => Ok(rack.clone()),
+        None => rack(queue, doc),
+    }
 }
 
 /// A chain that the rack refuses still changes with every effect switch, so
@@ -105,6 +125,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         graph
     };
     a.dynamic_keys == b.dynamic_keys
+        && a.transfer == b.transfer
         && a.parked == b.parked
         && a.return_decision.is_some() == b.return_decision.is_some()
         && a.pinned_taps == b.pinned_taps
@@ -171,9 +192,20 @@ impl Queue {
     }
 }
 
-fn empty_rack(doc: &ProjectDocument) -> bool {
+fn dynamic_layout(doc: &ProjectDocument, fixed: Option<&LiveMixerStartup>) -> bool {
+    // Preserve fixed delivery for existing Sends, returns, panners with
+    // inserts and all other racks. The portable compiler validates the
+    // processor definition and ownership before this profile can start.
+    let warm = fixed.is_some_and(|startup| {
+        matches!(
+            startup.initial().processors.as_slice(),
+            [p] if p.enabled && p.stateful.is_some() && p.binding.is_none()
+        )
+    });
     doc.mixer_snapshot().channels.iter().all(|strip| {
-        strip.kind != MixerChannelKind::Submix && strip.pre.is_empty() && strip.post.is_empty()
+        strip.kind != MixerChannelKind::Submix
+            && strip.pre.is_empty()
+            && (strip.post.is_empty() || (warm && strip.kind == MixerChannelKind::Master))
     })
 }
 
@@ -193,7 +225,7 @@ impl MixerStartup {
         // A compiled panner keeps its ordinary writer across a capability
         // refusal. Qualify its companion only for a bare, routable Score.
         if plan.ordinary_pan_channels().next().is_some() {
-            if !blue_host::engine::supports_ordinary_panners(plan) || !empty_rack(doc) {
+            if !blue_host::engine::supports_ordinary_panners(plan) || !dynamic_layout(doc, None) {
                 return Ok(None);
             }
             let routing = match doc.prepare_dynamic_mixer_routing(plan) {
@@ -213,9 +245,7 @@ impl MixerStartup {
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
             Err(_) => return Ok(None),
         };
-        // Start with an empty rack. Existing Send previews and Master Post
-        // control owners retain their established fixed delivery path.
-        let routed = if empty_rack(doc) {
+        let routed = if dynamic_layout(doc, Some(&fixed)) {
             doc.prepare_dynamic_mixer_routing(plan)
         } else {
             doc.prepare_live_mixer_routing(plan)
@@ -476,7 +506,7 @@ impl Live {
         let routes = routing
             .as_deref()
             .and_then(|layout| routes(&self.queue, layout, doc));
-        let rack = rack(&self.queue, doc);
+        let rack = queued_rack(&self.queue, doc, routes.as_ref());
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
@@ -571,13 +601,24 @@ impl Queue {
         let Ok(mut state) = self.desired() else {
             return;
         };
-        state.awaiting_mixer = false;
+        state.finish_negotiation(false);
         state.unadmitted = None;
         state.admission_switches.clear();
     }
 }
 
 impl super::Desired {
+    fn finish_negotiation(&mut self, dynamic: bool) {
+        self.awaiting_mixer = false;
+        if std::mem::take(&mut self.awaiting_transfer)
+            && !dynamic
+            && let Some(doc) = self.unadmitted.as_ref()
+        {
+            self.waits = doc.revision();
+            self.notice.get_or_insert_with(|| super::DEFERRED.into());
+        }
+    }
+
     pub(super) fn has_new_switch(&self) -> bool {
         self.unadmitted.is_some()
             && matches!(self.pending.back(), Some(Pending::Controls(batch)) if batch.gates.is_some())
@@ -629,7 +670,9 @@ impl Queue {
         let Ok(mut state) = self.desired() else {
             return;
         };
-        state.awaiting_mixer = false;
+        state.finish_negotiation(
+            matches!(startup, MixerStartup::Routing(layout, ..) if layout.is_dynamic()),
+        );
         state.audible_rack = Some(
             match startup {
                 MixerStartup::Effects(layout) => layout.initial(),
@@ -656,10 +699,6 @@ impl Queue {
             return;
         };
         state.routing = Some(route.clone());
-        state.rack_queued = Some(match &unadmitted {
-            Some(document) => rack(self, document),
-            None => Ok(route.initial().clone()),
-        });
         state.audible_graph = Some(route.graph.clone());
         state.gate_owners = route.dynamic_owners().map(Arc::new);
         state.confirmed_mutes = route.strip_mutes().to_vec();
@@ -668,6 +707,7 @@ impl Queue {
             Some(document) => routes(self, route, document),
             None => Some(Routes {
                 dynamic_keys: route.is_dynamic().then(Vec::new),
+                transfer: None,
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -676,6 +716,10 @@ impl Queue {
                 mutes: route.strip_mutes().to_vec(),
             }),
         };
+        state.rack_queued = Some(match &unadmitted {
+            Some(document) => queued_rack(self, document, state.routed_queued.as_ref()),
+            None => Ok(route.initial().clone()),
+        });
         state.mixer = Mailbox::Active(None);
         // The route owner publishes gates and Sends, not the ordinary writer.
         for edit in &mut state.pending {
@@ -1168,6 +1212,7 @@ mod tests {
     mod dynamic;
     mod gain_automation;
     mod return_removal;
+    mod warm_transfers;
     use super::*;
     use blue_data::project::{EffectEdit, LiveEdit, MixerEdit, MixerTap, ProjectOperation};
 
@@ -2934,6 +2979,40 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
             }],
         });
         assert_eq!(tick(false), (vec![(channel, 0.25)], vec![1]));
+    }
+
+    impl Queue {
+        // Keep the workbench request, queue and receipt handling intact.
+        // Only the native acknowledgement is simulated.
+        pub(in crate::engine) fn acknowledge_transfer(
+            &self,
+            plan: &blue_data::project::EnginePlan,
+            log: &Log,
+            fixed: Option<&LiveMixerStartup>,
+        ) -> Vec<u32> {
+            use crate::engine::live::{Delivery, Write};
+            let mut receipts = vec![];
+            let mut delivery = Delivery::default();
+            delivery
+                .drain(plan, self, |write| {
+                    let Write::Routing(update) = write else {
+                        panic!("unexpected ordinary write for a delay transfer")
+                    };
+                    self.deliver_routing_with(update, log, |candidate, _| {
+                        assert_eq!(candidate.warm_transfer(), Some((1, 0)));
+                        receipts.push(candidate.revision());
+                        gain_receipt(candidate.revision(), 1)
+                    })
+                })
+                .unwrap();
+            if let Some(layout) = fixed {
+                self.deliver_fixed(layout, &delivery, log, |_, _| {
+                    panic!("fixed rack cannot move the delay")
+                })
+                .unwrap();
+            }
+            receipts
+        }
     }
 
     fn gain_receipt(
@@ -5165,6 +5244,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                             if kind == LiveEdit::Compiled {
                                 let before = Routes {
                                     dynamic_keys: None,
+                                    transfer: None,
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],
@@ -5174,6 +5254,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                                 };
                                 let after = Routes {
                                     dynamic_keys: None,
+                                    transfer: None,
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],

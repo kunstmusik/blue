@@ -109,7 +109,7 @@ impl LiveMixerDelay {
 
     /// A dry path plus independent delayed taps. Both feedback reads must
     /// precede both writes, so each reads the preceding control block.
-    pub(super) fn qualify(project: &BlueData, fx: &Effect) -> Option<Self> {
+    pub(in crate::project) fn qualify(project: &BlueData, fx: &Effect) -> Option<Self> {
         if !fx.modern
             || fx.inputs != 2
             || fx.outputs != 2

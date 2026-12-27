@@ -42,8 +42,10 @@ fn one_initialization_and_one_guarded_dispatch_per_tap() {
             2
         );
     }
-    assert_eq!(csd.matches("kBlueWarmCount == 0 then").count(), 6);
-    assert_eq!(csd.matches("if kBlueWarmCount != 1 then").count(), 1);
+    assert_eq!(csd.matches("kBlueWarmCount == 0 then").count(), 5);
+    assert!(csd.contains("kMixCount blueMixerCount 3"));
+    assert!(csd.contains("kMixColdStatus perf blueMixerColdInstr0"));
+    assert!(csd.contains("aMixGain blueMixerGain kBlueMode"));
     assert!(!doc.to_disk_csd().unwrap().contains("blueWarm"));
     assert!(
         !doc.to_realtime_engine_plan()
@@ -174,6 +176,8 @@ fn warm_projection_rejects_changed_definition_bypass_competing_owner_and_identic
     let mut doc = one_delay();
     let pass = startup(&doc);
     let key = &pass.initial().processors[0].key;
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    place(&mut doc, key, &source, MixerTap::Pre, 0);
     let code = DELAYS
         .split_once("<code>")
         .unwrap()
@@ -198,9 +202,6 @@ fn warm_projection_rejects_changed_definition_bypass_competing_owner_and_identic
             enabled: false,
         },
         MixerEdit::DuplicateEffect {
-            target: key.clone(),
-        },
-        MixerEdit::RemoveEntry {
             target: key.clone(),
         },
     ] {
@@ -228,6 +229,98 @@ fn warm_projection_rejects_changed_definition_bypass_competing_owner_and_identic
         },
     );
     assert!(doc.live_mixer_routing_update(&pass).is_err());
+}
+
+#[test]
+fn ordinary_master_rack_survives_bypass_reordering_insertion_retirement_and_undo() {
+    let mut doc = one_delay();
+    let pass = startup(&doc);
+    let key = &pass.initial().processors[0].key;
+    let mut owners = pass.dynamic_owners().unwrap();
+    let mut check = |doc: &ProjectDocument| {
+        let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+        assert_eq!(candidate.effect(), &doc.live_master_rack().unwrap());
+        assert!(!candidate.retain_effect());
+        owners = candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
+        assert_eq!(owners.warm_placement(), Some((pass.post_site, 0)));
+    };
+    for operation in [
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: false,
+        },
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: true,
+        },
+        MixerEdit::DuplicateEffect {
+            target: key.clone(),
+        },
+        MixerEdit::MoveEntry {
+            target: key.clone(),
+            tap: MixerTap::Post,
+            index: 2,
+        },
+        MixerEdit::RemoveEntry {
+            target: key.clone(),
+        },
+    ] {
+        let change = edit(&mut doc, operation);
+        check(&doc);
+        let redo = doc.replay(&change.inverse).unwrap();
+        check(&doc);
+        doc.replay(&redo.inverse).unwrap();
+        check(&doc);
+    }
+}
+
+#[test]
+fn assignment_changes_allow_master_mute_and_undo_only_at_the_confirmed_delay_site() {
+    for moved in [false, true] {
+        let mut doc = one_delay();
+        let pass = startup(&doc);
+        let key = &pass.initial().processors[0].key;
+        let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let mut owners = pass.dynamic_owners().unwrap();
+        if moved {
+            place(&mut doc, key, &source.id, MixerTap::Pre, 0);
+            owners = resolve(&doc, &pass, &owners).1;
+        }
+        let patch = doc.arrangement_patch(crate::project::ArrangementEdit::SetEnabled {
+            target: doc.instrument_targets()[0].id.clone(),
+            enabled: false,
+        });
+        doc.submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap();
+        assert!(doc.live_mixer_routing_update(&pass).is_err());
+        let mute = edit(
+            &mut doc,
+            MixerEdit::SetChannelGates {
+                target: master.id,
+                muted: Some(true),
+                solo: None,
+            },
+        );
+        let mut closing = doc.live_mixer_routing_gates(&pass).unwrap();
+        let closed = closing.resolve_dynamic(&owners, 256, 1024).unwrap();
+        assert_eq!(closing.graph().strips.last().unwrap().gate, 0.);
+        doc.replay(&mute.inverse).unwrap();
+        let mut opening = doc.live_mixer_routing_gates(&pass).unwrap();
+        let opened = opening.resolve_dynamic(&closed, 256, 1024).unwrap();
+        assert_eq!(opening.graph().strips.last().unwrap().gate, 1.);
+        assert_eq!(opened.warm_placement(), owners.warm_placement());
+        assert!(opening.retain_effect());
+        assert!(doc.live_mixer_routing_update(&pass).is_err());
+
+        place(&mut doc, key, &source.id, MixerTap::Post, 0);
+        assert!(
+            doc.live_mixer_routing_gates(&pass)
+                .unwrap()
+                .resolve_dynamic(&closed, 256, 1024)
+                .is_err()
+        );
+    }
 }
 
 #[test]
@@ -300,8 +393,17 @@ fn an_unqualified_warm_rack_can_only_close_gates_on_the_last_confirmed_graph() {
             });
         }
         for operation in operations {
+            let removal = matches!(operation, MixerEdit::RemoveEntry { .. });
             let invalid = edit(&mut doc, operation);
-            assert!(doc.live_mixer_routing_update(&pass).is_err());
+            let full = doc.live_mixer_routing_update(&pass);
+            if removal {
+                // A missing owner proposes an empty home rack. Only the
+                // host knows that its last receipt was a transferred token,
+                // and rejects retiring that owner away from Master Post.
+                assert!(full.unwrap().effect().processors.is_empty());
+            } else {
+                assert!(full.is_err());
+            }
             let gates = |doc: &ProjectDocument| doc.live_mixer_routing_gates(&pass).unwrap();
             assert!(gates(&doc).resolve_dynamic(&owners, 256, 1024).is_err());
             let muted = edit(

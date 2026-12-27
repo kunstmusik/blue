@@ -1451,6 +1451,12 @@ Bypass instead to keep the existing delay memory. If the engine runs out
 of slots it keeps the last working chain. Play again to start fresh.
 Other delay designs and user opcodes can require another Play.
 
+For a stereo Score with just one supported delay under Master Post and no
+Sends or Subchannels at startup, move that delay to a source strip while it
+rings. Add a Subchannel and Send, then move the delay before or after the
+Send, or onto the Subchannel. Moving it, including Undo and Redo of the
+move, keeps its echoes. Deleting it ends that instance.
+
 For a live code edit, open the [private gain study](../../rust/fixtures/live-private-gain.blue)
 and start Play. Under Master Post, open **Edit Effect Definition** for Post gain.
 In **UDO**, change the multiplier in ScalePost from `0.5` to `0.25`. Choose **OK**

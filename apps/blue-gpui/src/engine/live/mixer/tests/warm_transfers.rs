@@ -1,0 +1,309 @@
+//! Desktop coordination only. The host independently checks physical slots,
+//! processor identity and the acknowledged native route image.
+use super::*;
+use crate::history::ProjectHistory;
+
+const DELAYS: &str = include_str!("../../../../../../../rust/fixtures/live-delay.blue");
+
+fn start() -> (ProjectHistory, Live, MixerStartup) {
+    let mut xml = DELAYS.to_owned();
+    let after = xml.find("</effect>").unwrap() + "</effect>".len();
+    xml.replace_range(after..xml.find("</effectsChain>").unwrap(), "");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "delay.blue", "transfer").ok);
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(layout, _, state) = &startup else {
+        panic!("expected a routed startup")
+    };
+    assert_eq!(
+        layout.dynamic_owners().unwrap().warm_placement(),
+        Some((3, 0))
+    );
+    let live = Live::new(plan, state.as_ref().clone());
+    (ProjectHistory::new(doc), live, startup)
+}
+
+fn perform(history: &mut ProjectHistory, edit: MixerEdit) -> bool {
+    let op = ProjectOperation::Mixer(history.document().mixer_patch(edit));
+    history
+        .perform(op, "Mixer edit", &[], None)
+        .unwrap()
+        .is_some()
+}
+
+fn transfer(target: &str, channel: &str, index: usize) -> MixerEdit {
+    MixerEdit::MoveEntryTo {
+        target: target.into(),
+        channel: channel.into(),
+        tap: MixerTap::Pre,
+        index,
+    }
+}
+
+fn pop(queue: &Queue) -> RoutingUpdate {
+    let Some(Pending::Routing(update)) = queue.lock().pending.pop_front() else {
+        panic!("expected a routed edit")
+    };
+    update
+}
+
+#[test]
+fn transfer_history_orders_placement_only_edits_and_preserves_the_sounding_owner() {
+    let (mut history, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let MixerStartup::Routing(layout, ..) = &startup else {
+        unreachable!()
+    };
+    let key = &layout.initial().processors[0].key;
+    let source = history.document().mixer_snapshot().channels[0].id.clone();
+    let mut owners = layout.dynamic_owners().unwrap();
+    let mut check = |history: &ProjectHistory, live: &mut Live, undo: bool, expected| {
+        assert_eq!(history.live_change(undo), Some(LiveEdit::MixerStructure));
+        assert!(!live.commit(history.document(), history.live_change(undo).unwrap()));
+        assert_eq!(
+            queue.lock().rack_queued.as_ref().unwrap().as_ref().unwrap(),
+            layout.initial()
+        );
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |mut candidate, _| {
+                owners = candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
+                assert_eq!(owners.warm_placement(), Some(expected));
+                assert_eq!(candidate.effect(), layout.initial());
+                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+            })
+            .unwrap();
+        assert_eq!(queue.lock().audible_rack.as_ref(), Some(layout.initial()));
+        assert!(queue.take_notice().is_none());
+    };
+    assert!(perform(&mut history, transfer(key, &source, 0)));
+    check(&history, &mut live, false, (0, 0));
+    assert!(history.dirty());
+    assert!(!perform(&mut history, transfer(key, &source, 0)));
+    assert!(queue.lock().pending.is_empty());
+    history.travel(false).unwrap().unwrap();
+    check(&history, &mut live, true, (3, 0));
+    assert!(!history.dirty());
+    history.travel(true).unwrap().unwrap();
+    check(&history, &mut live, false, (0, 0));
+    assert!(perform(&mut history, MixerEdit::AddSubchannel {}));
+    check(&history, &mut live, false, (0, 0));
+    let room = history.document().mixer_snapshot().channels[1].id.clone();
+    assert!(perform(
+        &mut history,
+        MixerEdit::AddSend {
+            channel: source.clone(),
+            tap: MixerTap::Pre,
+            destination: room.clone()
+        }
+    ));
+    check(&history, &mut live, false, (0, 0));
+    let before = routes(&queue, layout, history.document()).unwrap();
+    assert!(perform(&mut history, transfer(key, &source, 2)));
+    let after = routes(&queue, layout, history.document()).unwrap();
+    assert_eq!(before.graph, after.graph);
+    assert_eq!(before.rack, after.rack);
+    assert!(!same_routes(&before, &after));
+    check(&history, &mut live, false, (0, 1));
+    assert!(perform(&mut history, transfer(key, &room, 0)));
+    check(&history, &mut live, false, (4, 0));
+    history.travel(false).unwrap().unwrap();
+    check(&history, &mut live, true, (0, 1));
+}
+
+#[test]
+fn refused_or_superseded_transfer_keeps_the_confirmed_rack_and_recovery_path() {
+    for stale in [false, true] {
+        let (mut history, mut live, startup) = start();
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let [source, master] = history
+            .document()
+            .mixer_snapshot()
+            .channels
+            .try_into()
+            .unwrap();
+        let initial = queue.lock().audible_rack.clone();
+        assert!(perform(
+            &mut history,
+            transfer(&master.post[0].id, &source.id, 0)
+        ));
+        assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+        let update = pop(&queue);
+        if stale {
+            update
+                .desired
+                .store(history.document().revision() + 1, Ordering::Release);
+        }
+        queue
+            .deliver_routing_with(update, &Log::default(), |candidate, _| {
+                assert!(!stale);
+                assert_eq!(candidate.warm_transfer(), Some((0, 0)));
+                Err(DeliveryError::Rejected("transfer refused".into()))
+            })
+            .unwrap();
+        assert_eq!(queue.take_notice().is_none(), stale);
+        {
+            let state = queue.lock();
+            assert_eq!(state.audible_rack, initial);
+            assert_eq!(
+                state.gate_owners.as_ref().unwrap().warm_placement(),
+                Some((3, 0)),
+                "a declined or stale transfer must leave the delay on Master Post"
+            );
+            assert!(
+                state
+                    .dynamic_controls
+                    .as_deref()
+                    .is_none_or(<[_]>::is_empty)
+            );
+        }
+        history.travel(false).unwrap().unwrap();
+        assert!(!live.commit(history.document(), history.live_change(true).unwrap()));
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+                assert_eq!(candidate.warm_transfer(), None);
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(queue.lock().audible_rack, initial);
+        assert!(!history.dirty());
+    }
+}
+
+#[test]
+fn other_racks_and_capability_refusal_keep_the_existing_fixed_path() {
+    let mut full = ProjectDocument::default();
+    assert!(full.load_xml(DELAYS, "delay.blue", "full").ok);
+    assert!(matches!(
+        MixerStartup::prepare(&full, &full.to_realtime_engine_plan().unwrap()),
+        Some(MixerStartup::Effects(_))
+    ));
+    let (mut history, mut live, mut startup) = start();
+    let queue = live.queue();
+    let mut attempts = 0;
+    startup
+        .admit(
+            &queue,
+            &std::sync::atomic::AtomicBool::new(false),
+            |image| {
+                attempts += 1;
+                match image {
+                    MixerStartup::Routing(..) => {
+                        Err(EngineError::UnsupportedCapability("no routing"))
+                    }
+                    MixerStartup::Effects(_) => Ok(()),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(attempts, 2);
+    queue.activate_mixer(&startup);
+    let [source, master] = history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .try_into()
+        .unwrap();
+    assert!(perform(
+        &mut history,
+        transfer(&master.post[0].id, &source.id, 0)
+    ));
+    assert!(live.commit(history.document(), history.live_change(false).unwrap()));
+    assert!(queue.take_notice().unwrap().contains("next Play"));
+    assert!(queued_routes(&live).is_empty());
+}
+
+#[test]
+fn selecting_the_transfer_profile_preserves_master_rack_edits() {
+    let (mut history, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let master = history.document().mixer_snapshot().channels.pop().unwrap();
+    let key = &master.post[0].id;
+    for operation in [
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: false,
+        },
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: true,
+        },
+        MixerEdit::AddEffect {
+            channel: master.id.clone(),
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Gain".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5".into(),
+                comments: String::new(),
+            }],
+        },
+        MixerEdit::RemoveEntry {
+            target: key.clone(),
+        },
+    ] {
+        assert!(perform(&mut history, operation));
+        let expected = history.document().live_master_rack().unwrap();
+        assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+                assert!(candidate.warm_transfer().is_none());
+                assert!(!candidate.retain_effect());
+                assert_eq!(candidate.effect(), &expected);
+                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+            })
+            .unwrap();
+        assert_eq!(queue.lock().audible_rack.as_ref(), Some(&expected));
+        assert!(queue.take_notice().is_none());
+    }
+}
+
+#[test]
+fn undo_of_an_unsupported_bypass_restores_the_confirmed_transfer_without_a_notice() {
+    let (mut history, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let [source, master] = history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .try_into()
+        .unwrap();
+    let key = &master.post[0].id;
+    assert!(perform(&mut history, transfer(key, &source.id, 0)));
+    assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert_eq!(candidate.warm_transfer(), Some((0, 0)));
+            gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+        })
+        .unwrap();
+    assert!(queue.take_notice().is_none());
+    assert!(perform(
+        &mut history,
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: false,
+        }
+    ));
+    assert!(live.commit(history.document(), LiveEdit::Bypass));
+    assert!(queue.take_notice().unwrap().contains("next Play"));
+    assert!(queue.lock().pending.is_empty());
+    history.travel(false).unwrap().unwrap();
+    assert_eq!(history.live_change(true), Some(LiveEdit::Bypass));
+    assert!(!live.commit(history.document(), LiveEdit::Bypass));
+    assert!(queue.take_notice().is_none());
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert_eq!(candidate.warm_transfer(), Some((0, 0)));
+            assert!(candidate.effect().processors[0].enabled);
+            Ok(None)
+        })
+        .unwrap();
+    assert!(queue.take_notice().is_none());
+}

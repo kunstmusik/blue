@@ -54,6 +54,11 @@ impl Startup {
         let mut found = None;
         for (slot, channel) in project.mixer.channels() {
             for tap in [MixerTap::Pre, MixerTap::Post] {
+                // Master Post always uses the ordinary rack, including
+                // bypass, cold insertions and a removal followed by Undo.
+                if slot == MixerChannelSlot::Master && tap == MixerTap::Post {
+                    continue;
+                }
                 let chain = &channel.chains[tap.slot()];
                 let keys = doc.identities.mixer_entry_keys(slot, tap);
                 if keys.len() != chain.len() {
@@ -64,6 +69,7 @@ impl Startup {
                         continue;
                     };
                     if found.is_some()
+                        || !project.mixer.master.chains[MixerTap::Post.slot()].is_empty()
                         || doc.mixer_entry_id(keys[index]) != initial.key
                         || !effect.enabled
                         || LiveMixerDelay::qualify(project, effect) != initial.stateful
@@ -84,6 +90,25 @@ impl Startup {
                 }
             }
         }
-        found.map(Some).ok_or_else(refusal)
+        Ok(found)
+    }
+}
+
+impl LiveMixerRoutingCandidate {
+    /// Authored site and preceding Send count for a transfer out of Master
+    /// Post. Compare together with strip identities and the desired rack.
+    /// Only the host can resolve this position to a physical site.
+    pub fn warm_transfer(&self) -> Option<(usize, usize)> {
+        if self.gates_only() {
+            return None;
+        }
+        let projection = self.dynamic.as_ref()?;
+        let placement = projection.warm?;
+        let strips = &projection.keys.strips;
+        if placement.tap == MixerTap::Post && strips.last() == Some(&placement.strip) {
+            return None;
+        }
+        let ordinal = strips.iter().position(|key| *key == placement.strip)?;
+        Some((ordinal * 2 + placement.tap.slot(), placement.before))
     }
 }

@@ -1535,10 +1535,16 @@ fn emit_route_tap(
     if warm {
         writeln!(
             output,
-            "if kBlueToken == 0 && kBlueMode == 0 && kBlueWarmCount == 0 then\n\
+            "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 2) && kBlueWarmCount == 0 then\n\
             aMixWet1, aMixWet2 perf blueWarm0, {bus}_0, {bus}_1\n\
+            if kBlueMode == 0 then\n\
             {bus}_0 = aMixWet1\n\
             {bus}_1 = aMixWet2\n\
+            else\n\
+            aMixGain blueMixerGain kBlueMode, kBlueElapsed, kBlueHeldGain\n\
+            {bus}_0 += (aMixWet1 - {bus}_0) * aMixGain\n\
+            {bus}_1 += (aMixWet2 - {bus}_1) * aMixGain\n\
+            endif\n\
             kBlueWarmCount = 1\n\
             elseif kBlueToken >= {SEND_OFFSET} then"
         )
@@ -1731,7 +1737,12 @@ fn startup_csd(
             )
             .unwrap();
         }
-        if strip.role == 2 && !warm {
+        if strip.role == 2 {
+            // Keep the full Master rack and its cold runners. The same
+            // initialized token can move back here without a second bind.
+            if warm {
+                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, true);
+            }
             output.push_str(stock.get(start..post)?);
             emit_post(&mut output, post_site, initial, plan)?;
             output.push_str(stock.get(master_end..end)?);
@@ -1750,10 +1761,6 @@ fn startup_csd(
                 emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
             }
             output.push_str(stock.get(post_end..end)?);
-            if strip.role == 2 {
-                // Master is terminal. Its gated bus goes straight to outc.
-                continue;
-            }
             output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
             for lane in 0..STEREO {
                 writeln!(
@@ -1774,9 +1781,6 @@ fn startup_csd(
         );
     }
     output.push_str("endif\nkBlueRouteOrdinal += 1\nod\n");
-    if warm {
-        output.push_str("if kBlueWarmCount != 1 then\nkMixColdOk = 0\nendif\n");
-    }
     smooth_master(&mut output, buses.last()?);
     // The dynamic graph owns gates; only the stock outc and clear are needed.
     let stock_tail = stock.get(output_bus..complete)?;
