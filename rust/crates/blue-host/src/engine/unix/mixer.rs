@@ -20,9 +20,43 @@ pub(in crate::engine) struct Startup {
     post_site: usize,
     pre_owner: Option<String>,
     initial: LiveMixerCandidate,
+    delay_layout: Option<(u32, u32)>,
+    #[cfg(test)]
+    transport_fixture: bool,
 }
 
 impl Startup {
+    #[cfg(test)]
+    pub(in crate::engine) fn into_transport_fixture(mut self) -> Self {
+        self.transport_fixture = true;
+        self
+    }
+
+    fn validate_projection(
+        &self,
+        revision: u32,
+        candidate: &LiveMixerCandidate,
+        chain: &EffectChain,
+    ) -> Result<(), DeliveryError> {
+        #[cfg(test)]
+        if self.transport_fixture {
+            return Ok(());
+        }
+        if !candidate.matches_fixed_projection(
+            &self.initial,
+            revision,
+            chain
+                .owners
+                .iter()
+                .map(|owner| owner.processor.key.as_str()),
+        ) {
+            return Err(DeliveryError::InvalidInput(
+                "The rack is not the qualified Mixer projection for this playback revision.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::engine) fn new(
         document: &str,
         revision: u32,
@@ -30,6 +64,7 @@ impl Startup {
         post_site: usize,
         pre_owner: Option<String>,
         initial: LiveMixerCandidate,
+        delay_layout: Option<(u32, u32)>,
     ) -> Result<Self, EngineError> {
         if !wire::document_id(document) || site_count > wire::MAX_SITES || post_site >= site_count {
             return Err(EngineError::InvalidInput(
@@ -43,6 +78,9 @@ impl Startup {
             post_site,
             pre_owner,
             initial,
+            delay_layout,
+            #[cfg(test)]
+            transport_fixture: false,
         })
     }
 }
@@ -82,6 +120,7 @@ impl Owner {
 struct EffectChain {
     owners: Vec<Owner>,
     next_slot: u16,
+    delay_layout: Option<(u32, u32)>,
 }
 
 struct EffectProposal {
@@ -119,6 +158,7 @@ impl EffectChain {
         Self {
             owners,
             next_slot: initial.processors.len() as u16,
+            delay_layout: None,
         }
     }
 
@@ -146,22 +186,7 @@ impl EffectChain {
     }
 
     fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
-        // Both delivery paths must check the last acknowledged owners, even
-        // for native callers supplying their own candidate. Admission by the
-        // project compiler alone cannot establish which order actually ran.
-        if self.owners.iter().any(|o| o.processor.stateful.is_some())
-            || candidate.processors.iter().any(|p| p.stateful.is_some())
-        {
-            let audible = LiveMixerCandidate {
-                processors: self.owners.iter().map(|o| o.processor.clone()).collect(),
-            };
-            if !candidate.preserves_stateful_owners(&audible) {
-                return Err(DeliveryError::InvalidInput(
-                    "A running delay requires the same processors. Replay to apply.".into(),
-                ));
-            }
-        }
-        let processors = candidate.processors;
+        let processors = &candidate.processors;
         if processors.len() > MAX_LIVE_MIXER_PROCESSORS
             || processors.iter().enumerate().any(|(i, processor)| {
                 processor.key.is_empty()
@@ -175,6 +200,27 @@ impl EffectChain {
                 "Invalid live mixer chain".into(),
             ));
         }
+        // Both delivery paths must check the last acknowledged owners, even
+        // for native callers supplying their own candidate. Admission by the
+        // project compiler alone cannot establish which order actually ran.
+        if self.owners.iter().any(|o| o.processor.stateful.is_some())
+            || processors.iter().any(|p| p.stateful.is_some())
+        {
+            let audible = LiveMixerCandidate::from(
+                self.owners
+                    .iter()
+                    .map(|o| o.processor.clone())
+                    .collect::<Vec<_>>(),
+            );
+            if !candidate.matches_delay_layout(self.delay_layout)
+                || !candidate.preserves_stateful_owners(&audible)
+            {
+                return Err(DeliveryError::InvalidInput(
+                    "Live delay dependencies or a surviving processor changed. Replay to apply."
+                        .into(),
+                ));
+            }
+        }
         // A compiled gain can move or bypass, but retiring it would make
         // restoring its control channel on undo impossible during this pass.
         if self.owners.iter().any(|owner| {
@@ -187,7 +233,7 @@ impl EffectChain {
         }
         let mut next = Vec::new();
         let mut definitions = Vec::new();
-        for processor in processors {
+        for processor in candidate.processors {
             let slot =
                 if let Some(current) = self.owners.iter().find(|owner| owner.matches(&processor)) {
                     current.slot
@@ -269,7 +315,7 @@ impl Peer<'_> {
         mut state: EngineState,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
-        let effect = EffectChain::startup(&startup.initial);
+        let mut effect = EffectChain::startup(&startup.initial);
         loop {
             let status = wire::status(self.send(Request::MixerStatus, &[], deadline)?)?;
             if status.generation == 0 || status.audible != 0 {
@@ -285,6 +331,10 @@ impl Peer<'_> {
                 {
                     return Err(inconsistent());
                 }
+                // The reported engine clock must also match the compiled layout.
+                effect.delay_layout = startup
+                    .delay_layout
+                    .filter(|&clock| clock == (snapshot.rate, state.ksmps));
                 self.mixer = Some(Session {
                     startup,
                     generation: status.generation,
@@ -420,6 +470,8 @@ impl Session {
                 "The effect already runs in Master Pre".into(),
             ));
         }
+        self.startup
+            .validate_projection(revision, &candidate, &self.effect)?;
         let proposal = self.effect.propose(candidate)?;
         if self.effect.unchanged(&proposal) {
             if desired.load(Ordering::Acquire) != revision {
@@ -468,6 +520,7 @@ impl Session {
                 self.audible = reply.audible;
                 self.last_frame = Some(frame);
                 Ok(Some(MixerApplied {
+                    retained_rack: false,
                     revision,
                     audible_revision: reply.audible,
                     sample_frame: frame,
@@ -535,7 +588,7 @@ mod tests {
         let mut chain = EffectChain::startup(initial);
         let rejected = |chain: &EffectChain, processors| {
             assert!(matches!(
-                chain.propose(LiveMixerCandidate { processors }),
+                chain.propose(LiveMixerCandidate::from(processors)),
                 Err(DeliveryError::InvalidInput(_))
             ));
         };
@@ -543,9 +596,7 @@ mod tests {
         let mut stripped = gain.clone();
         stripped.binding = None;
         rejected(&chain, vec![stripped.clone()]);
-        let literal = EffectChain::startup(&LiveMixerCandidate {
-            processors: vec![stripped],
-        });
+        let literal = EffectChain::startup(&LiveMixerCandidate::from(vec![stripped]));
         rejected(&literal, vec![gain.clone()]);
         gain.enabled = false;
         rejected(&literal, vec![gain.clone()]);
@@ -556,9 +607,7 @@ mod tests {
         assert!(chain.matches_snapshot(&[vec![0]], 0));
 
         let moved = chain
-            .propose(LiveMixerCandidate {
-                processors: vec![entry("literal", true), gain],
-            })
+            .propose(LiveMixerCandidate::from(vec![entry("literal", true), gain]))
             .unwrap();
         assert_eq!(moved.tokens, [1, wire::BYPASS]);
         assert_eq!(moved.cold().len(), 1);
@@ -593,6 +642,7 @@ mod tests {
             initial.processors[2].stateful
         );
         let mut chain = EffectChain::startup(initial);
+        chain.delay_layout = startup.cold_delay_layout();
         let mut moved = initial.clone();
         moved.processors.swap(0, 1);
         // A rejected preparation and a coalesced routing update leave the
@@ -619,7 +669,7 @@ mod tests {
         for invalid in 0..4 {
             let mut changed = moved.clone();
             match invalid {
-                0 => changed.processors[1].key = "replacement".into(),
+                0 => changed.processors[1].lanes[0].gain = 0.5,
                 1 => changed.processors[1].stateful = None,
                 2 => changed.processors[0].lanes[0].gain = 0.75,
                 _ => changed.processors[2] = changed.processors[1].clone(),
@@ -633,19 +683,184 @@ mod tests {
     }
 
     #[test]
+    fn fixed_admission_rejects_unqualified_tampered_and_foreign_proposals() {
+        use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+        let xml = include_str!("../../../../../fixtures/live-delay.blue");
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "study.blue", "live-delay").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let other = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let startup = Startup::new(
+            &plan.document,
+            plan.revision,
+            fixed.site_count,
+            fixed.post_site,
+            None,
+            fixed.initial().clone(),
+            fixed.cold_delay_layout(),
+        )
+        .unwrap();
+        let chain = EffectChain::startup(fixed.initial());
+        let remove = MixerEdit::RemoveEntry {
+            target: fixed.initial().processors[0].key.clone(),
+        };
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(remove)))
+            .unwrap()
+            .unwrap();
+        let revision = doc.revision();
+        let valid = doc.live_mixer_candidate(&fixed).unwrap();
+        let mut foreign = ProjectDocument::default();
+        assert!(foreign.load_xml(xml, "study.blue", "live-delay").ok);
+        let foreign_plan = foreign.to_realtime_engine_plan().unwrap();
+        let foreign_pass = foreign.prepare_live_mixer_startup(&foreign_plan).unwrap();
+        let remove = MixerEdit::RemoveEntry {
+            target: foreign_pass.initial().processors[0].key.clone(),
+        };
+        foreign
+            .submit(ProjectOperation::Mixer(foreign.mixer_patch(remove)))
+            .unwrap()
+            .unwrap();
+        let copied = foreign.live_mixer_candidate(&foreign_pass).unwrap();
+        let mut forged = valid.clone();
+        forged.processors.push(copied.processors[1].clone());
+        let mut renamed = valid.clone();
+        renamed.processors[1].key = "new-owner".into();
+        for invalid in [
+            doc.live_master_rack().unwrap(),
+            doc.live_mixer_candidate(&other).unwrap(),
+            copied,
+            forged,
+            renamed,
+            LiveMixerCandidate::default(),
+        ] {
+            assert!(matches!(
+                startup.validate_projection(revision, &invalid, &chain),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        assert!(
+            startup
+                .validate_projection(revision + 1, &valid, &chain)
+                .is_err()
+        );
+        startup
+            .validate_projection(revision, &valid, &chain)
+            .unwrap();
+    }
+
+    #[test]
+    fn fresh_private_delays_survive_bypass_but_never_inherit_a_draining_token() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "live-delay").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let desired = startup.initial().clone();
+        let mut dry = desired.clone();
+        dry.processors.retain(|p| p.stateful.is_none());
+        let mut chain = EffectChain::startup(&dry);
+        for layout in [None, Some((44_100, 64)), Some((48_000, 32))] {
+            chain.delay_layout = layout;
+            assert!(matches!(
+                chain.propose(desired.clone()),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        chain.delay_layout = startup.cold_delay_layout();
+        let mut disabled = desired.clone();
+        for p in &mut disabled.processors {
+            if p.stateful.is_some() {
+                p.enabled = false;
+            }
+        }
+        let idle = chain.propose(disabled).unwrap();
+        assert_eq!(idle.cold().len(), 0);
+        assert_eq!(idle.tokens, [0]);
+        chain.adopt(idle);
+        let first = chain.propose(desired.clone()).unwrap();
+        assert_eq!(first.tokens, [1, 0, 2]);
+        let slots = first
+            .cold()
+            .map(|cold| {
+                assert_eq!(cold.opcode, "blueRustMixerDelay");
+                assert_eq!(cold.source.matches(" delay ").count(), 2);
+                cold.slot
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(slots, [1, 2]);
+        wire::candidate(&[], 1, 0, &first.tokens, first.cold()).unwrap();
+        chain.reserve(&first);
+        // A cancelled prepare consumes its logical slots but never owns a tail.
+        assert_eq!(chain.propose_routed(None).unwrap().tokens, [0]);
+        let accepted = chain.propose_routed(Some(desired.clone())).unwrap();
+        assert_eq!(accepted.tokens, [3, 0, 4]);
+        chain.reserve(&accepted);
+        chain.adopt(accepted);
+        let mut bypass = desired.clone();
+        bypass.processors[0].enabled = false;
+        let muted = chain.propose(bypass).unwrap();
+        assert_eq!(muted.tokens, [3 | wire::BYPASS, 0, 4]);
+        assert_eq!(muted.cold().len(), 0);
+        chain.adopt(muted);
+        let resumed = chain.propose(desired.clone()).unwrap();
+        assert_eq!(resumed.tokens, [3, 0, 4]);
+        assert_eq!(resumed.cold().len(), 0);
+        chain.adopt(resumed);
+        let mut cut = desired.clone();
+        cut.processors.remove(0);
+        let removal = chain.propose(cut).unwrap();
+        // An Undo before confirmed adoption does not retire anything.
+        assert!(chain.unchanged(&chain.propose(desired.clone()).unwrap()));
+        chain.adopt(removal);
+        assert_eq!(chain.propose_routed(None).unwrap().tokens, [0, 4]);
+        let restored = chain.propose(desired.clone()).unwrap();
+        assert_eq!(restored.tokens, [5, 0, 4]);
+        assert_eq!(restored.cold().len(), 1);
+        chain.next_slot = wire::MAX_SLOTS;
+        let mut capacity = routing::RackCapacity::default();
+        // Never split the first edit. A later independent gate can retain
+        // the exact refused rack without claiming a failed owner.
+        assert!(matches!(
+            capacity.prepare(&chain, Some(&desired), true, 11),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert!(matches!(
+            capacity.prepare(&chain, Some(&desired), true, 11),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        let (gate, retained) = capacity.prepare(&chain, Some(&desired), true, 12).unwrap();
+        assert!(retained);
+        assert_eq!(gate.tokens, [0, 4]);
+        assert_eq!(gate.cold().len(), 0);
+        assert!(matches!(
+            capacity.prepare(&chain, Some(&desired), false, 13),
+            Err(DeliveryError::Rejected(_))
+        ));
+        // A different order must be qualified in its own right.
+        let mut desired = desired;
+        desired.processors.swap(0, 1);
+        assert!(matches!(
+            capacity.prepare(&chain, Some(&desired), true, 14),
+            Err(DeliveryError::Rejected(_))
+        ));
+    }
+
+    #[test]
     fn reorder_reuses_survivors_and_rejected_chain_does_not_claim_cold_slots() {
         let a = entry("a", true);
         let b = entry("b", false);
         let c = entry("c", true);
-        let initial = LiveMixerCandidate {
-            processors: vec![a.clone(), b, c.clone()],
-        };
+        let initial = LiveMixerCandidate::from(vec![a.clone(), b, c.clone()]);
         let mut chain = EffectChain::startup(&initial);
         assert!(chain.matches_snapshot(&[vec![], vec![0, 2]], 1));
 
-        let desired = LiveMixerCandidate {
-            processors: vec![c, entry("b", true), entry("a", false), entry("d", true)],
-        };
+        let desired = LiveMixerCandidate::from(vec![
+            c,
+            entry("b", true),
+            entry("a", false),
+            entry("d", true),
+        ]);
         let rejected = chain.propose(desired.clone()).unwrap();
         assert_eq!(rejected.tokens, [2, 3, wire::BYPASS, 4]);
         assert_eq!(
@@ -657,9 +872,7 @@ mod tests {
 
         let retry = chain.propose(desired).unwrap();
         assert_eq!(retry.tokens, [2, 5, wire::BYPASS, 6]);
-        let duplicate = LiveMixerCandidate {
-            processors: vec![a.clone(), a],
-        };
+        let duplicate = LiveMixerCandidate::from(vec![a.clone(), a]);
         assert!(matches!(
             chain.propose(duplicate),
             Err(DeliveryError::InvalidInput(_))

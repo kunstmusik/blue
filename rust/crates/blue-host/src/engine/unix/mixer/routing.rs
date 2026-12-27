@@ -33,6 +33,7 @@ pub(in crate::engine) struct Startup {
     mutes: Vec<bool>,
     post_site: usize,
     initial: LiveMixerCandidate,
+    delay_layout: Option<(u32, u32)>,
 }
 
 impl Startup {
@@ -43,6 +44,7 @@ impl Startup {
         mutes: Vec<bool>,
         post_site: usize,
         initial: LiveMixerCandidate,
+        delay_layout: Option<(u32, u32)>,
     ) -> Result<Self, EngineError> {
         if !wire::document_id(document)
             || mutes.len() != graph.strips.len()
@@ -60,6 +62,7 @@ impl Startup {
             mutes,
             post_site,
             initial,
+            delay_layout,
         })
     }
 }
@@ -74,6 +77,7 @@ pub(in crate::engine::unix) struct Session {
     last_frame: Option<u64>,
     audible: LiveMixerRoutingGraph,
     effect: EffectChain,
+    capacity: RackCapacity,
 }
 
 impl Peer<'_> {
@@ -83,7 +87,7 @@ impl Peer<'_> {
         mut state: EngineState,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
-        let effect = EffectChain::startup(&startup.initial);
+        let mut effect = EffectChain::startup(&startup.initial);
         let tokens: Vec<_> = effect.owners.iter().map(super::Owner::token).collect();
         loop {
             let observed = status(self.send(Request::RouteStatus, &[], deadline)?)?;
@@ -104,6 +108,9 @@ impl Peer<'_> {
                 {
                     return Err(malformed());
                 }
+                effect.delay_layout = startup
+                    .delay_layout
+                    .filter(|&clock| clock == (snapshot.rate, state.ksmps));
                 self.routing = Some(Session {
                     audible: startup.graph.clone(),
                     startup,
@@ -113,6 +120,7 @@ impl Peer<'_> {
                     quantum: state.ksmps,
                     rate: snapshot.rate,
                     last_frame: None,
+                    capacity: RackCapacity::default(),
                     effect,
                 });
                 return Ok(state);
@@ -154,6 +162,47 @@ impl Peer<'_> {
     }
 }
 
+// A final capacity refusal concerns one rack in one pass. Remember that
+// image only long enough to let an independent route or gate through.
+// Never infer refusal from a timeout, a cancelled request or a stale reply.
+#[derive(Default)]
+pub(super) struct RackCapacity(Option<(u32, LiveMixerCandidate)>);
+
+impl RackCapacity {
+    pub(super) fn prepare(
+        &mut self,
+        chain: &EffectChain,
+        rack: Option<&LiveMixerCandidate>,
+        route_changed: bool,
+        revision: u32,
+    ) -> Result<(EffectProposal, bool), DeliveryError> {
+        if let Some((refused, previous)) = &self.0 {
+            // A retry must not turn the same refused edit into a partial publish.
+            if revision <= *refused {
+                return Err(DeliveryError::InvalidInput(
+                    "Stale project routing revision".into(),
+                ));
+            }
+            if route_changed && rack == Some(previous) {
+                return Ok((chain.propose_routed(None)?, true));
+            }
+            if rack.is_some() && rack != Some(previous) {
+                self.0 = None;
+            }
+        }
+        match chain.propose_routed(rack.cloned()) {
+            Ok(proposal) => Ok((proposal, false)),
+            // The only local Rejected outcome from EffectChain is permanent
+            // exhaustion of logical slots. Malformed input stays rejected.
+            Err(error @ DeliveryError::Rejected(_)) => {
+                self.0 = rack.cloned().map(|rack| (revision, rack));
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl Session {
     fn publish(
         &mut self,
@@ -170,11 +219,8 @@ impl Session {
         }
         let (graph, rack, mutes) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
-                candidate.retain_relocated_effects(
-                    self.effect
-                        .owners
-                        .iter()
-                        .map(|owner| owner.processor.key.as_str()),
+                candidate.retain_unavailable_effects(
+                    self.effect.owners.iter().map(|owner| &owner.processor),
                 );
                 candidate
                     .resolve_retained_routes(&self.audible, &self.startup.mutes)
@@ -196,7 +242,12 @@ impl Session {
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
         }
-        let effect = self.effect.propose_routed(rack)?;
+        let (effect, retained_rack) = self.capacity.prepare(
+            &self.effect,
+            rack.as_ref(),
+            graph != self.audible || mutes != self.startup.mutes,
+            revision,
+        )?;
         if graph
             .strips
             .iter()
@@ -247,6 +298,11 @@ impl Session {
             }
             wire::Outcome::Cancelled => return Err(DeliveryError::Fenced),
             wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
+                if matches!(receipt.outcome, wire::Outcome::Capacity)
+                    && !effect.definitions.is_empty()
+                {
+                    self.capacity.0 = rack.map(|rack| (revision, rack));
+                }
                 let detail = if receipt.detail.is_empty() {
                     "The running mixer could not prepare or adopt the route.".into()
                 } else {
@@ -273,7 +329,11 @@ impl Session {
         self.startup.mutes = mutes;
         self.audible = graph;
         self.effect.adopt(effect);
+        if rack.is_some() && !retained_rack {
+            self.capacity.0 = None;
+        }
         Ok(Some(MixerApplied {
+            retained_rack,
             revision,
             audible_revision: self.base,
             sample_frame: applied.frame,

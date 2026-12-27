@@ -1428,8 +1428,12 @@ playback. Select the first delay under Master Post, press Alt+Down to move
 it past the gain and try Undo and Redo. Each delay keeps its own echoes.
 Bypassing a processor pauses its history until it is enabled again.
 This live path covers the study's specific fixed stereo cross-feedback
-delay and eligible gains present at startup. Other delay designs, user
-opcodes and changes to the processor set can require another Play.
+delay and eligible gains. You can add a matching delay to a running eligible
+Master Post chain, duplicate it and hear the second set of echoes. After a
+removal reaches the engine, Undo restores the settings with fresh echoes.
+Bypass instead to keep the existing delay memory. If the engine runs out
+of slots it keeps the last working chain. Play again to start fresh.
+Other delay designs and user opcodes can require another Play.
 
 If you move an effect out of a running Master Post rack to a chain that
 cannot take it live, the original rack keeps sounding. Other bypass

@@ -940,3 +940,87 @@ fn master_pre_writer_and_gate_survive_post_changes_on_one_held_voice() {
     run.stop().unwrap();
     verify_held_gain(&fs::read(capture).unwrap(), windows);
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn an_adopted_cold_delay_keeps_sounding_after_an_edit_without_blocking_master_mute() {
+    use std::sync::{Arc, atomic::AtomicU32};
+    let (_dir, capture, config) = capture_config("deferred-delay");
+    let mut doc = ProjectDocument::default();
+    let xml = STUDY.replace(
+        "<channel>\n      <name>Master</name>",
+        r#"<channelList list="subChannels"><channel><name>Room</name><outChannel>Master</outChannel></channel></channelList><channel><name>Master</name>"#,
+    );
+    assert!(doc.load_xml(&xml, "delay.blue", "cold-delay").ok);
+    let master = doc
+        .mixer_channel_id_at(MixerChannelKind::Master, None)
+        .unwrap();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id;
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+        .unwrap()
+    };
+    let dry = master_windows(&mut run, 0);
+    let code = include_str!("../../../fixtures/live-delay.blue")
+        .split_once("<code>")
+        .unwrap()
+        .1
+        .split_once("</code>")
+        .unwrap()
+        .0;
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: master.clone(),
+            tap: MixerTap::Post,
+            edits: vec![gain_definition(&code.replace("0.04", "0.01"))],
+        },
+    );
+    let applied = publish(&mut run, &doc).unwrap();
+    let wet = master_windows(&mut run, applied.sample_frame);
+    let target = doc.live_master_rack().unwrap().processors[0].key.clone();
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target,
+            edits: vec![gain_definition(&code.replace("0.04", "0.02"))],
+        },
+    );
+    assert!(publish(&mut run, &doc).is_none());
+    let now = run.state().unwrap().sample_frames;
+    let retained = master_windows(&mut run, now);
+    let mut windows = Vec::new();
+    for muted in [true, false] {
+        edit(
+            &mut doc,
+            MixerEdit::SetChannelGates {
+                target: master.clone(),
+                muted: Some(muted),
+                solo: None,
+            },
+        );
+        let gate = publish(&mut run, &doc).unwrap();
+        assert_eq!(
+            gate.audible_revision,
+            applied.audible_revision + 1 + windows.len() as u64
+        );
+        windows.push(master_windows(&mut run, gate.sample_frame));
+    }
+    assert_eq!(run.state().unwrap().pass_id, pass);
+    run.stop().unwrap();
+    let bytes = fs::read(capture).unwrap();
+    let original = stereo_rms(&bytes, wet);
+    assert!((original[0] - stereo_rms(&bytes, dry)[0]).abs() > 0.001);
+    for (lane, expected) in original.into_iter().enumerate() {
+        assert!(stereo_rms(&bytes, windows[0])[lane] < 1e-8);
+        for frame in [retained, windows[1]] {
+            assert!((stereo_rms(&bytes, frame)[lane] - expected).abs() < 0.001);
+        }
+    }
+}

@@ -120,7 +120,8 @@ impl RoutingPositions {
 #[derive(Clone, Debug)]
 pub struct LiveMixerStartup {
     pub csd_text: String,
-    warm_source: Option<u64>,
+    delay_source: Option<u64>,
+    delay_layout: Option<(u32, u32)>,
     pub site_count: usize,
     pub post_site: usize,
     initial: LiveMixerCandidate,
@@ -130,6 +131,11 @@ pub struct LiveMixerStartup {
 }
 
 impl LiveMixerStartup {
+    /// Sample rate and control block size for private delay admission.
+    pub fn cold_delay_layout(&self) -> Option<(u32, u32)> {
+        self.delay_layout
+    }
+
     pub fn initial(&self) -> &LiveMixerCandidate {
         &self.initial
     }
@@ -142,14 +148,40 @@ impl LiveMixerStartup {
     /// This companion belongs to the exact compilation used for the pass.
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
-            && valid_sources(plan, &self.csd_text, self.warm_source)
+            && valid_sources(plan, &self.csd_text, self.delay_source)
     }
 }
 
 /// Desired ordered contents of the qualified Master Post site.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct LiveMixerCandidate {
     pub processors: Vec<LiveMixerProcessor>,
+    fixed: Option<Arc<FixedProjection>>,
+}
+
+// Keep a private copy of the bounded projection. Public fields are useful
+// to editor comparisons but are not authority to install new processors.
+#[derive(Debug)]
+struct FixedProjection {
+    pass: Arc<()>,
+    revision: u32,
+    processors: Box<[LiveMixerProcessor]>,
+    outside_post: Box<[String]>,
+}
+
+impl PartialEq for LiveMixerCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.processors == other.processors
+    }
+}
+
+impl From<Vec<LiveMixerProcessor>> for LiveMixerCandidate {
+    fn from(processors: Vec<LiveMixerProcessor>) -> Self {
+        Self {
+            processors,
+            fixed: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,7 +191,7 @@ pub struct LiveMixerProcessor {
     pub lanes: [LiveMixerLane; 2],
     /// Only a warm startup slot may read this writer.
     pub binding: Option<LiveMixerGain>,
-    /// A warm processor with private memory, never a cold lane program.
+    /// A delay has private memory and must never fall through to identity lanes.
     pub stateful: Option<LiveMixerDelay>,
 }
 
@@ -179,6 +211,32 @@ pub enum LiveMixerInput {
 }
 
 impl LiveMixerCandidate {
+    fn bind_fixed(&mut self, pass: Arc<()>, revision: u32, outside_post: Box<[String]>) {
+        self.fixed = Some(Arc::new(FixedProjection {
+            pass,
+            revision,
+            processors: self.processors.clone().into_boxed_slice(),
+            outside_post,
+        }));
+    }
+
+    /// Validate the exact projection before publishing even an empty rack.
+    /// A previously refused removal can leave an owner audible off its site.
+    pub fn matches_fixed_projection<'a>(
+        &self,
+        startup: &Self,
+        revision: u32,
+        mut confirmed: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        let (Some(proof), Some(initial)) = (&self.fixed, &startup.fixed) else {
+            return false;
+        };
+        Arc::ptr_eq(&proof.pass, &initial.pass)
+            && proof.revision == revision
+            && self.processors.as_slice() == proof.processors.as_ref()
+            && !confirmed.any(|key| proof.outside_post.iter().any(|away| key == away))
+    }
+
     /// A removed processor can leave the rack, but moving the same key to a
     /// site this pass cannot install must not publish just the removal. Check
     /// the acknowledged rack too: a cold insert need not be a startup owner.
@@ -211,10 +269,17 @@ impl LiveMixerProcessor {
     /// Opcode field and body for the native cold descriptor. The engine owns
     /// the private rack slot and rewrites the two input/output bus aliases.
     pub fn cold_definition(&self) -> Option<(String, String)> {
-        if self.binding.is_some() || self.stateful.is_some() {
+        if self.binding.is_some() {
             return None;
         }
         let mut source = String::from(";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n");
+        if let Some(delay) = &self.stateful {
+            if self.lanes != LiveMixerGain::lanes() {
+                return None;
+            }
+            delay.emit_cold(&mut source);
+            return Some(("blueRustMixerDelay".into(), source));
+        }
         self.emit(
             &mut source,
             ["gaBlueMixerColdIn1", "gaBlueMixerColdIn2"],
@@ -239,6 +304,26 @@ impl LiveMixerProcessor {
 }
 
 impl ProjectDocument {
+    fn effects_outside_post(&self, project: &BlueData) -> Box<[String]> {
+        // A projected removal may have been refused. Preserve the distinction
+        // between deletion and relocation until the host checks actual owners.
+        let mut outside_post = Vec::new();
+        for (slot, channel) in project.mixer.channels() {
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                if slot == MixerChannelSlot::Master && tap == MixerTap::Post {
+                    continue;
+                }
+                let keys = self.identities.mixer_entry_keys(slot, tap);
+                for (entry, key) in channel.chains[tap.slot()].iter().zip(keys) {
+                    if matches!(entry, Entry::Effect(_)) {
+                        outside_post.push(self.mixer_entry_id(*key));
+                    }
+                }
+            }
+        }
+        outside_post.into_boxed_slice()
+    }
+
     /// Derive an alternate CSD from this exact ordinary Playback compile pass.
     /// No score hosts are called again and the stock plan stays available.
     pub fn prepare_live_mixer_startup(
@@ -269,12 +354,16 @@ impl ProjectDocument {
         }
         validate_send_profile(self, &project.mixer)?;
         let pre_owner = self.master_pre_owner(&project.mixer, plan)?;
-        let initial = self.startup_post_chain(project)?;
+        let mut initial = self.startup_post_chain(project)?;
+        initial.bind_fixed(Arc::new(()), self.revision, Box::default());
         let post_site = layout.site_count - 1;
         let csd_text = build_startup(plan, layout, post_site, &initial, pre_owner.is_some())
             .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
+        let delay_layout = delay::startup_layout(project, plan);
         Ok(LiveMixerStartup {
-            warm_source: initial.has_delay().then(|| source_version(&csd_text)),
+            delay_layout,
+            delay_source: (initial.has_delay() || delay_layout.is_some())
+                .then(|| source_version(&csd_text)),
             csd_text,
             site_count: layout.site_count,
             post_site,
@@ -298,7 +387,7 @@ impl ProjectDocument {
             ));
         }
         startup.initial.check_post_placement(self)?;
-        let candidate = self.master_post_chain(project)?;
+        let mut candidate = self.master_post_chain(project)?;
         if candidate
             .processors
             .iter()
@@ -308,9 +397,11 @@ impl ProjectDocument {
                 "Master Pre already owns this effect. Replay to change taps.",
             ));
         }
-        if !candidate.preserves_stateful_owners(&startup.initial) {
+        if !candidate.matches_delay_layout(startup.delay_layout)
+            || !candidate.preserves_stateful_owners(&startup.initial)
+        {
             return Err(error(
-                "Live delays support moving and bypassing startup effects only. Replay to hear this edit.",
+                "Live delay dependencies or a surviving processor changed. Replay to hear this edit.",
             ));
         }
         if !candidate.retains_writers(&startup.initial) {
@@ -318,6 +409,14 @@ impl ProjectDocument {
                 "Live Mixer gain bindings changed. Replay to hear this chain.",
             ));
         }
+        let Some(binding) = &startup.initial.fixed else {
+            return Err(error("Missing live Mixer playback binding."));
+        };
+        candidate.bind_fixed(
+            binding.pass.clone(),
+            self.revision,
+            self.effects_outside_post(project),
+        );
         Ok(candidate)
     }
 
@@ -389,7 +488,7 @@ impl ProjectDocument {
         if chain.len() != keys.len() {
             return Err(error("Live Mixer chain identities are unavailable."));
         }
-        let processors = chain.iter().zip(keys).map(|(entry, key)| {
+        let processors: Vec<_> = chain.iter().zip(keys).map(|(entry, key)| {
             let Entry::Effect(fx) = entry else {
                 return Err(error("Live Master Post supports effects only."));
             };
@@ -412,10 +511,10 @@ impl ProjectDocument {
                 binding,
             })
         }).collect::<Result<_, _>>()?;
-        let chain = LiveMixerCandidate { processors };
+        let chain = LiveMixerCandidate::from(processors);
         if chain.has_delay() && !delay::independent_sources(project) {
             return Err(error(
-                "Live delay moves require independent instrument and effect definitions. Replay to hear this edit.",
+                "Live delays require independent instrument and effect definitions. Replay to hear this edit.",
             ));
         }
         Ok(chain)

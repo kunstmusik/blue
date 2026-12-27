@@ -697,9 +697,7 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     assert_eq!(update.graph(), &startup.graph);
     assert_eq!(
         update.effect(),
-        &LiveMixerCandidate {
-            processors: vec![installed.clone()]
-        }
+        &LiveMixerCandidate::from(vec![installed.clone()])
     );
     let bypass = submit(
         &mut doc,

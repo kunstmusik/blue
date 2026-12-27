@@ -638,6 +638,7 @@ impl Queue {
         if desired.load(Ordering::Acquire) != revision {
             return Ok(());
         }
+        let mut deferred_definition = false;
         let candidate = self.compiled(document.live_mixer_routing_update(&layout));
         self.delivery_check()?;
         let outcome = candidate
@@ -649,9 +650,8 @@ impl Queue {
                 let (confirmed_graph, mutes) = {
                     let state = self.desired().map_err(delivery_failure)?;
                     if let Some(rack) = &state.audible_rack {
-                        candidate.retain_relocated_effects(
-                            rack.processors.iter().map(|owner| owner.key.as_str()),
-                        );
+                        deferred_definition =
+                            candidate.retain_unavailable_effects(rack.processors.iter());
                     }
                     (
                         state.audible_graph.clone().ok_or(DeliveryError::Fenced)?,
@@ -681,8 +681,21 @@ impl Queue {
             let mut state = self.desired().map_err(delivery_failure)?;
             // A mute under Solo can be a confirmed no-op on the wire.
             state.confirmed_mutes = mutes;
-            if applied.is_some() {
-                if let Some(rack) = rack {
+            if let Some(receipt) = applied {
+                if receipt.retained_rack {
+                    deferred_definition = true;
+                } else if let Some(mut rack) = rack {
+                    // A disabled insertion didn't claim a processor. A bypassed
+                    // survivor, however, still owns its previous definition.
+                    rack.processors.retain(|p| {
+                        p.enabled
+                            || state.audible_rack.as_ref().is_some_and(|previous| {
+                                previous
+                                    .processors
+                                    .iter()
+                                    .any(|owner| owner.matches_owner(p))
+                            })
+                    });
                     state.changed |= rack
                         .processors
                         .iter()
@@ -715,6 +728,17 @@ impl Queue {
                     "Could not confirm the mixer gates at revision {revision}. Playback stopped. {error}"
                 ),
             )));
+        }
+        if deferred_definition && outcome.is_ok() {
+            let message = format!(
+                "{} The previous Master Post effect definition is still in use.",
+                super::DEFERRED
+            );
+            self.desired().map_err(delivery_failure)?.notice = Some(message.clone());
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .notice(message);
+            return Ok(());
         }
         self.report_mixer(revision, outcome, log)
     }
@@ -2095,6 +2119,7 @@ mod tests {
                     let revision = desired.load(Ordering::Acquire);
                     amount(&mut doc, &mut live, 0.4);
                     Ok(Some(MixerApplied {
+                        retained_rack: false,
                         revision,
                         audible_revision: 1,
                         sample_frame: 64,
@@ -2484,6 +2509,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
         audible_revision: u64,
     ) -> Result<Option<MixerApplied>, DeliveryError> {
         Ok(Some(MixerApplied {
+            retained_rack: false,
             revision,
             audible_revision,
             sample_frame: 64 * audible_revision,
@@ -2577,6 +2603,146 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
         assert_eq!(replay.lock().audible_rack.as_ref(), Some(original));
         assert!(replay.take_notice().is_none());
         assert!(player.live.is_some());
+    }
+
+    #[test]
+    fn a_gate_receipt_cannot_acknowledge_a_rack_that_exceeded_capacity() {
+        use crate::engine::live::{Delivery, Write};
+        let mut pass = Pass::new(true);
+        let master = pass.channel("Master");
+        let queue = pass.player.live.as_ref().unwrap().queue();
+        let original = queue.lock().audible_rack.clone().unwrap();
+        let plan = pass.plan.clone();
+        let mut delivery = Delivery::default();
+        let log = Log::default();
+        let mut publish = |gate: bool| {
+            let mut sent = false;
+            delivery
+                .drain(&plan, &queue, |write| {
+                    let Write::Routing(update) = write else {
+                        panic!("expected routing")
+                    };
+                    queue.deliver_routing_with(update, &log, |candidate, _| {
+                        sent = true;
+                        assert_ne!(candidate.effect(), &original);
+                        assert_eq!(candidate.strip_mutes().last(), Some(&gate));
+                        if !gate {
+                            return Err(DeliveryError::Rejected("live effect capacity".into()));
+                        }
+                        let mut confirmed = gain_receipt(candidate.revision(), 1)?.unwrap();
+                        confirmed.retained_rack = true;
+                        Ok(Some(confirmed))
+                    })
+                })
+                .unwrap();
+            assert!(sent);
+        };
+        pass.apply(MixerEdit::DuplicateEffect {
+            target: pass.entry("Master", 0),
+        });
+        publish(false);
+        pass.apply(MixerEdit::SetChannelGates {
+            target: master,
+            muted: Some(true),
+            solo: None,
+        });
+        publish(true);
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        let state = queue.lock();
+        assert_eq!(state.audible_rack.as_ref(), Some(&original));
+        assert_eq!(state.confirmed_mutes.last(), Some(&true));
+        assert_eq!(
+            state
+                .audible_graph
+                .as_ref()
+                .unwrap()
+                .strips
+                .last()
+                .unwrap()
+                .gate,
+            0.
+        );
+    }
+
+    #[test]
+    fn a_changed_cold_delay_waits_while_the_confirmed_master_mutes() {
+        use crate::engine::live::{Delivery, Write};
+        let mut pass = Pass::new(true);
+        let master = pass.channel("Master");
+        let queue = pass.player.live.as_ref().unwrap().queue();
+        let plan = pass.plan.clone();
+        let mut delivery = Delivery::default();
+        let log = Log::default();
+        let mut drain = |retain: bool, muted: bool| {
+            let mut sent = false;
+            delivery
+                .drain(&plan, &queue, |write| {
+                    let Write::Routing(update) = write else {
+                        panic!("expected routed update")
+                    };
+                    queue.deliver_routing_with(update, &log, |candidate, _| {
+                        sent = true;
+                        assert_eq!(candidate.retain_effect(), retain);
+                        assert_eq!(candidate.strip_mutes().last(), Some(&muted));
+                        if retain && !muted {
+                            Ok(None)
+                        } else {
+                            gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                        }
+                    })
+                })
+                .unwrap();
+            assert!(sent);
+        };
+        let code = include_str!("../../../../../rust/fixtures/live-delay.blue")
+            .split_once("<code>")
+            .unwrap()
+            .1
+            .split_once("</code>")
+            .unwrap()
+            .0;
+        let definition = |seconds: &str| EffectEdit::Definition {
+            name: "Delay".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: code.replace("0.04", seconds),
+            comments: String::new(),
+        };
+        pass.apply(MixerEdit::AddEffect {
+            channel: master.clone(),
+            tap: MixerTap::Post,
+            edits: vec![definition("0.04")],
+        });
+        drain(false, false);
+        let original = queue.lock().audible_rack.clone().unwrap();
+        assert!(original.processors[1].stateful.is_some());
+        pass.apply(MixerEdit::EditEffect {
+            target: pass.entry("Master", 1),
+            edits: vec![definition("0.08")],
+        });
+        drain(true, false);
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        pass.apply(MixerEdit::SetChannelGates {
+            target: master,
+            muted: Some(true),
+            solo: None,
+        });
+        drain(true, true);
+        let state = queue.lock();
+        assert_eq!(state.audible_rack.as_ref(), Some(&original));
+        assert_eq!(state.confirmed_mutes.last(), Some(&true));
+        assert_eq!(
+            state
+                .audible_graph
+                .as_ref()
+                .unwrap()
+                .strips
+                .last()
+                .unwrap()
+                .gate,
+            0.0
+        );
     }
 
     #[test]

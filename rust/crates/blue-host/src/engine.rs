@@ -644,6 +644,9 @@ pub enum MixerRouteControlKind {
 /// Native proof that a mixer publication completed an audible control block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MixerApplied {
+    /// The route was confirmed without retrying a rack refused for capacity.
+    /// The previous processor owners are still audible in that case.
+    pub retained_rack: bool,
     pub revision: u32,
     pub audible_revision: u64,
     pub sample_frame: u64,
@@ -867,6 +870,7 @@ impl EngineSession {
                 startup.post_site,
                 startup.master_pre_owner().map(str::to_owned),
                 startup.initial().clone(),
+                startup.cold_delay_layout(),
             )?;
             let gates = plan
                 .playback
@@ -923,6 +927,7 @@ impl EngineSession {
                 startup.strip_mutes().to_vec(),
                 startup.post_site,
                 startup.initial().clone(),
+                startup.cold_delay_layout(),
             )?;
             let mut session = Self::start_worker(
                 config,

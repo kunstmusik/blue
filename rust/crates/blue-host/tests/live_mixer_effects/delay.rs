@@ -1,5 +1,6 @@
 //! A sample-domain reference for the fixed Master Post order in live-delay.blue.
 //! No Csound, generated code, session slot numbers or receipt times in the model.
+mod cold;
 use super::{capture_config, edit};
 use blue_data::project::{MixerEdit, MixerTap, ProjectDocument};
 use blue_host::engine::EngineSession;
@@ -301,13 +302,23 @@ fn ringing_delays_survive_move_undo_redo_and_start_fresh_on_disk() {
         &reference(FRAMES, false, &observed, Fault::None),
     );
 
+    check_saved_gain_first(&doc, &engine, &dir.0);
+}
+
+// Both the reorder and the cold insertion study end with Gain, Delay,
+// Delay. Disk playback starts both delay lines empty at frame zero.
+fn check_saved_gain_first(
+    doc: &ProjectDocument,
+    engine: &std::path::Path,
+    folder: &std::path::Path,
+) {
     let xml = doc.project().unwrap().save_xml();
     let saved = load(&xml);
-    let path = dir.0.join("saved.csd");
-    let output = dir.0.join("saved.raw");
+    let path = folder.join("saved.csd");
+    let output = folder.join("saved.raw");
     fs::write(&path, saved.to_disk_csd().unwrap()).unwrap();
     let result = Command::new(engine)
-        .current_dir(&dir.0)
+        .current_dir(folder)
         .args(["--run-csound", "--", "--format=raw:double", "-o"])
         .arg(&output)
         .arg(path)

@@ -1,7 +1,9 @@
 //! Master Post controls must move the selected delay, even when the other
 //! end of the chain contains an identically named processor.
+mod insertion;
 use super::{
-    ProjectEditor, assert_history, click, key, menu, mixer, project_key, setup_with_xml_focus,
+    ProjectEditor, Workbench, assert_history, click, key, menu, mixer, project_key,
+    setup_with_xml_focus,
 };
 use crate::{
     engine::Player,
@@ -11,8 +13,12 @@ use crate::{
         server_playback::{capture, drive, finish},
     },
 };
-use gpui_kit::{self as gpui, TestAppContext, VisualTestContext};
-use std::time::{Duration, Instant};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 const STUDY: &str = include_str!("../../../../../rust/fixtures/live-delay.blue");
 const FIRST: &str = "mixer-entry-1-post-0";
@@ -49,24 +55,8 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
         )
     });
     assert!(controls.iter().any(|c| c.parameter_id == "study-gain"));
-    let playing = play.then(|| {
-        let player = capture(&shell, &mut view, &dir.path().join("delay.pcm"));
-        click_transport(&mut view, "blue-play");
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            drive(&mut view);
-            let p = cx.read(|cx| {
-                let p = player.read(cx);
-                assert!(p.active() && Instant::now() < deadline, "{}", p.messages());
-                p.elapsed()
-                    .is_some_and(|t| t >= 0.4)
-                    .then(|| p.score_token().unwrap())
-            });
-            if let Some(token) = p {
-                break (player, token);
-            }
-        }
-    });
+    let playing =
+        play.then(|| Performance::start(&shell, &mut view, &dir.path().join("delay.pcm")));
 
     let mut step = 0_u32;
     let mut check = |view: &mut VisualTestContext, cursor: usize, down: bool| {
@@ -95,25 +85,8 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
                 controls
             );
         });
-        if let Some((player, token)) = &playing {
-            let receipt =
-                format!("Live mixer revision {revision} · audible revision {step} at frame ");
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                drive(view);
-                let heard = cx.read(|cx| {
-                    let p = player.read(cx);
-                    assert!(
-                        p.active() && p.runs_score(token) && Instant::now() < deadline,
-                        "waiting for {receipt}: {}",
-                        p.messages()
-                    );
-                    p.messages().contains(&receipt)
-                });
-                if heard {
-                    break;
-                }
-            }
+        if let Some(performance) = &playing {
+            performance.wait(view, revision, step);
         }
     };
 
@@ -137,8 +110,8 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
     check(&mut view, 4, false);
     key(&mut view, "alt-down");
     check(&mut view, 5, true);
-    if let Some((player, _)) = playing {
-        let (status, log, _) = finish(&player, &mut view, 6.1);
+    if let Some(performance) = playing {
+        let (status, log, _) = finish(&performance.player, &mut view, 6.1);
         assert_eq!(status, "Finished", "{log}");
     }
     project_key(&mut view, "s");
@@ -172,5 +145,50 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
             samples != initial,
             "saved PCM still matches the startup order"
         );
+    }
+}
+
+struct Performance {
+    player: Entity<Player>,
+    token: Arc<AtomicBool>,
+}
+
+impl Performance {
+    fn start(shell: &Entity<Workbench>, view: &mut VisualTestContext, path: &Path) -> Self {
+        let player = capture(shell, view, path);
+        click_transport(view, "blue-play");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            drive(view);
+            let p = view.update(|_, cx| {
+                let p = player.read(cx);
+                assert!(p.active() && Instant::now() < deadline, "{}", p.messages());
+                p.elapsed()
+                    .is_some_and(|t| t >= 0.4)
+                    .then(|| p.score_token().unwrap())
+            });
+            if let Some(token) = p {
+                return Self { player, token };
+            }
+        }
+    }
+    fn wait(&self, view: &mut VisualTestContext, revision: u32, step: u32) {
+        let receipt = format!("Live mixer revision {revision} · audible revision {step} at frame ");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            drive(view);
+            let heard = view.update(|_, cx| {
+                let p = self.player.read(cx);
+                assert!(
+                    p.active() && p.runs_score(&self.token) && Instant::now() < deadline,
+                    "waiting for {receipt}: {}",
+                    p.messages()
+                );
+                p.messages().contains(&receipt)
+            });
+            if heard {
+                break;
+            }
+        }
     }
 }

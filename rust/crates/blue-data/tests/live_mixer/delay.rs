@@ -31,7 +31,7 @@ fn equal_delays_keep_distinct_startup_slots_for_either_move_and_history() {
     assert_eq!(left.stateful, right.stateful);
     assert!(!left.matches_owner(right));
     assert_eq!(gain.lanes.map(|lane| lane.gain), [0.5, 0.25]);
-    assert!(left.cold_definition().is_none());
+    assert_eq!(left.cold_definition(), right.cold_definition());
     for live in [&fixed.csd_text, &routed.csd_text] {
         for slot in [0, 2] {
             for instruction in [
@@ -81,7 +81,7 @@ fn equal_delays_keep_distinct_startup_slots_for_either_move_and_history() {
 }
 
 #[test]
-fn only_permutations_can_use_the_delay_rack() {
+fn retiring_an_owner_and_adding_a_copy_cannot_disguise_a_definition_edit() {
     let mut doc = routed_study();
     let plan = doc.to_realtime_engine_plan().unwrap();
     let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
@@ -110,17 +110,9 @@ fn only_permutations_can_use_the_delay_rack() {
     let mut duplicate = base.clone();
     duplicate.processors[0] = duplicate.processors[2].clone();
     assert!(!duplicate.preserves_stateful_owners(base));
-    let code = STUDY
-        .split_once("<code>")
-        .unwrap()
-        .1
-        .split_once("</code>")
-        .unwrap()
-        .0;
-    for change in [
-        MixerEdit::RemoveEntry {
-            target: key.clone(),
-        },
+    let code = delay_code();
+    let undo = edit(
+        &mut doc,
         MixerEdit::EditEffect {
             target: key.clone(),
             edits: vec![EffectEdit::Definition {
@@ -132,22 +124,37 @@ fn only_permutations_can_use_the_delay_rack() {
                 comments: String::new(),
             }],
         },
-    ] {
-        let undo = edit(&mut doc, change);
-        assert!(doc.live_mixer_candidate(&fixed).is_err());
-        assert!(
-            doc.live_mixer_routing_update(&routed)
-                .unwrap()
-                .retain_effect()
-        );
-        assert!(doc.to_disk_csd().is_ok());
-        doc.replay(&undo.inverse).unwrap();
-        assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *base);
-    }
-    assert!(doc.submit(ProjectOperation::Mixer(stale)).is_err());
-    let removed = edit(&mut doc, MixerEdit::RemoveEntry { target: key });
-    let added = add(&mut doc, MixerTap::Post, code);
+    );
     assert!(doc.live_mixer_candidate(&fixed).is_err());
+    assert!(
+        doc.live_mixer_routing_update(&routed)
+            .unwrap()
+            .retain_effect()
+    );
+    assert!(doc.to_disk_csd().is_ok());
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *base);
+    assert!(doc.submit(ProjectOperation::Mixer(stale)).is_err());
+    let removed = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: key.clone(),
+        },
+    );
+    let remaining = doc.live_mixer_candidate(&fixed).unwrap();
+    assert_eq!(remaining.processors, base.processors[1..]);
+    let projected = doc.live_mixer_routing_update(&routed).unwrap();
+    assert!(!projected.retain_effect());
+    assert_eq!(projected.effect(), &remaining);
+    let added = add(&mut doc, MixerTap::Post, code);
+    let replacement = doc.live_mixer_candidate(&fixed).unwrap();
+    let copy = &replacement.processors[2];
+    assert_ne!(copy.key, key);
+    assert_eq!(copy.stateful, base.processors[0].stateful);
+    assert_eq!(
+        doc.live_mixer_routing_update(&routed).unwrap().effect(),
+        &replacement
+    );
     doc.replay(&added.inverse).unwrap();
     doc.replay(&removed.inverse).unwrap();
     assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *base);
@@ -188,13 +195,7 @@ fn only_bounded_closed_stereo_delay_definitions_qualify() {
 #[test]
 fn startup_slots_are_independent_of_pre_and_reject_later_layout_changes() {
     let mut doc = load(&manual_pre_study(), "both");
-    let code = STUDY
-        .split_once("<code>")
-        .unwrap()
-        .1
-        .split_once("</code>")
-        .unwrap()
-        .0;
+    let code = delay_code();
     add(&mut doc, MixerTap::Post, code);
     let plan = doc.to_realtime_engine_plan().unwrap();
     let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
@@ -277,6 +278,16 @@ fn instrument_dependencies_cannot_bind_live_delays_to_ordinals_or_shadow_them() 
     assert_ne!(call, body);
     for (text, global) in [
         (call, ""),
+        (
+            format!(
+                "Sname strcat \"blue\", \"Effect0\"\nhand:OpcodeDef = opcoderef(Sname)\n{body}"
+            ),
+            "",
+        ),
+        (
+            format!("Sname strcat \"blue\", \"Effect0\"\nhand = opcoderef(Sname)\n{body}"),
+            "",
+        ),
         (
             body.clone(),
             "opcode delay, a, ai\naIn, iTime xin\nxout aIn\nendop",
@@ -362,5 +373,204 @@ fn audio_file_postprocessing_must_not_depend_on_an_effect_ordinal() {
         let plan = doc.to_realtime_engine_plan().unwrap();
         assert_eq!(doc.prepare_live_mixer_startup(&plan).is_ok(), ok);
         assert_eq!(doc.prepare_live_mixer_routing(&plan).is_ok(), ok);
+    }
+}
+
+/// Keep the exact same voices, clock and strip layout as the warm study.
+fn empty_study() -> ProjectDocument {
+    let mut xml = routed_xml();
+    let start = xml.find("<effect>").unwrap();
+    let end = xml[start..].find("</effectsChain>").unwrap() + start;
+    xml.replace_range(start..end, "");
+    load(&xml, "empty")
+}
+
+fn delay_code() -> &'static str {
+    STUDY
+        .split_once("<code>")
+        .unwrap()
+        .1
+        .split_once("</code>")
+        .unwrap()
+        .0
+}
+
+#[test]
+fn empty_rack_admits_a_private_cross_feedback_instrument_and_replays_the_same_authored_entry() {
+    let mut doc = empty_study();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    assert_eq!(fixed.cold_delay_layout(), Some((48_000, 64)));
+    assert_eq!(routed.cold_delay_layout(), fixed.cold_delay_layout());
+    assert!(!fixed.csd_text.contains("blueWarm"));
+    let before = doc.to_disk_csd().unwrap();
+    let code = delay_code().replacen("0.5, 0.04", "0.3750, 0.1250", 1);
+    let insert = add(&mut doc, MixerTap::Post, &code);
+    let owner = gain(doc.live_mixer_candidate(&fixed).unwrap());
+    let projected = doc.live_mixer_routing_update(&routed).unwrap();
+    assert!(!projected.retain_effect());
+    assert_eq!(projected.effect().processors, std::slice::from_ref(&owner));
+    let (name, body) = owner.cold_definition().unwrap();
+    assert_eq!(name, "blueRustMixerDelay");
+    assert_eq!(
+        body,
+        concat!(
+            ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n",
+            "aLeft init 0\naRight init 0\n",
+            "aTapL delay gaBlueMixerColdIn1 + aRight * 0.375, 0.125\n",
+            "aTapR delay gaBlueMixerColdIn2 + aLeft * 0.5, 0.04\n",
+            "aLeft = aTapL\naRight = aTapR\n",
+            "gaBlueMixerColdOut1 = gaBlueMixerColdIn1 + aLeft\n",
+            "gaBlueMixerColdOut2 = gaBlueMixerColdIn2 + aRight\n"
+        )
+    );
+    let disk = doc.to_disk_csd().unwrap();
+    assert_ne!(disk, before);
+    assert!(!disk.contains("gaBlueMixerCold"));
+    let xml = doc.project().unwrap().save_xml();
+    let reopened = load(&xml, "copy");
+    assert_eq!(reopened.to_disk_csd().unwrap(), disk);
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: owner.key.clone(),
+            enabled: false,
+        },
+    );
+    let disabled = gain(doc.live_mixer_candidate(&fixed).unwrap());
+    assert!(!disabled.enabled);
+    assert!(disabled.matches_owner(&owner));
+    doc.replay(&bypass.inverse).unwrap();
+    let redo = doc.replay(&insert.inverse).unwrap();
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
+    assert_eq!(doc.to_disk_csd().unwrap(), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(gain(doc.live_mixer_candidate(&fixed).unwrap()), owner);
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+}
+
+#[test]
+fn a_cold_delay_must_match_the_original_clock_and_the_original_opcode_environment() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPropertiesEdit};
+    let mut doc = empty_study();
+    let voice = doc.instrument_targets().remove(0);
+    let patch = doc.patch(
+        None,
+        ProjectEdit {
+            instrument: Some(InstrumentEdit {
+                target: voice.id,
+                text: voice.text.unwrap(),
+                global_orc: Some("opcode delay, a, ai\naIn, iTime xin\nxout aIn\nendop".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let edit = doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+    let shadow = doc.to_realtime_engine_plan().unwrap();
+    let blocked = doc.prepare_live_mixer_startup(&shadow).unwrap();
+    let blocked_routes = doc.prepare_live_mixer_routing(&shadow).unwrap();
+    assert_eq!(blocked.cold_delay_layout(), None);
+    doc.replay(&edit.inverse).unwrap();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    add(&mut doc, MixerTap::Post, delay_code());
+    assert!(doc.live_mixer_candidate(&blocked).is_err());
+    assert!(
+        doc.live_mixer_routing_update(&blocked_routes)
+            .unwrap()
+            .retain_effect()
+    );
+    for change in [
+        ProjectPropertiesEdit {
+            sample_rate: Some("44100".into()),
+            ..Default::default()
+        },
+        ProjectPropertiesEdit {
+            ksmps: Some("32".into()),
+            ..Default::default()
+        },
+    ] {
+        let patch = doc.project_properties_patch(change);
+        let edit = doc
+            .submit(ProjectOperation::ProjectProperties(patch))
+            .unwrap()
+            .unwrap();
+        assert!(doc.live_mixer_candidate(&fixed).is_err());
+        assert!(
+            doc.live_mixer_routing_update(&routed)
+                .unwrap()
+                .retain_effect()
+        );
+        doc.replay(&edit.inverse).unwrap();
+        assert!(doc.live_mixer_candidate(&fixed).is_ok());
+        assert!(
+            !doc.live_mixer_routing_update(&routed)
+                .unwrap()
+                .retain_effect()
+        );
+    }
+}
+
+#[test]
+fn an_unpublished_or_initially_disabled_delay_does_not_freeze_its_definition() {
+    for disabled in [false, true] {
+        let mut doc = empty_study();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+        add(&mut doc, MixerTap::Post, delay_code());
+        let target = gain(doc.live_mixer_candidate(&fixed).unwrap()).key;
+        if disabled {
+            edit(
+                &mut doc,
+                MixerEdit::SetEntryEnabled {
+                    target: target.clone(),
+                    enabled: false,
+                },
+            );
+        }
+        // UI comparison runs before delivery. Neither this comparison nor
+        // admitting an initially disabled entry creates a sounding owner.
+        let a = doc.live_mixer_routing_update(&routed).unwrap();
+        assert!(!a.retain_effect());
+        edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: target.clone(),
+                edits: vec![EffectEdit::Definition {
+                    name: "Delay".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: delay_code().replace("0.04", "0.08"),
+                    comments: String::new(),
+                }],
+            },
+        );
+        if disabled {
+            assert!(
+                !doc.live_mixer_routing_update(&routed)
+                    .unwrap()
+                    .retain_effect()
+            );
+            edit(
+                &mut doc,
+                MixerEdit::SetEntryEnabled {
+                    target,
+                    enabled: true,
+                },
+            );
+        }
+        let b = doc.live_mixer_routing_update(&routed).unwrap();
+        assert!(!b.retain_effect());
+        assert_eq!(b.effect(), &doc.live_mixer_candidate(&fixed).unwrap());
+        assert_ne!(
+            a.effect().processors[0].stateful,
+            b.effect().processors[0].stateful
+        );
+        assert!(!b.effect().preserves_stateful_owners(a.effect()));
     }
 }

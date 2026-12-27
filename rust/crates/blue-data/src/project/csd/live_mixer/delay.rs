@@ -1,5 +1,5 @@
-//! Stateful processors are admitted at startup only. The engine token stays
-//! attached to one local Opcode for the lifetime of the Mixer instrument.
+//! A delay starts in one local Opcode or enters later as a private Instr.
+//! Both own their feedback memory until the engine retires that token.
 use super::{BIND, BlueData, Effect, EnginePlan, Entry, LiveMixerCandidate};
 use crate::project::instrument::GENERIC;
 use std::fmt::Write;
@@ -18,6 +18,8 @@ pub(super) fn independent_sources(project: &BlueData) -> bool {
                 "opcode",
                 "compile",
                 "evalstr",
+                "opcoderef",
+                "OpcodeDef",
             ]
             .iter()
             .any(|word| code.contains(word))
@@ -59,7 +61,41 @@ struct Tap {
     seconds: f64,
 }
 
+/// Capture the original compilation even for an empty rack. Removing a
+/// shadowing UDO in the editor cannot remove it from a running orchestra.
+pub(super) fn startup_layout(project: &BlueData, plan: &EnginePlan) -> Option<(u32, u32)> {
+    if !independent_sources(project)
+        || plan.playback.csd_text.contains("gaBlueMixerCold")
+        || plan.stock_mixer_source != plan.playback.mixer_source_version()
+    {
+        return None;
+    }
+    Some((
+        project.properties.sample_rate.trim().parse().ok()?,
+        project.properties.ksmps.trim().parse().ok()?,
+    ))
+}
+
 impl LiveMixerDelay {
+    /// Rebuild this closed form from numeric fields. Both feedback reads
+    /// consume the previous block before either return lane is overwritten.
+    pub(super) fn emit_cold(&self, out: &mut String) {
+        let [left, right] = &self.taps;
+        writeln!(
+            out,
+            "aLeft init 0\n\
+             aRight init 0\n\
+             aTapL delay gaBlueMixerColdIn1 + aRight * {}, {}\n\
+             aTapR delay gaBlueMixerColdIn2 + aLeft * {}, {}\n\
+             aLeft = aTapL\n\
+             aRight = aTapR\n\
+             gaBlueMixerColdOut1 = gaBlueMixerColdIn1 + aLeft\n\
+             gaBlueMixerColdOut2 = gaBlueMixerColdIn2 + aRight",
+            left.feedback, left.seconds, right.feedback, right.seconds
+        )
+        .unwrap();
+    }
+
     /// A dry path plus independent delayed taps. Both feedback reads must
     /// precede both writes, so each reads the preceding control block.
     pub(super) fn qualify(project: &BlueData, fx: &Effect) -> Option<Self> {
@@ -150,20 +186,36 @@ impl LiveMixerCandidate {
         self.processors.iter().any(|p| p.stateful.is_some())
     }
 
-    /// Removing a delay and undoing that removal would need fresh state.
-    /// Allow only a permutation of the same owners and changes to their gates.
+    /// A live processor cannot change its clock or turn into a lane program.
+    pub fn matches_delay_layout(&self, layout: Option<(u32, u32)>) -> bool {
+        self.processors.iter().all(|p| {
+            p.stateful.as_ref().is_none_or(|delay| {
+                Some((delay.sample_rate, delay.block_size)) == layout
+                    && p.binding.is_none()
+                    && p.lanes == super::LiveMixerGain::lanes()
+            })
+        })
+    }
+
+    /// New identities can enter and old ones can retire. A surviving key
+    /// must still denote its original definition, regardless of bypass.
     pub fn preserves_stateful_owners(&self, previous: &Self) -> bool {
-        if !self.has_delay() && !previous.has_delay() {
+        self.preserves_confirmed_owners(previous.processors.iter())
+    }
+
+    pub(super) fn preserves_confirmed_owners<'a>(
+        &self,
+        previous: impl Iterator<Item = &'a super::LiveMixerProcessor> + Clone,
+    ) -> bool {
+        if !self.has_delay() && !previous.clone().any(|p| p.stateful.is_some()) {
             return true;
         }
-        self.processors.len() == previous.processors.len()
-            && self.processors.iter().enumerate().all(|(index, p)| {
-                !self.processors[..index].iter().any(|q| q.key == p.key)
-                    && previous
-                        .processors
-                        .iter()
-                        .any(|owner| owner.matches_owner(p))
-            })
+        self.processors.iter().enumerate().all(|(index, p)| {
+            !self.processors[..index].iter().any(|q| q.key == p.key)
+                && previous
+                    .clone()
+                    .all(|owner| owner.key != p.key || owner.matches_owner(p))
+        })
     }
 
     pub(super) fn emit_bind(

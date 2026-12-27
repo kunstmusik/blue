@@ -30,7 +30,7 @@ const SEND_OFFSET: u16 = 1024;
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
-    warm_source: Option<u64>,
+    delay_source: Option<u64>,
     pub graph: LiveMixerRoutingGraph,
     mutes: Vec<bool>,
     pub post_site: usize,
@@ -56,6 +56,10 @@ pub(in crate::project) struct Strips {
     shape: Mutex<(u32, Mixer)>,
     /// The last Master Post chain that the insert rack could take.
     rack: Mutex<LiveMixerCandidate>,
+    // Projection can precede admission or never reach the engine. Only the
+    // startup definitions are known here. Delivery checks later owners.
+    startup_rack: LiveMixerCandidate,
+    delay_layout: Option<(u32, u32)>,
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
 }
@@ -311,7 +315,8 @@ impl Strips {
             .master_post_chain(project)
             .ok()
             .filter(|_| rack.check_post_placement(doc).is_ok())
-            .filter(|candidate| candidate.preserves_stateful_owners(&rack))
+            .filter(|candidate| candidate.matches_delay_layout(self.delay_layout))
+            .filter(|candidate| candidate.preserves_stateful_owners(&self.startup_rack))
             .filter(|candidate| candidate.retains_writers(&rack));
         Ok(Staged {
             shape,
@@ -327,6 +332,11 @@ impl Strips {
 }
 
 impl LiveMixerRoutingStartup {
+    /// Sample rate and control block size for private delay admission.
+    pub fn cold_delay_layout(&self) -> Option<(u32, u32)> {
+        self.strips.delay_layout
+    }
+
     /// The authored mute is independent of a closed gate caused by Solo.
     /// Keep it with the accepted graph without changing the native wire.
     pub fn strip_mutes(&self) -> &[bool] {
@@ -335,7 +345,7 @@ impl LiveMixerRoutingStartup {
 
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
-            && super::valid_sources(plan, &self.csd_text, self.warm_source)
+            && super::valid_sources(plan, &self.csd_text, self.delay_source)
     }
 
     pub fn binding(&self) -> LiveMixerRoutingBinding {
@@ -473,24 +483,8 @@ impl LiveMixerRoutingStartup {
                 resolved: false,
             })
         });
-        // A projected removal may have been refused. Preserve the distinction
-        // between deletion and relocation until the host checks actual owners.
-        let mut outside_post = Vec::new();
-        for (slot, channel) in project.mixer.channels() {
-            for tap in [MixerTap::Pre, MixerTap::Post] {
-                if slot == MixerChannelSlot::Master && tap == MixerTap::Post {
-                    continue;
-                }
-                let keys = doc.identities.mixer_entry_keys(slot, tap);
-                for (entry, key) in channel.chains[tap.slot()].iter().zip(keys) {
-                    if matches!(entry, Entry::Effect(_)) {
-                        outside_post.push(doc.mixer_entry_id(*key));
-                    }
-                }
-            }
-        }
         Ok(LiveMixerRoutingCandidate {
-            outside_post: outside_post.into_boxed_slice(),
+            outside_post: doc.effects_outside_post(project),
             retained,
             mutes: staged.next.channels().map(|(_, ch)| ch.muted).collect(),
             graph: staged.publish(),
@@ -540,10 +534,19 @@ enum RetainSend {
 }
 
 impl LiveMixerRoutingCandidate {
-    /// Projection can run ahead of acknowledgement. Keep unrelated Send and
-    /// gate writes eligible even if an acknowledged effect moved off its site.
-    pub fn retain_relocated_effects<'a>(&mut self, mut confirmed: impl Iterator<Item = &'a str>) {
-        self.retain_effect |= confirmed.any(|key| self.outside_post.iter().any(|away| away == key));
+    /// Only confirmed owners can prevent a new definition from entering.
+    /// Keep unrelated routes and gates eligible. Return true if a definition
+    /// is waiting so the desktop can distinguish that from a successful edit.
+    pub fn retain_unavailable_effects<'a>(
+        &mut self,
+        confirmed: impl Iterator<Item = &'a super::LiveMixerProcessor> + Clone,
+    ) -> bool {
+        self.retain_effect |= confirmed
+            .clone()
+            .any(|owner| self.outside_post.iter().any(|away| away == &owner.key));
+        let changed = !self.retain_effect && !self.effect.preserves_confirmed_owners(confirmed);
+        self.retain_effect |= changed;
+        changed
     }
 
     /// The authored mute is independent of a closed gate caused by Solo.
@@ -843,6 +846,8 @@ impl ProjectDocument {
             document: self.document.clone(),
             shape: Mutex::new((self.revision, mixer.clone())),
             rack: Mutex::new(initial.clone()),
+            startup_rack: initial.clone(),
+            delay_layout: super::delay::startup_layout(project, plan),
             strip_keys: mixer
                 .channels()
                 .map(|(slot, _)| self.identities.mixer_channel_key(slot))
@@ -850,8 +855,7 @@ impl ProjectDocument {
             send_keys,
         });
         let startup = LiveMixerRoutingStartup {
-            warm_source: initial
-                .has_delay()
+            delay_source: (initial.has_delay() || strips.delay_layout.is_some())
                 .then(|| super::source_version(&csd_text)),
             csd_text,
             mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),

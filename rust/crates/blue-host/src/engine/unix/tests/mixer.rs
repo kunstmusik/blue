@@ -131,24 +131,22 @@ fn receipt(outcome: u8, generation: u64, audible: u64, request: u64, revision: u
 }
 
 pub(super) fn gain() -> LiveMixerCandidate {
-    LiveMixerCandidate {
-        processors: vec![LiveMixerProcessor {
-            key: "gain-test".into(),
-            enabled: true,
-            binding: None,
-            stateful: None,
-            lanes: [
-                LiveMixerLane {
-                    input: LiveMixerInput::Left,
-                    gain: 0.5,
-                },
-                LiveMixerLane {
-                    input: LiveMixerInput::Right,
-                    gain: 0.25,
-                },
-            ],
-        }],
-    }
+    LiveMixerCandidate::from(vec![LiveMixerProcessor {
+        key: "gain-test".into(),
+        enabled: true,
+        binding: None,
+        stateful: None,
+        lanes: [
+            LiveMixerLane {
+                input: LiveMixerInput::Left,
+                gain: 0.5,
+            },
+            LiveMixerLane {
+                input: LiveMixerInput::Right,
+                gain: 0.25,
+            },
+        ],
+    }])
 }
 
 fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
@@ -165,7 +163,9 @@ fn start_with(
         program(),
         None,
         Some(Preparation::LiveMixer(
-            LiveMixerPreparation::new("host-test", 1, 1, 0, None, initial).unwrap(),
+            LiveMixerPreparation::new("host-test", 1, 1, 0, None, initial, Some((48_000, 32)))
+                .unwrap()
+                .into_transport_fixture(),
         )),
     )
 }
@@ -291,8 +291,9 @@ fn live_mixer_recovery_uses_one_mutation_and_only_exact_proofs() {
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn undo_follows_only_the_confirmed_delay_order_after_a_lost_reply() {
     let mut doc = blue_data::project::ProjectDocument::default();
-    let xml = include_str!("../../../../../../fixtures/live-delay.blue");
-    assert!(doc.load_xml(xml, "study.blue", "host-test").ok);
+    let xml = include_str!("../../../../../../fixtures/live-delay.blue")
+        .replace("<ksmps>64</ksmps>", "<ksmps>32</ksmps>");
+    assert!(doc.load_xml(&xml, "study.blue", "host-test").ok);
     let plan = doc.to_realtime_engine_plan().unwrap();
     let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
     let original = startup.initial();

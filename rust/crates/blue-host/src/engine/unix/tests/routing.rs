@@ -373,6 +373,7 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
                 vec![false; 3],
                 5,
                 Default::default(),
+                None,
             )
             .unwrap(),
         )),
@@ -599,6 +600,7 @@ fn start_with_graph(
                 vec![false; 3],
                 5,
                 Default::default(),
+                None,
             )
             .unwrap(),
         )),
