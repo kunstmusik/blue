@@ -100,6 +100,7 @@ pub(crate) fn clip_control(
     revision: u64,
     run: u64,
     action: &ClipAction,
+    pending: &[u64],
 ) -> Vec<u8> {
     let mut bytes = Vec::new();
     owner_bytes(&mut bytes, owner);
@@ -110,7 +111,7 @@ pub(crate) fn clip_control(
     match action {
         ClipAction::Reserve(launches, grid, ready) => {
             bytes.push(*grid as u8);
-            bytes.push(if *ready { 2 } else { 0 });
+            bytes.push((u8::from(*ready) << 1) | (u8::from(!pending.is_empty()) << 2));
             bytes.extend_from_slice(&(launches.len() as u16).to_le_bytes());
             for launch in launches {
                 bytes.extend_from_slice(&launch.track_key.to_le_bytes());
@@ -155,6 +156,9 @@ pub(crate) fn clip_control(
         | ClipAction::Resume(_)
         | ClipAction::Park(_)
         | ClipAction::Stop => {}
+    }
+    for id in pending {
+        bytes.extend_from_slice(&id.to_le_bytes());
     }
     bytes
 }
@@ -1930,6 +1934,56 @@ mod tests {
             request(Request::SharedRead, &read(owner, 0xf000_0000_0000_0001)).unwrap(),
             fixture("read-after")
         );
+        let stop = ClipAction::StopClip {
+            track: 8,
+            instance: 0x8000_0000_0000_0002,
+        };
+        let returning = ClipAction::Reserve(
+            vec![crate::engine::ClipChange {
+                track_key: 7,
+                source: ClipSource::Score,
+                entry: crate::engine::ClipEntry::FromStart,
+            }],
+            crate::engine::ClipGrid::Immediate,
+            true,
+        );
+        for (name, action) in [("stop-clip", stop), ("prepared-return", returning)] {
+            let encode = |ids: &[u64]| {
+                clip_control(
+                    owner,
+                    u64::MAX - 1,
+                    0x0020_0000_0000_0007,
+                    0x8000_0000_0000_0015,
+                    &action,
+                    ids,
+                )
+            };
+            let mut original = encode(&[]);
+            assert_eq!(
+                request(Request::SharedControl, &original).unwrap(),
+                fixture(name)
+            );
+            if name == "prepared-return" {
+                original[42] |= 4;
+            }
+            original.extend_from_slice(&21u64.to_le_bytes());
+            assert_eq!(encode(&[21]), original);
+        }
+        let scene = ClipAction::Reserve(
+            [7, 8]
+                .map(|track_key| crate::engine::ClipChange {
+                    track_key,
+                    source: ClipSource::Stopped,
+                    entry: crate::engine::ClipEntry::FromStart,
+                })
+                .to_vec(),
+            crate::engine::ClipGrid::Immediate,
+            true,
+        );
+        let guarded = clip_control(owner, 22, 1, 3, &scene, &[0, 21]);
+        assert_eq!(guarded[42], 6);
+        assert_eq!(&guarded[73..81], &0u64.to_le_bytes());
+        assert_eq!(&guarded[81..], &21u64.to_le_bytes());
         let play = control(
             owner,
             u64::MAX - 1,

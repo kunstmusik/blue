@@ -575,6 +575,17 @@ Repeating that command cannot restart playback. A retry reuses the result or
 returns an expired identity. A rejected launch preserves the current voices.
 Other Tracks keep their current source and clock.
 
+The optional `runtime-score-shared-pending-fence-v1` capability protects
+a change against a pending reservation crossing after observation. With
+RESERVE flag `0x04`, append one little-endian u64 per change after all
+ordinary member bytes, in order. Zero leaves a member unguarded. At least
+one ID must be nonzero. STOP_CLIP can append a single nonzero u64 after
+the instance. Each nonzero ID must precede this command and still own
+the corresponding pending Track when consumed. Otherwise the audio
+thread rejects the whole command as STALE_SOURCE before mutation. Retry
+identity includes the guards. Legacy bytes are unchanged. A client needing
+this guard must refuse the action when the feature is absent.
+
 An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v6-negotiation-and-wire-format).
 
 Rejected Score revisions retain a typed cause. An exact publication lookup returns

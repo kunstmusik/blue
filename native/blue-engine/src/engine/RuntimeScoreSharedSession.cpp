@@ -40,7 +40,7 @@ bool sameSource(const RuntimeScoreSharedSource &a, const RuntimeScoreSharedSourc
 bool sameCommand(const RuntimeScoreSharedControl &a, const RuntimeScoreSharedControl &b) {
   return a.kind == b.kind && a.requiredAppliedRevision == b.requiredAppliedRevision &&
          a.runToken == b.runToken && a.positionBeat == b.positionBeat && a.boundedEndBeat == b.boundedEndBeat &&
-         a.clearBoundedEnd == b.clearBoundedEnd &&
+         a.clearBoundedEnd == b.clearBoundedEnd && a.expectedPending == b.expectedPending &&
          a.grid == b.grid && a.prepared == b.prepared && a.targetCommandId == b.targetCommandId && a.trackKeys == b.trackKeys &&
          a.expectedTrackKey == b.expectedTrackKey && a.expectedClipInstance == b.expectedClipInstance &&
          (!a.loop && !b.loop || a.loop && b.loop && a.loop->enabled == b.loop->enabled &&
@@ -49,7 +49,8 @@ bool sameCommand(const RuntimeScoreSharedControl &a, const RuntimeScoreSharedCon
           a.crossing->beat == b.crossing->beat && a.crossing->pass == b.crossing->pass) &&
          std::equal(a.changes.begin(), a.changes.end(), b.changes.begin(), b.changes.end(),
             [](const auto &x, const auto &y) {
-              return x.trackKey == y.trackKey && x.entry == y.entry && sameSource(x.source, y.source);
+              return x.trackKey == y.trackKey && x.entry == y.entry &&
+                     x.expectedPending == y.expectedPending && sameSource(x.source, y.source);
             });
 }
 
@@ -1604,6 +1605,25 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       auto &record = effect(result);
       releaseWhere([](const Voice &) { return true; }, &record);
       finishAudition(TxMode::Project);
+      continue;
+    }
+    // A pending launch can cross after the control thread's snapshot and
+    // restart the very same instance. Check membership before changing any
+    // voice or superseding any member of an atomic reservation.
+    const auto stillPending = [&](uint32_t key, uint64_t expected) {
+      if (!expected) return true;
+      for (const auto &group : state.groups) {
+        const auto &pending = group.result;
+        if (pending.identity != expected) continue;
+        return std::any_of(pending.members.begin(), pending.members.begin() + pending.memberCount,
+                           [key](const auto &member) { return member.trackKey == key; });
+      }
+      return false;
+    };
+    if ((request.kind == Kind::STOP_CLIP && !stillPending(request.expectedTrackKey, request.expectedPending)) ||
+        (request.kind == Kind::RESERVE && std::any_of(request.changes.begin(), request.changes.end(),
+            [&](const auto &change) { return !stillPending(change.trackKey, change.expectedPending); }))) {
+      reject(Code::STALE, Reason::STALE_SOURCE);
       continue;
     }
     if (request.kind == Kind::STOP_CLIP) {

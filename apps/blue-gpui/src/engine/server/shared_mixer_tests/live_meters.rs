@@ -11,7 +11,7 @@ fn a_defect_drops_peaks_without_allowing_stale_readings_to_return() {
             sequence,
             lanes: vec![[peak; 3]; count],
         };
-        publish_meters(&pass, Some(window), unavailable, &player.log);
+        publish_meters(&pass, Some(&window), unavailable, &player.log);
     };
     deliver(8, 4, 1., false);
     assert!(matches!(pass.consume(), MeterObservation::Data(frame) if frame.sequence == 8));
@@ -46,7 +46,7 @@ fn a_defect_drops_peaks_without_allowing_stale_readings_to_return() {
     assert_eq!(recovered.sequence, 13);
     assert_eq!(recovered.lanes[0].max_peak, 0.25);
     let next = pass.next().unwrap();
-    next.publish(MeterWindow {
+    next.publish(&MeterWindow {
         sequence: 1,
         lanes: vec![[0.5; 3]; 4],
     })

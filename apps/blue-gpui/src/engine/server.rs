@@ -182,7 +182,7 @@ impl Reporting<'_> {
         unavailable: bool,
     ) {
         if let Some(pass) = self.meters {
-            publish_meters(pass, meters, unavailable, self.log);
+            publish_meters(pass, meters.as_ref(), unavailable, self.log);
         }
     }
 }
@@ -192,7 +192,7 @@ impl Reporting<'_> {
 /// refused window is reported once it is logged.
 pub(super) fn publish_meters(
     pass: &MeterPass,
-    window: Option<blue_host::engine::MeterWindow>,
+    window: Option<&blue_host::engine::MeterWindow>,
     unavailable: bool,
     log: &Log,
 ) {
@@ -889,7 +889,7 @@ impl Request {
                             "Mixer meter readings unavailable for this pass.\n".as_bytes(),
                             self.log.clone(),
                         );
-                    } else if let Some(window) = state.meters
+                    } else if let Some(window) = state.meters.as_ref()
                         && let Err(reason) = meters.publish(window)
                     {
                         meters.invalidate();
@@ -2258,7 +2258,7 @@ mod tests {
             sequence: 1,
             lanes: vec![[0.25, 0.5, 0.5], [0.1, 0.2, 0.2]],
         };
-        publish_meters(&pass, Some(valid), false, &log);
+        publish_meters(&pass, Some(&valid), false, &log);
         assert!(matches!(
             pass.consume(),
             MeterObservation::Data(frame) if frame.sequence == 1
@@ -2274,7 +2274,7 @@ mod tests {
             sequence: 2,
             lanes: vec![[0.1, 0.2, 0.2]],
         };
-        publish_meters(&pass, Some(bad), false, &log);
+        publish_meters(&pass, Some(&bad), false, &log);
         assert!(matches!(
             pass.consume(),
             MeterObservation::Unavailable { .. }

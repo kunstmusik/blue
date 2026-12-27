@@ -1727,3 +1727,46 @@ fn mixed_scene_repeats_notes_and_two_readers_until_individual_and_global_stop() 
 fn mixed_scene_ready_checks_only_the_surviving_reservation_after_track_cancel() {
     check_ready_survivors(MIXED_SCENE);
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn observed_stop_releases_the_playing_clip_and_preserves_its_pending_relaunch() {
+    let mut graph = graph();
+    graph.tempo[0].bpm = 30.; // Eight seconds before the same instance restarts.
+    let root = Capture::new();
+    let mut session = EngineSession::prepare_clips(root.config("observed.pcm"), &graph, 1).unwrap();
+    let launch = ClipLaunch {
+        track_key: 1,
+        instance_id: 10,
+        entry: ClipEntry::FromStart,
+    };
+    let play = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let start = frame(&applied(&mut session, play));
+    state_after(&mut session, start + u64::from(RATE / 10));
+    let next = session
+        .reserve_clips(&[launch], ClipGrid::Bar, true)
+        .unwrap();
+    wait(&mut session, |state| {
+        (!state.commands_in_flight
+            && state.tracks[0]
+                .pending
+                .is_some_and(|p| p.command_id == next.id()))
+        .then_some(())
+    });
+    let observed = session.observe_clips().unwrap();
+    assert_eq!(observed.tracks[0].source, ClipSource::Clip(10));
+    assert_eq!(observed.tracks[0].pending.unwrap().command_id, next.id());
+    let stop = session.stop_observed_clip(1, 10, observed.clone()).unwrap();
+    assert!(matches!(
+        session.stop_observed_clip(1, 10, observed),
+        Err(DeliveryError::Fenced)
+    ));
+    let stopped = applied(&mut session, stop);
+    assert!(stopped.releases > 0);
+    let state = state_after(&mut session, frame(&stopped) + BLOCK * 3);
+    assert_eq!(state.tracks[0].source, ClipSource::Stopped);
+    assert_eq!(state.tracks[0].pending.unwrap().command_id, next.id());
+    session.stop().unwrap();
+}

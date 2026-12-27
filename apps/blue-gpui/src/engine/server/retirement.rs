@@ -49,7 +49,7 @@ impl Probe {
                     spawn_worker("controlled-score", p.generation.clone(), move || {
                         let publish = |elapsed, sequence| {
                             meters
-                                .publish(blue_host::engine::MeterWindow {
+                                .publish(&blue_host::engine::MeterWindow {
                                     sequence,
                                     lanes: vec![[0.25, 0.5, 0.5]],
                                 })

@@ -3026,3 +3026,9 @@ Launches keep a single Player and use existing Check Playback and Stop actions. 
 ## Phase 258d Private Machine clip voices
 
 [Managed input](../../../apps/blue-gpui/src/engine/input.rs) checks the complete batch before granting its owner. A private Machine instrument can appear in the compiled orchestra without becoming a public keyboard or Blue Live target. A mixed batch including a private number, fractional instance or numeric string is refused. Installed public and Track instruments still accept input. The targeted desktop run passed 66 checks with six opt-in cases skipped. The existing Clips presentation is unchanged. [Synthesis and playback](../csd-generation/evidence.md#phase-258d-private-machine-clip-voices) were verified separately. This does not qualify physical MIDI input or new visual comparisons.
+
+## Phase 258g Pending Clip controls
+
+The [launcher worker](../../../apps/blue-gpui/src/engine/server/launcher.rs) holds queued actions until the previous command is consumed, then compares observed activations. A pending quantized reservation can still be cancelled. The worker measures stalled consumption across successful polls and ends an unhealthy session at the timeout. A publication invalidates the previous poll even on refusal. The worker takes a new observation and services queued work before trying another publication. The meter path borrows the immutable reading and leaves its sequence available to the poll owner.
+
+Deterministic checks cover a delayed Stop on a reused instance, the surviving member of a partially cancelled scene, fast Stop, cancellation and repeated polls without retirement. [Native and host coverage](../host-execution/evidence.md#phase-258g-pending-clip-controls) separately exercises the interval after dispatch. No new controls or visual changes.

@@ -32,6 +32,7 @@ constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_PRIVATE_MACHINES_FEATURE 
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_MACHINE_AUTOMATION_FEATURE = "runtime-score-shared-machine-automation-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_STOCK_FEATURE = "runtime-score-shared-stock-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE = "runtime-score-shared-clear-end-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_PENDING_FENCE_FEATURE = "runtime-score-shared-pending-fence-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = "runtime-score-shared-clip-phase-v1";
 constexpr const char* BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE = "live-orchestra-v1";
 constexpr const char* BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE = "live-orchestra-structural-v1";

@@ -1092,7 +1092,7 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
         if (reader.remaining() < 4) return false;
         control.grid = static_cast<RuntimeScoreSharedGrid>(reader.byte());
         const auto flags = reader.byte();
-        if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH || flags > 3) return false;
+        if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH || flags > 7) return false;
         control.prepared = (flags & 2) != 0;
         if (flags & 1) {
             if (reader.remaining() < 18) return false;
@@ -1100,7 +1100,7 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
             if (!isBeat(control.crossing->beat)) return false;
         }
         const auto count = reader.u16();
-        if (count == 0 || count > RUNTIME_SCORE_MAX_CLIPS || reader.remaining() != count * 14u) return false;
+        if (count == 0 || count > RUNTIME_SCORE_MAX_CLIPS || reader.remaining() != count * ((flags & 4) ? 22u : 14u)) return false;
         std::unordered_set<uint32_t> keys;
         control.changes.reserve(count);
         for (uint16_t i = 0; i < count; ++i) {
@@ -1115,6 +1115,15 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
             }
             control.changes.push_back(change);
         }
+        if (flags & 4) {
+            bool guarded = false;
+            for (auto &change : control.changes) {
+                change.expectedPending = reader.u64();
+                if (change.expectedPending >= control.commandId) return false;
+                guarded |= change.expectedPending != 0;
+            }
+            if (!guarded) return false;
+        }
         break;
     }
     case RuntimeScoreSharedKind::STOP_ALL_CLIPS:
@@ -1123,10 +1132,14 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
         if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH) return false;
         break;
     case RuntimeScoreSharedKind::STOP_CLIP:
-        if (reader.remaining() != 12) return false;
+        if (reader.remaining() != 12 && reader.remaining() != 20) return false;
         control.expectedTrackKey = reader.u32();
         control.expectedClipInstance = reader.u64();
         if (!control.expectedTrackKey || !control.expectedClipInstance) return false;
+        if (reader.remaining()) {
+            control.expectedPending = reader.u64();
+            if (!control.expectedPending || control.expectedPending >= control.commandId) return false;
+        }
         break;
     case RuntimeScoreSharedKind::READY:
     case RuntimeScoreSharedKind::CANCEL:

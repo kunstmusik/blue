@@ -951,6 +951,7 @@ impl Peer<'_> {
     pub(super) fn command_clips(
         &mut self,
         action: ClipAction,
+        observed: Option<&ClipSessionState>,
         deadline: Instant,
     ) -> Result<ClipTicket, DeliveryError> {
         let Some(mut session) = self.clips.take() else {
@@ -961,7 +962,7 @@ impl Peer<'_> {
             action,
             ClipAction::Park(_) | ClipAction::StopAll(_) | ClipAction::Stop
         );
-        let result = self.submit_clip_command(&mut session, action, deadline);
+        let result = self.submit_clip_command(&mut session, action, observed, deadline);
         self.clips = Some(session);
         if retiring {
             self.meters.retire(Instant::now());
@@ -973,6 +974,7 @@ impl Peer<'_> {
         &mut self,
         session: &mut Session,
         action: ClipAction,
+        observed: Option<&ClipSessionState>,
         deadline: Instant,
     ) -> Result<ClipTicket, DeliveryError> {
         if session.tx.active_candidate.is_some() {
@@ -992,6 +994,10 @@ impl Peer<'_> {
         }
         let action = session.resolve_action(&before, action)?;
         session.validate_action(&before, clock, &action)?;
+        let pending = match observed {
+            Some(state) => pending_fence(state, &before, &action, self.pending_fence)?,
+            None => Vec::new(),
+        };
         let mut launch = false;
         if let Some(media) = &session.media {
             // A cancellation or superseding reservation can leave just Stop
@@ -1059,7 +1065,8 @@ impl Peer<'_> {
         session.next_id = id
             .checked_add(1)
             .ok_or_else(|| unresolved(EngineError::Protocol("Clip command IDs exhausted")))?;
-        let payload = wire::clip_control(session.owner, id, revision, before.run, &action);
+        let payload =
+            wire::clip_control(session.owner, id, revision, before.run, &action, &pending);
         let receipt = self
             .send_clip_request(
                 Request::SharedControl,
@@ -1141,12 +1148,12 @@ impl Peer<'_> {
         {
             self.stop_shared_audition(deadline)?;
         }
-        let ticket =
-            self.command_clips(ClipAction::Stop, deadline)
-                .map_err(|error| match error {
-                    DeliveryError::Unresolved(error) => error,
-                    other => EngineError::Performance(other.to_string()),
-                })?;
+        let ticket = self
+            .command_clips(ClipAction::Stop, None, deadline)
+            .map_err(|error| match error {
+                DeliveryError::Unresolved(error) => error,
+                other => EngineError::Performance(other.to_string()),
+            })?;
         loop {
             let state = self.clips_state(deadline)?;
             let applied = state
@@ -1570,6 +1577,63 @@ impl Session {
     }
 }
 
+/// The launcher is the sole control producer and polls before each job.
+/// With the queue retired, only an existing reservation can retrigger a
+/// Track before consumption. Carry those IDs through media checks and IPC.
+fn pending_fence(
+    observed: &ClipSessionState,
+    before: &Snapshot,
+    action: &ClipAction,
+    supported: bool,
+) -> Result<Vec<u64>, DeliveryError> {
+    if observed.run_token != before.run
+        || observed.commands_in_flight
+        || before
+            .clip_retirement
+            .is_none_or(|through| through < before.last_command)
+    {
+        return Err(DeliveryError::Fenced);
+    }
+    let check = |key| {
+        let old = observed
+            .tracks
+            .iter()
+            .find(|t| t.track_key == key)
+            .ok_or(DeliveryError::Fenced)?;
+        let now = before
+            .clip_tracks
+            .iter()
+            .find(|t| t.track_key == key)
+            .ok_or(DeliveryError::Fenced)?;
+        // The host reads from the last poll's record cursor. Even if the
+        // source is identical, a new member effect invalidates this gesture.
+        if old.source != now.source
+            || old.pending != now.pending
+            || before
+                .clip_records
+                .iter()
+                .any(|(_, packet, _)| packet.members.iter().any(|member| member.track_key == key))
+        {
+            return Err(DeliveryError::Fenced);
+        }
+        Ok(now.pending.map_or(0, |p| p.command_id))
+    };
+    let mut ids = match action {
+        ClipAction::Reserve(changes, ..) => changes
+            .iter()
+            .map(|change| check(change.track_key))
+            .collect::<Result<Vec<_>, _>>()?,
+        ClipAction::StopClip { track, .. } => vec![check(*track)?],
+        _ => return Err(DeliveryError::Fenced),
+    };
+    if ids.iter().all(|id| *id == 0) {
+        ids.clear();
+    } else if !supported {
+        return Err(DeliveryError::Unsupported);
+    }
+    Ok(ids)
+}
+
 fn same_beat(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= 8. * f64::EPSILON * expected.abs().max(1.)
 }
@@ -1756,6 +1820,241 @@ mod tests {
             issued: HashMap::new(),
             tx: SharedAuditionState::default(),
         }
+    }
+
+    fn poll() -> ClipSessionState {
+        use crate::engine::ClipTrackState;
+        let session = base_session();
+        ClipSessionState {
+            frame: 64,
+            run_token: 1,
+            beat: 0.,
+            pass: 0,
+            applied_revision: 1,
+            applied_wire_revision: 2,
+            limits: ClipLimits::default(),
+            retained_clips: vec![11],
+            commands_in_flight: false,
+            sample_rate: session.rate,
+            ksmps: session.quantum,
+            transport: ScheduledTransport::Playing,
+            score_participating: true,
+            audition_active: false,
+            loop_range: None,
+            tracks: vec![ClipTrackState {
+                track_key: 1,
+                source: ClipSource::Clip(11),
+                pending: None,
+                phase_frames: None,
+            }],
+            results: vec![],
+            effects: vec![],
+            output: vec![],
+            meters: None,
+            meters_unavailable: false,
+        }
+    }
+
+    #[test]
+    fn observed_commands_require_the_latest_poll_of_the_same_session() {
+        use crate::engine::{Command, test_engine_session};
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let mut first = test_engine_session(tx.clone());
+        let mut second = test_engine_session(tx);
+        let worker = std::thread::spawn(move || {
+            for turn in 0..4 {
+                if turn == 3 {
+                    let Command::PublishClipsRevision(_, _, answer) = rx.recv().unwrap() else {
+                        panic!("expected a publication")
+                    };
+                    answer.send(Err(DeliveryError::Fenced)).unwrap();
+                }
+                let Command::ClipsState(answer) = rx.recv().unwrap() else {
+                    panic!("unexpected command")
+                };
+                answer.send(Ok(poll())).unwrap();
+            }
+        });
+        let a = first.observe_clips().unwrap();
+        let b = first.observe_clips().unwrap();
+        let foreign = second.observe_clips().unwrap();
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../fixtures/scheduled-piano-roll.blue"),
+                "score.blue",
+                "poll"
+            )
+            .ok
+        );
+        let graph = doc.prepare_scheduled_score().unwrap().into();
+        assert!(matches!(
+            second.publish_clips_revision(graph, None),
+            Err(DeliveryError::Fenced)
+        ));
+        assert!(matches!(
+            second.stop_observed_clip(1, 11, foreign.clone()),
+            Err(DeliveryError::Fenced)
+        ));
+        let other = second.observe_clips().unwrap();
+        worker.join().unwrap();
+        for stale in [a, foreign, other] {
+            assert!(matches!(
+                first.stop_observed_clip(1, 11, stale),
+                Err(DeliveryError::Fenced)
+            ));
+        }
+        // Only this poll can reach the now-disconnected command channel.
+        assert!(matches!(
+            first.stop_observed_clip(1, 11, b.clone()),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        assert!(matches!(
+            first.stop_observed_clip(1, 11, b),
+            Err(DeliveryError::Fenced)
+        ));
+    }
+
+    #[test]
+    fn pending_fence_checks_the_second_snapshot_even_when_the_instance_is_reused() {
+        use crate::engine::{ClipChange, ClipGrid, ClipMember, ClipPending, ClipTrackState};
+        let session = base_session();
+        let mut observed = poll();
+        let mut before = Snapshot {
+            readiness: Readiness::Ready,
+            owner: session.owner,
+            accepted: 2,
+            applied: 2,
+            frame: 128,
+            last_command: 9,
+            run: 1,
+            beat: 0.1,
+            pass: 0,
+            transport: ScheduledTransport::Playing,
+            participating: true,
+            rate: session.rate,
+            quantum: session.quantum,
+            limits: session.limits,
+            commands: vec![],
+            overflow: false,
+            records: vec![],
+            track_keys: vec![1],
+            score_tracks_only: false,
+            score_readers: None,
+            clip_tracks: observed.tracks.clone(),
+            clip_retirement: Some(9),
+            retained_clips: vec![11],
+            clip_commands: vec![],
+            clip_records: vec![],
+        };
+        let stop = ClipAction::StopClip {
+            track: 1,
+            instance: 11,
+        };
+        let scene = |source| {
+            ClipAction::Reserve(
+                vec![ClipChange {
+                    track_key: 1,
+                    source,
+                    entry: ClipEntry::FromStart,
+                }],
+                ClipGrid::Immediate,
+                true,
+            )
+        };
+        assert!(
+            pending_fence(&observed, &before, &stop, false)
+                .unwrap()
+                .is_empty()
+        );
+        before.clip_retirement = Some(8);
+        assert!(matches!(
+            pending_fence(&observed, &before, &stop, true),
+            Err(DeliveryError::Fenced)
+        ));
+        before.clip_retirement = Some(9);
+        before.clip_records.push((
+            7,
+            ClipDetails {
+                proof: Receipt {
+                    kind: 8,
+                    code: ResultCode::Applied,
+                    identity: 9,
+                    run: 1,
+                    revision: 2,
+                    reason: 0,
+                    effective: Some((128, 1)),
+                },
+                crossing: None,
+                target: None,
+                loop_range: None,
+                members: vec![ClipMember {
+                    track_key: 1,
+                    source: ClipSource::Clip(11),
+                    entry_beat: 0.,
+                }],
+            },
+            0,
+        ));
+        for action in [
+            &stop,
+            &scene(ClipSource::Stopped),
+            &scene(ClipSource::Score),
+            &scene(ClipSource::Clip(11)),
+        ] {
+            assert!(matches!(
+                pending_fence(&observed, &before, action, true),
+                Err(DeliveryError::Fenced)
+            ));
+        }
+        before.clip_records[0].1.members[0].track_key = 2;
+        assert!(
+            pending_fence(&observed, &before, &stop, false)
+                .unwrap()
+                .is_empty()
+        );
+        observed.tracks[0].pending = Some(ClipPending {
+            command_id: 10,
+            source: ClipSource::Clip(11),
+            crossing: None,
+        });
+        assert!(matches!(
+            pending_fence(&observed, &before, &stop, true),
+            Err(DeliveryError::Fenced)
+        ));
+        before.last_command = 10;
+        before.clip_retirement = Some(10);
+        before.clip_records.clear();
+        observed.tracks.push(ClipTrackState {
+            track_key: 2,
+            source: ClipSource::Score,
+            pending: None,
+            phase_frames: None,
+        });
+        before.clip_tracks.clone_from(&observed.tracks);
+        let mixed = ClipAction::Reserve(
+            [2, 1]
+                .map(|track_key| ClipChange {
+                    track_key,
+                    source: ClipSource::Stopped,
+                    entry: ClipEntry::FromStart,
+                })
+                .to_vec(),
+            ClipGrid::Immediate,
+            true,
+        );
+        assert_eq!(
+            pending_fence(&observed, &before, &mixed, true).unwrap(),
+            vec![0, 10]
+        );
+        assert!(matches!(
+            pending_fence(&observed, &before, &stop, false),
+            Err(DeliveryError::Unsupported)
+        ));
+        assert_eq!(
+            pending_fence(&observed, &before, &stop, true).unwrap(),
+            vec![10]
+        );
     }
 
     #[test]

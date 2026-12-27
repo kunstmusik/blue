@@ -177,7 +177,7 @@ impl MeterPass {
         &self.layout.manifest
     }
 
-    pub(super) fn publish(&self, window: blue_host::engine::MeterWindow) -> Result<(), String> {
+    pub(super) fn publish(&self, window: &blue_host::engine::MeterWindow) -> Result<(), String> {
         let mut samples = self
             .samples
             .lock()
@@ -187,7 +187,9 @@ impl MeterPass {
             return Err("Stale or mismatched meter reading.".into());
         }
         samples.lanes.resize(count, MeterLane::default());
-        for (lane, [rms, peak, maximum]) in samples.lanes.iter_mut().zip(window.lanes) {
+        for (lane, [rms, peak, maximum]) in
+            samples.lanes.iter_mut().zip(window.lanes.iter().copied())
+        {
             *lane = MeterLane {
                 rms,
                 peak,

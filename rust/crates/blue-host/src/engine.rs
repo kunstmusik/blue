@@ -588,7 +588,11 @@ enum Command {
     StopSharedAudition(SyncSender<Result<(), EngineError>>),
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
     ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
-    Clips(ClipAction, SyncSender<Result<ClipTicket, DeliveryError>>),
+    Clips(
+        ClipAction,
+        Option<Arc<ClipSessionState>>,
+        SyncSender<Result<ClipTicket, DeliveryError>>,
+    ),
     PublishClipsRevision(
         Box<blue_data::project::PreparedClipScore>,
         Option<(f64, f64)>,
@@ -662,6 +666,18 @@ pub struct EngineSession {
     routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
     dropped: Arc<AtomicBool>,
+    latest_clip_poll: Option<Arc<ClipSessionState>>,
+}
+
+fn require_current_poll(
+    latest: Option<&Arc<ClipSessionState>>,
+    observed: &Arc<ClipSessionState>,
+) -> Result<(), DeliveryError> {
+    if latest.is_some_and(|state| Arc::ptr_eq(state, observed)) {
+        Ok(())
+    } else {
+        Err(DeliveryError::Fenced)
+    }
 }
 
 const MAX_CHANNELS: usize = 4096;
@@ -692,6 +708,28 @@ fn ordinary_pan_capacity_preserves_the_original_manual_catalog() {
     assert_eq!(plan.controls.len(), MAX_CHANNELS - added + 1);
 }
 
+#[cfg(test)]
+fn test_engine_session(commands: SyncSender<Command>) -> EngineSession {
+    EngineSession {
+        pass: Pass {
+            document: "test".into(),
+            revision: 1,
+            id: 1,
+        },
+        launch: String::new(),
+        commands,
+        fixed_locks: Default::default(),
+        automation_channels: Default::default(),
+        writable_controls: Default::default(),
+        manual_panners: Default::default(),
+        routing_binding: None,
+        routed_channels: Default::default(),
+        worker: None,
+        dropped: Arc::default(),
+        latest_clip_poll: None,
+    }
+}
+
 #[test]
 fn ordinary_pan_rejects_wrong_domains_and_automation_before_ipc() {
     let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue");
@@ -700,26 +738,11 @@ fn ordinary_pan_rejects_wrong_domains_and_automation_before_ipc() {
     let plan = doc.to_realtime_engine_plan().unwrap();
     let (commands, receiver) = std::sync::mpsc::sync_channel(1);
     drop(receiver); // A sent command would return Unresolved, not InvalidInput.
-    let mut session = EngineSession {
-        pass: Pass {
-            document: plan.document.clone(),
-            revision: plan.revision.into(),
-            id: 1,
-        },
-        launch: String::new(),
-        commands,
-        fixed_locks: Default::default(),
-        automation_channels: Default::default(),
-        writable_controls: plan
-            .ordinary_pan_channels()
-            .map(|(name, _)| name.to_owned())
-            .collect(),
-        manual_panners: Default::default(),
-        routing_binding: None,
-        routed_channels: Default::default(),
-        worker: None,
-        dropped: Arc::default(),
-    };
+    let mut session = test_engine_session(commands);
+    session.writable_controls = plan
+        .ordinary_pan_channels()
+        .map(|(name, _)| name.to_owned())
+        .collect();
     session.bind_panners(&plan);
     for (name, invalid) in [
         ("gk_blue_pan_mode_0", 1.5),
@@ -1358,6 +1381,7 @@ impl EngineSession {
             routing_binding: None,
             routed_channels: HashSet::new(),
             dropped,
+            latest_clip_poll: None,
         };
         session.launch = session.receive(started)?;
         Ok(session)
@@ -1629,6 +1653,7 @@ impl EngineSession {
         &mut self,
         score: &blue_data::project::ScheduledScore,
     ) -> Result<u64, EngineError> {
+        self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
@@ -1642,6 +1667,7 @@ impl EngineSession {
 
     /// Stop an active in-engine shared audition while keeping Project Audio parked/powered.
     pub fn stop_shared_audition(&mut self) -> Result<(), EngineError> {
+        self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
@@ -1865,8 +1891,17 @@ impl EngineSession {
         self.receive(receive)?
     }
 
+    /// Immutable authority for a single observed command. Retaining the
+    /// allocation here prevents modification, forgery or cross-session reuse.
+    pub fn observe_clips(&mut self) -> Result<Arc<ClipSessionState>, EngineError> {
+        let state = Arc::new(self.clips_state()?);
+        self.latest_clip_poll = Some(state.clone());
+        Ok(state)
+    }
+
     /// Read the launcher clock, authoritative Track sources and new effects.
     pub fn clips_state(&mut self) -> Result<ClipSessionState, EngineError> {
+        self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self.commands.send(Command::ClipsState(send)).is_err() {
             return Err(self.join().err().unwrap_or(EngineError::Worker));
@@ -1883,6 +1918,7 @@ impl EngineSession {
         score: blue_data::project::PreparedClipScore,
         loop_range: Option<(f64, f64)>,
     ) -> Result<u64, DeliveryError> {
+        self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
@@ -1935,6 +1971,27 @@ impl EngineSession {
         ready: bool,
     ) -> Result<ClipTicket, DeliveryError> {
         self.clips(ClipAction::Reserve(changes.to_vec(), grid, ready))
+    }
+
+    /// Submit from the launcher's most recent poll of this session. Compare
+    /// affected Tracks again on the host before sending the prepared scene.
+    pub fn reserve_observed_clip_changes(
+        &mut self,
+        changes: Vec<ClipChange>,
+        grid: ClipGrid,
+        observed: Arc<ClipSessionState>,
+    ) -> Result<ClipTicket, DeliveryError> {
+        self.clips_from(ClipAction::Reserve(changes, grid, true), Some(observed))
+    }
+
+    /// Stop only the activation observed in the launcher's latest session poll.
+    pub fn stop_observed_clip(
+        &mut self,
+        track: u32,
+        instance: u64,
+        observed: Arc<ClipSessionState>,
+    ) -> Result<ClipTicket, DeliveryError> {
+        self.clips_from(ClipAction::StopClip { track, instance }, Some(observed))
     }
 
     pub fn ready_clips(&mut self, ticket: &ClipTicket) -> Result<ClipTicket, DeliveryError> {
@@ -2014,8 +2071,24 @@ impl EngineSession {
     }
 
     fn clips(&mut self, action: ClipAction) -> Result<ClipTicket, DeliveryError> {
+        self.clips_from(action, None)
+    }
+
+    fn clips_from(
+        &mut self,
+        action: ClipAction,
+        observed: Option<Arc<ClipSessionState>>,
+    ) -> Result<ClipTicket, DeliveryError> {
+        if let Some(state) = &observed {
+            require_current_poll(self.latest_clip_poll.as_ref(), state)?;
+        }
+        self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
-        if self.commands.send(Command::Clips(action, send)).is_err() {
+        if self
+            .commands
+            .send(Command::Clips(action, observed, send))
+            .is_err()
+        {
             return Err(DeliveryError::Unresolved(
                 self.join().err().unwrap_or(EngineError::Worker),
             ));

@@ -891,6 +891,7 @@ struct Peer<'a> {
     track_media: Option<track_media::Session>,
     input_capable: bool,
     evaluation_capable: bool,
+    pending_fence: bool,
     audition_capable: bool,
     managed_input: Option<managed_input::Session>,
     events: Socket<'a>,
@@ -954,6 +955,7 @@ impl<'a> Peer<'a> {
             track_media: None,
             input_capable: false,
             evaluation_capable: false,
+            pending_fence: false,
             audition_capable: false,
             managed_input: None,
             events,
@@ -1153,6 +1155,7 @@ impl<'a> Peer<'a> {
         };
         self.input_capable = has("project-input-v1");
         self.evaluation_capable = has("project-evaluate-v1");
+        self.pending_fence = has("runtime-score-shared-pending-fence-v1");
         self.audition_capable = has("runtime-score-shared-audition-v1");
         let input_only = matches!(preparation, Some(Preparation::ManagedInput(_)));
         if input_only && !self.input_capable {
@@ -1549,8 +1552,8 @@ impl<'a> Peer<'a> {
                     }
                     continue;
                 }
-                Command::Clips(action, answer) => {
-                    let result = self.command_clips(action, deadline);
+                Command::Clips(action, observed, answer) => {
+                    let result = self.command_clips(action, observed.as_deref(), deadline);
                     if let Err(super::DeliveryError::Unresolved(error)) = result {
                         return Err(error);
                     }

@@ -132,7 +132,8 @@ pub(crate) struct LauncherStatus {
 }
 
 impl LauncherStatus {
-    pub(crate) fn observe_state(&mut self, state: ClipSessionState) {
+    pub(crate) fn observe_state(&mut self, state: impl Into<Arc<ClipSessionState>>) {
+        let state = state.into();
         if self
             .state
             .as_ref()
@@ -165,7 +166,7 @@ impl LauncherStatus {
                 }
             }
         }
-        self.state = Some(Arc::new(state));
+        self.state = Some(state);
     }
 
     fn audition_fence(&self) -> Option<(u64, u64)> {
@@ -1860,14 +1861,20 @@ impl Pass {
         self.idle || self.stint.is_some_and(|stint| stint != run_token)
     }
 
-    fn deliver(&mut self, state: &mut ClipSessionState, powered: bool, log: &Log) {
+    fn deliver(&mut self, state: &ClipSessionState, powered: bool, log: &Log) {
         // Readings that arrive with a new stint were published by the previous one.
-        if self.rotates(state.run_token) {
-            state.meters = None;
-            state.meters_unavailable = false;
-        }
+        let rotates = self.rotates(state.run_token);
         if let Some(current) = self.observe(state, powered) {
-            super::publish_meters(&current, state.meters.take(), state.meters_unavailable, log);
+            if rotates {
+                super::publish_meters(&current, None, false, log);
+            } else {
+                super::publish_meters(
+                    &current,
+                    state.meters.as_ref(),
+                    state.meters_unavailable,
+                    log,
+                );
+            }
         }
     }
 
@@ -1876,7 +1883,7 @@ impl Pass {
         self.show(Metering::Active(self.current.clone()));
         super::publish_meters(
             &self.current,
-            state.meters.take(),
+            state.meters.take().as_ref(),
             state.meters_unavailable,
             log,
         );
@@ -2166,17 +2173,25 @@ fn perform(
     };
     let mut last_clip_notice: Option<String> = None;
     let mut launches = VecDeque::new();
+    let mut retirement_since = None;
+    let mut repoll_after_publish = false;
     let mut pending_refresh: Option<refresh::ClipRefreshPrepared> = None;
     while !cancelled.load(Ordering::Acquire) {
         if let Some(channel) = &refresh_channel {
             channel.check()?;
         }
         queue.check()?;
-        let mut state = match session.clips_state() {
+        let state = match session.observe_clips() {
             Ok(state) => state,
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
             Err(error) => return Err(error.to_string().into()),
         };
+        check_retirement(
+            &mut retirement_since,
+            state.commands_in_flight,
+            Instant::now(),
+            startup_timeout,
+        )?;
         if live.is_some() && failed.observe(&state.output) {
             queue.notify(blue_data::project::EFFECT_FAILED);
         }
@@ -2184,7 +2199,7 @@ fn perform(
             capture(state.output.as_slice(), log.clone());
         }
         if let Some(pass) = &mut meters {
-            pass.deliver(&mut state, status.powered, log);
+            pass.deliver(&state, status.powered, log);
         }
         if let Some((plan, delivery)) = &mut live {
             delivery.flush(plan, &queue, &mut session, log)?;
@@ -2209,7 +2224,10 @@ fn perform(
         }
         // Defer publishing while any control command is still unconsumed in
         // the engine queue so we never race against a pending launch or stop.
-        if confirmation.is_none()
+        // A publication can consume effects and invalidates the poll even
+        // on refusal. Always service the inbox on the following fresh poll.
+        if !std::mem::take(&mut repoll_after_publish)
+            && confirmation.is_none()
             && !state.audition_active
             && !state.commands_in_flight
             && let Some(graph) = &mut graph_state
@@ -2229,9 +2247,10 @@ fn perform(
                     // Planning can overlap a new edit. Never retry a fenced
                     // revision after it has been superseded.
                     queue.check()?;
-                    match channel
-                        .try_publish(&prepared, || session.publish_clips_revision(score, None))?
-                    {
+                    match channel.try_publish(&prepared, || {
+                        repoll_after_publish = true;
+                        session.publish_clips_revision(score, None)
+                    })? {
                         refresh::Publication::Superseded => {}
                         refresh::Publication::Applied => {
                             status.bindings = graph
@@ -2300,6 +2319,9 @@ fn perform(
         status.audition_active = state.audition_active;
         status.results = reports.iter().map(|entry| entry.result.clone()).collect();
         status.observe_state(state);
+        if repoll_after_publish {
+            continue;
+        }
         if let Some(channel) = &refresh_channel {
             channel.check()?;
         }
@@ -2464,6 +2486,22 @@ fn perform(
     Ok(())
 }
 
+// A responsive IPC peer need not have a functioning audio thread. Bound
+// the entire wait, including otherwise successful polls, then reap the pass.
+fn check_retirement(
+    since: &mut Option<Instant>,
+    in_flight: bool,
+    now: Instant,
+    timeout: Duration,
+) -> Result<(), LauncherError> {
+    if !in_flight {
+        *since = None;
+    } else if now.duration_since(*since.get_or_insert(now)) >= timeout {
+        return Err("Blue Engine did not consume a Clip command. Start playback again.".into());
+    }
+    Ok(())
+}
+
 enum Dispatch {
     Ready(Job),
     Deferred,
@@ -2507,6 +2545,16 @@ fn next_command(
     refresh: Option<&ClipRefreshChannel>,
     status: &LauncherStatus,
 ) -> Result<Dispatch, LauncherError> {
+    // Admission can precede the first snapshot showing the new pending
+    // or applied members. Keep the inbox intact until that audio boundary.
+    // Retirement does not wait for a quantized crossing.
+    if status
+        .state
+        .as_ref()
+        .is_some_and(|state| state.commands_in_flight)
+    {
+        return Ok(Dispatch::Idle);
+    }
     let waiting =
         || refresh.is_some_and(|channel| channel.requested() > status.clip_refresh_revision);
     if let Some(launch) = launches.pop_front_if(|launch| {
@@ -2793,6 +2841,7 @@ fn submit(
     graph: Option<&ClipGraphState>,
     command: &LauncherCommand,
 ) -> Result<ClipTicket, DeliveryError> {
+    let observed = || status.state.clone().ok_or(DeliveryError::Fenced);
     let bind = |id: &str| {
         status
             .bindings
@@ -2831,17 +2880,17 @@ fn submit(
                     }),
                 })
                 .collect::<Result<Vec<_>, DeliveryError>>()?;
-            session.reserve_clip_changes(&changes, *grid, true)
+            session.reserve_observed_clip_changes(changes, *grid, observed()?)
         }
         LauncherCommand::StopClip(id) => {
             if let Some((track_key, instance_id)) = graph
                 .zip(status.state.as_deref())
                 .and_then(|(graph, state)| graph.sounding_instance_for(id, state))
             {
-                session.stop_clip(track_key, instance_id)
+                session.stop_observed_clip(track_key, instance_id, observed()?)
             } else {
                 let binding = bind(id)?;
-                session.stop_clip(binding.track_key, binding.instance_id)
+                session.stop_observed_clip(binding.track_key, binding.instance_id, observed()?)
             }
         }
         LauncherCommand::StopAll(grid) => session.stop_all_clips(*grid),
@@ -2862,7 +2911,18 @@ fn submit(
                 _ => session.park_shared_score(run),
             }
         }
-        LauncherCommand::Return(tracks, grid) => session.return_tracks(tracks, *grid),
+        LauncherCommand::Return(tracks, grid) => session.reserve_observed_clip_changes(
+            tracks
+                .iter()
+                .map(|&track_key| ClipChange {
+                    track_key,
+                    source: ClipSource::Score,
+                    entry: ClipEntry::FromStart,
+                })
+                .collect(),
+            *grid,
+            observed()?,
+        ),
         LauncherCommand::Seek(beat) => session.seek_shared_score(*beat),
         LauncherCommand::Loop(range) => session.set_shared_loop(*range),
         LauncherCommand::Cancel(request) | LauncherCommand::CancelTrack(request, _) => {
@@ -3168,6 +3228,104 @@ mod tests {
             meters: None,
             meters_unavailable: false,
         }));
+    }
+
+    #[test]
+    fn retirement_timeout_spans_successful_polls_but_not_quantized_waits() {
+        let mut since = None;
+        let start = Instant::now();
+        let bound = Duration::from_secs(2);
+        let mut poll =
+            |ms, busy| check_retirement(&mut since, busy, start + Duration::from_millis(ms), bound);
+        assert!(poll(0, true).is_ok());
+        assert!(poll(1900, true).is_ok());
+        assert!(poll(1999, false).is_ok());
+        assert!(poll(5000, false).is_ok());
+        assert!(poll(5010, true).is_ok());
+        assert!(poll(7009, true).is_ok());
+        assert!(poll(7010, true).is_err());
+    }
+
+    #[test]
+    fn worker_waits_for_consumption_before_a_fast_stop_or_cancellation() {
+        let doc = document();
+        let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 1);
+        let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        state.transport = ScheduledTransport::Playing;
+        state.tracks.push(blue_host::engine::ClipTrackState {
+            track_key: 1,
+            source: ClipSource::Clip(11),
+            pending: None,
+            phase_frames: None,
+        });
+        handle.latest.bindings = Arc::from([LauncherBinding {
+            clip_id: "low".into(),
+            track_key: 1,
+            instance_id: 11,
+            retained_instances: Arc::from([]),
+        }]);
+        let old = handle
+            .queue(&doc, LauncherCommand::StopClip("low".into()))
+            .unwrap();
+        let mut reports = VecDeque::new();
+        let mut launches = VecDeque::new();
+        let mut worker = handle.latest.clone();
+        observe_run(&mut handle, 1);
+        let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        state.transport = ScheduledTransport::Playing;
+        state.tracks = worker.state.as_ref().unwrap().tracks.clone();
+        state.commands_in_flight = true;
+        let next = |reports: &mut VecDeque<Report>,
+                    launches: &mut VecDeque<DeferredLaunch>,
+                    status: &LauncherStatus| {
+            next_command(&pending, launches, reports, None, status).unwrap()
+        };
+        assert!(matches!(
+            next(&mut reports, &mut launches, &handle.latest),
+            Dispatch::Idle
+        ));
+        assert!(reports.is_empty());
+        Arc::make_mut(&mut worker.activations).insert(1, (64, 1));
+        assert!(matches!(
+            next(&mut reports, &mut launches, &worker),
+            Dispatch::Deferred
+        ));
+        assert_eq!(reports[0].result.request, old);
+        assert_eq!(reports[0].result.code, ClipResultCode::Cancelled);
+
+        // A pending launch on another Track is not an unconsumed command.
+        handle.latest.activations = worker.activations.clone();
+        let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        state.commands_in_flight = false;
+        state.tracks.push(blue_host::engine::ClipTrackState {
+            track_key: 2,
+            source: ClipSource::Score,
+            pending: Some(blue_host::engine::ClipPending {
+                command_id: 22,
+                source: ClipSource::Clip(12),
+                crossing: None,
+            }),
+            phase_frames: None,
+        });
+        handle.latest.results.push(LauncherResult {
+            request: 9,
+            native_id: Some(22),
+            code: ClipResultCode::Reserved,
+            message: None,
+        });
+        let stop = handle
+            .queue(&doc, LauncherCommand::StopClip("low".into()))
+            .unwrap();
+        let cancel = handle
+            .queue(&doc, LauncherCommand::CancelTrack(9, 2))
+            .unwrap();
+        for expected in [stop, cancel] {
+            assert!(
+                matches!(next(&mut reports, &mut launches, &handle.latest), Dispatch::Ready(job) if job.id == expected)
+            );
+        }
     }
 
     #[test]
@@ -4504,7 +4662,7 @@ mod tests {
         let first = pass
             .observe(&state(ScheduledTransport::Playing, 1), false)
             .unwrap();
-        first.publish(window(1)).unwrap();
+        first.publish(&window(1)).unwrap();
         let first_id = match first.consume() {
             crate::engine::MeterObservation::Data(frame) => frame.pass,
             other => panic!("expected data frame, got {other:?}"),
@@ -4548,7 +4706,7 @@ mod tests {
             other => panic!("expected unavailable powered pass, got {other:?}"),
         };
         assert_eq!(powered_id.pass, 3);
-        powered.publish(window(2)).unwrap();
+        powered.publish(&window(2)).unwrap();
         let replayed = pass
             .observe(&state(ScheduledTransport::Playing, 4), true)
             .unwrap();
@@ -4593,7 +4751,7 @@ mod tests {
         rotating.meters = Some(window(4));
         rotating.meters_unavailable = true;
         let log = Log::default();
-        pass.deliver(&mut rotating, true, &log);
+        pass.deliver(&rotating, true, &log);
         let Metering::Active(fifth) = observation.lock().unwrap().meters.clone() else {
             panic!("expected an active pass");
         };
@@ -4610,7 +4768,8 @@ mod tests {
         );
         let mut next = state(ScheduledTransport::Playing, 5);
         next.meters = Some(window(5));
-        pass.deliver(&mut next, true, &log);
+        pass.deliver(&next, true, &log);
+        assert_eq!(next.meters.as_ref().unwrap().sequence, 5);
         assert!(matches!(
             fifth.consume(),
             crate::engine::MeterObservation::Data(frame) if frame.sequence == 5
