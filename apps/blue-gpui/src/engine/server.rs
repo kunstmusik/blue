@@ -241,7 +241,7 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
         if let Some(schedule) = &self.schedule {
-            schedule.cancel_assignment();
+            schedule.cancel_publications();
         }
         if let Some(worker) = &self.worker {
             worker.thread().unpark();

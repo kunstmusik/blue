@@ -10,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     base::Tabs,
     component::{
-        Disableable, Icon,
+        Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
     },
     prelude::FluentBuilder,
@@ -29,36 +29,34 @@ struct Composition {
     _subscriptions: [Subscription; 2],
 }
 
+struct Body {
+    input: EntityId,
+    text: String,
+    _watch: Subscription,
+}
+
 pub(in crate::workbench) struct Apply {
     project: Entity<ProjectEditor>,
     player: Entity<Player>,
+    body: Option<Body>,
     status: Status,
+    busy: bool,
     dismissed: bool,
     composition: Option<Composition>,
+    action_focus: FocusHandle,
+    press: Option<(Option<KeyboardButton>, Request)>,
 }
 
 pub(super) enum Request {
     Publish {
+        input: EntityId,
+        text: Option<String>,
+        prompt: Option<u64>,
         editor_revision: u64,
         document_revision: u32,
         pass: Arc<AtomicBool>,
     },
     Output,
-}
-
-impl Request {
-    // Pin the input at activation, not at render time. The body can change
-    // while the detached window's event is waiting to reach its Workbench.
-    pub(super) fn capture(project: &ProjectEditor, player: &Player) -> Option<Self> {
-        if project.prompt_active() {
-            return None;
-        }
-        Some(Self::Publish {
-            editor_revision: project.editor_revision(),
-            document_revision: project.document()?.revision(),
-            pass: player.track_apply_run()?,
-        })
-    }
 }
 
 impl EventEmitter<Request> for Orchestra {}
@@ -70,51 +68,137 @@ fn enabled(status: &Status) -> bool {
     )
 }
 
-fn status(player: &Player, project: &ProjectEditor, track: &str, cx: &App) -> Status {
-    project.document().map_or(Status::Unavailable, |doc| {
-        let status = player.track_apply_status(doc, track);
-        // A confirmation applies to the committed body. A new draft is
-        // still pending, but it cannot unlock an in-flight request.
-        if matches!(status, Status::Current | Status::Applied)
-            && let Some(body) = project.editor_of(track, InstrumentTab::Body)
-            && let Some(text) = project.row_of(track).and_then(|row| row.text.as_deref())
-            && body.read(cx).text() != text
-        {
-            Status::Pending
-        } else {
-            status
+impl Apply {
+    fn ready(&self) -> bool {
+        !self.busy && enabled(&self.status)
+    }
+
+    fn status(&self, track: &str, cx: &App) -> (Status, bool) {
+        let project = self.project.read(cx);
+        let committed = project.row_of(track).and_then(|row| row.text.as_deref());
+        match (project.document(), committed, &self.body) {
+            (Some(doc), Some(text), Some(body)) => self
+                .player
+                .read(cx)
+                .track_draft_status(doc, track, text, &body.text),
+            _ => (Status::Unavailable, false),
         }
-    })
+    }
 }
 
 impl Orchestra {
-    fn request_track_apply(&mut self, cx: &mut Context<Self>) {
+    // Undo and discard can replace the input or refresh it without a user
+    // Change event. Keep one observation per detached editor, never per tick.
+    fn observe_track_body(&mut self, cx: &mut Context<Self>) {
         let (Some(apply), Some(track)) = (&mut self.track_apply, &self.track) else {
             return;
         };
-        if !enabled(&apply.status) || apply.composition.is_some() {
+        let input = apply
+            .project
+            .read(cx)
+            .editor_of(track, InstrumentTab::Body)
+            .cloned();
+        if apply.body.as_ref().map(|b| b.input) != input.as_ref().map(|i| i.entity_id()) {
+            apply.body = input.map(|editor| Body {
+                input: editor.entity_id(),
+                text: editor.read(cx).text().to_string(),
+                _watch: cx.observe(&editor, |view, input, cx| {
+                    let Some(body) = view.track_apply.as_mut().and_then(|a| a.body.as_mut()) else {
+                        return;
+                    };
+                    if body.input != input.entity_id() {
+                        return;
+                    }
+                    let editor = input.read(cx);
+                    if !editor.is_composing() && editor.text() != body.text.as_str() {
+                        body.text = editor.text().to_string();
+                        view.refresh_apply(cx);
+                    }
+                }),
+            });
+        }
+        self.refresh_apply(cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn track_action_focus(&self) -> FocusHandle {
+        self.track_apply.as_ref().unwrap().action_focus.clone()
+    }
+
+    pub(super) fn capture_track_apply(&self, window: &mut Window, cx: &mut App) -> Option<Request> {
+        let apply = self.track_apply.as_ref()?;
+        if !apply.ready() || apply.composition.is_some() || window.has_active_dialog(cx) {
+            return None;
+        }
+        let project = apply.project.read(cx);
+        if project.prompt_active() {
+            return None;
+        }
+        let input = project.editor_of(self.track.as_ref()?, InstrumentTab::Body)?;
+        let body = input.read(cx);
+        Some(Request::Publish {
+            input: input.entity_id(),
+            // Only a preedit already active at press may finish after activation.
+            text: (!body.is_composing()).then(|| body.text().to_string()),
+            prompt: project.prompt_epoch(),
+            editor_revision: project.editor_revision(),
+            document_revision: project.document()?.revision(),
+            pass: apply.player.read(cx).track_apply_run()?,
+        })
+    }
+
+    fn request_track_apply(
+        &mut self,
+        mut request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(apply), Some(track)) = (&mut self.track_apply, &self.track) else {
+            return;
+        };
+        if !apply.ready() || apply.composition.is_some() || window.has_active_dialog(cx) {
             return;
         }
         let project = apply.project.read(cx);
         let Some(body) = project.editor_of(track, InstrumentTab::Body).cloned() else {
             return;
         };
-        let Some(mut request) = Request::capture(project, apply.player.read(cx)) else {
+        let Request::Publish {
+            input,
+            text,
+            editor_revision,
+            prompt,
+            pass,
+            ..
+        } = &mut request
+        else {
             return;
         };
+        if body.entity_id() != *input
+            || project.prompt_epoch() != *prompt
+            || project.prompt_active()
+            || project.editor_revision() != *editor_revision
+            || !apply
+                .player
+                .read(cx)
+                .track_apply_run()
+                .is_some_and(|current| Arc::ptr_eq(&current, pass))
+        {
+            return;
+        }
         if !body.read(cx).is_composing() {
-            cx.emit(request);
+            if text.is_some() {
+                cx.emit(request);
+            }
+            return;
+        }
+        if text.is_some() {
             return;
         }
         // Kit reports one Change on commitment and none for a cancelled
         // preedit. Observe just this editor until unmark, then require exactly
         // that one draft change. Dropping the view or its pass drops the wait.
-        if let Request::Publish {
-            editor_revision, ..
-        } = &mut request
-        {
-            *editor_revision += 1;
-        }
+        *editor_revision += 1;
         let token = Rc::new(());
         let listener = token.clone();
         let change = cx.subscribe(
@@ -137,9 +221,12 @@ impl Orchestra {
             if source.read(cx).is_composing() {
                 return;
             }
-            let Some((token, request)) = waiting.take() else {
+            let Some((token, mut request)) = waiting.take() else {
                 return;
             };
+            if let Request::Publish { text, .. } = &mut request {
+                *text = Some(source.read(cx).text().to_string());
+            }
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 _ = owner.update(cx, move |view, cx| {
@@ -181,8 +268,9 @@ impl Orchestra {
 
     fn refresh_apply(&mut self, cx: &mut Context<Self>) {
         if let (Some(apply), Some(track)) = (&mut self.track_apply, &self.track) {
-            let next = status(apply.player.read(cx), apply.project.read(cx), track, cx);
-            if !enabled(&next)
+            let (next, busy) = apply.status(track, cx);
+            if busy
+                || !enabled(&next)
                 || apply.composition.as_ref().is_some_and(|waiting| {
                     apply
                         .project
@@ -193,7 +281,8 @@ impl Orchestra {
             {
                 apply.composition = None;
             }
-            if next != apply.status {
+            if next != apply.status || busy != apply.busy {
+                apply.busy = busy;
                 apply.status = next;
                 apply.dismissed = false;
                 cx.notify();
@@ -212,28 +301,62 @@ impl Orchestra {
         let (Some(track), Some(apply)) = (&self.track, &self.track_apply) else {
             return panel.child(tabs);
         };
-        let ready = enabled(&apply.status);
+        let ready = apply.ready();
         let shortcut = if cfg!(target_os = "macos") {
             "Cmd+Shift+Enter"
         } else {
             "Ctrl+Shift+Enter"
         };
-        let (color, message) = match &apply.status {
-            Status::Applying => (palette::PRIMARY, "Applying…"),
-            Status::Unavailable => (palette::MUTED, "Project audio status is unavailable."),
-            Status::Current => (palette::MUTED, "Current"),
-            Status::Pending => (palette::PRIMARY, "Edited"),
-            Status::Applied => (palette::MUTED, "Applied"),
-            Status::Failed(reason) => (palette::DANGER, reason.as_str()),
-            Status::NeedsPlay(reason) | Status::Delayed(reason) => {
-                (palette::MUTED, reason.as_str())
-            }
+        let (badge, selector, color, message) = match &apply.status {
+            Status::Applying => (
+                "Applying",
+                "track-apply-applying",
+                palette::PRIMARY,
+                "Waiting for the audio engine.",
+            ),
+            Status::Unavailable => (
+                "",
+                "",
+                palette::MUTED,
+                "Project audio status is unavailable.",
+            ),
+            Status::Current => ("", "", palette::MUTED, "Current"),
+            Status::Pending => (
+                "Modified",
+                "track-apply-modified",
+                palette::PRIMARY,
+                if apply.busy {
+                    "Wait for the previous Apply to finish."
+                } else {
+                    "Apply the edited body to future notes."
+                },
+            ),
+            Status::Applied => ("", "", palette::MUTED, "Applied"),
+            Status::Failed(reason) => (
+                "Failed",
+                "track-apply-failed",
+                palette::DANGER,
+                reason.as_str(),
+            ),
+            Status::NeedsPlay(reason) => (
+                "Next Play",
+                "track-apply-next-play",
+                palette::MUTED,
+                reason.as_str(),
+            ),
+            Status::Delayed(reason) => (
+                "Applying",
+                "track-apply-applying",
+                palette::MUTED,
+                reason.as_str(),
+            ),
         };
         let control = Button::new("track-apply")
             .ghost()
             .compact()
             .flex_none()
             .debug_selector(|| "track-apply".into())
+            .track_focus(&apply.action_focus)
             .accessibility_label("Apply to Audio")
             .w(unit(28.))
             .h(unit(28.))
@@ -241,15 +364,66 @@ impl Orchestra {
             .text_color(rgb(color))
             .tooltip(format!("Apply to Audio   {shortcut}\n{message}"))
             .disabled(!ready)
-            .on_click(cx.listener(|view, _, _, cx| view.request_track_apply(cx)));
+            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                let key = match event {
+                    ClickEvent::Keyboard(event) => Some(event.button),
+                    ClickEvent::Mouse(_) => None,
+                    ClickEvent::Touch(_) => return,
+                };
+                if let Some((pressed, request)) = view
+                    .track_apply
+                    .as_mut()
+                    .and_then(|apply| apply.press.take())
+                    && pressed == key
+                {
+                    view.request_track_apply(request, window, cx);
+                }
+            }));
+        // GPUI activates on release. Never retarget a held button or key repeat.
+        let action = div()
+            .mr(unit(8.))
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if event.is_held {
+                    return;
+                }
+                let key = match event.keystroke.key.as_str() {
+                    "enter" => Some(KeyboardButton::Enter),
+                    "space" => Some(KeyboardButton::Space),
+                    _ => None,
+                };
+                let press = key
+                    .filter(|_| !event.keystroke.modifiers.modified())
+                    .and_then(|key| view.capture_track_apply(window, cx).map(|r| (Some(key), r)));
+                if let Some(apply) = &mut view.track_apply {
+                    apply.press = press;
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left {
+                    let request = view.capture_track_apply(window, cx);
+                    if let Some(apply) = &mut view.track_apply {
+                        apply.press = request.map(|r| (None, r));
+                    }
+                }
+            }))
+            .child(control);
         let mut panel = panel.child(
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .bg(rgb(palette::SIDEBAR))
+                .gap(unit(4.))
                 .child(tabs.flex_1().min_w_0())
-                .child(div().mr(unit(8.)).child(control)),
+                .children((!badge.is_empty()).then(|| {
+                    div()
+                        .flex_none()
+                        .blue_text(TextRole::Callout)
+                        .debug_selector(move || selector.into())
+                        .text_color(rgb(color))
+                        .child(badge)
+                }))
+                .child(action),
         );
         if !apply.dismissed
             && matches!(
@@ -319,8 +493,11 @@ impl Orchestra {
                     {
                         cx.stop_propagation();
                         window.prevent_default();
-                        if ready && !event.is_held {
-                            view.request_track_apply(cx);
+                        if ready
+                            && !event.is_held
+                            && let Some(request) = view.capture_track_apply(window, cx)
+                        {
+                            view.request_track_apply(request, window, cx);
                         }
                     }
                 },
@@ -342,29 +519,21 @@ impl Workbench {
         };
         let player = self.player.clone();
         view.update(cx, |view, cx| {
-            let Some(track) = &view.track else { return };
+            if view.track.is_none() {
+                return;
+            }
             view.track_apply = Some(Apply {
                 project: project.clone(),
-                status: status(player.read(cx), project.read(cx), track, cx),
+                body: None,
+                status: Status::Unavailable,
+                busy: false,
                 player: player.clone(),
                 dismissed: false,
                 composition: None,
+                action_focus: cx.focus_handle(),
+                press: None,
             });
-            if let Some(body) = project
-                .read(cx)
-                .editor_of(track, InstrumentTab::Body)
-                .cloned()
-            {
-                cx.subscribe(
-                    &body,
-                    |view, _, event: &gpui_kit::component::input::InputEvent, cx| {
-                        if matches!(event, gpui_kit::component::input::InputEvent::Change) {
-                            view.refresh_apply(cx);
-                        }
-                    },
-                )
-                .detach();
-            }
+            view.observe_track_body(cx);
             cx.notify();
         });
         let watched = view.clone();
@@ -374,7 +543,7 @@ impl Workbench {
                 watched.update(cx, |view, cx| view.refresh_apply(cx));
             }),
             cx.observe(project, move |_, _, cx| {
-                editor.update(cx, |view, cx| view.refresh_apply(cx));
+                editor.update(cx, |view, cx| view.observe_track_body(cx));
             }),
             listeners::listen_in(
                 cx,
@@ -390,6 +559,9 @@ impl Workbench {
                         return;
                     }
                     let Request::Publish {
+                        prompt,
+                        input,
+                        text,
                         editor_revision,
                         document_revision,
                         pass,
@@ -427,7 +599,18 @@ impl Workbench {
                             })
                             && enabled(&player.track_apply_status(doc, &track))
                     };
-                    if project.read(cx).editor_revision() != *editor_revision
+                    if window.has_active_dialog(cx)
+                        || project.read(cx).prompt_epoch() != *prompt
+                        || project
+                            .read(cx)
+                            .editor_of(&track, InstrumentTab::Body)
+                            .is_none_or(|body| {
+                                body.entity_id() != *input
+                                    || text
+                                        .as_ref()
+                                        .is_none_or(|text| body.read(cx).text() != text.as_str())
+                            })
+                        || project.read(cx).editor_revision() != *editor_revision
                         || project
                             .read(cx)
                             .document()
@@ -453,7 +636,11 @@ impl Workbench {
                         return;
                     };
                     let intended = body.read(cx).text().clone();
-                    if !this.settle_project_text(window, cx) || !current(this, cx) {
+                    if !this.settle_project_text(window, cx)
+                        || window.has_active_dialog(cx)
+                        || project.read(cx).prompt_epoch() != *prompt
+                        || !current(this, cx)
+                    {
                         return;
                     }
                     let committed = project

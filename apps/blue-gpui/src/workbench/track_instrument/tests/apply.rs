@@ -41,6 +41,165 @@ fn shortcut(child: &mut VisualTestContext) {
     child.run_until_parked();
 }
 
+const MODIFIED: &str = "track-apply-modified";
+const APPLYING: &str = "track-apply-applying";
+const FAILED: &str = "track-apply-failed";
+const NEXT_PLAY: &str = "track-apply-next-play";
+
+fn badge(child: &mut VisualTestContext, expected: Option<&str>) {
+    child.run_until_parked();
+    for selector in [MODIFIED, APPLYING, FAILED, NEXT_PLAY] {
+        assert_eq!(
+            child.debug_bounds(selector).is_some(),
+            expected == Some(selector),
+            "looking for {expected:?}, checking {selector}"
+        );
+    }
+}
+
+#[gpui::test]
+fn track_apply_compares_the_draft_to_audio_across_save_and_undo(cx: &mut TestAppContext) {
+    let (study, mut main, mut child, _player) = scheduled(cx);
+    let initial = text(&study, cx, InstrumentTab::Body);
+    badge(&mut child, None);
+    type_body(&mut child, "outs 0, 0");
+    badge(&mut child, Some(MODIFIED));
+    child.dispatch_action(crate::SaveProject);
+    badge(&mut child, Some(MODIFIED));
+    let saved = xml(&study, cx);
+    assert!(saved.contains("outs 0, 0"));
+    assert!(!cx.read(|cx| study.project.read(cx).history().unwrap().dirty()));
+    // Replace the entire multiline draft in one input event. Simulating
+    // individual keystrokes creates a separate undo group at each line.
+    click(&mut child, "instrument-body");
+    child.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    child.update(|window, cx| {
+        let body = study
+            .project
+            .read(cx)
+            .editor_of(&study.track, InstrumentTab::Body)
+            .unwrap()
+            .clone();
+        body.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, &initial, window, cx)
+        });
+    });
+    badge(&mut child, None);
+    assert_eq!(status(&study, cx), Status::Pending);
+    child.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    badge(&mut child, Some(MODIFIED));
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
+    assert_eq!(xml(&study, cx), saved);
+    undo(&mut main);
+    badge(&mut child, None);
+    assert_eq!(text(&study, cx, InstrumentTab::Body), initial);
+    assert!(cx.read(|cx| study.project.read(cx).history().unwrap().dirty()));
+    main.dispatch_action(crate::RedoProject);
+    main.run_until_parked();
+    badge(&mut child, Some(MODIFIED));
+    assert_eq!(xml(&study, cx), saved);
+    assert!(!cx.read(|cx| study.project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn track_apply_busy_and_refusal_belong_to_the_submitted_body(cx: &mut TestAppContext) {
+    let (study, _main, mut child, player) = scheduled(cx);
+    let initial = text(&study, cx, InstrumentTab::Body);
+    type_body(&mut child, "bad opcode");
+    shortcut(&mut child);
+    badge(&mut child, Some(APPLYING));
+    let token = cx.read(|cx| player.read(cx).test_track_token());
+    let submitted = xml(&study, cx);
+    type_body(&mut child, "outs 1, 1");
+    badge(&mut child, Some(MODIFIED));
+    shortcut(&mut child);
+    click(&mut child, "track-apply");
+    assert_eq!(xml(&study, cx), submitted);
+    player.update(cx, |player, cx| {
+        assert!(std::sync::Arc::ptr_eq(&token, &player.test_track_token()));
+        player.reject_test_track_apply(&token, "invalid opcode");
+        cx.notify();
+    });
+    badge(&mut child, Some(MODIFIED));
+    assert!(child.debug_bounds("track-apply-message").is_none());
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 1, 1");
+    type_body(&mut child, "bad opcode");
+    badge(&mut child, Some(FAILED));
+    click(&mut child, "track-dismiss");
+    badge(&mut child, Some(FAILED));
+    type_body(&mut child, &initial);
+    badge(&mut child, None);
+    assert_eq!(xml(&study, cx), submitted);
+    assert!(matches!(status(&study, cx), Status::Failed(_)));
+}
+
+#[gpui::test]
+fn track_apply_accepts_only_the_queued_version_then_tracks_rollback(cx: &mut TestAppContext) {
+    let (study, _main, mut child, player) = scheduled(cx);
+    let initial = text(&study, cx, InstrumentTab::Body);
+    let submitted = initial.replace(", p4", ", p4 + 110");
+    type_body(&mut child, &submitted);
+    shortcut(&mut child);
+    badge(&mut child, Some(APPLYING));
+    let committed = xml(&study, cx);
+    type_body(&mut child, "outs 0, 0");
+    player.update(cx, |player, cx| {
+        player.confirm_test_track_apply();
+        cx.notify();
+    });
+    badge(&mut child, Some(MODIFIED));
+    assert_eq!(status(&study, cx), Status::Applied);
+    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
+    type_body(&mut child, &submitted);
+    badge(&mut child, None);
+    type_body(&mut child, &initial);
+    badge(&mut child, Some(MODIFIED));
+    player.update(cx, |player, cx| {
+        player.rollback_test_track_apply();
+        cx.notify();
+    });
+    badge(&mut child, None);
+    type_body(&mut child, &submitted);
+    badge(&mut child, Some(FAILED));
+    assert_eq!(xml(&study, cx), committed);
+}
+
+#[gpui::test]
+fn track_apply_distinguishes_an_ineligible_pass_from_stop_and_replay(cx: &mut TestAppContext) {
+    let (study, _main, mut child, player) = scheduled(cx);
+    let doc = cx.read(|cx| study.project.read(cx).document().unwrap().clone());
+    let original = xml(&study, cx);
+    player.update(cx, |player, cx| {
+        player.stop();
+        player.install_test_schedule(&doc, false);
+        cx.notify();
+    });
+    type_body(&mut child, "outs 0, 0");
+    badge(&mut child, Some(NEXT_PLAY));
+    shortcut(&mut child);
+    click(&mut child, "track-apply");
+    assert_eq!(xml(&study, cx), original);
+    player.update(cx, |player, cx| {
+        player.stop();
+        cx.notify();
+    });
+    badge(&mut child, None);
+    player.update(cx, |player, cx| {
+        player.install_test_schedule(&doc, true);
+        cx.notify();
+    });
+    badge(&mut child, Some(MODIFIED));
+    assert_eq!(xml(&study, cx), original);
+}
+
 #[gpui::test]
 fn track_apply_without_a_pass_leaves_the_draft_alone(cx: &mut TestAppContext) {
     let (study, mut main) = study(cx);
@@ -210,6 +369,7 @@ fn track_apply_after_save_and_close_does_not_report_to_reopened_frame(cx: &mut T
     child.run_until_parked();
     assert!(editor(&study, cx).is_none());
     let mut reopened = open(&study, &mut main);
+    badge(&mut reopened, Some(MODIFIED));
     assert_eq!(status(&study, cx), Status::Pending);
     click(&mut reopened, "track-apply");
     let current = cx.read(|cx| player.read(cx).test_track_token());
@@ -219,6 +379,7 @@ fn track_apply_after_save_and_close_does_not_report_to_reopened_frame(cx: &mut T
         cx.notify();
     });
     reopened.run_until_parked();
+    badge(&mut reopened, Some(APPLYING));
     assert!(reopened.debug_bounds("track-apply-message").is_none());
     assert_eq!(status(&study, cx), Status::Applying);
     assert!(cx.read(|cx| std::sync::Arc::ptr_eq(&current, &player.read(cx).test_track_token())));
@@ -226,20 +387,19 @@ fn track_apply_after_save_and_close_does_not_report_to_reopened_frame(cx: &mut T
 
 #[gpui::test]
 fn track_apply_does_not_publish_a_newer_draft_for_a_delayed_click(cx: &mut TestAppContext) {
-    use super::super::apply::Request;
-    let (study, _main, mut child, player) = scheduled(cx);
+    let (study, _main, mut child, _player) = scheduled(cx);
     let before = xml(&study, cx);
     type_body(&mut child, "outs 0, 0");
-    let (request, view) = cx.read(|cx| {
-        (
-            Request::capture(study.project.read(cx), player.read(cx)).unwrap(),
-            study
-                .shell
-                .read(cx)
-                .track_instrument_view(&study.track)
-                .unwrap()
-                .clone(),
-        )
+    let view = cx.read(|cx| {
+        study
+            .shell
+            .read(cx)
+            .track_instrument_view(&study.track)
+            .unwrap()
+            .clone()
+    });
+    let request = child.update(|window, cx| {
+        view.update(cx, |view, cx| view.capture_track_apply(window, cx).unwrap())
     });
     type_body(&mut child, "outs 1, 1");
     view.update(cx, |_, cx| cx.emit(request));
@@ -247,6 +407,110 @@ fn track_apply_does_not_publish_a_newer_draft_for_a_delayed_click(cx: &mut TestA
     assert_eq!(xml(&study, cx), before);
     assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 1, 1");
     assert_eq!(status(&study, cx), Status::Current);
+}
+
+#[gpui::test]
+fn track_apply_waiting_for_composition_cannot_outlive_a_prompt(cx: &mut TestAppContext) {
+    let (study, _main, mut child, _player) = scheduled(cx);
+    let before = xml(&study, cx);
+    let input = mark_body(&study, &mut child);
+    click(&mut child, "track-apply");
+    study.project.update(cx, |project, cx| {
+        let prompt = project.begin_prompt(cx).unwrap();
+        assert!(project.finish_prompt(prompt, cx));
+    });
+    child.update(|window, cx| input.update(cx, |editor, cx| editor.unmark_text(window, cx)));
+    badge(&mut child, Some(MODIFIED));
+    assert_eq!(xml(&study, cx), before);
+    assert!(text(&study, cx, InstrumentTab::Body).contains('五'));
+    assert_eq!(status(&study, cx), Status::Current);
+}
+
+fn change_during_press(
+    study: &Study,
+    child: &mut VisualTestContext,
+    player: &Entity<Player>,
+    replay: bool,
+) {
+    child.update(|window, cx| {
+        if replay {
+            let doc = study.project.read(cx).document().unwrap().clone();
+            player.update(cx, |player, cx| {
+                player.install_test_schedule(&doc, true);
+                cx.notify();
+            });
+        } else {
+            let input = study
+                .project
+                .read(cx)
+                .editor_of(&study.track, InstrumentTab::Body)
+                .unwrap()
+                .clone();
+            input.update(cx, |e, cx| e.set_value("outs 1, 1", window, cx));
+        }
+    });
+    badge(child, Some(MODIFIED));
+}
+
+#[gpui::test]
+fn track_apply_mouse_press_cannot_follow_an_edit_or_replay(cx: &mut TestAppContext) {
+    let (study, _main, mut child, player) = scheduled(cx);
+    let before = xml(&study, cx);
+    type_body(&mut child, "outs 0, 0");
+    for replay in [false, true] {
+        let point = child.debug_bounds("track-apply").unwrap().center();
+        child.simulate_mouse_move(point, None, Modifiers::default());
+        child.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        change_during_press(&study, &mut child, &player, replay);
+        child.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        badge(&mut child, Some(MODIFIED));
+        assert_eq!(xml(&study, cx), before);
+        assert_eq!(status(&study, cx), Status::Current);
+    }
+    click(&mut child, "track-apply");
+    badge(&mut child, Some(APPLYING));
+}
+
+#[gpui::test]
+fn track_apply_key_press_cannot_follow_an_edit_or_replay(cx: &mut TestAppContext) {
+    for key in ["space", "enter"] {
+        let (study, _main, mut child, player) = scheduled(cx);
+        let before = xml(&study, cx);
+        type_body(&mut child, "outs 0, 0");
+        let focus = cx.read(|cx| {
+            study
+                .shell
+                .read(cx)
+                .track_instrument_view(&study.track)
+                .unwrap()
+                .read(cx)
+                .track_action_focus()
+        });
+        child.update(|window, cx| focus.focus(window, cx));
+        child.run_until_parked();
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let down = |is_held| gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let up = || gpui::KeyUpEvent {
+            keystroke: keystroke.clone(),
+        };
+        for replay in [false, true] {
+            child.simulate_event(down(false));
+            change_during_press(&study, &mut child, &player, replay);
+            child.update(|window, _| assert!(focus.is_focused(window)));
+            child.simulate_event(down(true));
+            child.simulate_event(up());
+            badge(&mut child, Some(MODIFIED));
+            assert_eq!(xml(&study, cx), before);
+            assert_eq!(status(&study, cx), Status::Current);
+        }
+        child.simulate_event(down(false));
+        child.simulate_event(up());
+        badge(&mut child, Some(APPLYING));
+    }
 }
 
 #[gpui::test]
@@ -268,6 +532,7 @@ fn track_apply_preserves_competing_udo_and_body_drafts(cx: &mut TestAppContext) 
     click(&mut child, "track-apply");
     assert_eq!(xml(&study, cx), before);
     assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
+    badge(&mut child, Some(MODIFIED));
     assert!(cx.read(|cx| study.shell.read(cx).opcode_draft(cx)));
     assert!(!matches!(status(&study, cx), Status::Applying));
 }
@@ -292,7 +557,7 @@ fn track_apply_cannot_commit_a_comment_beside_the_body(cx: &mut TestAppContext) 
     click(&mut child, "orchestra-tab-comments");
     click(&mut child, "instrument-comments");
     child.simulate_input("keep pending");
-    child.run_until_parked();
+    badge(&mut child, Some(MODIFIED));
     click(&mut child, "track-apply");
     assert!(child.has_pending_prompt());
     assert_eq!(xml(&study, cx), before);

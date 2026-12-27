@@ -49,6 +49,26 @@ struct State {
 #[derive(Clone, Default)]
 pub(super) struct Schedule(Arc<Mutex<State>>);
 
+impl crate::engine::Player {
+    // An ended worker may still be installed until the next UI poll.
+    fn publication_run(&self) -> Option<&super::Run> {
+        self.position?;
+        if self.clips_active() {
+            return None;
+        }
+        let run = self.server.as_ref()?;
+        if run.cancelled.load(Ordering::Acquire)
+            || run
+                .worker
+                .as_ref()
+                .is_some_and(thread::JoinHandle::is_finished)
+        {
+            return None;
+        }
+        Some(run)
+    }
+}
+
 impl Schedule {
     pub(super) fn new(
         document: &str,

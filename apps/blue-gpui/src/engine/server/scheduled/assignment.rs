@@ -248,11 +248,12 @@ impl State {
 }
 
 impl Schedule {
-    pub(in crate::engine::server) fn cancel_assignment(&self) {
-        if let Ok(state) = self.lock()
-            && let Some(request) = &state.assignment.pending
-        {
-            request.token.store(!request.revision, Ordering::Release);
+    pub(in crate::engine::server) fn cancel_publications(&self) {
+        if let Ok(mut state) = self.lock() {
+            state.cancel_track();
+            if let Some(request) = &state.assignment.pending {
+                request.token.store(!request.revision, Ordering::Release);
+            }
         }
     }
 
@@ -322,20 +323,7 @@ impl Schedule {
 
 impl Player {
     fn assignment_schedule(&self) -> Option<&Schedule> {
-        self.position?;
-        if self.clips_active() {
-            return None;
-        }
-        let run = self.server.as_ref()?;
-        if run.cancelled.load(Ordering::Acquire)
-            || run
-                .worker
-                .as_ref()
-                .is_some_and(thread::JoinHandle::is_finished)
-        {
-            return None;
-        }
-        run.schedule.as_ref()
+        self.publication_run()?.schedule.as_ref()
     }
 
     pub(in crate::engine) fn observe_orchestra_edit(&self, doc: &ProjectDocument) -> bool {
