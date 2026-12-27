@@ -3022,3 +3022,7 @@ The existing Clips scene, Track Stop and Check Playback actions use the same com
 ## Phase 258c Launch mixed Clip scenes
 
 Launches keep a single Player and use existing Check Playback and Stop actions. No controls or visual changes. The [two-run host measurement](../host-execution/evidence.md#phase-258c-launch-mixed-clip-scenes) exercises actual engine audio. The 65 focused ordinary desktop checks exercise the launcher handlers separately. A physical scene launch and matched Clips captures remain open.
+
+## Phase 258d Private Machine clip voices
+
+[Managed input](../../../apps/blue-gpui/src/engine/input.rs) checks the complete batch before granting its owner. A private Machine instrument can appear in the compiled orchestra without becoming a public keyboard or Blue Live target. A mixed batch including a private number, fractional instance or numeric string is refused. Installed public and Track instruments still accept input. The targeted desktop run passed 66 checks with six opt-in cases skipped. The existing Clips presentation is unchanged. [Synthesis and playback](../csd-generation/evidence.md#phase-258d-private-machine-clip-voices) were verified separately. This does not qualify physical MIDI input or new visual comparisons.

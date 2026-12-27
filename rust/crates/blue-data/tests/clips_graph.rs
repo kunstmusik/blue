@@ -405,6 +405,325 @@ fn literal(text: &str) -> String {
     )
 }
 
+fn private_machine() -> String {
+    literal("")
+        .replace(">SCORE<", ">AUDIO<")
+        .replace("<name>Unused</name>", "<name>Private</name><instrumentText>aTone poscil 0.12, 220\nouts aTone, aTone</instrumentText>")
+}
+
+#[test]
+fn private_machine_orders_after_disabled_and_track_voices_without_exposing_a_target() {
+    let xml = private_machine()
+        .replace(
+            "</arrangement>",
+            r#"
+        <instrumentAssignment arrangementId="8" isEnabled="false">
+          <instrument type="blue.orchestra.GenericInstrument"><name>Reserved</name></instrument>
+        </instrumentAssignment></arrangement>"#,
+        )
+        .replace(
+            r#"<track name="First" uniqueId="first"/>"#,
+            r#"<track name="First" uniqueId="first">
+        <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Track</name><instrumentText>outs 0, 0</instrumentText></instrument></track>"#,
+        );
+    let doc = load(&xml);
+    let saved = doc.project().unwrap().save_xml();
+    for source in [&doc, &load(&saved)] {
+        assert!(source.check_clip_playback("loop", None).unwrap().is_empty());
+        let score = source.prepare_clip_score().unwrap();
+        assert_eq!(score.clips[0].events[0].pfields, [10., 0., 4.]);
+        assert_eq!(score.clips[1].events[0].pfields[0], 1.);
+        assert!(score.startup.csd_text.contains("instr 10"));
+        assert!(
+            score
+                .startup
+                .midi_instrument_targets
+                .iter()
+                .all(|t| t.runtime_instrument_id != "10")
+        );
+        let graph = score.compiled_graph.unwrap();
+        assert!(!graph.instruments.contains_key(&10));
+        assert!(
+            source
+                .prepare_clip_updates(&graph, None)
+                .unwrap()
+                .unchanged_clip_ids
+                .contains("low")
+        );
+    }
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    // A public bin cannot target a private voice, including on the very same Track.
+    let attack = private_machine().replace("i1 0 3.9 440", "i2 0 3.9 440");
+    for xml in [
+        attack.clone(),
+        attack
+            .replace(
+                r#"trackId="second" mode="loop""#,
+                r#"trackId="first" mode="loop""#,
+            )
+            .replace(
+                r#"<clip id="high""#,
+                r##"</scene><scene id="other" name="Other" color="#abcdef"><clip id="high""##,
+            ),
+    ] {
+        let doc = load(&xml);
+        assert!(
+            doc.prepare_clip_score()
+                .unwrap_err()
+                .message
+                .contains("high")
+        );
+    }
+}
+
+#[test]
+fn private_machine_changes_wait_for_restart_and_leave_siblings_eligible() {
+    use blue_data::project::{ClipMode, ClipsEdit, ClipsSlot};
+    let mut doc = load(&private_machine());
+    let graph = doc.prepare_clip_score().unwrap().compiled_graph.unwrap();
+    let patch = doc.clips_patch(ClipsEdit::UpdateClip {
+        slot: ClipsSlot {
+            scene_id: "loop".into(),
+            group_id: "launcher".into(),
+            track_id: "first".into(),
+        },
+        clip_id: "low".into(),
+        name: None,
+        color: None,
+        mode: Some(ClipMode::OneShot),
+    });
+    let edit = doc.submit(ProjectOperation::Clips(patch)).unwrap().unwrap();
+    let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+    assert!(batch.updates.is_empty());
+    assert_eq!(batch.refusals.len(), 1);
+    assert_eq!(batch.refusals[0].clip_id, "low");
+    assert!(batch.refusals[0].reason.contains("Stop"));
+    assert!(batch.unchanged_clip_ids.contains("high"));
+    assert!(!doc.prepare_clip_score().unwrap().clips[0].looping);
+    let undo = doc.replay(&edit.inverse).unwrap();
+    assert!(
+        doc.prepare_clip_updates(&graph, None)
+            .unwrap()
+            .unchanged_clip_ids
+            .contains("low")
+    );
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(
+        doc.prepare_clip_updates(&graph, None).unwrap().refusals[0].clip_id,
+        "low"
+    );
+}
+
+#[test]
+fn private_machine_replacement_waits_while_a_sibling_refreshes_across_history() {
+    use blue_data::project::{ClipMode, ClipsEdit, ClipsExpected, ClipsSlot};
+    let slot = |track: &str| ClipsSlot {
+        scene_id: "loop".into(),
+        group_id: "launcher".into(),
+        track_id: track.into(),
+    };
+    let mut doc = load(&private_machine());
+    let startup = doc.prepare_clip_score().unwrap();
+    let graph = startup.compiled_graph.as_ref().unwrap();
+    let original = doc.copy_clip_xml(&slot("first"), "low").unwrap();
+    let replacement = doc.clips_patch(ClipsEdit::PasteClip {
+        slot: slot("first"),
+        expected: ClipsExpected::Clip {
+            clip_id: "low".into(),
+        },
+        xml: swap(&original, "poscil 0.12, 220", "poscil 0.12, 330"),
+        mode: ClipMode::Loop,
+    });
+    let replace = doc
+        .submit(ProjectOperation::Clips(replacement))
+        .unwrap()
+        .unwrap();
+    let sibling = doc.clips_patch(ClipsEdit::SetClipText {
+        slot: slot("second"),
+        clip_id: "high".into(),
+        text: "i1 0 1 550 0.12".into(),
+    });
+    let edit = doc
+        .submit(ProjectOperation::Clips(sibling))
+        .unwrap()
+        .unwrap();
+    let check = |doc: &ProjectDocument| {
+        let batch = doc.prepare_clip_updates(graph, None).unwrap();
+        assert_eq!(batch.refusals.len(), 1);
+        let new_id = &batch.refusals[0].clip_id;
+        assert_ne!(new_id, "low");
+        assert!(batch.refusals[0].reason.contains("Stop"));
+        assert!(!batch.present_clip_ids.contains("low"));
+        assert!(batch.unchanged_clip_ids.contains("short"));
+        assert_eq!(batch.updates.len(), 1);
+        assert_eq!(batch.updates[0].clip_id, "high");
+        assert_eq!(batch.updates[0].events[0].pfields, [1., 0., 1., 550., 0.12]);
+        let fresh = doc.prepare_clip_score().unwrap();
+        let voice = fresh
+            .clips
+            .iter()
+            .find(|clip| &clip.clip_id == new_id)
+            .unwrap();
+        assert_eq!(voice.events[0].pfields, [2., 0., 4.]);
+        assert!(fresh.startup.csd_text.contains("poscil 0.12, 330"));
+        assert!(!fresh.startup.csd_text.contains("poscil 0.12, 220"));
+        assert!(startup.startup.csd_text.contains("poscil 0.12, 220"));
+        new_id.clone()
+    };
+    let new_id = check(&doc);
+    let undo_sibling = doc.replay(&edit.inverse).unwrap();
+    let undo_replace = doc.replay(&replace.inverse).unwrap();
+    let restored = doc.prepare_clip_updates(graph, None).unwrap();
+    assert!(restored.refusals.is_empty());
+    assert_eq!(restored.unchanged_clip_ids.len(), 3);
+    assert_eq!(doc.copy_clip_xml(&slot("first"), "low").unwrap(), original);
+    doc.replay(&undo_replace.inverse).unwrap();
+    doc.replay(&undo_sibling.inverse).unwrap();
+    assert_eq!(check(&doc), new_id);
+}
+
+#[test]
+fn private_machine_last_engine_number_is_available_only_to_the_first_claim() {
+    let xml = private_machine().replace(
+        "</arrangement>",
+        r#"
+        <instrumentAssignment arrangementId="2147483646" isEnabled="false">
+        <instrument type="blue.orchestra.GenericInstrument"><name>Reserved</name></instrument>
+        </instrumentAssignment></arrangement>"#,
+    );
+    let first = load(&xml).prepare_clip_score().unwrap();
+    assert_eq!(first.clips[0].events[0].pfields[0], f64::from(i32::MAX));
+    let body = xml
+        .split_once("<outputMode>")
+        .unwrap()
+        .1
+        .split_once("</soundObject>")
+        .unwrap()
+        .0;
+    let both = load(
+        &xml.replacen(
+            "blue.soundObject.GenericScore",
+            "blue.soundObject.Machine",
+            1,
+        )
+        .replace(
+            "<score>i1 0 3.9 440 0.12</score>",
+            &format!("<outputMode>{body}"),
+        ),
+    );
+    assert!(
+        both.check_clip_playback("loop", Some("low"))
+            .unwrap()
+            .is_empty()
+    );
+    let issues = both.check_clip_playback("loop", None).unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].clip_id, "high");
+    assert!(issues[0].message.contains("Renumber"));
+    assert!(
+        both.prepare_clip_score()
+            .unwrap_err()
+            .message
+            .contains("high")
+    );
+}
+
+#[test]
+fn private_machine_claim_failure_cannot_block_a_selected_or_running_literal_sibling() {
+    use blue_data::project::{ClipMode, ClipsEdit, ClipsExpected, ClipsSlot};
+    let slot = |track: &str| ClipsSlot {
+        scene_id: "loop".into(),
+        group_id: "launcher".into(),
+        track_id: track.into(),
+    };
+    let private = load(&private_machine())
+        .copy_clip_xml(&slot("first"), "low")
+        .unwrap();
+    let base = literal("i1 0 1 220 0.12");
+    let reserve = |id: &str| {
+        base.replace(
+            "</arrangement>",
+            &format!(
+                r#"
+        <instrumentAssignment arrangementId="{id}" isEnabled="false">
+        <instrument type="blue.orchestra.GenericInstrument"><name>Reserved</name></instrument>
+        </instrumentAssignment></arrangement>"#
+            ),
+        )
+    };
+    for (xml, reason) in [
+        (
+            base.replace(
+                "</blueData>",
+                "<mixer><enabled>true</enabled></mixer></blueData>",
+            ),
+            "disabled mixer",
+        ),
+        (reserve("2147483647"), "Renumber"),
+        (reserve("4294967294"), "Renumber"),
+        (reserve("4294967295"), "Renumber"),
+        (reserve("99999999999999999999"), "Renumber"),
+    ] {
+        let mut doc = load(&xml);
+        let graph = doc.prepare_clip_score().unwrap().compiled_graph.unwrap();
+        let paste = doc.clips_patch(ClipsEdit::PasteClip {
+            slot: slot("second"),
+            expected: ClipsExpected::Clip {
+                clip_id: "high".into(),
+            },
+            xml: private.clone(),
+            mode: ClipMode::Loop,
+        });
+        doc.submit(ProjectOperation::Clips(paste)).unwrap().unwrap();
+        assert!(
+            doc.check_clip_playback("loop", Some("low"))
+                .unwrap()
+                .is_empty()
+        );
+        let issues = doc.check_clip_playback("loop", None).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].message.contains(reason), "{issues:?}");
+        let error = doc.prepare_clip_score().unwrap_err();
+        assert!(error.message.contains(reason), "{error}");
+        assert!(error.message.contains(&issues[0].clip_id), "{error}");
+        let edit = doc.clips_patch(ClipsEdit::SetClipText {
+            slot: slot("first"),
+            clip_id: "low".into(),
+            text: "i1 0 1 330 0.12".into(),
+        });
+        doc.submit(ProjectOperation::Clips(edit)).unwrap().unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert_eq!(batch.refusals.len(), 1);
+        assert_eq!(batch.refusals[0].clip_id, issues[0].clip_id);
+        assert_eq!(batch.updates.len(), 1);
+        assert_eq!(batch.updates[0].clip_id, "low");
+        assert_eq!(batch.updates[0].events[0].pfields[3], 330.);
+    }
+}
+
+#[test]
+fn private_machine_refusals_name_the_bin_before_host_use() {
+    let xml = private_machine();
+    for rejected in [
+        xml.replace("GenericInstrument", "JavaScriptInstrument"),
+        xml.replace(">AUDIO<", ">BOTH<").replace("CSOUND_SCORE", "SCRIPT"),
+        xml.replace("<name>Private</name>", "<name>Private</name><alwaysOnInstrumentText>helper</alwaysOnInstrumentText>"),
+        xml.replace("<name>Private</name>", "<name>Private</name><globalOrc>giTest init 0</globalOrc>"),
+        xml.replace("<name>Private</name>", r#"<name>Private</name><parameterList><parameter uniqueId="gain" name="gain" min="0" max="1" value="0.2"/></parameterList>"#),
+        xml.replace("<outputMode>", r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.AddProcessor"><pfield>4</pfield><value>1</value></noteProcessor></noteProcessorChain><outputMode>"#),
+        xml.replace("</blueData>", "<mixer><enabled>true</enabled></mixer></blueData>"),
+    ] {
+        let doc = load(&rejected);
+        let diagnostic = doc.check_clip_playback("loop", Some("low")).unwrap();
+        assert_eq!(diagnostic.len(), 1, "{rejected}");
+        assert_eq!(diagnostic[0].clip_id, "low");
+        let mut callback = |_:HostRequest| panic!("unexpected host request");
+        let error = doc.prepare_clips(false, ClipHost {callback:Some(&mut callback), javascript:true, java:true, ..Default::default()}).unwrap_err();
+        assert!(error.message.contains("low"), "{error}");
+    }
+}
+
 #[test]
 fn literal_machine_preflight_launch_and_incremental_generation_agree() {
     let xml = literal("i1 0 1 220 0.12\ni1 2 1 440 0.12");

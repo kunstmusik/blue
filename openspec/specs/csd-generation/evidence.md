@@ -459,3 +459,13 @@ Covered fixed and routed admission, same-name entries, bypass and undo, rejected
 ## Phase 258c Launch mixed Clip scenes
 
 Like [Electron](../../../packages/blue-data/src/clips/clip-playback.ts), [the generator](../../../rust/crates/blue-data/src/project/csd/playback/runtime/launcher.rs) associates a prepared reader only with recorded audio. The first mixed profile uses one enabled GenericInstrument at 1, host-free numeric GenericScore or PianoRoll notes and distinct private readers starting at 2. Check Playback validates the entire graph before access. [The cases](../../../rust/crates/blue-data/tests/clips_graph.rs) cover distinct Track and instrument numbers, canonical reload and invalid siblings. This does not qualify general mixer, scripted or private voices in a recorded scene. See [the captured mixed output](../host-execution/evidence.md#phase-258c-launch-mixed-clip-scenes).
+
+## Phase 258d Private Machine clip voices
+
+[The model cases](../../../rust/crates/blue-data/tests/clips_graph.rs) check distinct render-only BSB assignments in occupied cell order, disabled Orchestra numbers, Track voices, the signed 32-bit limit, local Check Playback, canonical reload and refusal before requesting a host. A private body replacement needs another run. An unchanged sibling can still refresh across undo and redo. This profile is restricted to fixed, direct Audio Machines on a dry, script-free synth graph. It does not admit mixed recordings or nested and automated Machines.
+
+[The TypeScript comparison](../../../rust/parity/clips.mjs) uses an arrangement-aware generator to compare concrete note fields. The Electron launcher separately checks the private occurrence, self-target, loop, timing and remaining fields. Its temporary first field is resolved at launch. [Desktop managed input](../desktop-workbench/evidence.md#phase-258d-private-machine-clip-voices) excludes the private targets from public note batches.
+
+The [opt-in capture](../../../rust/crates/blue-host/tests/clips_launcher.rs) passed on macOS arm64 with a local release engine. In 100 ms windows the first loop measured above 0.11 at 220 Hz on the first run and 330 Hz after re-preparation, with less than 0.005 at the other frequency. The second 440 Hz voice continued after stopping the first. Stop All restored silence. The test checks fresh owners and excludes the first two blocks of the observation. There were 32 ordinary model cases and five ordinary launcher integration passes.
+
+Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,447 tests and skipped 135 opt-in tests.

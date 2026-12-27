@@ -100,6 +100,29 @@ fn event(
     })
 }
 
+fn clip_length(object: &Object) -> Result<f64, CompileError> {
+    let length = object.basic.duration.beats;
+    if !length.is_finite() || length <= 0. || length > 65536. {
+        return Err(invalid(
+            "Every clip needs a finite positive duration within 65536 beats.",
+        ));
+    }
+    Ok(length)
+}
+
+impl Object {
+    pub(in crate::project) fn private_clip_voice(&self) -> Option<&super::GenericInstrument> {
+        match &self.content {
+            Content::Machine(machine) if machine.output == "AUDIO" => Some(&machine.template),
+            _ => None,
+        }
+    }
+
+    pub(in crate::project) fn machine_bin(&self) -> bool {
+        self.literal_machine_clip() || self.private_clip_voice().is_some()
+    }
+}
+
 impl Score {
     pub(in crate::project) fn clip_track(&self, group: &str, track: &str) -> Option<&SoundLayer> {
         self.instrument_track_layers()
@@ -264,6 +287,33 @@ impl Score {
         track: Option<&SoundLayer>,
         runtimes: &mut BTreeSet<&'static str>,
     ) -> Result<(), CompileError> {
+        // AUDIO emits a single private note. Its stored Score/script source
+        // is inactive. Do not grant its number to ordinary events on this Track.
+        if let Some(voice) = object.private_clip_voice() {
+            if !voice.enabled()
+                || voice.text.trim().is_empty()
+                || !voice.always_on.is_empty()
+                || !voice.global_sco.is_empty()
+                || !voice.global_orc.is_empty()
+                || voice.opcodes.len() != 0
+                || !voice.parameters().is_empty()
+                || voice.requires_string_channels()
+                || voice.string_channel_count() != 0
+            {
+                return Err(invalid(
+                    "A private Audio Machine clip needs an enabled instrument body without controls, globals, UDOs or always-on helpers.",
+                ));
+            }
+            if !object.basic.chain.0.is_empty()
+                || track.is_some_and(|t| !t.chain.0.is_empty())
+                || !self.chain.0.is_empty()
+            {
+                return Err(invalid(
+                    "Private Audio Machine clips cannot use note processors.",
+                ));
+            }
+            return Ok(());
+        }
         // Only a direct bin may use the literal Machine path. Blue Live,
         // nested objects and material beside Clips retain their own guards.
         if object.literal_machine_clip() {
@@ -301,6 +351,35 @@ impl Score {
         Ok(())
     }
 
+    /// Reserve one target for this bin alone. Reuse the timeline's Audio
+    /// occurrence and the launcher's finite-note validation. Do not apply
+    /// Track retargeting, even with a local instrument on the same Track.
+    pub(in crate::project) fn launch_private_voice(
+        &self,
+        object: &Object,
+        number: u32,
+        session: &mut Session<'_>,
+    ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
+        let length = clip_length(object)?;
+        let mut generation = Generation {
+            next: Some(number),
+            ..Generation::standalone(session)
+        };
+        let mut notes = self.generate(object, 0., -1., None, &mut generation)?;
+        let note = notes
+            .pop()
+            .filter(|n| n.private_instrument_target && notes.is_empty())
+            .ok_or_else(|| invalid("An Audio Machine must produce one private note."))?;
+        let event = event(
+            note,
+            &HashMap::from([(number, None)]),
+            None,
+            0,
+            Some(length),
+        )?;
+        Ok((length, vec![event]))
+    }
+
     /// One bin, generated as the Score generates an object: its own processors,
     /// then the Track's instrument and processors, then the Score's.
     pub(in crate::project) fn launch_events(
@@ -336,12 +415,7 @@ impl Score {
         session: &mut Session<'_>,
         allow_empty: bool,
     ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
-        let length = object.basic.duration.beats;
-        if !length.is_finite() || length <= 0. || length > 65536. {
-            return Err(invalid(
-                "Every clip needs a finite positive duration within 65536 beats.",
-            ));
-        }
+        let length = clip_length(object)?;
         self.clip_runtimes(object, track, &mut BTreeSet::new())?;
         for chain in track.map(|t| &t.chain).into_iter().chain([&self.chain]) {
             chain.check_dependencies(session)?;

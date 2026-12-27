@@ -128,6 +128,9 @@ impl BlueData {
         if graph || track {
             self.prepare_track_instruments(&mut arrangement)?;
         }
+        if clips {
+            launcher::append_private_voices(self, &mut arrangement)?;
+        }
         // Ordinary timeline generation resolves Track instrument numbers
         // from the expanded arrangement. Keep the independent event check.
         let track_events = if track {

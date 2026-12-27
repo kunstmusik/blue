@@ -65,6 +65,19 @@ impl LiveTargets {
         result
     }
 
+    // A private Machine number is installed for the scheduler, never for
+    // external note input. Resolve p1 just as for moved instruments, so
+    // fractional instances and numeric strings cannot alias a private voice.
+    fn accepts(&self, instrument: &Field) -> bool {
+        match named(instrument) {
+            MidiTarget::Number(number) => {
+                self.orchestra_numeric.contains(&number)
+                    || self.tracks.values().any(|&target| target == number)
+            }
+            MidiTarget::Named(name) => self.orchestra_named.contains(&name),
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.orchestra_numeric.is_empty()
             && self.orchestra_named.is_empty()
@@ -159,6 +172,13 @@ impl Queue {
         notes: Vec<ManagedInputNote>,
         held: Option<Arc<AtomicBool>>,
     ) -> Result<(), String> {
+        // All producers, including direct MIDI presses, cross this boundary
+        // before a batch receives an owner or any note is queued.
+        if let Some(targets) = &self.live_only_targets
+            && notes.iter().any(|note| !targets.accepts(&note.instrument))
+        {
+            return Err("Use an installed Orchestra or Track instrument for managed input.".into());
+        }
         if self.jobs.len() >= PENDING {
             return Err("Too many pending notes.".into());
         }
@@ -650,6 +670,71 @@ impl Drop for Performer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_machine_rejects_the_whole_managed_batch_but_keeps_public_and_track_input() {
+        use blue_data::project::{
+            BlueLiveBatch,
+            BlueLiveField::{Number, Text},
+            BlueLiveNote, ProjectDocument,
+        };
+        let xml = include_str!("../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue")
+            .replacen("blue.soundObject.GenericScore", "blue.soundObject.Machine", 1)
+            .replace("<score>i1 0 3.9 220 0.12</score>", r#"<outputMode>AUDIO</outputMode>
+                <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+                <instrumentText>outs 0, 0</instrumentText></instrument>
+                <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText/><commandLine/></scoreGeneration><comment/>"#);
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "clip.blue", "clip").ok);
+        let score = doc.prepare_clip_score().unwrap();
+        assert_eq!(score.clips[0].events[0].pfields[0], 2.);
+        let targets = LiveTargets::from_startup(&score.startup.midi_instrument_targets);
+        let port = Port::for_document(&doc);
+        let performer = Performer::live_only(port.clone(), targets);
+        let trigger = |instrument| {
+            port.trigger(BlueLiveBatch {
+                document: doc.document_id().to_owned(),
+                revision: doc.revision(),
+                notes: [Number(1.), instrument]
+                    .into_iter()
+                    .map(|instrument| BlueLiveNote {
+                        instrument,
+                        onset_seconds: 0.,
+                        duration_seconds: 1.,
+                        pfields: vec![],
+                    })
+                    .collect(),
+            })
+        };
+        for private in [
+            Number(2.),
+            Number(2.25),
+            Text("2".into()),
+            Text("2.5".into()),
+        ] {
+            assert!(trigger(private).unwrap_err().contains("Orchestra"));
+            assert!(port.queued_notes().is_empty());
+        }
+        assert!(
+            port.press_midi(MidiTarget::Number(2), 60, 440., 0.2)
+                .is_err()
+        );
+        assert!(port.queued_notes().is_empty());
+        trigger(Number(1.25)).unwrap();
+        assert_eq!(port.queued_notes()[0].len(), 2);
+        drop(performer);
+        let _next = Performer::live_only(
+            port.clone(),
+            LiveTargets {
+                orchestra_numeric: vec![1],
+                orchestra_named: vec!["Lead".into()],
+                tracks: BTreeMap::from([("track".into(), 2)]),
+            },
+        );
+        trigger(Number(2.25)).unwrap();
+        trigger(Text("Lead".into())).unwrap();
+        assert_eq!(port.queued_notes().len(), 2);
+    }
+
     #[test]
     fn midi_guards_share_one_attack_per_target_and_key_until_the_last_release() {
         let port = Port::default();

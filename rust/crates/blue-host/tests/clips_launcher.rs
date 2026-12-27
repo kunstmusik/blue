@@ -486,6 +486,79 @@ fn literal_machine_launch_return_stop_and_replay() {
     check_score_return(plan);
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn private_machine_loops_stop_independently_and_replay_with_new_bodies() {
+    let graph = |frequency| {
+        let mut xml = include_str!("fixtures/clips-launcher.blue").replacen(
+            "blue.soundObject.GenericScore",
+            "blue.soundObject.Machine",
+            2,
+        );
+        for (original, hz) in [(220, frequency), (440, 440)] {
+            xml = xml.replace(&format!("<score>i1 0 3.9 {original} 0.12</score>"),
+              &format!(r#"<outputMode>AUDIO</outputMode>
+              <instrument type="blue.orchestra.BlueSynthBuilder"><name>Same name</name>
+              <instrumentText>aTone poscil 0.12, {hz}
+outs aTone, aTone</instrumentText></instrument>
+              <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText/><commandLine/></scoreGeneration><comment/>"#));
+        }
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "machine.blue", "launcher").ok);
+        assert!(doc.check_clip_playback("loop", None).unwrap().is_empty());
+        doc.prepare_clip_score().unwrap()
+    };
+    let root = Capture::new();
+    let play = |hz, file: &str, run| {
+        let plan = graph(hz);
+        let mut session = EngineSession::prepare_clips(root.config(file), &plan, run).unwrap();
+        let owner = session.launch_name().to_owned();
+        let launches = plan
+            .clips
+            .iter()
+            .take(2)
+            .map(|bin| ClipLaunch {
+                track_key: bin.track_key,
+                instance_id: bin.instance_id,
+                entry: ClipEntry::FromStart,
+            })
+            .collect::<Vec<_>>();
+        let launch = session
+            .reserve_clips(&launches, ClipGrid::Immediate, true)
+            .unwrap();
+        let start = frame(&applied(&mut session, launch));
+        let repeat = start + u64::from(RATE);
+        state_after(&mut session, repeat + 6000);
+        let stop = session.stop_clip(1, launches[0].instance_id).unwrap();
+        let solo = frame(&applied(&mut session, stop));
+        state_after(&mut session, solo + 6000);
+        let all = session.stop_all_clips(ClipGrid::Immediate).unwrap();
+        let quiet = frame(&applied(&mut session, all));
+        state_after(&mut session, quiet + 6000);
+        session.stop().unwrap();
+        let pcm = mono(&root.0.join(file));
+        // 100 ms covers whole periods at all three frequencies, including
+        // 330 Hz. A 50 ms window leaks that voice into both other bins.
+        let amplitude =
+            |at, frequency| gain_over(&pcm, at + BLOCK * 2, frequency, RATE as usize / 10);
+        for at in [start, repeat] {
+            assert!(amplitude(at, f64::from(hz)) > 0.11);
+            assert!(amplitude(at, 440.) > 0.11);
+            assert!(amplitude(at, if hz == 220 { 330. } else { 220. }) < 0.005);
+        }
+        assert!(amplitude(solo, f64::from(hz)) < 0.005);
+        assert!(amplitude(solo, 440.) > 0.11);
+        assert!(
+            pcm[(quiet + BLOCK * 2) as usize..(quiet + 3000) as usize]
+                .iter()
+                .all(|v| v.abs() < 1e-6)
+        );
+        owner
+    };
+    let original = play(220, "private.pcm", 1);
+    assert_ne!(original, play(330, "changed.pcm", 2));
+}
+
 fn check_score_return(graph: PreparedClipScore) {
     let instance = graph.clips[0].instance_id;
     let root = Capture::new();

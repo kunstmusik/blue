@@ -7,6 +7,7 @@ const {
   CompileData,
   getClipPlaybackProfile,
   initializeJavaScriptRuntime,
+  Machine,
   TrackLayerGroup,
   prepareClipPlayback,
   prepareClipPlacement,
@@ -63,6 +64,9 @@ export function generatedLauncherReference(project) {
   const tracks = groups.flatMap((group) =>
     [...group].map((track) => ({ group: group.getUniqueId(), track })),
   );
+  // Private Audio voices reserve successive numbers after the authored
+  // arrangement. The same allocation scope serves every cell of this graph.
+  const voices = new CompileData(project.getArrangement(), project.getTableSet());
   const clips = [];
   for (const row of project.getClips().scenes) {
     for (const cell of row.cells.filter((c) => c.kind === 'clip')) {
@@ -71,7 +75,11 @@ export function generatedLauncherReference(project) {
           ({ group, track }) => group === cell.groupId && track.getUniqueId() === cell.trackId,
         ) + 1;
       const length = cell.item.getSubjectiveDuration().toBeats(context);
-      let notes = cell.item.generateForCSD(context, CompileData.createEmptyCompileData(), 0, -1);
+      const compileData =
+        cell.item instanceof Machine && cell.item.getOutputMode() === 'AUDIO'
+          ? voices
+          : CompileData.createEmptyCompileData();
+      let notes = cell.item.generateForCSD(context, compileData, 0, -1);
       notes = tracks[trackKey - 1].track.getNoteProcessorChain().apply(notes);
       notes = project.getScore().getNoteProcessorChain().apply(notes);
       const events = [...notes].map((note, sourceOrder) => {
@@ -86,6 +94,31 @@ export function generatedLauncherReference(project) {
       });
       assert.ok(events.length, `no notes for ${cell.id}`);
       events.sort((a, b) => a.startBeat - b.startBeat);
+      if (compileData === voices) {
+        // The Electron shared launcher uses a temporary p1 until a self
+        // occurrence is bound. Compare that binding separately from the
+        // concrete number produced by standalone Score generation above.
+        const prepared = prepareClipPlayback(project, [{ sceneId: row.id, clipId: cell.id }], {
+          privateMachines: true,
+          liveOrchestra: {},
+        });
+        assert.ok(prepared.eligible, prepared.reason);
+        const [cycle] = prepared.clips;
+        const [occurrence] = cycle.privateMachinePlan.occurrences;
+        assert.equal(cycle.clipId, cell.id);
+        assert.equal(cycle.durationBeats, length);
+        assert.equal(cycle.loop, cell.mode === 'loop');
+        assert.equal(occurrence.trackId, cell.trackId);
+        assert.equal(occurrence.originBeat, 0);
+        assert.equal(occurrence.spanBeats, length);
+        assert.equal(cycle.events.length, 1);
+        const [event] = cycle.events;
+        assert.deepEqual(event.target, { kind: 'self', occurrenceId: occurrence.id });
+        assert.equal(event.trackTarget, undefined);
+        assert.equal(event.startBeat, events[0].startBeat);
+        assert.equal(event.endBeat, events[0].endBeat);
+        assert.deepEqual(event.pfields.slice(1), events[0].pfields.slice(1));
+      }
       clips.push({
         clipId: cell.id,
         trackKey,
@@ -132,6 +165,17 @@ export function launcherObjectCases({ add, study }) {
       behavior,
     );
   const cases = [
+    [
+      'Machine private Audio',
+      clip(
+        machine(2)
+          .replace('>SCORE<', '>AUDIO<')
+          .replace(
+            '<name>Unused</name>',
+            '<name>Private</name><instrumentText>aTone poscil 0.12, 220\nouts aTone, aTone</instrumentText>',
+          ),
+      ),
+    ],
     ['Machine literal Score', clip(machine(2)), { generated: false }],
     ['Machine scaled Score', clip(machine(1))],
     ['GenericScore scaled', clip(object('GenericScore', `<score>${notes}</score>`, 1))],

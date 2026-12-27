@@ -488,7 +488,7 @@ fn launch_requirements(
         }
     }
     let mut needed = Needed::new();
-    let mut literal_bin = None;
+    let mut machine_bin = None;
     let instruments = data
         .assignment
         .iter()
@@ -519,9 +519,17 @@ fn launch_requirements(
                     result.map_err(|e| {
                         CompileError::new("/blueData/clips", format!("{what}: {}", e.message))
                     })?;
+                    if object.private_clip_voice().is_some() && data.mixer.enabled {
+                        return Err(CompileError::new(
+                            "/blueData/clips",
+                            format!(
+                                "{what}: private Audio Machine clips require a disabled mixer."
+                            ),
+                        ));
+                    }
                 }
-                if object.literal_machine_clip() {
-                    literal_bin.get_or_insert((scene, id));
+                if object.machine_bin() {
+                    machine_bin.get_or_insert((scene, id));
                 }
                 note(&mut needed, runtimes, &what);
             }
@@ -541,12 +549,10 @@ fn launch_requirements(
     if needed.is_empty() {
         return Ok(needed);
     }
-    if let Some((scene, id)) = literal_bin {
+    if let Some((scene, id)) = machine_bin {
         return Err(CompileError::new(
             "/blueData/clips",
-            format!(
-                "Scene {scene:?}, bin {id:?}: literal Machine clips require a graph without scripts."
-            ),
+            format!("Scene {scene:?}, bin {id:?}: Machine clips require a graph without scripts."),
         ));
     }
     if scan == Scan::MachineDependencies {
@@ -584,6 +590,71 @@ fn launch_requirements(
     }
     note(&mut needed, loaded, "an On Load script");
     Ok(needed)
+}
+
+/// Run on the same immutable, clock-adjusted snapshot for eligibility, note
+/// generation and startup. Disabled assignments and Track voices retain their
+/// numbers. Only the private note path sees these additional targets.
+fn private_numbers<'a>(
+    data: &'a BlueData,
+    arrangement: &crate::project::instrument::Arrangement,
+) -> BTreeMap<&'a str, Result<u32, CompileError>> {
+    let mut numbers = BTreeMap::new();
+    // Assignment::number excludes very large digit strings. These still
+    // reserve their place, even on disabled assignments. The engine's
+    // collectTargets accepts at most INT32_MAX.
+    let mut last = arrangement
+        .iter()
+        .filter(|a| a.id.bytes().all(|b| b.is_ascii_digit()) && !a.id.is_empty())
+        .map(|a| a.id.parse::<u32>().unwrap_or(u32::MAX))
+        .max()
+        .unwrap_or(0);
+    for (_, _, scene, id, _, sound) in data.clips.iter().flat_map(|bins| bins.launch_items()) {
+        if sound.and_then(|o| o.private_clip_voice()).is_none() {
+            continue;
+        }
+        // Keep errors local. A later claim that exhausts the range must not
+        // block a check of an earlier bin that still fits.
+        last = last.saturating_add(1);
+        let number = if i32::try_from(last).is_ok() {
+            Ok(last)
+        } else {
+            Err(CompileError::new(
+                "/blueData/clips",
+                format!(
+                    "Scene {scene:?}, bin {id:?}: no private Machine instrument ID is available. Renumber Orchestra assignments to leave space through 2147483647."
+                ),
+            ))
+        };
+        if numbers.insert(id, number).is_some() {
+            numbers.insert(
+                id,
+                Err(CompileError::new(
+                    "/blueData/clips",
+                    "Duplicate private Machine bin ID.",
+                )),
+            );
+        }
+    }
+    numbers
+}
+
+pub(super) fn append_private_voices(
+    data: &BlueData,
+    arrangement: &mut std::borrow::Cow<'_, crate::project::instrument::Arrangement>,
+) -> Result<(), CompileError> {
+    let numbers = private_numbers(data, arrangement);
+    for (_, track, _, id, _, sound) in data.clips.iter().flat_map(|bins| bins.launch_items()) {
+        if let Some(template) = sound.and_then(|o| o.private_clip_voice()) {
+            arrangement.to_mut().append_private(
+                numbers[id].clone()?.to_string(),
+                template.clone(),
+                Some(track.to_owned()),
+                None,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn numbered_targets<'a>(
@@ -1131,6 +1202,7 @@ impl ProjectDocument {
         let mut arrangement = std::borrow::Cow::Borrowed(&data.assignment);
         data.prepare_track_instruments(&mut arrangement)?;
         let targets = numbered_targets(arrangement.iter());
+        let private = std::cell::OnceCell::new();
         let mut budget = 8192_usize;
         let tracks: HashSet<_> = data
             .score
@@ -1141,7 +1213,7 @@ impl ProjectDocument {
         // probing other bins for ordinary target-specific checks.
         let machine_error = items
             .iter()
-            .any(|item| item.5.is_some_and(|o| o.literal_machine_clip()))
+            .any(|item| item.5.is_some_and(|o| o.machine_bin()))
             .then(|| launch_requirements(data, Scan::MachineDependencies).err())
             .flatten();
         let mut diagnostics = Vec::new();
@@ -1152,7 +1224,7 @@ impl ProjectDocument {
                     "The clip references an unavailable Track.".to_owned(),
                 ))
             } else if let Some(object) = sound {
-                if object.literal_machine_clip()
+                if object.machine_bin()
                     && let Some(error) = &machine_error
                 {
                     diagnostics.push(ClipCheckDiagnostic {
@@ -1174,6 +1246,21 @@ impl ProjectDocument {
                         // Scripts only run at launch, under its permissions.
                         if !runtimes.is_empty() {
                             return Ok(None);
+                        }
+                        if object.private_clip_voice().is_some() {
+                            if data.mixer.enabled {
+                                return Err(CompileError::new(
+                                    "/blueData/clips",
+                                    "Private Audio Machine clips require a disabled mixer.",
+                                ));
+                            }
+                            let numbers =
+                                private.get_or_init(|| private_numbers(data, &arrangement));
+                            let number = numbers[id].clone()?;
+                            return data
+                                .score
+                                .launch_private_voice(object, number, &mut Session::default())
+                                .map(Some);
                         }
                         data.score
                             .launch_events(
@@ -1303,6 +1390,7 @@ impl ProjectDocument {
         let mut arrangement = std::borrow::Cow::Borrowed(&data.assignment);
         data.prepare_track_instruments(&mut arrangement)?;
         let targets = numbered_targets(arrangement.iter());
+        let private = private_numbers(data, &arrangement);
         let instrument = |track: &str| {
             arrangement
                 .iter()
@@ -1343,16 +1431,19 @@ impl ProjectDocument {
             };
             let object =
                 sound.ok_or_else(|| in_bin("Audio bins do not support shared synth playback."))?;
-            let (length_beats, events) = data
-                .score
-                .launch_events(
+            let (length_beats, events) = if let Some(number) = private.get(id) {
+                data.score
+                    .launch_private_voice(object, number.clone()?, &mut session)
+            } else {
+                data.score.launch_events(
                     object,
                     data.score.clip_track(group, track),
                     instrument(track).as_deref(),
                     &targets,
                     &mut session,
                 )
-                .map_err(|err| in_bin(&err.message))?;
+            }
+            .map_err(|err| in_bin(&err.message))?;
             let looping = mode == ClipMode::Loop;
             frames
                 .clip(length_beats, &events, looping)
@@ -1666,7 +1757,7 @@ impl ProjectDocument {
                 );
                 continue;
             };
-            if object.literal_machine_clip() {
+            if object.machine_bin() {
                 if graph.scripted {
                     refuse(
                         &mut batch,
@@ -1689,6 +1780,26 @@ impl ProjectDocument {
             let fingerprint = data
                 .score
                 .clip_content_fingerprint(group, track, mode, object, track_info);
+            // A voice belongs only to the bin compiled at startup. Never
+            // install replacement notes against a reallocated private ID.
+            if object.private_clip_voice().is_some() {
+                if !data.mixer.enabled
+                    && graph.clip_fingerprints.get(id) == Some(&fingerprint)
+                    && known_fingerprints.get(id) == Some(&fingerprint)
+                    && let Some(used) = graph.clip_used_targets.get(id)
+                    && known_used_targets.get(id) == Some(used)
+                {
+                    batch.unchanged_clip_ids.insert(id.to_owned());
+                    batch.fingerprints.insert(id.to_owned(), fingerprint);
+                    batch.used_targets.insert(id.to_owned(), used.clone());
+                } else {
+                    refuse(
+                        &mut batch,
+                        "Private Audio Machine changed. Stop and play again to hear it.".into(),
+                    );
+                }
+                continue;
+            }
             // Skip clips whose content and dependencies are unchanged so
             // unedited scripted clips are not refused and unedited random clips
             // are not re-rolled.
