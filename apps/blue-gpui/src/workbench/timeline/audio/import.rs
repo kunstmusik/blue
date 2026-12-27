@@ -230,9 +230,17 @@ impl Drop for CreatedDirectories {
 
 /// Imports share media folders. Held from finding a folder until a temporary
 /// file occupies it, and while removing one, but never during a copy.
+///
+/// The mutex holds only unit. An interrupted import can leave filesystem
+/// changes, but no grant or directory identity is cached in this lock.
+/// Creation resolves the folder again under the grant, cleanup checks
+/// each owned handle, and adoption rechecks the directory and destination.
 fn media_folders() -> MutexGuard<'static, ()> {
     static FOLDERS: Mutex<()> = Mutex::new(());
-    FOLDERS.lock().unwrap_or_else(PoisonError::into_inner)
+    let folders = &FOLDERS;
+    #[cfg(test)]
+    let folders = tests::PRIVATE_FOLDERS.get().unwrap_or(folders);
+    folders.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn cancelled(token: &AtomicBool) -> io::Result<()> {
@@ -259,6 +267,7 @@ impl MediaDirectory {
         folder: &str,
         root: Option<&Path>,
         token: &AtomicBool,
+        create_file: impl FnOnce(&Path) -> io::Result<NamedTempFile>,
     ) -> io::Result<(Self, NamedTempFile)> {
         let project = project_file
             .parent()
@@ -323,17 +332,20 @@ impl MediaDirectory {
             }
         }
         let identity = Handle::from_path(&path)?;
-        let directory = Self {
+        // Keep cleanup in `created`, declared before the guard, until after
+        // unlocking. Even unwinding during staging must release the lock
+        // before CreatedDirectories::drop tries to acquire it again.
+        let mut directory = Self {
             path,
             identity,
             project,
-            created,
+            created: CreatedDirectories::default(),
         };
-        // `directory` takes the lock if it is dropped with folders to remove.
         let staged = directory
             .verify()
-            .and_then(|()| NamedTempFile::new_in(&directory.path));
+            .and_then(|()| create_file(&directory.path));
         drop(folders);
+        directory.created = created;
         Ok((directory, staged?))
     }
 
@@ -401,8 +413,13 @@ impl PreparedCopy {
         select_track_audio(&source_path, None, &source_options)?;
         let mut source_file = source.identity.as_file();
         let len = source.metadata.len();
-        let (directory, temporary) =
-            MediaDirectory::new(project_file, folder, options.audio_root.as_deref(), token)?;
+        let (directory, temporary) = MediaDirectory::new(
+            project_file,
+            folder,
+            options.audio_root.as_deref(),
+            token,
+            |path| NamedTempFile::new_in(path),
+        )?;
         let target = directory.path.join(&filename);
         let (mut staged, stage_version) = StageVersion::prepare(temporary, |output, _| {
             let mut buffer = vec![0; 64 * 1024];

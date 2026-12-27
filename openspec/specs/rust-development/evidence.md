@@ -632,3 +632,11 @@ The library publication conflict helper, BlueX7 algorithm diagram data and launc
 The diagram is now in `apps/blue-gpui/src/workbench/orchestra/blue_x7/algorithm/data.rs`. The earlier BlueX7 delivery records refer to its path at the time. The diagram and conflict helper moved byte for byte. The refresh suite adjusts one relative fixture path to reach the same file.
 
 All 2,856 desktop tests, including the same 190 ignored cases, matched by name before and after the moves. The focused host checks passed 7 unit and 11 enabled launcher integration tests. On macOS, `pnpm rust:ui:verify` passed 2,666 enabled tests, the build and Clippy. Lint, OpenSpec and whitespace checks passed. No hardware or cross-platform execution for this change.
+
+## Phase 300 Live tests and media folder locking
+
+The Mixer and launcher suites moved in [Phase 273.5](#phase-2735-mixer-and-launcher-test-organization). The remaining substantial `engine::live::tests` module now lives in `engine/live/tests.rs`. Its test names, visibility and existing fixture inputs remain intact. This is a readability change. No compile-time improvement is assumed.
+
+The media import guard serializes staging and cleanup in shared directories. Its mutex contains only unit and retains no decision about the filesystem. Validation still happens on every attempt. A panic while setting up a temporary file could drop the cleanup owner while the same lock was held. Delaying that transfer until after unlocking prevents recursive acquisition. A private test lock isolates poisoning from other tests. Only this stateless synchronization rule is clarified here. Mutable editing, playback and authority state still fail closed.
+
+The same 190 ignored tests and every prior enabled test were discovered, plus the new import regression. The 46 focused import and live tests passed. The replacement in this case has different contents and size, so this demonstrates revalidation without isolating file identity alone. On macOS, `pnpm rust:ui:verify` passed 2,667 enabled tests, the build and Clippy. Lint, OpenSpec and whitespace checks passed. No hardware or cross-platform execution for this change.

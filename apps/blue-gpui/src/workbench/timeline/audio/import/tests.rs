@@ -332,3 +332,60 @@ fn an_adopted_import_is_dropped_without_the_folder_lock() {
     finishes(move || pending.adopt(|_, _| true).unwrap());
     assert!(f.media().join("Percussion.wav").is_file());
 }
+
+// Only the disposable worker selects a private lock. Other imports and
+// tests continue to coordinate through their usual process-wide lock.
+thread_local! {
+    pub(super) static PRIVATE_FOLDERS: std::cell::Cell<Option<&'static Mutex<()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn interrupted_media_folder_staging_rechecks_the_destination_and_retries() {
+    finishes(|| {
+        static PRIVATE: Mutex<()> = Mutex::new(());
+        PRIVATE_FOLDERS.set(Some(&PRIVATE));
+        let f = Fixture::new();
+        f.stage("media").unwrap().adopt(|_, _| true).unwrap();
+        let reuse = f.stage("media").unwrap();
+        let target = f.media().join("Percussion.wav");
+        let earlier = f.media().join("earlier.wav");
+        let project = &f.project;
+        let interrupted = std::panic::catch_unwind(|| {
+            let _ = MediaDirectory::new(
+                project,
+                "scratch/nested",
+                project.parent(),
+                &AtomicBool::new(false),
+                |folder| {
+                    assert!(folder.is_dir());
+                    fs::rename(&target, &earlier)?;
+                    fs::write(&target, b"replacement")?;
+                    panic!("interrupted temporary file creation");
+                },
+            );
+        });
+        assert!(interrupted.is_err() && PRIVATE.is_poisoned());
+        assert!(!project.with_file_name("scratch").exists());
+        assert!(reuse.adopt(|_, _| panic!("adopted stale bytes")).is_err());
+        assert_eq!(fs::read_dir(f.media()).unwrap().count(), 2);
+        assert_eq!(fs::read(&earlier).unwrap(), fs::read(&f.source).unwrap());
+
+        // A new obstacle after cleanup must be checked under the recovered lock.
+        let scratch = project.with_file_name("scratch");
+        fs::write(&scratch, b"other writer").unwrap();
+        assert!(matches!(f.stage("scratch"), Err(e) if e.kind() == io::ErrorKind::NotADirectory));
+        assert_eq!(fs::read(scratch).unwrap(), b"other writer");
+        f.stage("media")
+            .unwrap()
+            .adopt(|audio, _| {
+                assert_eq!(audio.path, "media/Percussion-001.wav");
+                true
+            })
+            .unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"replacement");
+        assert_eq!(
+            fs::read(f.media().join("Percussion-001.wav")).unwrap(),
+            fs::read(f.source).unwrap()
+        );
+    });
+}

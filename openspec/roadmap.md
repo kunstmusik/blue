@@ -631,7 +631,7 @@ Follow the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engine
 - **297.** [BlueX7 generation checks](specs/csd-generation/evidence.md#phase-297-embedded-bluex7-voice-checks) cover the embedded voice, signature and actual generated adaptations alongside the TypeScript comparison.
 - **298.** [The Clippy trial](specs/rust-development/evidence.md#phase-298-platform-lint-trial) records Apple silicon and Linux scope. Run the extra flags in Linux and Windows CI before enforcement. Resolve the separate Windows desktop and Linux AppImage failures on `e32039b50`.
 - **299.** [Module locations](specs/rust-development/evidence.md#phase-299-module-paths-and-test-fixtures) follow Rust module lookup with one documented shared fixture exception.
-- **300. Test boundaries and lock recovery.** Review the remaining live engine tests by behavior. Preserve discovery, ignored cases and filters. [Phase 273.5](specs/rust-development/evidence.md#phase-2735-mixer-and-launcher-test-organization) already separated the Mixer and launcher suites. Document any justified recovery of a stateless media-folder lock and verify file revalidation and cleanup after interruption. Keep mutable state fail-closed.
+- **300.** [Live tests and media import](specs/rust-development/evidence.md#phase-300-live-tests-and-media-folder-locking) preserve test filters and limit poison recovery to a stateless exclusion lock with revalidation. Mutable runtime state still fails closed.
 
 ### Dynamic Mixer parity after Phase 300
 
