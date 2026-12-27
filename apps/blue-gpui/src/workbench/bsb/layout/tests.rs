@@ -607,3 +607,123 @@ fn native_bank_titles_keep_the_same_targets_after_font_substitution() {
         assert!(run.width > 290.);
     }
 }
+
+#[gpui::test]
+fn nested_line_and_xy_resolve_independent_edges_in_instrument_and_effect(cx: &mut TestAppContext) {
+    use super::super::{gesture::canvas_point, line, numeric};
+    use gpui::{point, px};
+
+    cx.update(|cx| {
+        gpui::init(cx);
+        let study = crate::test_support::nested_banks().replace(
+            "</lines>",
+            r#"<line varName="second" version="2" min="0" max="1" bdresolution="0.01" rightBound="true" color="0x68cba6ff"><points>0,1 1,0</points></line></lines>"#,
+        );
+        let mut interface = fixture(&study);
+        let widget = |id: &str| {
+            interface
+                .widgets
+                .iter()
+                .find(|w| w.id == id)
+                .unwrap()
+                .clone()
+        };
+        let mut outer = widget("outer");
+        let mut envelope = widget("envelope");
+        let mut pad = widget("pad");
+        let BsbKind::Group { children, .. } = &mut outer.kind else {
+            unreachable!()
+        };
+        let BsbKind::Group {
+            title, children, ..
+        } = &mut children[0].kind
+        else {
+            unreachable!()
+        };
+        *title = "Shape".into();
+        // The line sets the width. The XY plane and readout set the height.
+        envelope.y = 10;
+        pad.x = 10;
+        pad.y = 150;
+        *children = vec![envelope, pad];
+        let local = Layout::widgets(children, cx);
+        interface.widgets = vec![outer];
+        let instrument = Layout::new(&interface, cx);
+        let effect = Layout::effect(&interface, cx);
+        assert_eq!((instrument.width, instrument.height), (388., 750.));
+        assert_eq!((effect.width, effect.height), (388., 748.));
+
+        for layout in [&instrument, &effect] {
+            let [outer, inner, envelope, pad] = layout.items.as_slice() else {
+                unreachable!()
+            };
+            assert_eq!(outer.outer, Rect::new(12., 390., 366., 350.));
+            assert_eq!(inner.outer, Rect::new(23., 421., 346., 310.));
+            for (child, sibling) in [(envelope, &local.items[0]), (pad, &local.items[1])] {
+                let mut translated = sibling.outer;
+                translated.x += 24.;
+                translated.y += 442.;
+                assert_eq!(child.outer, translated);
+            }
+            assert_eq!(envelope.value.unwrap(), Rect::new(37., 549., 322., 28.));
+            assert_eq!(pad.value.unwrap(), Rect::new(35., 703., 122., 18.));
+            let stops = numeric::regions(pad);
+            assert_eq!(stops, [(0, pad.body), (1, pad.body)]);
+            let [_, next] = line::selector(envelope.value.unwrap());
+            for zoom in [0.5, 1., 1.2, 2., 3.] {
+                let origin = point(px(-13.), px(27. - 400.25 * zoom));
+                let hit =
+                    |x, y| canvas_point(origin + point(px(x * zoom), px(y * zoom)), origin, zoom);
+                assert!(pad.body.contains(hit(156.99, 702.99)));
+                assert!(!pad.body.contains(hit(156.99, 703.)));
+                let press = |pos| line::press(envelope, 0, pos, false, Default::default());
+                assert!(matches!(
+                    press(hit(next.x, next.y)),
+                    Some(line::Action::Select(1))
+                ));
+                assert!(press(hit(next.right(), next.y)).is_none());
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn small_authored_text_keeps_its_metrics_when_the_dropdown_selection_changes() {
+    use gpui::{FontStyle, FontWeight};
+
+    let measure = native_measure();
+    let study = SIGNAL
+        .replace("<size>14</size>", "<size>8</size>")
+        .replace("<x>116</x><y>158</y>", "<x>180</x><y>158</y>")
+        .replace("<selectedIndex>", "<fontSize>8</fontSize><selectedIndex>")
+        .replace(
+            "<name>Square</name>",
+            "<name>Square with a long name</name>",
+        );
+    let first = Layout::measure(&fixture(&study), &measure);
+    let label = first.items.iter().find(|i| i.widget.id == "head").unwrap();
+    let run = &label.text[0].runs[0];
+    assert_eq!(run.size, 8.);
+    assert_eq!(run.font.family.as_ref(), "Roboto");
+    assert_eq!(run.font.weight, FontWeight::BOLD);
+    assert_eq!(run.font.style, FontStyle::Italic);
+    assert_eq!(label.outer.h, 17.);
+
+    let second = study.replace(
+        "<selectedIndex>0</selectedIndex>",
+        "<selectedIndex>1</selectedIndex>",
+    );
+    let second = Layout::measure(&fixture(&second), &measure);
+    let short = by_name(&first, "wave");
+    let long = by_name(&second, "wave");
+    assert_eq!(short.text[0].runs[0].text, "Sine");
+    assert_eq!(long.text[0].runs[0].text, "Square with a long name");
+    assert_eq!(short.text[0].runs[0].size, 8.);
+    assert_eq!(long.text[0].runs[0].size, 8.);
+    assert_eq!(short.outer, long.outer);
+    assert_eq!(long.outer.h, 24.);
+    assert_eq!(long.outer.w, text_size(&long.text).0 + 34.);
+    let output = first.items.iter().find(|i| i.widget.id == "out").unwrap();
+    assert!(short.outer.right() <= output.outer.x);
+}

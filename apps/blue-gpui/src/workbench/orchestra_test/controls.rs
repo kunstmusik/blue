@@ -350,3 +350,74 @@ fn nested_banks_keep_drag_ownership_and_cancel_before_recall(cx: &mut TestAppCon
     view.run_until_parked();
     cx.read(|cx| verify(cx, LOUD, Some(RECALL), false));
 }
+
+#[gpui::test]
+fn narrow_orchestra_reaches_bsb_at_maximum_zoom(cx: &mut TestAppContext) {
+    reach_stacked_interface(cx, 900., 650.);
+}
+
+#[gpui::test]
+fn wide_orchestra_reaches_bsb_at_maximum_zoom(cx: &mut TestAppContext) {
+    reach_stacked_interface(cx, 1200., 768.);
+}
+
+fn reach_stacked_interface(cx: &mut TestAppContext, width: f32, height: f32) {
+    use gpui::{ScrollDelta, ScrollEvent, size};
+
+    let (_dir, project, mut view) = open(cx, STUDY);
+    view.simulate_resize(size(px(width), px(height)));
+    view.run_until_parked();
+    for _ in 0..20 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+        view.run_until_parked();
+    }
+    assert_eq!(cx.read(crate::zoom::percent), 300);
+    let panel = view.debug_bounds("orchestra").unwrap();
+    let scroll = |view: &mut VisualTestContext, position, dy| {
+        assert!(panel.contains(&position));
+        view.simulate_mouse_move(position, None, Modifiers::default());
+        // Each gesture chooses its own scroller. Continuing an earlier
+        // trackpad gesture correctly stays with the parent instead.
+        for (touch_phase, delta) in [
+            (gpui::TouchPhase::Started, px(0.)),
+            (gpui::TouchPhase::Moved, dy),
+            (gpui::TouchPhase::Ended, px(0.)),
+        ] {
+            view.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), delta)),
+                touch_phase,
+                ..Default::default()
+            });
+            view.run_until_parked();
+        }
+    };
+
+    // In the stacked layout scroll Orchestra itself first, outside the
+    // assignment list. The canvas starts below the visible portion of the pane.
+    let margin = panel.origin + point(px(6.), px(6.));
+    let toggle = view.debug_bounds("bsb-edit-mode").unwrap().center();
+    scroll(&mut view, margin, panel.center().y - toggle.y);
+    assert!(panel.contains(&view.debug_bounds("bsb-edit-mode").unwrap().center()));
+    click(&mut view, "bsb-edit-mode");
+    assert!(view.debug_bounds("bsb-design-canvas").is_some());
+    click(&mut view, "bsb-edit-mode");
+    assert!(view.debug_bounds("bsb-performance").is_some());
+
+    // Reveal the performance viewport, then scroll inside it to the dropdown.
+    scroll(&mut view, margin, px(-5000.));
+    let choice = view.debug_bounds("bsb-choice-5").unwrap().center();
+    scroll(&mut view, panel.center(), panel.center().y - choice.y);
+    let button = view.debug_bounds("bsb-choice-5").unwrap();
+    assert!(panel.contains(&button.center()), "{button:?} in {panel:?}");
+    let before = cx.read(|cx| xml(&project, cx));
+    click(&mut view, "bsb-choice-5");
+    click(&mut view, "bsb-option-square");
+    assert!(
+        cx.read(|cx| xml(&project, cx))
+            .contains("<selectedIndex>1</selectedIndex>")
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| xml(&project, cx)), before);
+}
