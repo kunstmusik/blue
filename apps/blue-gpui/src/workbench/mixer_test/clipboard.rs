@@ -377,3 +377,153 @@ fn effect_files_dropped_on_a_chain_paste_a_copy_or_change_nothing(cx: &mut TestA
     said(&mut view, cx, crate::workbench::file_drop::PENDING);
     assert_eq!(mixer(cx, &project), kept);
 }
+
+#[gpui::test]
+#[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
+fn offline_library_effect_saved_gain_only_changes_the_next_paste(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    use blue_data::project::{
+        BsbKind, ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml,
+    };
+    use blue_host::libraries::{Client, LibraryType, Profile, SupportStatus};
+    use std::sync::Arc;
+
+    // Keep the authored half-second note inside a one-second object.
+    // The default Scale behavior would extend it to the full second.
+    let study = STUDY
+        .replace(
+            "<name>Tone</name>",
+            "<name>Tone</name><timeBehavior>2</timeBehavior>",
+        )
+        .replace(
+            "<extraRenderTime>0</extraRenderTime>",
+            "<extraRenderTime>0.5</extraRenderTime>",
+        );
+    let (dir, _shell, project, mut view) = setup_with_xml(cx, &study);
+    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
+    let (mut library, _) = Client::open(&profile, Arc::default()).unwrap();
+    let root = library.get_root(LibraryType::Effect).unwrap();
+    let xml = &STUDY
+        [STUDY.find("<effect>").unwrap()..STUDY.find("</effect>").unwrap() + "</effect>".len()];
+    let node = library
+        .create_item(LibraryType::Effect, &root.id, "Gain", xml)
+        .unwrap();
+    let paste = |view: &mut VisualTestContext, chain, payload| {
+        let copy = Transfer::detached(node.library_type, node.display_name.clone(), payload);
+        view.update(|_, cx| library_transfer::copy(copy, cx));
+        menu(view, chain);
+        click(view, "mixer-paste");
+    };
+    let csd = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .to_disk_csd()
+                .unwrap()
+        })
+    };
+    let original = library.get_item_payload(&node.id).unwrap();
+    assert_eq!(original.support_status, SupportStatus::Supported);
+    paste(&mut view, "mixer-chain-0-pre", original.payload_xml.clone());
+    let first = mixer(cx, &project);
+    assert_eq!(first.channels[0].pre.len(), 1);
+    let first_csd = csd(cx);
+    project_key(&mut view, "s");
+    assert_history(cx, &project, false, Some("Paste Project Effect"));
+
+    let loaded = read_resource_xml(
+        &original.payload_xml,
+        &ResourceSource {
+            kind: ResourceKind::Effect,
+            origin: ResourceOrigin::Library,
+            label: node.display_name.clone(),
+            id_prefix: "library".into(),
+        },
+    );
+    assert!(loaded.report.ok, "{:?}", loaded.report);
+    let resource = loaded.value.unwrap();
+    let edit = resource.bsb_knob_edit("pre-knob", 0.5).unwrap();
+    let candidate = resource.edited_xml_with_bsb(&[], &[], &[edit]).unwrap();
+    let saved = library
+        .update_item(&node.id, node.revision, &node.display_name, &candidate)
+        .unwrap();
+    assert_eq!(saved.revision, node.revision + 1);
+    library.close().unwrap();
+    let (mut library, _) = Client::open(&profile, Arc::default()).unwrap();
+    let updated = library.get_item_payload(&node.id).unwrap();
+    assert_eq!(updated.payload_xml, candidate);
+    assert_eq!(updated.support_status, SupportStatus::Supported);
+    assert_eq!(csd(cx), first_csd);
+    assert_history(cx, &project, false, Some("Paste Project Effect"));
+
+    paste(&mut view, SOURCE_POST, updated.payload_xml);
+    let both = mixer(cx, &project);
+    assert_eq!(both.channels[0].pre, first.channels[0].pre);
+    assert_ne!(both.channels[0].post[0].id, first.channels[0].pre[0].id);
+    assert_eq!(both.channels[2], first.channels[2]);
+    assert_history(cx, &project, true, Some("Paste Project Effect"));
+    project_key(&mut view, "z");
+    assert_history(cx, &project, false, Some("Paste Project Effect"));
+    assert_eq!(csd(cx), first_csd);
+    project_key(&mut view, "shift-z");
+    assert_eq!(mixer(cx, &project), both);
+    project_key(&mut view, "s");
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = reopened.history().unwrap().document();
+    let source = &doc.mixer_snapshot().channels[0];
+    let binding_id = |id: &str, expected| {
+        let effect = doc.effect_snapshot(id).unwrap();
+        let BsbKind::Knob { value, binding, .. } = &effect.interface.widgets[1].kind else {
+            panic!("expected Gain knob");
+        };
+        assert_eq!(*value, expected);
+        assert_eq!(binding.fixed_value, Some(expected));
+        let parameter = binding.parameter_id.clone().unwrap();
+        assert_ne!(parameter, "master-pre-gain");
+        parameter
+    };
+    assert_ne!(
+        binding_id(&source.pre[0].id, 0.25),
+        binding_id(&source.post[0].id, 0.5)
+    );
+    let disk = doc.to_disk_csd().unwrap();
+    assert_eq!(disk, csd(cx));
+    assert_eq!(library.get_node(&node.id).unwrap().revision, saved.revision);
+    assert_eq!(
+        library.get_item_payload(&node.id).unwrap().payload_xml,
+        candidate
+    );
+    library.close().unwrap();
+    cx.update(library_transfer::clear);
+
+    // A half-second 440 Hz sine at 0.16 passes through the unchanged Master
+    // gains (0.25 × 0.75), the first copy (0.25), then the new copy (0.5).
+    let peak = |score: &str| {
+        let pcm = audio::render_pcm::<2>(score, 1.);
+        assert!(pcm.iter().all(|[left, right]| left == right));
+        assert!(
+            pcm[22_100..]
+                .iter()
+                .flatten()
+                .all(|s| s.unsigned_abs() <= 1)
+        );
+        let tone = &pcm[2205..19_845];
+        let crossings = tone
+            .windows(2)
+            .filter(|p| p[0][0] <= 0 && p[1][0] > 0)
+            .count();
+        assert!(crossings.abs_diff(176) <= 1, "{crossings} crossings");
+        tone.iter()
+            .map(|frame| frame[0].unsigned_abs())
+            .max()
+            .unwrap()
+    };
+    let before = peak(&first_csd);
+    let after = peak(&disk);
+    eprintln!("First and combined stereo peaks {before}, {after}");
+    assert!((244..=247).contains(&before), "first copy peak {before}");
+    assert!(before.abs_diff(2 * after) <= 2, "peaks {before}, {after}");
+}

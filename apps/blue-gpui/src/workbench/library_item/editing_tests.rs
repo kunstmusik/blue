@@ -54,6 +54,23 @@ fn comments(item: &Entity<Item>, view: &mut VisualTestContext, text: &'static st
     view.run_until_parked();
 }
 
+fn float_item(
+    shell: &Entity<crate::workbench::Workbench>,
+    view: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) -> VisualTestContext {
+    let panel = cx.read(|cx| shell.read(cx).library_panels().unwrap().item_id);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
+    });
+    view.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.update(|window, _| window.activate_window());
+    child.run_until_parked();
+    child
+}
+
 fn click(view: &mut VisualTestContext, selector: &'static str) {
     let center = view
         .debug_bounds(selector)

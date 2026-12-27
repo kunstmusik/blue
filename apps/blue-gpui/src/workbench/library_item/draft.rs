@@ -789,23 +789,28 @@ impl Item {
             };
             model.resource.piano_roll_draft(target).ok()
         });
-        let knobs = match (&content.origin, &content.model) {
-            (Origin::User { id, revision }, Some(model))
-                if model.node.as_ref().is_some_and(|node| {
-                    node.library_type == LibraryType::Instrument
-                        && node.id == *id
-                        && node.revision == *revision
-                }) =>
-            {
-                match model.resource.bsb_interface() {
-                    Ok(interface) => interface.map(Knobs::new),
-                    Err(error) => {
-                        self.notice = Some(format!("Interface unavailable. {error}"));
-                        None
-                    }
+        let knobs = if let (Origin::User { id, revision }, Some(model)) =
+            (&content.origin, &content.model)
+            && let Some(node) = &model.node
+            && matches!(
+                node.library_type,
+                LibraryType::Instrument | LibraryType::Effect
+            )
+            && node.id == *id
+            && node.revision == *revision
+        {
+            match model.resource.bsb_interface() {
+                // Keep Code first for effects without an authored interface.
+                Ok(interface) => interface
+                    .filter(|i| node.library_type != LibraryType::Effect || !i.widgets.is_empty())
+                    .map(Knobs::new),
+                Err(error) => {
+                    self.notice = Some(format!("Interface unavailable. {error}"));
+                    None
                 }
             }
-            _ => None,
+        } else {
+            None
         };
         self.restore(
             Parked {

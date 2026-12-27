@@ -70,7 +70,7 @@ impl Knobs {
         let generation = self
             .generation
             .checked_add(1)
-            .ok_or("Save this instrument before editing more knobs.")?;
+            .ok_or("Save this library item before editing more knobs.")?;
         let next = match action {
             KnobAction::Set { widget, value } => {
                 let edit = resource.bsb_knob_edit(widget, *value)?;
@@ -99,7 +99,7 @@ impl Knobs {
         // The widget tree is fixed for this draft. No operation can remove
         // a target or change its binding until the whole draft retires.
         let value = knob_value(&mut self.interface.widgets, &swap.widget)
-            .expect("validated knob in a fixed instrument interface");
+            .expect("validated knob in a fixed library interface");
         swap.other = if let Some(pending) = swap.other {
             *value = pending.edit.value();
             self.changes.insert(swap.widget.clone(), pending)

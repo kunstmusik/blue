@@ -1,7 +1,7 @@
 //! Editable text and scalar fields of portable, detached library resources.
 use super::{Effect, Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
 use crate::project::{
-    BsbInterface, EditError, OpcodeDefinition, ProjectOpcodeStyle,
+    BsbEdit, BsbInterface, EditError, OpcodeDefinition, ProjectOpcodeStyle,
     instrument::{BSB, GenericInstrument},
     opcode::OpcodeList,
     xml::{MAX_NODES, valid_text},
@@ -79,12 +79,12 @@ pub struct ResourceField {
 }
 
 #[derive(Clone, Debug)]
-enum OpcodeOwner {
+enum BsbOwner {
     Instrument(Weak<GenericInstrument>),
     Effect(Weak<Effect>),
 }
 
-impl OpcodeOwner {
+impl BsbOwner {
     fn matches(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Instrument(a), Self::Instrument(b)) => a.ptr_eq(b),
@@ -93,7 +93,11 @@ impl OpcodeOwner {
         }
     }
 
-    fn apply(&self, list: &mut OpcodeList, opcodes: &[ResourceOpcodeEdit]) -> Result<(), String> {
+    fn apply_opcodes(
+        &self,
+        list: &mut OpcodeList,
+        opcodes: &[ResourceOpcodeEdit],
+    ) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for edit in opcodes {
             let target = &edit.target;
@@ -111,13 +115,36 @@ impl OpcodeOwner {
         }
         Ok(())
     }
+
+    fn apply_knobs(
+        &self,
+        knobs: &[ResourceKnobEdit],
+        mut apply: impl FnMut(&str, f64) -> Result<(), EditError>,
+    ) -> Result<(), String> {
+        let mut widgets = BTreeSet::new();
+        for edit in knobs {
+            if !self.matches(&edit.owner) {
+                return Err("The selected knob belongs to another library draft.".into());
+            }
+            if !widgets.insert(edit.widget()) {
+                return Err("A knob was supplied more than once.".into());
+            }
+            // A loaded knob and its fixed parameter can legitimately differ.
+            // Returning to the displayed value must preserve both and the preset.
+            if edit.original == edit.value() {
+                continue;
+            }
+            apply(edit.widget(), edit.value()).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 /// One private declaration in a particular immutable library instrument or effect.
 /// Cloning a Resource keeps this address valid. Reloading it does not.
 #[derive(Clone, Debug)]
 pub struct ResourceOpcode {
-    owner: OpcodeOwner,
+    owner: BsbOwner,
     index: usize,
     definition: OpcodeDefinition,
 }
@@ -140,11 +167,11 @@ pub struct ResourceOpcodeEdit {
     pub comments: String,
 }
 
-/// One validated value for a knob on a particular immutable library instrument.
+/// One validated value for a knob on a particular immutable library instrument or effect.
 /// The widget ID alone cannot distinguish independent drafts of the same XML.
 #[derive(Clone, Debug)]
 pub struct ResourceKnobEdit {
-    owner: Weak<GenericInstrument>,
+    owner: BsbOwner,
     widget: String,
     original: f64,
     value: f64,
@@ -211,13 +238,11 @@ impl Resource {
     /// Ordered private UDOs of a BSB instrument or effect, including empty lists.
     pub fn bsb_opcodes(&self) -> Option<Vec<ResourceOpcode>> {
         let (owner, list) = match &self.0 {
-            Payload::Effect(effect) => {
-                (OpcodeOwner::Effect(Arc::downgrade(effect)), &effect.opcodes)
-            }
+            Payload::Effect(effect) => (BsbOwner::Effect(Arc::downgrade(effect)), &effect.opcodes),
             _ => {
                 let instrument = self.bsb_instrument()?;
                 (
-                    OpcodeOwner::Instrument(Arc::downgrade(instrument)),
+                    BsbOwner::Instrument(Arc::downgrade(instrument)),
                     &instrument.opcodes,
                 )
             }
@@ -241,26 +266,41 @@ impl Resource {
         }
     }
 
-    /// Detached instrument controls, without any project routing destinations.
+    fn detached_controls(&self) -> Result<Option<(BsbOwner, BsbInterface)>, String> {
+        let (owner, interface) = match &self.0 {
+            Payload::Effect(effect) => (
+                BsbOwner::Effect(Arc::downgrade(effect)),
+                effect.control_interface(Vec::new()),
+            ),
+            _ => {
+                let Some(instrument) = self.bsb_instrument() else {
+                    return Ok(None);
+                };
+                (
+                    BsbOwner::Instrument(Arc::downgrade(instrument)),
+                    instrument.control_interface(Vec::new()),
+                )
+            }
+        };
+        Ok(Some((owner, interface.map_err(|error| error.to_string())?)))
+    }
+
+    /// Detached controls, without any project routing destinations.
     pub fn bsb_interface(&self) -> Result<Option<BsbInterface>, String> {
-        self.bsb_instrument()
-            .map(|instrument| instrument.control_interface(Vec::new()))
-            .transpose()
-            .map_err(|error| error.to_string())
+        Ok(self.detached_controls()?.map(|(_, interface)| interface))
     }
 
     /// Capture a validated value at gesture completion. Keep the latest value
     /// per widget and submit all fields against this same immutable resource.
     pub fn bsb_knob_edit(&self, widget: &str, value: f64) -> Result<ResourceKnobEdit, String> {
-        let instrument = self
-            .bsb_instrument()
-            .ok_or("Knob editing requires a BlueSynthBuilder instrument.")?;
-        let original = instrument
-            .control_interface(Vec::new())
-            .and_then(|interface| interface.validate_knob(widget, value))
+        let (owner, interface) = self
+            .detached_controls()?
+            .ok_or("Knob editing requires a BlueSynthBuilder instrument or effect.")?;
+        let original = interface
+            .validate_knob(widget, value)
             .map_err(|error| error.to_string())?;
         Ok(ResourceKnobEdit {
-            owner: Arc::downgrade(instrument),
+            owner,
             widget: widget.into(),
             original,
             value,
@@ -296,11 +336,21 @@ impl Resource {
         changes: &mut Vec<(&str, String)>,
     ) -> Result<String, String> {
         if let Payload::Effect(effect) = &self.0 {
-            if !knobs.is_empty() {
-                return Err("Knob editing requires a BlueSynthBuilder instrument.".into());
-            }
+            let owner = BsbOwner::Effect(Arc::downgrade(effect));
             let mut candidate = effect.as_ref().clone();
-            OpcodeOwner::Effect(Arc::downgrade(effect)).apply(&mut candidate.opcodes, opcodes)?;
+            owner.apply_opcodes(&mut candidate.opcodes, opcodes)?;
+            owner.apply_knobs(knobs, |widget, value| {
+                candidate.interface.edit(
+                    &mut candidate.parameters,
+                    &mut None,
+                    &[],
+                    &BsbEdit::SetValue {
+                        widget: widget.into(),
+                        value,
+                    },
+                )?;
+                Ok(())
+            })?;
             // Empty effect code is omitted. Let the writer add or remove
             // this optional leaf in canonical order before checking reload.
             if let Some(i) = changes.iter().position(|(tag, _)| *tag == "code") {
@@ -311,26 +361,12 @@ impl Resource {
         let instrument = self
             .bsb_instrument()
             .ok_or("This item has no editable BSB interface or private UDOs.")?;
-        let owner = Arc::downgrade(instrument);
+        let owner = BsbOwner::Instrument(Arc::downgrade(instrument));
         let mut candidate = instrument.as_ref().clone();
-        OpcodeOwner::Instrument(owner.clone()).apply(&mut candidate.opcodes, opcodes)?;
-        let mut widgets = BTreeSet::new();
-        for edit in knobs {
-            if !owner.ptr_eq(&edit.owner) {
-                return Err("The selected knob belongs to another library draft.".into());
-            }
-            if !widgets.insert(edit.widget()) {
-                return Err("A knob was supplied more than once.".into());
-            }
-            // A loaded knob and its fixed parameter can legitimately differ.
-            // Returning to the displayed value must preserve both and the preset.
-            if edit.original == edit.value() {
-                continue;
-            }
-            candidate
-                .apply_library_knob(edit.widget(), edit.value())
-                .map_err(|error| error.to_string())?;
-        }
+        owner.apply_opcodes(&mut candidate.opcodes, opcodes)?;
+        owner.apply_knobs(knobs, |widget, value| {
+            candidate.apply_library_knob(widget, value)
+        })?;
         let draft = Self(Payload::Instrument(Arc::new(candidate)));
         Ok(draft.editor_xml())
     }

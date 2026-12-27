@@ -376,20 +376,6 @@ fn shortcut(view: &mut VisualTestContext, key: &str) {
     view.run_until_parked();
 }
 
-fn float_item(s: &mut Session, cx: &mut TestAppContext) -> VisualTestContext {
-    let panel = cx.read(|cx| s.shell.read(cx).library_panels().unwrap().item_id);
-    s.view.update(|window, cx| {
-        s.shell
-            .update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
-    });
-    s.view.run_until_parked();
-    let host = cx.read(|cx| s.shell.read(cx).frames.host(panel).unwrap().0);
-    let mut child = VisualTestContext::from_window(host, cx);
-    child.update(|window, _| window.activate_window());
-    child.run_until_parked();
-    child
-}
-
 #[gpui::test]
 fn returning_to_interface_routes_keys_to_the_library_in_both_frames(cx: &mut TestAppContext) {
     use crate::project::Command;
@@ -445,7 +431,7 @@ fn returning_to_interface_routes_keys_to_the_library_in_both_frames(cx: &mut Tes
     };
     exercise(&mut s.view);
     shortcut(&mut s.view, "z");
-    let mut child = float_item(&mut s, cx);
+    let mut child = super::float_item(&s.shell, &mut s.view, cx);
     exercise(&mut child);
     shortcut(&mut child, "s");
     s.check_saved(0, 1000);
@@ -474,7 +460,7 @@ fn organization_finishing_after_float_unlocks_the_rebound_interface(cx: &mut Tes
         view.run_until_parked();
     };
     busy(&mut s.view, &s.item, true);
-    let mut child = float_item(&mut s, cx);
+    let mut child = super::float_item(&s.shell, &mut s.view, cx);
     assert!(child.debug_bounds(DIAL).is_none());
     busy(&mut child, &s.item, false);
     assert!(child.debug_bounds(DIAL).is_some());

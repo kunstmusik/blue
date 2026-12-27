@@ -27,6 +27,7 @@ fn private_effect_fields_save_with_root_code_and_comments_only_on_the_selected_i
     let [target, other] = s.nodes.clone();
     let before = s.client.get_snapshot().unwrap();
     let untouched = s.client.get_item_payload(&other.id).unwrap();
+    assert!(s.view.debug_bounds("library-item-tab-interface").is_none());
     let [code, udo, comments] = [
         "library-item-tab-code",
         "library-item-tab-udo",
@@ -289,4 +290,179 @@ fn equivalent_ports_preserve_the_parent_caret_and_the_stored_revision(cx: &mut T
     assert!(!cx.read(|cx| s.item.read(cx).dirty(cx)));
     assert_eq!(s.client.get_item_payload(&s.nodes[0].id).unwrap(), original);
     assert_eq!(s.client.get_snapshot().unwrap(), before);
+}
+
+const DIAL: &str = "library-knob-pre-knob";
+
+fn gain_pair(cx: &mut TestAppContext) -> Studio {
+    let study = include_str!("../../../../../../../rust/fixtures/mixer-insert-study.blue");
+    let start = study.find("<effect>").unwrap();
+    let end = study.find("</effect>").unwrap() + "</effect>".len();
+    Studio::pair(cx, LibraryType::Effect, "Gain", &study[start..end])
+}
+
+fn check_gain(s: &Studio, pending: Option<f64>) {
+    s.view.read(|cx| {
+        let item = s.item.read(cx);
+        assert!(!item.busy);
+        assert_eq!(item.dirty(cx), pending.is_some(), "{:?}", item.notice);
+        let edits = item.draft.as_ref().unwrap().knobs.as_ref().unwrap().edits();
+        assert_eq!(edits.len(), usize::from(pending.is_some()));
+        if let Some(value) = pending {
+            assert_eq!((edits[0].widget(), edits[0].value()), ("pre-knob", value));
+        }
+        let project = item.project.read(cx).history().unwrap();
+        assert_eq!(project.document().revision(), 0);
+        assert!(!project.dirty());
+    });
+}
+
+#[gpui::test]
+fn effect_interface_saves_gain_and_private_code_in_one_revision(cx: &mut TestAppContext) {
+    const BODY: &str = "kValue, kGain xin\nxout kValue * kGain * 0.5";
+    let mut s = gain_pair(cx);
+    let [target, other] = s.nodes.clone();
+    let before = s.client.get_snapshot().unwrap();
+    let untouched = s.client.get_item_payload(&other.id).unwrap();
+    click(&mut s.view, "library-item-tab-interface");
+    assert!(s.view.debug_bounds(DIAL).is_some());
+    s.view.simulate_keystrokes("end");
+    s.view.run_until_parked();
+    check_gain(&s, Some(1.));
+    shortcut(&mut s.view, "z");
+    check_gain(&s, None);
+    shortcut(&mut s.view, "shift-z");
+    check_gain(&s, Some(1.));
+    click(&mut s.view, "library-item-tab-udo");
+    replace(&mut s.view, "library-private-code", BODY);
+    s.show(1);
+    s.check_draft(0, false, false);
+    click(&mut s.view, "library-next-draft");
+    s.check_draft(0, false, true);
+    click(&mut s.view, "library-item-tab-interface");
+    check_gain(&s, Some(1.));
+    assert_eq!(s.client.get_snapshot().unwrap(), before);
+    shortcut(&mut s.view, "s");
+    check_gain(&s, None);
+    assert_eq!(
+        s.client.get_snapshot().unwrap().content_revision,
+        before.content_revision + 1
+    );
+    assert_eq!(
+        s.client.get_node(&target.id).unwrap().revision,
+        target.revision + 1
+    );
+    assert_eq!(s.client.get_item_payload(&other.id).unwrap(), untouched);
+    let saved = sqlite_content(&mut s.client, &target.id)
+        .model
+        .unwrap()
+        .resource;
+    assert_eq!(saved.bsb_opcodes().unwrap()[0].definition().code, BODY);
+    let xml = saved.edited_xml(&[]).unwrap();
+    let widget = xml
+        .split_once("pre-knob")
+        .unwrap()
+        .1
+        .split_once("</bsbObject>")
+        .unwrap()
+        .0;
+    assert!(widget.contains("<value>1</value>"));
+    let binding = xml
+        .split_once("master-pre-gain")
+        .unwrap()
+        .1
+        .split_once('>')
+        .unwrap()
+        .0;
+    assert!(binding.contains("value=\"1.0\""));
+    s.show(1);
+    s.show(0);
+    click(&mut s.view, "library-item-tab-interface");
+    s.view.simulate_keystrokes("end");
+    s.view.run_until_parked();
+    check_gain(&s, None);
+}
+
+#[gpui::test]
+fn floating_effect_saves_code_private_body_and_gain_together(cx: &mut TestAppContext) {
+    const CODE: &str = "aout1 = ain1 * <gain> * 0.5\naout2 = ain2 * <gain>";
+    const BODY: &str = "kValue, kGain xin\nxout kValue + kGain";
+    let mut s = gain_pair(cx);
+    let [target, other] = s.nodes.clone();
+    let snapshot = s.client.get_snapshot().unwrap();
+    let untouched = s.client.get_item_payload(&other.id).unwrap();
+    click(&mut s.view, "library-item-tab-interface");
+    s.view.simulate_keystrokes("home");
+    s.view.run_until_parked();
+    check_gain(&s, Some(0.));
+    click(&mut s.view, "library-item-tab-code");
+    replace(&mut s.view, "library-editor-code", CODE);
+    click(&mut s.view, "library-item-tab-udo");
+    replace(&mut s.view, "library-private-code", BODY);
+    let mut child = super::super::float_item(&s.shell, &mut s.view, cx);
+    assert!(child.debug_bounds("library-private-code").is_some());
+    check_gain(&s, Some(0.));
+    assert_eq!(s.client.get_snapshot().unwrap(), snapshot);
+    click(&mut child, "library-private-code");
+    shortcut(&mut child, "s");
+    check_gain(&s, None);
+    assert_eq!(
+        s.client.get_snapshot().unwrap().content_revision,
+        snapshot.content_revision + 1
+    );
+    assert_eq!(
+        s.client.get_node(&target.id).unwrap().revision,
+        target.revision + 1
+    );
+    assert_eq!(s.client.get_item_payload(&other.id).unwrap(), untouched);
+    let saved = sqlite_content(&mut s.client, &target.id)
+        .model
+        .unwrap()
+        .resource;
+    assert!(
+        saved
+            .editor_fields()
+            .iter()
+            .any(|field| field.key == ResourceFieldKey::Code && field.value == CODE)
+    );
+    assert_eq!(saved.bsb_opcodes().unwrap()[0].definition().code, BODY);
+    let xml = saved.edited_xml(&[]).unwrap();
+    let dial = xml
+        .split_once("pre-knob")
+        .unwrap()
+        .1
+        .split_once("</bsbObject>")
+        .unwrap()
+        .0;
+    assert!(dial.contains("<value>0</value>"));
+}
+
+#[gpui::test]
+fn switching_same_name_effects_rejects_a_retired_knob_request(cx: &mut TestAppContext) {
+    use crate::workbench::bsb::{KnobAction, KnobRequest};
+
+    let mut s = gain_pair(cx);
+    click(&mut s.view, "library-item-tab-interface");
+    let retired = cx.read(|cx| s.item.read(cx).knob_editor().unwrap());
+    s.show(1);
+    click(&mut s.view, "library-item-tab-interface");
+    s.view.update(|_, cx| {
+        assert_ne!(s.item.read(cx).knob_editor().unwrap(), retired);
+        retired.update(cx, |_, cx| {
+            cx.emit(KnobRequest {
+                generation: 0,
+                action: KnobAction::Set {
+                    widget: "pre-knob".into(),
+                    value: 1.,
+                },
+            })
+        });
+    });
+    s.view.run_until_parked();
+    check_gain(&s, None);
+    s.view.simulate_keystrokes("home");
+    s.view.run_until_parked();
+    check_gain(&s, Some(0.));
+    shortcut(&mut s.view, "z");
+    check_gain(&s, None);
 }

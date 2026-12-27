@@ -68,11 +68,23 @@ impl Studio {
             nodes,
             _dir: dir,
         };
-        studio.show(0);
+        studio.present(0);
+        studio.view.read(|cx| {
+            let item = studio.item.read(cx);
+            let draft = item.draft.as_ref().unwrap();
+            assert_eq!(draft.index, 0);
+            if draft.knobs.is_none() {
+                assert_eq!(draft.long[0].0, ResourceFieldKey::Code);
+                assert_eq!(draft.source_index(), Some(0));
+            } else {
+                assert_eq!(draft.source_index(), None);
+            }
+        });
+        click(&mut studio.view, "library-item-tab-udo");
         studio
     }
 
-    fn show(&mut self, index: usize) {
+    fn present(&mut self, index: usize) {
         let content = sqlite_content(&mut self.client, &self.nodes[index].id);
         assert!(content.model.is_some(), "{:?}", content.warning);
         self.view.update(|window, cx| {
@@ -82,6 +94,9 @@ impl Studio {
             });
         });
         self.view.run_until_parked();
+    }
+    fn show(&mut self, index: usize) {
+        self.present(index);
         click(&mut self.view, "library-item-tab-udo");
     }
 

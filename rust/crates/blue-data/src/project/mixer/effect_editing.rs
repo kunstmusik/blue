@@ -136,6 +136,15 @@ fn batch_index(text: &str) -> Result<usize, EditError> {
 }
 
 impl Effect {
+    pub(in crate::project) fn control_interface(
+        &self,
+        channels: Vec<String>,
+    ) -> Result<BsbInterface, EditError> {
+        self.interface
+            .root
+            .projection(&self.parameters, None, channels, self.interface.grid())
+    }
+
     pub(super) fn snapshot(&self, project: &BlueData) -> Result<EffectSnapshot, EditError> {
         Ok(EffectSnapshot {
             name: self.name.clone(),
@@ -144,12 +153,7 @@ impl Effect {
             modern: self.modern,
             code: self.code.clone(),
             comments: self.comments.clone(),
-            interface: self.interface.root.projection(
-                &self.parameters,
-                None,
-                subchannels(project),
-                self.interface.grid(),
-            )?,
+            interface: self.control_interface(subchannels(project))?,
             udo_code: self.opcodes.render(),
         })
     }

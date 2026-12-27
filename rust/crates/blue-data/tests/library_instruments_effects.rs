@@ -1443,13 +1443,14 @@ aout2 = ain2 * kLevel</code>{WIDGETS}{UDO}</effect>"#
     );
     let one = save(&document);
     let edited = original
-        .edited_xml_with_opcodes(
+        .edited_xml_with_bsb(
             &[],
             &[ResourceOpcodeEdit {
                 target: original.bsb_opcodes().unwrap().remove(0),
                 code: "kIn xin\nxout kIn * 0.5".into(),
                 comments: "New gain".into(),
             }],
+            &[original.bsb_knob_edit("source-knob", 0.25).unwrap()],
         )
         .unwrap();
     assert_eq!(save(&document), one);
@@ -1510,5 +1511,159 @@ aout2 = ain2 * kLevel</code>{WIDGETS}{UDO}</effect>"#
             })
             .collect();
         assert_eq!(calls, ["0", "1", "2", "3"]);
+        for (opcode, value) in [("LocalGain", "0.75"), ("uniqueUDO0", "0.25")] {
+            let prefix = format!("kLevel {opcode} ");
+            let symbol = csd
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(&prefix))
+                .unwrap();
+            assert!(symbol.starts_with("gk_blue_auto"));
+            assert!(
+                csd.lines()
+                    .any(|line| line.trim() == format!("{symbol} init {value}"))
+            );
+        }
     }
+}
+
+#[test]
+fn detached_effect_knob_combines_with_udo_and_metadata_without_rewriting_dormant_points() {
+    use ResourceFieldKey::*;
+    let widgets = WIDGETS
+        .replace(
+            r#"bdresolution="-1"/>"#,
+            r#"bdresolution="-1" automationEnabled="false">
+          <line version="2" min="0" max="1" bdresolution="-1">
+            <linePoint x="0" y="0.75"/><linePoint x="2" y="0.5"/>
+          </line></parameter>"#,
+        )
+        .replace(r#"value="0.75""#, r#"value="0.6""#);
+    let xml = format!(
+        "<effect><enabled>false</enabled><numIns>1</numIns><numOuts>3</numOuts>{widgets}{UDO}</effect>"
+    );
+    let item = standalone(ResourceKind::Effect, &xml);
+    let before = item.edited_xml(&[]).unwrap();
+    let returned = item.bsb_knob_edit("source-knob", 0.75).unwrap();
+    assert_eq!(
+        item.edited_xml_with_bsb(&[], &[], &[returned]).unwrap(),
+        before
+    );
+    let fields = [
+        (Name, "Return".into()),
+        (Code, "kGain LocalGain <gain>".into()),
+    ];
+    let opcodes = [ResourceOpcodeEdit {
+        target: item.bsb_opcodes().unwrap().remove(0),
+        code: "kIn xin\nxout kIn * 2".into(),
+        comments: "Twice".into(),
+    }];
+    let knob = item.bsb_knob_edit("source-knob", 0.25).unwrap();
+    let saved = item
+        .clone()
+        .edited_xml_with_bsb(&fields, &opcodes, &[knob])
+        .unwrap();
+    let expected = xml
+        .replace(
+            "<effect>",
+            "<effect><name>Return</name><code>kGain LocalGain &lt;gain&gt;</code>",
+        )
+        .replace("xout kIn</codeBody>", "xout kIn * 2</codeBody>")
+        .replace("Keep this local", "Twice")
+        .replace("<value>0.75</value>", "<value>0.25</value>")
+        .replace(r#"value="0.6""#, r#"value="0.25""#);
+    assert_eq!(
+        saved,
+        standalone(ResourceKind::Effect, &expected)
+            .edited_xml(&[])
+            .unwrap()
+    );
+    let reopened = standalone(ResourceKind::Effect, &saved);
+    assert_eq!(reopened.edited_xml(&[]).unwrap(), saved);
+    assert!(saved.contains(r#"y="0.5""#));
+    let controls = reopened.bsb_interface().unwrap().unwrap();
+    let gain = controls
+        .widgets
+        .iter()
+        .find(|widget| widget.id == "source-knob")
+        .unwrap();
+    let BsbKind::Knob { value, binding, .. } = &gain.kind else {
+        panic!()
+    };
+    assert_eq!(*value, 0.25);
+    assert_eq!(binding.manual_id(), Some("source-gain"));
+    assert_eq!(item.edited_xml(&[]).unwrap(), before);
+}
+
+#[test]
+fn detached_effect_knobs_reject_locked_foreign_and_duplicate_edits_atomically() {
+    let effect = |widgets: &str| {
+        standalone(
+            ResourceKind::Effect,
+            &format!("<effect>{widgets}{UDO}</effect>"),
+        )
+    };
+    let id = "source-knob";
+    let duplicate = extract_block(
+        WIDGETS,
+        r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob""#,
+        "</bsbObject>",
+    )
+    .replace(id, "second-knob");
+    for locked in [
+        WIDGETS.replace(
+            "</graphicInterface>",
+            &format!("{duplicate}</graphicInterface>"),
+        ),
+        WIDGETS.replace("<automationAllowed>true", "<automationAllowed>false"),
+        WIDGETS.replace("<objectName>gain</objectName>", "<objectName/>"),
+        WIDGETS.replace(
+            r#"bdresolution="-1"/>"#,
+            r#"bdresolution="-1" automationEnabled="true">
+                <line version="2" min="0" max="1"><linePoint x="0" y="0.2"/></line>
+            </parameter>"#,
+        ),
+    ] {
+        let item = effect(&locked);
+        assert!(item.bsb_knob_edit(id, 0.25).is_err());
+    }
+    let item = effect(WIDGETS);
+    let before = item.edited_xml(&[]).unwrap();
+    for bad in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+        assert!(item.bsb_knob_edit(id, bad).is_err());
+    }
+    assert!(item.bsb_knob_edit("source-label", 0.25).is_err());
+    let knob = item.bsb_knob_edit(id, 0.25).unwrap();
+    let fields = [(ResourceFieldKey::Name, "Other".into())];
+    let opcodes = [ResourceOpcodeEdit {
+        target: item.bsb_opcodes().unwrap().remove(0),
+        code: "kIn xin\nxout kIn * 2".into(),
+        comments: "Twice".into(),
+    }];
+    assert!(
+        item.edited_xml_with_bsb(
+            &fields,
+            &opcodes,
+            &[effect(WIDGETS).bsb_knob_edit(id, 0.25).unwrap()]
+        )
+        .is_err()
+    );
+    assert!(
+        item.edited_xml_with_bsb(&fields, &opcodes, &[knob.clone(), knob.clone()])
+            .is_err()
+    );
+    assert!(
+        item.edited_xml_with_bsb(
+            &[(ResourceFieldKey::EffectInputs, "257".into())],
+            &opcodes,
+            std::slice::from_ref(&knob)
+        )
+        .is_err()
+    );
+    let mut invalid = opcodes;
+    invalid[0].comments.push('\0');
+    assert!(
+        item.edited_xml_with_bsb(&fields, &invalid, &[knob])
+            .is_err()
+    );
+    assert_eq!(item.edited_xml(&[]).unwrap(), before);
 }
