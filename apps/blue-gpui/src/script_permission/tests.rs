@@ -757,8 +757,7 @@ fn audition_and_machine_apply_ask_before_anything_starts(cx: &mut TestAppContext
     assert_eq!(f.view.read(|cx| shell.read(cx).script_epoch(cx)), epoch);
 }
 
-#[gpui::test]
-fn freeze_asks_first_and_renders_with_the_helper_just_added(cx: &mut TestAppContext) {
+fn freeze_fixture(cx: &mut TestAppContext) -> Fixture {
     // Freeze takes a plain phrase; its script here is an instrument.
     let xml = SINE.replace(
         "</arrangement>",
@@ -783,15 +782,65 @@ fn freeze_asks_first_and_renders_with_the_helper_just_added(cx: &mut TestAppCont
             .unwrap()
     });
     f.project = f.view.read(|cx| f.shell.read(cx).script_project().unwrap());
-    let freeze = |f: &mut Fixture| {
-        let at = f.view.debug_bounds("timeline-block-0-0-0").unwrap();
-        f.view
-            .simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::default());
-        f.view
-            .simulate_mouse_up(at.center(), MouseButton::Right, Modifiers::default());
-        f.view.run_until_parked();
-        f.click("score-freeze");
-    };
+    f
+}
+
+fn freeze(f: &mut Fixture) {
+    let at = f.view.debug_bounds("timeline-block-0-0-0").unwrap();
+    f.view
+        .simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::default());
+    f.view
+        .simulate_mouse_up(at.center(), MouseButton::Right, Modifiers::default());
+    f.view.run_until_parked();
+    f.click("score-freeze");
+}
+
+#[gpui::test]
+fn freeze_rechecks_after_permission_and_tracks_the_granted_runtime(cx: &mut TestAppContext) {
+    let mut f = freeze_fixture(cx);
+    let before = Workbench::freeze_preflight_count();
+    freeze(&mut f);
+    assert_eq!(Workbench::freeze_preflight_count(), before + 1);
+    assert_eq!(f.view.read(|cx| f.shell.read(cx).freeze_cancelled()), None);
+    f.click("scripts-once");
+    assert_eq!(Workbench::freeze_preflight_count(), before + 2);
+    assert_eq!(
+        f.view.read(|cx| f.shell.read(cx).freeze_cancelled()),
+        Some(false)
+    );
+    f.view
+        .update(|_, cx| super::revoke(&f.project, ScriptKind::Java, cx));
+    f.view.run_until_parked();
+    assert_eq!(
+        f.view.read(|cx| f.shell.read(cx).freeze_cancelled()),
+        Some(true)
+    );
+}
+
+#[gpui::test]
+fn freeze_does_not_resume_after_a_competing_edit(cx: &mut TestAppContext) {
+    let mut f = freeze_fixture(cx);
+    freeze(&mut f);
+    let before = Workbench::freeze_preflight_count();
+    f.view.update(|window, cx| {
+        f.project.update(cx, |project, cx| {
+            let doc = project.document().unwrap();
+            let target = doc.score_targets()[0].id.clone();
+            let edit = doc
+                .freeze_operation(target, "freeze7.wav".into(), 2, 2.)
+                .unwrap();
+            assert!(project.command(edit.into(), |_| {}, window, cx));
+        });
+    });
+    f.click("scripts-once");
+    assert_eq!(Workbench::freeze_preflight_count(), before);
+    assert_eq!(f.view.read(|cx| f.shell.read(cx).freeze_cancelled()), None);
+}
+
+#[gpui::test]
+fn freeze_asks_first_and_renders_with_the_helper_just_added(cx: &mut TestAppContext) {
+    let mut f = freeze_fixture(cx);
+    let before = Workbench::freeze_preflight_count();
     let shell = f.shell.clone();
     freeze(&mut f);
     assert!(f.view.debug_bounds("scripts-once").is_some());
@@ -802,6 +851,9 @@ fn freeze_asks_first_and_renders_with_the_helper_just_added(cx: &mut TestAppCont
     );
     f.keys("escape");
 
+    assert_eq!(Workbench::freeze_preflight_count(), before + 1);
+    assert_eq!(f.view.read(|cx| f.shell.read(cx).freeze_cancelled()), None);
+
     // Java was allowed before a helper was at hand: the render must have it.
     let project = f.project.clone();
     f.view.update(|_, cx| {
@@ -810,6 +862,7 @@ fn freeze_asks_first_and_renders_with_the_helper_just_added(cx: &mut TestAppCont
         })
     });
     freeze(&mut f);
+    assert_eq!(Workbench::freeze_preflight_count(), before + 2);
     assert!(f.view.debug_bounds("scripts-once").is_none());
     let error = f
         .view

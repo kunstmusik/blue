@@ -168,7 +168,7 @@ fn offline_validates_six_channel_pcm_extensible_format() {
     }
 }
 
-fn staged_wave(target: &Path) -> StagedWave {
+pub(crate) fn staged_wave(target: &Path) -> StagedWave {
     let destination = Destination::new(target).unwrap();
     let directory = tempfile::tempdir_in(destination.directory()).unwrap();
     let path = directory.path().join("render.wav");

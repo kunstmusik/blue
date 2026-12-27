@@ -631,4 +631,7 @@ fn perform(
 }
 
 #[cfg(test)]
+pub(crate) use tests::staged_wave;
+
+#[cfg(test)]
 mod tests;

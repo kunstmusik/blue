@@ -3137,3 +3137,11 @@ The [server observer](../../../apps/blue-gpui/src/engine/server.rs) and [Stop](.
 The [retirement regression](../../../apps/blue-gpui/src/engine/server/retirement.rs) holds a simulated compilation until a second run has requested the identical placement. Worker success and injected failure must both signal cancellation to the first host, invalidate its reply and leave the next registration untouched. Cancellation is cooperative. This tests the handoff and flags, with no claim about process or physical device latency.
 
 The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,475 ordinary tests and 141 opt-in tests skipped.
+
+## Phase 260e Freeze script preflight
+
+[Freeze](../../../apps/blue-gpui/src/workbench/freeze.rs) now collects the requested script kinds for one attempt once. The same set governs permission and the job's cancellation registrations. A prompt response starts a new attempt against the original project and selection. A competing change blocks that attempt. No isolated project remains cached across attempts or between objects. Worker rendering still isolates each target.
+
+[Permission tests](../../../apps/blue-gpui/src/script_permission/tests.rs) count preparation work and exercise a newly selected helper, grant withdrawal and a competing edit. Staged recordings in simulation are disposable. These deterministic work counts establish removal of duplicate preparation. No latency, engine output or physical input was measured.
+
+The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,480 ordinary tests and 141 opt-in tests skipped.

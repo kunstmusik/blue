@@ -5,7 +5,7 @@ use super::{
     offline::{Completed, Job, Run},
 };
 use crate::engine::offline::{Cancellation, Destination, StagedWave};
-use blue_data::project::{FreezeMode, ProjectDocument, ProjectOperation};
+use blue_data::project::{FreezeMode, ProjectDocument, ProjectOperation, ScriptNeeds};
 use gpui_kit::{Context, Entity, Window};
 use std::{
     collections::HashSet,
@@ -95,24 +95,18 @@ impl Workbench {
             return;
         }
         let reserved = history.highest_freeze();
-        let items = items.to_vec();
+        let needs = match freeze_script_needs(doc, items) {
+            Ok(needs) => needs,
+            Err(error) => {
+                files::alert(&error, window, cx);
+                return;
+            }
+        };
         let project = project.clone();
-        let targets = items
-            .iter()
-            .filter(|(_, mode)| *mode != FreezeMode::Unfreeze)
-            .map(|(target, _)| target.clone())
-            .collect::<Vec<_>>();
+        // Only the request survives a prompt. Recheck its scope and recompute on resume.
         let retry = (source.clone(), request.clone());
         if !self.permit_scripts(
-            move |document| {
-                targets.iter().fold(Default::default(), |needs, target| {
-                    let isolated = document.clone().into_freeze_render_snapshot(target);
-                    isolated.map_or_else(
-                        |_| document.stored_scripts(),
-                        |document| needs.or(document.render_script_needs(true)),
-                    )
-                })
-            },
+            |_| needs.clone(),
             window,
             cx,
             move |shell, window, cx| shell.freeze_score_object(&retry.0, &retry.1, window, cx),
@@ -123,19 +117,7 @@ impl Workbench {
         let Some((host, snapshot)) = project.read(cx).disk_snapshot() else {
             return;
         };
-        let mut needs = blue_data::project::ScriptNeeds::default();
-        for (target, mode) in &items {
-            if *mode != FreezeMode::Unfreeze {
-                let item_needs = snapshot
-                    .clone()
-                    .into_freeze_render_snapshot(target)
-                    .map_or_else(
-                        |_| snapshot.stored_scripts(),
-                        |isolated| isolated.render_script_needs(true),
-                    );
-                needs = needs.or(item_needs);
-            }
-        }
+        let items = items.to_vec();
         let job = Arc::new(Job::default());
         job.set_runs(crate::script_permission::runs_flags(&needs, &host));
         let token = job.clone();
@@ -208,6 +190,44 @@ impl Workbench {
         self.project_accepts_editor_edits(window, cx)
             && self.allow_publication(EditOwner::Project, window, cx)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREFLIGHT_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl Workbench {
+    pub(crate) fn freeze_preflight_count() -> usize {
+        PREFLIGHT_SNAPSHOTS.get()
+    }
+
+    pub(crate) fn freeze_cancelled(&self) -> Option<bool> {
+        self.offline
+            .as_ref()
+            .map(|job| job.cancellation().check().is_err())
+    }
+}
+
+fn freeze_script_needs(
+    document: &ProjectDocument,
+    items: &[(String, FreezeMode)],
+) -> Result<ScriptNeeds, String> {
+    let mut needs = ScriptNeeds::default();
+    for (index, (target, mode)) in items.iter().enumerate() {
+        if *mode == FreezeMode::Unfreeze {
+            continue;
+        }
+        #[cfg(test)]
+        PREFLIGHT_SNAPSHOTS.set(PREFLIGHT_SNAPSHOTS.get() + 1);
+        let isolated = document
+            .clone()
+            .into_freeze_render_snapshot(target)
+            .map_err(|error| format!("Cannot prepare Freeze item {}: {error}", index + 1))?;
+        needs = needs.or(isolated.render_script_needs(true));
+    }
+    Ok(needs)
 }
 
 fn freeze_items_current(document: &ProjectDocument, items: &[(String, FreezeMode)]) -> bool {
@@ -367,6 +387,7 @@ fn next_freeze_number(last: Option<u64>) -> io::Result<u64> {
 mod tests {
     use super::*;
     use crate::{history::ProjectHistory, test_support::SINE};
+    use gpui_kit::{self as gpui, TestAppContext};
 
     #[test]
     fn freeze_names_advance_past_existing_wave_and_aiff() {
@@ -472,6 +493,103 @@ mod tests {
     }
 
     #[test]
+    fn freeze_preflight_keeps_a_processor_from_either_end_of_the_batch() {
+        let source = SINE.replace(
+            "</soundLayer>",
+            r#"<soundObject type="blue.soundObject.GenericScore">
+                <subjectiveDuration type="BEATS"><csoundBeats>2</csoundBeats></subjectiveDuration>
+                <noteProcessorChain><noteProcessor type="blue.noteProcessor.PythonProcessor">
+                <code>pass</code></noteProcessor></noteProcessorChain>
+                <score>i1 0 2 660 0.2</score>
+            </soundObject></soundLayer>"#,
+        );
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&source, "freeze.blue", "test");
+        assert!(report.ok, "{report:?}");
+        let mut items = all_sources(&doc);
+        assert!(freeze_script_needs(&doc, &items[..1]).unwrap().is_empty());
+        let needed = freeze_script_needs(&doc, &items[1..]).unwrap();
+        assert!(needed.java.is_some());
+        let before = Workbench::freeze_preflight_count();
+        assert_eq!(freeze_script_needs(&doc, &items).unwrap(), needed);
+        assert_eq!(Workbench::freeze_preflight_count(), before + 2);
+        items.reverse();
+        assert_eq!(freeze_script_needs(&doc, &items).unwrap(), needed);
+    }
+
+    #[gpui::test]
+    fn freeze_drops_successfully_staged_wave_when_permission_was_revoked(cx: &mut TestAppContext) {
+        use blue_data::project::ScriptKind;
+        use std::time::{Duration, Instant};
+
+        let (_project_dir, shell, mut view) = crate::test_support::open_score(cx, SINE, true);
+        let output = tempfile::tempdir().unwrap();
+        let root = output.path().canonicalize().unwrap();
+        let project = view.read(|cx| shell.read(cx).script_project().unwrap());
+        let operation = view.read(|cx| {
+            let doc = project.read(cx).document().unwrap();
+            doc.freeze_operation(
+                doc.score_targets()[0].id.clone(),
+                "freeze0.wav".into(),
+                2,
+                1.,
+            )
+            .unwrap()
+        });
+        let prepared = PreparedFreeze {
+            root: root.clone(),
+            operation: Box::new(operation),
+            waves: vec![crate::engine::offline::staged_wave(
+                &root.join("freeze0.wav"),
+            )],
+        };
+        let job = Arc::new(Job::default());
+        job.set_runs([false, true, false, false]);
+        // The worker returns success even if the job was cancelled. Revoke
+        // before the app can process the staged result.
+        view.update(|window, cx| {
+            project.update(cx, |editor, _| {
+                editor.allow(ScriptKind::Java, crate::project::Grant::Once)
+            });
+            shell.update(cx, |shell, cx| {
+                shell.show_offline(
+                    Run {
+                        title: "Freeze SoundObject",
+                        path: root.clone(),
+                        job: job.clone(),
+                        worker: thread::spawn(move || Ok(Completed::Freeze(prepared))),
+                    },
+                    |_, _, _, _| panic!("revoked Freeze reached publication"),
+                    window,
+                    cx,
+                );
+            });
+            crate::script_permission::revoke(&project, ScriptKind::Java, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fs::read_dir(&root).unwrap().next().is_some() {
+            assert!(Instant::now() < deadline, "staged wave was not retired");
+            thread::yield_now();
+            view.executor().advance_clock(Duration::from_millis(75));
+            view.run_until_parked();
+        }
+        assert!(job.cancellation().cancelled());
+        let error = view.update(|_, cx| shell.update(cx, |s, cx| s.script_render_error(cx)));
+        assert_eq!(error.as_deref(), Some(crate::script_permission::REVOKED));
+    }
+
+    #[test]
+    fn freeze_preflight_stops_at_the_first_invalid_target() {
+        let doc = two_phrases("i1 0 2 660 0.2");
+        let mut items = all_sources(&doc);
+        items.insert(1, ("missing".into(), FreezeMode::Freeze));
+        let before = Workbench::freeze_preflight_count();
+        let error = freeze_script_needs(&doc, &items).unwrap_err();
+        assert!(error.contains("Freeze item 2"), "{error}");
+        assert_eq!(Workbench::freeze_preflight_count() - before, 2);
+    }
+
+    #[test]
     fn unfreeze_outside_selection_retargets_only_the_restored_editor() {
         let doc = two_phrases("i1 0 2 660 0.2");
         let [first, second]: [(String, FreezeMode); 2] = all_sources(&doc).try_into().unwrap();
@@ -526,6 +644,15 @@ mod tests {
             (second_id.clone(), FreezeMode::Freeze),
         ];
         assert!(freeze_items_current(document, &items));
+        let before_count = Workbench::freeze_preflight_count();
+        assert!(
+            freeze_script_needs(document, &items[..1])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(Workbench::freeze_preflight_count(), before_count);
+        assert!(freeze_script_needs(document, &items).unwrap().is_empty());
+        assert_eq!(Workbench::freeze_preflight_count(), before_count + 1);
         assert!(!freeze_items_current(
             document,
             &[items[0].clone(), items[0].clone()]
