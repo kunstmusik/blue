@@ -1,0 +1,22 @@
+## Context
+
+A stored XML preview can show yesterday’s version of a phrase. Test needs the unsaved source and all pending fields, including duration. A library resource has no placement in the composer’s project and may share a name with other drafts.
+
+## Electron UI reference
+
+At a0ccfb95c, packages/blue-app/src/renderer/components/libraries/editors/SoundObjectLibraryEditor.tsx passes a library session ID and a callback that waits for pending patches. However, packages/blue-app/src/renderer/components/workbench/panels/score-object/editors/CodeBackedScoreObjectEditor.tsx calls useScoreObjectTest with only the document target. The hook flushes project patches and omits the optional library arguments in this path. Seeing Test or its Cmd/Ctrl+T tooltip does not establish that Electron tested the current library draft.
+
+Baseline captures at a0ccfb95c with the effect knob changes, prior to 254e integration. Isolated muted Electron on macOS, unknown prebuilt revision, dark theme and 2× display. A disposable library held one GenericScore named Phrase in the SoundObjects tree. Its current text changed from 440 to 660 without a save. The running renderer showed a compact Test at the upper right of the source, the properties column on the left and the selected tree row on the right. Test opened a dark centered Score generation failed dialog with Selected object not found and Close. The draft survived dismissal. Compare at 1200 × 768 and 100% and 900 × 650 and 120%, plus 50%, 200% and 300%. Keep the location and contrast where practical. Rust should show the actual generated draft score, independently of any project selection.
+
+Follow the source editor’s right-aligned Test above code. Use the existing outlined 22-unit Body button with 8 units of horizontal padding, a text label and tooltip. Switch to Cancel Test while outstanding. Keep the source focus on press, disable the action during locked publication and guard composition and prompts. Reuse the Generated Score dialog, selectable code and Escape focus restoration. Retain Blue’s semantic colors and scalable spacing. GPUI explicitly uses the detached draft and allows cancellation. Route Cmd/Ctrl+T only from the focused library source and suppress key repeats. Allow scrolling to reach Test at high zoom. Share the project’s Generated Score dialog marker to protect pending Pattern and Piano Roll fields from blur. Reject presentation behind another tab, zoomed group, prompt or sibling dialog.
+
+## Ownership and generation
+
+- The Library Item Editor owns one pending request. Require a current editable user SoundObject, matching item ID and revision, GenericScore type and active code field. Read every pending input without committing project or library drafts. Keep saved XML preview independent.
+- Give a background task only the detached resource and field values. Use Resource::edited_xml and the existing typed insertion into a fresh ProjectDocument loaded from an empty blueData root. Place at beat zero on its first layer and test exactly the returned target with test_score_object. Surface preparation or generation errors without fallback to saved text. Drop the document after generation. Never pass the active project, script or media grants, host runtime, library connection or Player.
+- Subscribe to edits for the lifetime of the request. Cancel Test, a changed field even if undone, switching away and retiring the editor invalidate the request. Drop subscriptions on every exit. An already running calculation may finish privately. Accept success or failure only for the current ticket, editor request, owning frame and root, unchanged inputs, focus and prompt context. Ignore callbacks from a replaced item, including a same-name sibling, without clearing a newer request.
+- Use a disposable SQLite item starting at beat eight with duration four. Change the pending duration to two and code to a two-beat note at 777 Hz. Compare the generated note at zero and an invalid duration diagnostic. Check the stored XML, node revision, project history, draft contents and Player observations independently.
+
+## Constitution and license review
+
+Original GPL-3.0-or-later desktop work using existing Blue interfaces. Electron supplies visual and behavioral references only. Preserve all notices. No new runtime, build or packaging dependencies, native services, helper operations, assets, Node requirements or production TypeScript imports. Recheck after integration.

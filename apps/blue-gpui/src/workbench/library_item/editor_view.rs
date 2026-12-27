@@ -67,8 +67,11 @@ impl Item {
         let lock_actions = self.busy || draft.composing(cx);
         let generation = draft.generation();
         let roll = draft.roll.is_some();
-        let structured = roll || draft.private.is_some() || draft.knobs.is_some();
+        let score = draft.kind == LibraryType::SoundObject
+            && content.preview.object_type == "blue.soundObject.GenericScore";
+        let structured = roll || score || draft.private.is_some() || draft.knobs.is_some();
         let source_index = draft.source_index();
+        let testable = self.library_test_source().is_some();
         let mut tabs = roll
             .then_some(("piano-roll", "Notes"))
             .into_iter()
@@ -226,6 +229,20 @@ impl Item {
                         .min_h_0()
                         .min_w_0()
                         .overflow_hidden()
+                        .when(testable, |el| {
+                            el.on_key_down(cx.listener(
+                                move |item, event: &KeyDownEvent, window, cx| {
+                                    if crate::workbench::sound_object_editor::test_shortcut(
+                                        &event.keystroke,
+                                    ) {
+                                        cx.stop_propagation();
+                                        if !event.is_held {
+                                            item.start_library_test(request, window, cx);
+                                        }
+                                    }
+                                },
+                            ))
+                        })
                         .bg(rgb(EDITOR_FILL))
                         .rounded(unit(8.))
                         .border_1()
@@ -254,9 +271,11 @@ impl Item {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                // Preserve space for both columns and the Notes grid when
+                // Preserve both columns, the Test row and the Notes grid when
                 // the library shares the center with a wide side dock.
-                .when(roll, |body| body.min_w(unit(360.)).min_h(unit(224.)))
+                .when(roll || score, |body| {
+                    body.min_w(unit(360.)).min_h(unit(224.))
+                })
                 .child(self.editor_fields_view(draft, window, cx))
                 .child(text)
         } else {
@@ -604,6 +623,38 @@ impl Item {
                     })
                 }),
             )
+            .when_some(self.library_test_source(), |control, model| {
+                let pending = self.score_test.ticket();
+                control.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .px(unit(8.))
+                        .py(unit(4.))
+                        .border_b_1()
+                        .border_color(rgb(palette::SURFACE_EDGE))
+                        .child(
+                            crate::workbench::score_preview::test_action(
+                                "library-score-test",
+                                &model.id,
+                                model.revision,
+                                pending.is_some(),
+                            )
+                            .disabled(read_only)
+                            .on_click(cx.listener(
+                                move |item, _, window, cx| {
+                                    if item.editor_action_current(request, None, window) {
+                                        if let Some(ticket) = &pending {
+                                            item.cancel_library_ticket(ticket, cx);
+                                        } else {
+                                            item.start_library_test(request, window, cx);
+                                        }
+                                    }
+                                },
+                            )),
+                        ),
+                )
+            })
             .when_some(draft.process_on_load, |control, checked| {
                 control.child(
                     Checkbox::new("library-process-on-load")
@@ -628,6 +679,35 @@ impl Item {
                         })),
                 )
             })
+    }
+
+    pub(super) fn choose_sound_behavior(
+        &mut self,
+        request: u64,
+        choice: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.request != request || self.busy {
+            return;
+        }
+        if let Some(draft) = self.draft.as_ref()
+            && draft.host == window.window_handle()
+            && !draft.composing(cx)
+            && let Some((_, field)) = draft
+                .short
+                .iter()
+                .find(|(key, _)| *key == ResourceFieldKey::SoundBehavior)
+            && field.read(cx).value().as_ref() != choice
+        {
+            // set_value does not emit Change. Retire the preview even if
+            // the next choice restores the same time behavior.
+            field.update(cx, |field, cx| {
+                field.set_value(choice.to_owned(), window, cx)
+            });
+            self.cancel_library_test(cx);
+            cx.notify();
+        }
     }
 
     fn sound_behavior_control(
@@ -659,21 +739,7 @@ impl Item {
                             .checked(current == choice)
                             .on_click(move |_, window, cx| {
                                 _ = item.update(cx, |item, cx| {
-                                    if item.request != request || item.busy {
-                                        return;
-                                    }
-                                    if let Some(draft) = item.draft.as_ref()
-                                        && draft.host == window.window_handle()
-                                        && !draft.composing(cx)
-                                        && let Some((_, field)) =
-                                            draft.short.iter().find(|(key, _)| {
-                                                *key == ResourceFieldKey::SoundBehavior
-                                            })
-                                    {
-                                        field.update(cx, |field, cx| {
-                                            field.set_value(choice, window, cx)
-                                        });
-                                    }
+                                    item.choose_sound_behavior(request, choice, window, cx);
                                 });
                             }),
                     )

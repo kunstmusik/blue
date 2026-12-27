@@ -793,6 +793,7 @@ fn blue_x7_library_item_restores_draft_by_identity(cx: &mut TestAppContext) {
 
 mod knobs;
 mod private_opcodes;
+mod score_test;
 mod sqlite_roll;
 
 fn sqlite_content(client: &mut blue_host::libraries::Client, id: &str) -> Content {

@@ -81,7 +81,12 @@ pub(crate) fn button(id: &'static str, target: &str, revision: u32) -> Button {
     test_action(id, target, revision, false)
 }
 
-pub(super) fn test_action(id: &'static str, target: &str, revision: u32, running: bool) -> Button {
+pub(super) fn test_action(
+    id: &'static str,
+    target: &str,
+    revision: impl std::fmt::Display,
+    running: bool,
+) -> Button {
     let (label, hint) = if running {
         ("Cancel Test", "Cancel score test")
     } else {
@@ -212,12 +217,16 @@ pub(super) struct State {
     // when the window closes without dispatching the dialog's Close action.
     modal: RefCell<Weak<()>>,
     #[cfg(test)]
-    editor: RefCell<Option<WeakEntity<EditorState>>>,
+    pub(super) editor: RefCell<Option<WeakEntity<EditorState>>>,
 }
 
 impl State {
     pub(super) fn visible(&self) -> bool {
         self.modal.borrow().strong_count() > 0
+    }
+
+    pub(super) fn available(&self) -> bool {
+        !self.visible() && self.running.borrow().is_none()
     }
 
     pub(super) fn object_running(&self) -> bool {
@@ -376,7 +385,7 @@ impl Workbench {
         let (document, epoch) = self.preview_source(request, window, cx)?;
         let snapshot = document.clone();
         let state = &panel.score_test;
-        if state.running.borrow().is_some() {
+        if !state.available() {
             return None;
         }
         let draft = match self.preview_draft(request, cx) {
@@ -621,7 +630,12 @@ impl Workbench {
     }
 }
 
-fn show(result: Result<String, String>, state: &State, window: &mut Window, cx: &mut App) {
+pub(super) fn show(
+    result: Result<String, String>,
+    state: &State,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let success = result.is_ok();
     let title = if success {
         "Generated Score"

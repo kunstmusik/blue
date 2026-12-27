@@ -88,7 +88,7 @@ impl TestScope {
     }
 }
 
-fn test_shortcut(key: &Keystroke) -> bool {
+pub(super) fn test_shortcut(key: &Keystroke) -> bool {
     key.key == "t"
         && !key.modifiers.shift
         && !key.modifiers.alt

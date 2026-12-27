@@ -8,6 +8,7 @@ mod editing_tests;
 mod editor_view;
 mod publish;
 mod roll_ui;
+mod score_test;
 mod shutdown;
 #[cfg(test)]
 mod tests;
@@ -87,6 +88,7 @@ pub(super) struct Item {
     reload_failed: bool,
     conflict: Option<publish::Conflict>,
     focus: FocusHandle,
+    score_test: score_test::Preview,
     request: u64,
     content: Option<Content>,
     tabs: Vec<(&'static str, Entity<EditorState>)>,
@@ -121,6 +123,7 @@ impl Item {
             reload_failed: false,
             conflict: None,
             focus: cx.focus_handle(),
+            score_test: Default::default(),
             request: 0,
             content: None,
             tabs: Vec::new(),
@@ -129,6 +132,7 @@ impl Item {
     }
 
     fn invalidate(&mut self) -> u64 {
+        self.score_test.cancel();
         self.request += 1;
         self.request
     }
@@ -387,6 +391,20 @@ impl LibraryPanels {
             item.roll_host = Some((score_roll.clone(), item_id))
         });
         subscriptions.push(Workbench::subscribe_panel(
+            &item_tab,
+            item_id,
+            cx,
+            move |owner, _, activity: &PaneActivity, _, cx| {
+                if !activity.0
+                    && let Some(panels) = owner.library_panels()
+                {
+                    panels
+                        .item
+                        .update(cx, |item, cx| item.cancel_library_test(cx));
+                }
+            },
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
             &user_tab,
             user_id,
             cx,
@@ -423,6 +441,7 @@ impl LibraryPanels {
                             item.content.as_ref().map(|v| &v.origin),
                             Some(Origin::User { .. })
                         ) {
+                            item.cancel_library_test(cx);
                             if !item.busy
                                 && !item.dirty(cx)
                                 && !item.draft.as_ref().is_some_and(|d| d.composing(cx))

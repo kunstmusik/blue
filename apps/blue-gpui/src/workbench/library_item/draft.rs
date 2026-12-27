@@ -447,7 +447,7 @@ impl Item {
         )
     }
 
-    fn active_item_editor(&self, cx: &App) -> bool {
+    pub(super) fn active_item_editor(&self, cx: &App) -> bool {
         let Some(owner) = self.owner.upgrade() else {
             return false;
         };
@@ -733,6 +733,7 @@ impl Item {
             && index <= d.last_tab()
             && index != d.index
         {
+            self.score_test.cancel();
             d.index = index;
             if d.knobs.is_some() || d.private.is_some() {
                 let focus = if d.source_index() == Some(d.long.len()) {

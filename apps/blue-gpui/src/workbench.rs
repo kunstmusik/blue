@@ -1042,7 +1042,9 @@ impl Workbench {
     pub(crate) fn frame_has_modal(frames: Vec<AnyWindowHandle>, cx: &mut App) -> bool {
         frames.into_iter().any(|handle| {
             handle
-                .update(cx, |_, sibling, cx| sibling.has_active_dialog(cx))
+                .update(cx, |_, sibling, cx| {
+                    sibling.has_active_prompt() || sibling.has_active_dialog(cx)
+                })
                 .unwrap_or(true)
         })
     }
