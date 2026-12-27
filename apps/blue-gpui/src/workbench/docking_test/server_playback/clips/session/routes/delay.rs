@@ -1,5 +1,6 @@
 //! The same independent delays, played by the stock Mixer and by the
 //! qualified shared routing companion, must match until the Send moves.
+mod parallel;
 use super::*;
 use crate::test_support::saved_shared_send;
 use blue_data::project::EffectEdit;
@@ -38,6 +39,7 @@ fn saved_delay(routed: bool) -> String {
 #[derive(Clone, Copy)]
 enum Output {
     Delay,
+    Parallel(f64),
     Bypass,
     Master,
 }
@@ -130,11 +132,15 @@ fn measure(
         for (sample, scale, lag, wet) in [(left, 1., 624, 0.125), (right(f), 0.5, 912, -0.25)] {
             let dry = source(frame);
             let sent = match output {
-                Output::Delay => gain * wet * source(frame - lag),
+                Output::Delay | Output::Parallel(_) => gain * wet * source(frame - lag),
                 Output::Bypass => gain * dry,
                 Output::Master => dry,
             };
-            let expected = scale * gain * (dry + amount * sent);
+            let parallel = match output {
+                Output::Parallel(level) => level * dry,
+                _ => 0.,
+            };
+            let expected = scale * gain * (dry + amount * sent + parallel);
             assert!(
                 (sample - expected).abs() < 0.0001,
                 "{label}, frame {frame}, delay {lag}: {sample} vs {expected}"

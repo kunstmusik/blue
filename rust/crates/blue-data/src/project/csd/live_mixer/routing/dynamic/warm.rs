@@ -69,6 +69,53 @@ impl Startup {
         self.warm.is_some_and(|p| p.tap == MixerTap::Pre)
     }
 
+    // Compare authored sites before resolving tokens. A new Pre Send may
+    // precede the saved Post Send in document order, and Master moves in
+    // logical order when a Subchannel is appended.
+    pub(super) fn delay_paths(&self, mixer: &Mixer, keys: &Keys, bindings: &[Binding]) -> bool {
+        let [saved] = self.bindings.as_slice() else {
+            return false;
+        };
+        let Some((source, tap, index, _)) = saved.site.send else {
+            return false;
+        };
+        let sources = mixer.sources.len();
+        let master = keys.strips.last().copied();
+        if !(1..=2).contains(&mixer.subs.len())
+            || mixer.channels().any(|(_, ch)| ch.output != "Master")
+            || !(1..=mixer.subs.len()).contains(&keys.sends.len())
+            || bindings.len() != keys.sends.len() + mixer.subs.len() - 1
+            || bindings.iter().any(|b| b.automated)
+        {
+            return false;
+        }
+        let extra = (mixer.subs.len() == 2).then(|| keys.strips[sources + 1]);
+        let mut retained = false;
+        for binding in bindings {
+            let site = &binding.site;
+            if binding.kind == DynamicMixerKind::Level && Some(site.key) == extra {
+                continue;
+            }
+            let Some((strip, current_tap, position, _)) = site.send else {
+                return false;
+            };
+            if site.key == saved.site.key {
+                if (strip, current_tap, position) != (source, tap, index)
+                    || binding.owner != saved.owner
+                    || binding.parameter_id != saved.parameter_id
+                    || (site.destination != saved.site.destination
+                        && Some(site.destination) != master)
+                {
+                    return false;
+                }
+                retained = true;
+            } else if !keys.strips[..sources].contains(&strip) || Some(site.destination) != extra {
+                return false;
+            }
+        }
+        retained
+    }
+
     /// Return the exact authorized entry so graph construction cannot treat
     /// an unrelated insert as a Send or silently omit it.
     pub(super) fn processor<'a>(
@@ -87,7 +134,7 @@ impl Startup {
             // at the exact saved site even when its incoming Send moves away.
             let slot = MixerChannelSlot::Submix(0);
             let mixer = &project.mixer;
-            let [sub] = mixer.subs.as_slice() else {
+            let Some(sub) = mixer.subs.first() else {
                 return Err(refusal());
             };
             let [entry @ Entry::Effect(fx)] = sub.chains[MixerTap::Pre.slot()].as_slice() else {

@@ -379,20 +379,8 @@ impl Startup {
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
         let bindings = bindings(doc, mixer, strips, &graph)?;
-        // This pass owns exactly the saved strip and tap keys. Only the
-        // existing Post Send may change destination (Subchannel or Master).
         if self.saved_delay()
-            && (keys.strips != strips.strip_keys
-                || keys.sends != strips.send_keys
-                || graph.chains != self.graph.chains
-                || graph
-                    .strips
-                    .iter()
-                    .zip(&self.graph.strips)
-                    .any(|(a, b)| a.output != b.output)
-                || !automated_strips.is_empty()
-                || !matches!(bindings.as_slice(), [b] if !b.automated && b.parameter_id == self.bindings[0].parameter_id
-                    && b.owner == self.bindings[0].owner && b.kind == DynamicMixerKind::Send))
+            && (!automated_strips.is_empty() || !self.delay_paths(mixer, &keys, &bindings))
         {
             return Err(error("Replay to change the saved delay routing layout."));
         }

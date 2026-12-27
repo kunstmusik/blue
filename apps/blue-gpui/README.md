@@ -1408,8 +1408,11 @@ its own input by a constant before the delay. Keep each gain between
 controls and no extra effects, parameters or private opcodes.
 
 In that setup, you can switch the Send to Master and back while the
-delay finishes sounding. Bypass the delay separately. A delay outside
-that format can still run in the compiled Mixer, with route changes
+delay finishes sounding. Bypass the delay separately. You can also add one
+empty Subchannel feeding Master and one new manual Send to it. Changes
+to that path leave the saved delay on its original Subchannel.
+
+A delay outside that format can still run in the compiled Mixer, with route changes
 waiting for the next Play.
 
 Click the output under a strip to choose a

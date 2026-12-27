@@ -98,6 +98,78 @@ fn saved_delay_site(
         && !target.parameter_id.is_empty()
 }
 
+/// Compare the admitted startup against an already validated, resolved graph.
+/// The new Subchannel precedes Master in authored order but cannot take its
+/// physical slot. Likewise a new Pre Send can precede the saved Post Send.
+fn preserves_saved_delay(start: &LiveMixerRoutingGraph, next: &LiveMixerRoutingGraph) -> bool {
+    let ([saved], Some((master, compiled)), Some((terminal, current))) = (
+        start.sends.as_slice(),
+        start.strips.split_last(),
+        next.strips.split_last(),
+    ) else {
+        return false;
+    };
+    let same = |a: &LiveMixerRouteStrip, b: &LiveMixerRouteStrip| {
+        a.slot == b.slot
+            && a.incarnation == b.incarnation
+            && a.role == b.role
+            && a.output == b.output
+    };
+    if !same(master, terminal)
+        || next.ingress_epoch != start.ingress_epoch
+        || next.strips.iter().any(|s| s.pan != 0.)
+        || current.len() < compiled.len()
+        || !compiled.iter().zip(current).all(|(a, b)| same(a, b))
+    {
+        return false;
+    }
+    let extra = match &current[compiled.len()..] {
+        [] => None,
+        [strip]
+            if strip.role == 1
+                && strip.output == master.slot
+                && strip.incarnation > master.incarnation =>
+        {
+            Some(strip.slot)
+        }
+        _ => return false,
+    };
+    let Some(post) = start
+        .chains
+        .iter()
+        .position(|row| row.as_slice() == [saved.token])
+    else {
+        return false;
+    };
+    if next.chains[post].first() != Some(&saved.token)
+        || !next.sends.iter().any(|s| {
+            s.token == saved.token
+                && s.incarnation == saved.incarnation
+                && (s.destination == saved.destination || s.destination == master.slot)
+        })
+    {
+        return false;
+    }
+    // Dynamic layout validation already proved every Send occurs exactly once.
+    next.sends.len() <= 2
+        && next
+            .sends
+            .iter()
+            .filter(|s| s.token != saved.token)
+            .all(|s| {
+                Some(s.destination) == extra
+                    && s.incarnation > saved.incarnation
+                    && compiled
+                        .iter()
+                        .filter(|strip| strip.role == 0)
+                        .any(|source| {
+                            let pre = usize::from(source.slot) * 2;
+                            next.chains[pre].contains(&s.token)
+                                || next.chains[pre + 1].contains(&s.token)
+                        })
+            })
+}
+
 impl Startup {
     pub(in crate::engine) fn new(
         document: &str,
@@ -582,13 +654,7 @@ impl Session {
             let expected = Some((self.startup.initial_site, 0));
             if confirmed != expected
                 || placement != expected
-                || !self.accepts(&graph)
-                || graph.chains != self.startup.graph.chains
-                || graph
-                    .strips
-                    .iter()
-                    .zip(&self.startup.graph.strips)
-                    .any(|(now, old)| now.output != old.output)
+                || !preserves_saved_delay(&self.startup.graph, &graph)
             {
                 return Err(DeliveryError::Unsupported);
             }
@@ -1394,8 +1460,7 @@ mod tests {
         assert!(warm_row(&graph, 14, 0, &[0]).is_err());
     }
 
-    #[test]
-    fn a_saved_delay_receipt_needs_the_original_site_and_the_complete_send_row() {
+    fn saved_delay_graph() -> LiveMixerRoutingGraph {
         let strip = |slot, role, output| LiveMixerRouteStrip {
             slot,
             role,
@@ -1420,6 +1485,77 @@ mod tests {
         };
         graph.chains[1].push(1024);
         assert!(graph.valid_fixed_layout());
+        graph
+    }
+
+    #[test]
+    fn a_saved_delay_admits_only_a_parallel_source_send_to_a_fresh_subchannel() {
+        let start = saved_delay_graph();
+        let accepts = |graph: &LiveMixerRoutingGraph| {
+            assert!(graph.valid_dynamic_layout());
+            preserves_saved_delay(&start, graph)
+        };
+        let mut next = start.clone();
+        next.strips.insert(
+            2,
+            LiveMixerRouteStrip {
+                slot: 7,
+                incarnation: 2,
+                ..start.strips[1]
+            },
+        );
+        assert!(accepts(&next));
+        next.sends.insert(
+            0,
+            LiveMixerRouteSend {
+                token: 1027,
+                destination: 7,
+                incarnation: 3,
+                ..start.sends[0]
+            },
+        );
+        next.chains[0].push(1027);
+        assert!(accepts(&next));
+        next.sends[1].destination = 2;
+        assert!(accepts(&next));
+        next.chains[0].clear();
+        next.chains[1].push(1027);
+        assert!(accepts(&next));
+        let rejects = |edit: fn(&mut LiveMixerRoutingGraph)| {
+            let mut wrong = next.clone();
+            edit(&mut wrong);
+            assert!(!accepts(&wrong));
+        };
+        for i in 0..next.strips.len() {
+            let mut wrong = next.clone();
+            wrong.strips[i].incarnation = 1 + u64::from(i != 2);
+            assert!(!accepts(&wrong));
+        }
+        rejects(|g| g.strips[0].output = 7);
+        rejects(|g| g.strips[2].output = 1);
+        rejects(|g| g.strips[2].pan = 0.5);
+        rejects(|g| g.sends[1].destination = 7);
+        rejects(|g| g.sends[1].incarnation = 4);
+        rejects(|g| g.sends[0].destination = 1);
+        rejects(|g| g.chains[1].reverse());
+        rejects(|g| g.chains.swap(0, 1));
+        rejects(|g| {
+            g.chains[1].pop();
+            g.chains[2].push(1027);
+        });
+        rejects(|g| {
+            g.sends.push(LiveMixerRouteSend {
+                token: 1028,
+                incarnation: 4,
+                ..g.sends[0]
+            });
+            g.chains[0].push(1028);
+        });
+    }
+
+    #[test]
+    fn a_saved_delay_receipt_needs_the_original_site_and_the_complete_send_row() {
+        let mut graph = saved_delay_graph();
         let mut rows = graph.chains.clone();
         rows[2] = warm_row(&graph, 2, 0, &[0]).unwrap();
         assert!(matches_chains(&rows, &graph, 2, &[0]));

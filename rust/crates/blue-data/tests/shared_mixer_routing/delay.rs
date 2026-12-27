@@ -203,7 +203,6 @@ fn changed_delay_owner_code_site_and_other_topology_require_replay() {
             tap: MixerTap::Post,
             index: 0,
         },
-        MixerEdit::AddSubchannel {},
         MixerEdit::DuplicateSend {
             target: channels[0].post[0].id.clone(),
         },
@@ -244,4 +243,166 @@ fn changed_delay_owner_code_site_and_other_topology_require_replay() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn parallel_send_preserves_the_saved_token_and_delay_across_independent_edits() {
+    for tap in [MixerTap::Pre, MixerTap::Post] {
+        let mut doc = saved(false);
+        let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+        let layout = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let mut owners = layout.dynamic_owners().unwrap();
+        let original = owners.controls()[0].clone();
+        let mut check = |doc: &ProjectDocument, amount, extra: Option<(&str, f64)>| {
+            let mut candidate = doc.live_mixer_routing_update(&layout).unwrap();
+            owners = candidate.resolve_dynamic(&owners, 8, 8).unwrap();
+            assert_eq!(owners.warm_placement(), Some((2, 0)));
+            assert_eq!(candidate.effect().processors, layout.initial().processors);
+            let mut saved = original.clone();
+            saved.amount = amount;
+            assert!(owners.controls().contains(&saved));
+            let graph = candidate.graph();
+            assert_eq!(graph.strips.last().unwrap().slot, 2);
+            assert_eq!(graph.sends.len(), 1 + usize::from(extra.is_some()));
+            let route = graph.sends.iter().find(|s| s.token == saved.token).unwrap();
+            assert_eq!((route.destination, route.amount), (1, amount));
+            if let Some((id, value)) = extra {
+                let other = owners.controls().iter().find(|c| c.owner == id).unwrap();
+                assert_ne!(other.token, saved.token);
+                assert_eq!(other.amount, value);
+                let route = graph.sends.iter().find(|s| s.token == other.token).unwrap();
+                assert_eq!((route.destination, route.amount), (3, value));
+            }
+            let state = layout.live_state(&plan, doc).unwrap();
+            for control in owners.controls() {
+                assert!(state.dynamic_preview(
+                    &control.owner,
+                    &control.parameter_id,
+                    control.amount
+                ));
+            }
+        };
+        let sub = mix(&mut doc, MixerEdit::AddSubchannel {});
+        check(&doc, 0.375, None);
+        assert!(!layout.matches_shared_startup_layout(&doc));
+        let [source, _, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let send = mix(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: source.id,
+                tap,
+                destination: room.id,
+            },
+        );
+        let source = &doc.mixer_snapshot().channels[0];
+        let extra = source
+            .pre
+            .iter()
+            .chain(&source.post)
+            .find(|e| e.id != original.owner)
+            .unwrap()
+            .id
+            .clone();
+        let amount = mix(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: extra.clone(),
+                amount: 0.25,
+            },
+        );
+        check(&doc, 0.375, Some((&extra, 0.25)));
+        let moved = mix(
+            &mut doc,
+            MixerEdit::MoveSend {
+                target: extra.clone(),
+                channel: source.id.clone(),
+                tap: if tap == MixerTap::Pre {
+                    MixerTap::Post
+                } else {
+                    MixerTap::Pre
+                },
+            },
+        );
+        check(&doc, 0.375, Some((&extra, 0.25)));
+        doc.replay(&moved.inverse).unwrap();
+        let saved_edit = mix(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: original.owner.clone(),
+                amount: 0.625,
+            },
+        );
+        check(&doc, 0.625, Some((&extra, 0.25)));
+        doc.replay(&saved_edit.inverse).unwrap();
+        check(&doc, 0.375, Some((&extra, 0.25)));
+        doc.replay(&amount.inverse).unwrap();
+        let redo_send = doc.replay(&send.inverse).unwrap();
+        check(&doc, 0.375, None);
+        let redo_sub = doc.replay(&sub.inverse).unwrap();
+        check(&doc, 0.375, None);
+        assert!(layout.matches_shared_startup_layout(&doc));
+        doc.replay(&redo_sub.inverse).unwrap();
+        doc.replay(&redo_send.inverse).unwrap();
+        mix(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: extra.clone(),
+                amount: 0.5,
+            },
+        );
+        check(&doc, 0.375, Some((&extra, 0.5)));
+    }
+}
+
+#[test]
+fn parallel_path_cannot_replace_or_redirect_the_protected_owners() {
+    let mut doc = saved(false);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, delay, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let original = source.post[0].id.clone();
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id.clone(),
+            tap: MixerTap::Pre,
+            destination: room.id.clone(),
+        },
+    );
+    let second = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+    for edit in [
+        MixerEdit::AddSubchannel {},
+        MixerEdit::SetSendDestination {
+            target: second,
+            destination: delay.id.clone(),
+        },
+        MixerEdit::SetSendDestination {
+            target: original.clone(),
+            destination: room.id,
+        },
+        MixerEdit::RemoveEntry {
+            target: delay.pre[0].id.clone(),
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        assert!(doc.live_mixer_routing_update(&layout).is_err());
+        doc.replay(&change.inverse).unwrap();
+        doc.live_mixer_routing_update(&layout).unwrap();
+    }
+    mix(&mut doc, MixerEdit::RemoveEntry { target: original });
+    assert!(doc.live_mixer_routing_update(&layout).is_err());
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap: MixerTap::Post,
+            destination: delay.id,
+        },
+    );
+    assert!(doc.live_mixer_routing_update(&layout).is_err());
 }
