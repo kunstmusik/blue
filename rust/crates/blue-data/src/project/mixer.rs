@@ -15,6 +15,7 @@ mod preview;
 mod resolution;
 mod routing;
 mod routing_editing;
+pub(super) use routing_editing::check_return_removal;
 mod routing_references;
 pub(super) use routing_references::instrument_writer_targets;
 mod send_editing;

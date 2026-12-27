@@ -137,6 +137,7 @@ struct Desired {
     /// Routing gates at startup or the last confirmed publication.
     audible_graph: Option<blue_data::project::LiveMixerRoutingGraph>,
     confirmed_mutes: Vec<bool>,
+    return_transferred: bool,
     applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
@@ -553,13 +554,17 @@ impl Live {
         self.conveyed = Arc::new(conveyed);
         self.offered = waiting_code;
         desired.changed |= desired.preview.take().is_some();
+        let transfers_return = kind == LiveEdit::Compiled
+            && routes
+                .as_ref()
+                .is_some_and(|r| r.transfers_return(desired.routed_queued.as_ref()));
         if kind == LiveEdit::Compiled && offers {
             desired.notice = Some(format!(
                 "{DEFERRED}\nApply to Audio in the Machine editor sends instrument changes now."
             ));
         } else if assignment_change {
             desired.notice = Some(assignment_notice());
-        } else if needs_replay(kind)
+        } else if (needs_replay(kind) && !transfers_return)
             || kind == LiveEdit::Clips && self.live_input
             || change.deferred.is_some()
             || left_out

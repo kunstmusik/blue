@@ -5,7 +5,8 @@ use super::{DeliveryError, EngineSession, Live, Pending, ProjectDocument, Queue}
 use crate::engine::Log;
 use blue_data::project::{
     CompileError, EngineLiveState, LiveControlError, LiveEdit, LiveMixerCandidate,
-    LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind,
+    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
+    MixerChannelKind,
 };
 use blue_host::engine::{EngineError, MixerApplied};
 use std::sync::{
@@ -15,6 +16,8 @@ use std::sync::{
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {
+    parked: bool,
+    return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
     graph: LiveMixerRoutingGraph,
     rack: Option<LiveMixerCandidate>,
@@ -23,6 +26,18 @@ pub(super) struct Routes {
 // Even an unsupported chain has authored bypass states. An unrelated
 // unsupported edit must not free the gain of a still-sounding processor.
 pub(super) type Rack = Result<LiveMixerCandidate, (String, Vec<(String, bool)>)>;
+
+impl Routes {
+    // The model still classifies removing a bus as a structural edit.
+    // Only a verified proposal or restoring that exact parked owner
+    // changes this pass immediately. Keep ordinary deferrals elsewhere.
+    pub(super) fn transfers_return(&self, previous: Option<&Self>) -> bool {
+        self.return_decision
+            .as_ref()
+            .is_some_and(|c| c.master_fallback())
+            || (!self.parked && previous.is_some_and(|p| p.parked))
+    }
+}
 
 /// The graph and rack that a publication of `doc` would send.
 pub(super) fn routes(
@@ -34,10 +49,14 @@ pub(super) fn routes(
     // Retain is a request to leave the installed rack alone, even when
     // the model last projected a different rack before rejection.
     Some(Routes {
+        parked: candidate.parked_return(),
         pinned_taps: candidate.pinned_send_taps().to_vec(),
         graph: candidate.graph().clone(),
         rack: (!candidate.retain_effect()).then(|| candidate.effect().clone()),
         mutes: candidate.strip_mutes().to_vec(),
+        return_decision: candidate
+            .preserve_return_projection()
+            .then(|| Box::new(candidate)),
     })
 }
 
@@ -64,7 +83,9 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         graph.strips.iter_mut().for_each(|s| s.level_db = 0.0);
         graph
     };
-    a.pinned_taps == b.pinned_taps
+    a.parked == b.parked
+        && a.return_decision.is_some() == b.return_decision.is_some()
+        && a.pinned_taps == b.pinned_taps
         && a.mutes == b.mutes
         && a.rack == b.rack
         && unlevelled(&a.graph) == unlevelled(&b.graph)
@@ -207,7 +228,15 @@ impl Mailbox {
     }
 }
 
+// An opening cannot be reconstructed once a later projection has parked
+// its return. These decisions need their original comparison base.
+// Receipt, run, revision and control checks still happen at delivery.
+fn return_decision(routes: &Option<Routes>) -> Option<Box<LiveMixerRoutingCandidate>> {
+    routes.as_ref()?.return_decision.clone()
+}
+
 pub(super) struct RoutingUpdate {
+    decision: Option<Box<LiveMixerRoutingCandidate>>,
     pub(super) block_open: bool,
     layout: Arc<LiveMixerRoutingStartup>,
     document: Box<ProjectDocument>,
@@ -236,7 +265,13 @@ impl super::Desired {
         }
         // Only a gate change may end the pass when the engine can't confirm it.
         let gate = !matches!((&self.routed_queued, &next), (Some(a), Some(b)) if same_gates(&a.graph, &b.graph));
-        self.queue_route(layout, Box::new(doc.clone()), gate, true)?;
+        self.queue_route(
+            layout,
+            Box::new(doc.clone()),
+            gate,
+            true,
+            return_decision(&next),
+        )?;
         self.routed_queued = next.or(self.routed_queued.take());
         self.changed = true;
         Ok(())
@@ -249,7 +284,16 @@ impl super::Desired {
         document: Box<ProjectDocument>,
         mut gate: bool,
         barrier: bool,
+        decision: Option<Box<LiveMixerRoutingCandidate>>,
     ) -> Result<(), String> {
+        // A later amount edit must use the result of the removal. Keep
+        // both it and its immediate predecessor in audible order.
+        let protected = |proposal: &Option<Box<LiveMixerRoutingCandidate>>| {
+            proposal
+                .as_ref()
+                .is_some_and(|c| c.master_fallback() || c.protected_route_edit())
+        };
+        let barrier = barrier || protected(&decision);
         // An unconfirmed mute must never be superseded by a later insert
         // or overtaken by a gain increase. Bound the retained snapshots.
         let mut replace = !barrier
@@ -257,13 +301,21 @@ impl super::Desired {
         let routes = (self.pending.iter())
             .filter(|p| matches!(p, Pending::Routing(_)))
             .count();
-        // Each update holds the whole desired route, so a slow engine
-        // only needs the newest. Drop one that the next update follows
-        // directly, so no write moves across a route change.
+        // Coalesce ordinary adjacent routes first. Keep each return
+        // decision and the route that it must follow, even under pressure.
+        // Only that revision can authorize its gate, tap or destination
+        // change. These barriers share the hard 128-write bound below.
         if !replace && routes >= 4 {
             let count = self.pending.len();
-            let routing = |i| matches!(self.pending.get(i), Some(Pending::Routing(_)));
-            let superseded = (0..count).find(|&i| routing(i) && (i + 1 == count || routing(i + 1)));
+            let ordinary = |i| matches!(self.pending.get(i), Some(Pending::Routing(r)) if !protected(&r.decision));
+            let superseded = (0..count).find(|&i| {
+                ordinary(i)
+                    && if i + 1 == count {
+                        !protected(&decision)
+                    } else {
+                        ordinary(i + 1)
+                    }
+            });
             if let Some(index) = superseded
                 && let Some(Pending::Routing(dropped)) = self.pending.remove(index)
             {
@@ -281,6 +333,7 @@ impl super::Desired {
         fence.store(document.revision(), Ordering::Release);
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
         let update = Pending::Routing(RoutingUpdate {
+            decision,
             block_open: false,
             layout,
             document,
@@ -344,7 +397,7 @@ impl Live {
         if let Some(layout) = routing {
             let gate = kind == LiveEdit::Gates;
             let barrier = gate || kind == LiveEdit::MixerSendEnabled;
-            desired.queue_route(layout, snapshot, gate, barrier)?;
+            desired.queue_route(layout, snapshot, gate, barrier, return_decision(&routes))?;
             desired.routed_queued = routes.or(desired.routed_queued.take());
         } else {
             desired
@@ -491,9 +544,12 @@ impl Queue {
         });
         state.audible_graph = Some(route.graph.clone());
         state.confirmed_mutes = route.strip_mutes().to_vec();
+        state.return_transferred = false;
         state.routed_queued = match &unadmitted {
             Some(document) => routes(self, route, document),
             None => Some(Routes {
+                parked: false,
+                return_decision: None,
                 pinned_taps: vec![],
                 graph: route.graph.clone(),
                 rack: Some(route.initial().clone()),
@@ -513,7 +569,9 @@ impl Queue {
             let desired = desired.clone();
             desired.store(document.revision(), Ordering::Release);
             state.routing_fence = None;
+            let decision = return_decision(&state.routed_queued);
             state.pending.push_back(Pending::Routing(RoutingUpdate {
+                decision,
                 block_open: false,
                 layout: route.clone(),
                 document,
@@ -643,6 +701,7 @@ impl Queue {
     ) -> Result<(), DeliveryError> {
         self.delivery_check()?;
         let RoutingUpdate {
+            decision,
             layout,
             document,
             desired,
@@ -655,7 +714,10 @@ impl Queue {
             return Ok(());
         }
         let mut deferred_definition = false;
-        let candidate = self.compiled(document.live_mixer_routing_update(&layout));
+        let candidate = match decision {
+            Some(proposal) => Ok(*proposal),
+            None => self.compiled(document.live_mixer_routing_update(&layout)),
+        };
         self.delivery_check()?;
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
@@ -663,7 +725,7 @@ impl Queue {
                 // A newer document may already have been projected here.
                 // Rebase only missing owners on the preceding receipt before
                 // checking gate openings and recording cancellation amounts.
-                let (confirmed_graph, mutes) = {
+                let (confirmed_graph, mutes, transferred) = {
                     let state = self.desired().map_err(delivery_failure)?;
                     if let Some(rack) = &state.audible_rack {
                         deferred_definition =
@@ -672,11 +734,13 @@ impl Queue {
                     (
                         state.audible_graph.clone().ok_or(DeliveryError::Fenced)?,
                         state.confirmed_mutes.clone(),
+                        state.return_transferred,
                     )
                 };
                 candidate
-                    .resolve_retained_routes(&confirmed_graph, &mutes)
+                    .resolve_confirmed_routes(&confirmed_graph, &mutes, transferred)
                     .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                let transferred = candidate.transferred_after_receipt(transferred);
                 let mutes = candidate.strip_mutes().to_vec();
                 let rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
                 if let Some(next) = &rack {
@@ -690,13 +754,14 @@ impl Queue {
                 }
                 publish(candidate, desired.clone())
                     .and_then(|receipt| confirmed(revision, receipt))
-                    .map(|applied| (applied, graph, rack, mutes))
+                    .map(|applied| (applied, graph, rack, mutes, transferred))
             });
         // What the engine applied is audible even if a newer edit superseded it.
-        let outcome = outcome.and_then(|(applied, graph, rack, mutes)| {
+        let outcome = outcome.and_then(|(applied, graph, rack, mutes, transferred)| {
             let mut state = self.desired().map_err(delivery_failure)?;
             // A mute under Solo can be a confirmed no-op on the wire.
             state.confirmed_mutes = mutes;
+            state.return_transferred = transferred;
             if let Some(receipt) = applied {
                 if receipt.retained_rack {
                     deferred_definition = true;
@@ -847,6 +912,7 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     mod gain_automation;
+    mod return_removal;
     use super::*;
     use blue_data::project::{EffectEdit, LiveEdit, MixerEdit, MixerTap, ProjectOperation};
 
@@ -4838,12 +4904,16 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                         (Some(graph), rack) => {
                             if kind == LiveEdit::Compiled {
                                 let before = Routes {
+                                    parked: false,
+                                    return_decision: None,
                                     pinned_taps: vec![],
                                     graph: last.clone(),
                                     rack: last_rack,
                                     mutes: prior_mutes,
                                 };
                                 let after = Routes {
+                                    parked: false,
+                                    return_decision: None,
                                     pinned_taps: vec![],
                                     graph: graph.clone(),
                                     rack: rack.clone(),

@@ -1225,3 +1225,13 @@ The managed Score session SHALL accept a qualified single source Send tap move a
 - **WHEN** a control write requests a status refresh
 - **THEN** a retry requires the acknowledged chain sites and writer ownership, including any confirmed tap move
 - **AND** a different reported site fences the retry
+
+### Requirement: Single audible boundary for terminal return removal
+
+During eligible live return removal the managed Score SHALL preserve the pass and change incoming contributions at one native boundary.
+
+#### Scenario: Direct output and parallel Send
+
+- **WHEN** a held source sends both direct and parallel signals into the same eligible return and that return is removed
+- **THEN** both contributions reach Master at one receipt with one 10 ms output correction
+- **AND** Undo and Redo change both paths together with no retrigger or duplicate signal

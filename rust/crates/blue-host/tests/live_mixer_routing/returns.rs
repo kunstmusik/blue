@@ -300,3 +300,125 @@ fn return_rename_retarget_and_replay_distinguish_retained_and_new_strips() {
         },
     );
 }
+
+// A terminal, empty Room differs from the populated return retained above.
+// Its main path and its parallel Send must change in the same transaction.
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn remove_last_empty_return_adopts_both_master_paths_in_one_ramp() {
+    let fixture = include_str!("../../../../fixtures/live-terminal-return.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(fixture, "room.blue", "room").ok);
+    let initial = doc.mixer_snapshot();
+    let [source, room, master] = initial.channels.as_slice() else {
+        panic!("expected only Room")
+    };
+    check_strip(source, room, Some((room, true, 0.25)));
+    check_strip(room, master, None);
+    assert!(!room.muted && !room.solo);
+    assert_eq!(room.level, -6.);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let (dir, config) = two_tap_config();
+    let capture = config.capture_path.clone().unwrap();
+    let engine = config.executable.clone();
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let first = master_windows(&mut run, 0);
+    let mut adopt = |doc: &ProjectDocument, step| {
+        let receipt = run
+            .publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+            .unwrap()
+            .expect("both main output and Send must switch live");
+        assert_eq!(receipt.revision, doc.revision());
+        assert_eq!(receipt.audible_revision, step);
+        assert_eq!(receipt.sample_frame % QUANTUM, 0);
+        let window = master_windows(&mut run, receipt.sample_frame);
+        assert_eq!(run.state().unwrap().pass_id, Some(pass));
+        (receipt.sample_frame as usize, window)
+    };
+    let removal = edit(
+        &mut doc,
+        MixerEdit::RemoveSubchannel {
+            target: room.id.clone(),
+        },
+    );
+    let removed = doc.mixer_snapshot();
+    assert_eq!(removed.channels.len(), 2);
+    let direct = &removed.channels[0];
+    check_strip(direct, master, Some((master, true, 0.25)));
+    assert_eq!(direct.id, source.id);
+    assert_eq!(direct.post[0].id, source.post[0].id);
+    let a = adopt(&doc, 1);
+    let redo = doc.replay(&removal.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot(), initial);
+    let b = adopt(&doc, 2);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot(), removed);
+    let c = adopt(&doc, 3);
+    run.stop().unwrap();
+
+    // With no surviving bus the saved project uses ordinary Csound. Its
+    // fresh Master-only mix is the full-gain reference at the same sample.
+    let xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let mut saved = ProjectDocument::default();
+    assert!(saved.load_xml(&xml, "fallback.blue", "fallback").ok);
+    let [source, master] = saved.mixer_snapshot().channels.try_into().unwrap();
+    assert_eq!(master.name, "Master");
+    check_strip(&source, &master, Some((&master, true, 0.25)));
+    let csd = dir.0.join("fallback.csd");
+    let raw = dir.0.join("fallback.raw");
+    fs::write(&csd, saved.to_disk_csd().unwrap()).unwrap();
+    let result = std::process::Command::new(engine)
+        .current_dir(&dir.0)
+        .env("CSOUND7RC", "")
+        .args(["--run-csound", "--", "--format=raw:double", "-o"])
+        .arg(&raw)
+        .arg(&csd)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let disk = fs::read(raw).unwrap();
+    let pcm = fs::read(capture).unwrap();
+    let bus = 10_f64.powf(-6. / 20.);
+    check_level(&pcm, first, 1.25 * bus, "Room");
+    let sample = |bytes: &[u8], frame: usize, lane: usize| {
+        let offset = frame * 16 + lane * 8;
+        f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+    };
+    let mut start = first;
+    let mut previous = bus;
+    for ((frame, window), gain, label) in [(a, 1., "remove"), (b, bus, "Undo"), (c, 1., "Redo")] {
+        assert!(frame >= start && window >= frame + RATE / 100);
+        check_level(&pcm, window, 1.25 * gain, label);
+        for lane in 0..2 {
+            let reference = |n| sample(&disk, n, lane);
+            let correction = previous * reference(frame - 1) - gain * reference(frame);
+            let last = RATE / 100 - 1;
+            // Check every sample up to the end of the settled window. Only
+            // one 10 ms correction may follow each acknowledged boundary.
+            for n in start..window + RATE / 20 {
+                let expected = if n < frame {
+                    previous * reference(n)
+                } else {
+                    gain * reference(n)
+                        + correction * last.saturating_sub(n - frame) as f64 / last as f64
+                };
+                let heard = sample(&pcm[16..], n, lane);
+                assert!(
+                    (heard - expected).abs() < 0.00001,
+                    "{label}, adoption {frame}, frame {n}, lane {lane}: {heard} vs {expected}"
+                );
+            }
+        }
+        previous = gain;
+        start = window + RATE / 20;
+    }
+}

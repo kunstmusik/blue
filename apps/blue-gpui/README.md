@@ -1363,8 +1363,15 @@ or solos. Start Play,
 then change the source output to the return. The tone should drop by 12 dB.
 Undo and Redo switch it back and forth. Output reports the applied frame.
 This needs a Blue Engine with live mixer routing support. Changing a send
-level keeps a healthy pass running. Changes to the set of channels or other mixer
-layouts are heard on the next Play.
+level keeps a healthy pass running.
+
+In the [single-return study](../../rust/fixtures/live-terminal-return.blue), both
+the instrument output and its Send go through Room. During Score playback,
+remove Room to hear both paths switch to Master together. Undo restores Room.
+This works with one empty return, open paths, fixed Send owners and no active
+panning, processors, automation or independent writes into the bus. A refused
+transfer leaves the previous paths sounding. Replay to hear a new channel or a
+more complex change to the Mixer layout.
 
 If you renumber, disable or remove an Orchestra instrument during ordinary
 routed Score playback, Output explains that held notes and later Score notes

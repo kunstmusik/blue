@@ -114,8 +114,7 @@ impl ProjectDocument {
             }
             MixerEdit::RemoveSubchannel { target } => {
                 let (key, index) = self.resolve_subchannel(target)?;
-                protect_removed_controls(project, index)?;
-                protect_subchannel_references(project, index, None)?;
+                check_return_removal(project, index)?;
                 RoutingAction::Remove {
                     key,
                     edges: graph.change_subchannel(key, None)?,
@@ -302,6 +301,16 @@ fn protect_subchannel_references(
         return Err(EditError::MixerBsbReference);
     }
     project_writers(project, next.is_none().then_some(index)).guard_change(&channel.name, next)
+}
+
+/// Also qualify the original compilation, before later edits can hide a
+/// writer or reference that the running orchestra still holds.
+pub(in crate::project) fn check_return_removal(
+    project: &BlueData,
+    index: usize,
+) -> Result<(), EditError> {
+    protect_removed_controls(project, index)?;
+    protect_subchannel_references(project, index, None)
 }
 
 fn protect_removed_controls(project: &BlueData, index: usize) -> Result<(), EditError> {

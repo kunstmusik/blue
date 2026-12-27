@@ -76,6 +76,7 @@ pub(in crate::engine::unix) struct Session {
     rate: u32,
     last_frame: Option<u64>,
     audible: LiveMixerRoutingGraph,
+    return_transferred: bool,
     effect: EffectChain,
     capacity: RackCapacity,
 }
@@ -113,6 +114,7 @@ impl Peer<'_> {
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
                 self.routing = Some(Session {
                     audible: startup.graph.clone(),
+                    return_transferred: false,
                     startup,
                     generation: observed.mixer.generation,
                     base: 0,
@@ -217,23 +219,28 @@ impl Session {
                 "Stale project routing revision".into(),
             ));
         }
-        let (graph, rack, mutes) = match edit {
+        let (graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
                 candidate.retain_unavailable_effects(
                     self.effect.owners.iter().map(|owner| &owner.processor),
                 );
                 candidate
-                    .resolve_retained_routes(&self.audible, &self.startup.mutes)
+                    .resolve_confirmed_routes(
+                        &self.audible,
+                        &self.startup.mutes,
+                        self.return_transferred,
+                    )
                     .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
                 (
                     candidate.graph().clone(),
                     (!candidate.retain_effect()).then(|| candidate.effect().clone()),
                     candidate.strip_mutes().to_vec(),
+                    candidate.transferred_after_receipt(self.return_transferred),
                 )
             }
             #[cfg(test)]
             RoutedMixerEdit::Fixture { graph, effect } => {
-                (graph, effect, self.startup.mutes.clone())
+                (graph, effect, self.startup.mutes.clone(), false)
             }
         };
         if !graph.valid_fixed_layout() || !self.accepts(&graph) {
@@ -259,6 +266,7 @@ impl Session {
         {
             // A Solo can mask an authored mute without changing any wire gate.
             self.startup.mutes = mutes;
+            self.return_transferred = transferred;
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -328,6 +336,7 @@ impl Session {
             .ok_or(DeliveryError::Unresolved(malformed()))?;
         self.last_frame = Some(applied.frame);
         self.startup.mutes = mutes;
+        self.return_transferred = transferred;
         self.audible = graph;
         self.effect.adopt(effect);
         if rack.is_some() && !retained_rack {

@@ -20,6 +20,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+mod fallback;
+use fallback::{ReturnState, RouteEdit, Shape};
+
 const STEREO: u16 = 2;
 const NO_OUTPUT: u16 = u16::MAX;
 const SLOT_EPOCH: u64 = 1;
@@ -53,7 +56,7 @@ pub(in crate::project) struct Strips {
     /// The last projected strips, possibly not yet acknowledged. Their names
     /// stay as compiled, and every route names a compiled strip, so no rename
     /// can leave a stale name behind.
-    shape: Mutex<(u32, Mixer)>,
+    shape: Mutex<Shape>,
     /// The last Master Post chain that the insert rack could take.
     rack: Mutex<LiveMixerCandidate>,
     // Projection can precede admission or never reach the engine. Only the
@@ -107,7 +110,7 @@ impl CompileError {
 
 /// Hold the revision fence until all fallible projection work has finished.
 pub(in crate::project) struct Staged<'a> {
-    shape: MutexGuard<'a, (u32, Mixer)>,
+    shape: MutexGuard<'a, Shape>,
     rack: MutexGuard<'a, LiveMixerCandidate>,
     revision: u32,
     next: Mixer,
@@ -115,6 +118,7 @@ pub(in crate::project) struct Staged<'a> {
     graph: LiveMixerRoutingGraph,
     waiting: Vec<String>,
     projected: ProjectedRoutes,
+    return_state: ReturnState,
 }
 
 #[derive(Default)]
@@ -124,12 +128,13 @@ struct ProjectedRoutes {
     deferred_destinations: HashSet<NodeId>,
     deferred_outputs: Vec<usize>,
     absent: Vec<usize>,
+    missing_routes: Vec<String>,
 }
 
 impl Staged<'_> {
     pub(in crate::project) fn publish(mut self) -> LiveMixerRoutingGraph {
         if self.revision >= self.shape.0 {
-            *self.shape = (self.revision, self.next);
+            *self.shape = (self.revision, self.next, self.return_state);
             if let Some(chain) = self.chain {
                 *self.rack = chain;
             }
@@ -139,26 +144,40 @@ impl Staged<'_> {
 }
 
 impl Strips {
+    fn assignment_layout_changed(&self, doc: &ProjectDocument) -> bool {
+        self.document == doc.document_id()
+            && doc.project().is_some_and(|project| {
+                let current = project
+                    .assignment
+                    .iter()
+                    .zip(doc.identities.assignments())
+                    .map(|(voice, &key)| (key, voice.id.as_str(), voice.enabled));
+                current.ne(self
+                    .assignments
+                    .iter()
+                    .map(|(key, id, enabled)| (*key, id.as_str(), *enabled)))
+            })
+    }
+
     /// The authored Mixer in the graph's fixed strips, and what of it they
     /// can't express.
     ///
     /// Channels, effects and Sends added since startup have no place and wait.
-    /// A removed channel, bus or Send stays as last heard, and so does a route
-    /// that leads to a new bus. Removing a bus sets the routes to it to
-    /// Master; they stay on its strip until a route is set elsewhere. Should the result still be no valid graph, the
-    /// last valid routes stay, so that Mute, Solo and amounts still apply.
+    /// Keep missing owners pinned to their receipts. Only an independently
+    /// qualified removal proposal may redirect their inputs to Master.
+    /// The projection itself is never evidence of a successful transfer.
     fn mixer(
         &self,
         doc: &ProjectDocument,
         mixer: &Mixer,
-        previous: &Mixer,
+        previous: &Shape,
     ) -> (Mixer, Vec<String>, ProjectedRoutes) {
         let slot_of: HashMap<_, _> = mixer
             .channels()
             .map(|(slot, _)| (doc.identities.mixer_channel_key(slot), slot))
             .collect();
         let channels: HashMap<_, _> = mixer.channels().collect();
-        let mut next = previous.clone();
+        let mut next = previous.1.clone();
         let sources = next.sources.len();
         // Each present bus of the graph by its current name.
         let compiled: HashMap<_, _> = (self.strip_keys[sources..].iter())
@@ -175,7 +194,9 @@ impl Strips {
             .collect();
         // The compiled bus for a route that was last heard on `last`.
         let translate = |target: &str, last: &str| {
-            let removal = gone.contains(last) && destination(mixer, target) == mixer.master.ids[0];
+            // Even a speculative change to Master can have been refused.
+            let removal = (gone.contains(last) || (!gone.is_empty() && previous.2.supported()))
+                && destination(mixer, target) == mixer.master.ids[0];
             compiled
                 .get(target_name(target))
                 .filter(|_| !removal)
@@ -264,7 +285,18 @@ impl Strips {
                         send.target = translate(&now.target, &kept.target).unwrap_or_else(|| {
                             projected.deferred_destinations.insert(*sent);
                             let target = destination(mixer, &now.target);
-                            waiting.push(format!("route:{sent:?}:{target}"));
+                            if previous.2.supported()
+                                && !gone.is_empty()
+                                && target == mixer.master.ids[0]
+                            {
+                                if gone.contains(&kept.target) {
+                                    projected
+                                        .missing_routes
+                                        .push(format!("route:{sent:?}:{target}"));
+                                }
+                            } else {
+                                waiting.push(format!("route:{sent:?}:{target}"));
+                            }
                             kept.target
                         });
                     }
@@ -274,7 +306,15 @@ impl Strips {
                 channel.output = translate(&channel.output, &strip.output).unwrap_or_else(|| {
                     projected.deferred_outputs.push(index);
                     let target = destination(mixer, &channel.output);
-                    waiting.push(format!("route:{key:?}:{target}"));
+                    if previous.2.supported() && !gone.is_empty() && target == mixer.master.ids[0] {
+                        if gone.contains(&strip.output) {
+                            projected
+                                .missing_routes
+                                .push(format!("route:{key:?}:{target}"));
+                        }
+                    } else {
+                        waiting.push(format!("route:{key:?}:{target}"));
+                    }
                     strip.output.clone()
                 });
             }
@@ -326,7 +366,7 @@ impl Strips {
             .rack
             .lock()
             .map_err(|_| LiveControlError::StateUnavailable)?;
-        let (mut next, mut waiting, mut projected) = self.mixer(doc, &project.mixer, &shape.1);
+        let (mut next, mut waiting, mut projected) = self.mixer(doc, &project.mixer, &shape);
         let graph = authored_graph(&next, false)
             .or_else(|_| {
                 let wanted: Vec<_> = routes(&mut next).map(|route| route.clone()).collect();
@@ -349,7 +389,13 @@ impl Strips {
             .filter(|candidate| candidate.matches_delay_layout(self.delay_layout))
             .filter(|candidate| candidate.preserves_stateful_owners(&self.startup_rack))
             .filter(|candidate| candidate.retains_writers(&rack));
+        let return_state =
+            self.return_state(doc, &project.mixer, &shape, &graph, &projected, &next);
+        if !return_state.parked() {
+            waiting.append(&mut projected.missing_routes);
+        }
         Ok(Staged {
+            return_state,
             shape,
             rack,
             revision: doc.revision,
@@ -367,19 +413,7 @@ impl LiveMixerRoutingStartup {
     /// assignment table compiled at startup. Names and editor text are not
     /// part of that table.
     pub fn assignment_layout_changed(&self, doc: &ProjectDocument) -> bool {
-        self.strips.document == doc.document_id()
-            && doc.project().is_some_and(|project| {
-                let current = project
-                    .assignment
-                    .iter()
-                    .zip(doc.identities.assignments())
-                    .map(|(voice, &key)| (key, voice.id.as_str(), voice.enabled));
-                current.ne(self
-                    .strips
-                    .assignments
-                    .iter()
-                    .map(|(key, id, enabled)| (*key, id.as_str(), *enabled)))
-            })
+        self.strips.assignment_layout_changed(doc)
     }
 
     /// Sample rate and control block size for private delay admission.
@@ -509,7 +543,8 @@ impl LiveMixerRoutingStartup {
         // Projection also runs for comparison and can outpace the engine.
         // Only an owner still at a supported tap on its strip can supply a new
         // value. Keep enough information to recompute solo paths on delivery.
-        let retained = (staged.projected.previewable.len() < self.send_tokens.len()
+        let retained = (staged.return_state.route_edit().is_some()
+            || staged.projected.previewable.len() < self.send_tokens.len()
             || !staged.projected.deferred_destinations.is_empty()
             || !staged.projected.pinned_taps.is_empty()
             || !staged.projected.deferred_outputs.is_empty())
@@ -533,14 +568,21 @@ impl LiveMixerRoutingStartup {
                 })
                 .collect();
             Box::new(RetainedRoutes {
+                guarded: staged.return_state.route_edit(),
                 mixer: staged.next.clone(),
                 owners,
                 outputs: std::mem::take(&mut staged.projected.deferred_outputs),
                 absent: std::mem::take(&mut staged.projected.absent),
-                resolved: false,
+                resolved: None,
             })
         });
+        let fallback = staged.return_state.removing().then(|| staged.graph.clone());
+        if fallback.is_some() {
+            fallback::redirect_to_master(&mut staged.graph);
+        }
         Ok(LiveMixerRoutingCandidate {
+            fallback,
+            parked: staged.return_state.parked(),
             pinned_taps: staged.projected.pinned_taps.clone(),
             outside_post: doc.effects_outside_post(project),
             retained,
@@ -564,6 +606,8 @@ pub struct LiveMixerRoutingBinding(Arc<()>);
 /// specific qualified engine compilation.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingCandidate {
+    fallback: Option<LiveMixerRoutingGraph>,
+    parked: bool,
     pinned_taps: Vec<usize>,
     outside_post: Box<[String]>,
     retained: Option<Box<RetainedRoutes>>,
@@ -578,11 +622,12 @@ pub struct LiveMixerRoutingCandidate {
 
 #[derive(Clone, Debug)]
 struct RetainedRoutes {
+    guarded: Option<RouteEdit>,
     mixer: Mixer,
     owners: Vec<RetainSend>,
     outputs: Vec<usize>,
     absent: Vec<usize>,
-    resolved: bool,
+    resolved: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -593,6 +638,32 @@ enum RetainSend {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// A one-revision request to park a stateless return. Compare this
+    /// intent too, even when the projected routes themselves are equal.
+    pub fn master_fallback(&self) -> bool {
+        self.fallback.is_some()
+    }
+
+    /// A projected graph can equal a restored graph and still follow
+    /// different audible routes until the return is restored explicitly.
+    pub fn parked_return(&self) -> bool {
+        self.parked
+    }
+
+    /// Recomputing from a later project can lose the distinction between
+    /// preserving an existing path and deliberately changing one.
+    pub fn preserve_return_projection(&self) -> bool {
+        self.master_fallback() || self.retained.as_ref().is_some_and(|r| r.guarded.is_some())
+    }
+
+    /// This edit changes a protected gate or tap. Keep its ordering barrier.
+    pub fn protected_route_edit(&self) -> bool {
+        self.retained
+            .as_ref()
+            .and_then(|r| r.guarded)
+            .is_some_and(|edit| edit != RouteEdit::Hold)
+    }
+
     /// Source slots whose compiled Send must remain at its acknowledged tap.
     pub fn pinned_send_taps(&self) -> &[usize] {
         &self.pinned_taps
@@ -632,10 +703,33 @@ impl LiveMixerRoutingCandidate {
         confirmed: &LiveMixerRoutingGraph,
         mutes: &[bool],
     ) -> Result<(), CompileError> {
+        self.resolve_confirmed_routes(confirmed, mutes, false)
+    }
+
+    /// Whether the return is parked on this pass after a successful
+    /// receipt. Projected destinations alone cannot prove a transfer.
+    pub fn transferred_after_receipt(&self, previously: bool) -> bool {
+        self.master_fallback() || (previously && self.parked)
+    }
+
+    /// The pass owner remembers the last accepted transfer independently
+    /// of the project. A refusal or stale result never advances this bit.
+    pub fn resolve_confirmed_routes(
+        &mut self,
+        confirmed: &LiveMixerRoutingGraph,
+        mutes: &[bool],
+        transferred: bool,
+    ) -> Result<(), CompileError> {
+        if let Some(base) = &self.fallback {
+            // Each delivery owner checks independently, including after
+            // a status refresh. Neither graph may be a preview.
+            return fallback::check_base(base, confirmed, mutes);
+        }
         let Some(retained) = self.retained.as_deref_mut() else {
             return Ok(());
         };
         let RetainedRoutes {
+            guarded,
             mixer,
             owners,
             outputs,
@@ -705,17 +799,30 @@ impl LiveMixerRoutingCandidate {
                 .target
                 .clone_from(&names[usize::from(send.destination)]);
         }
+        if let Some(edit) = *guarded {
+            edit.retain_confirmed(mixer, confirmed, mutes, &names, transferred);
+        }
         let graph = authored_graph(mixer, false)?;
+        if let Some(edit) = *guarded {
+            edit.check_openings(mixer, &graph, confirmed, mutes, &names)?;
+        }
         // A native status refresh must not silently change what the caller
         // already checked against its declined-control gate barrier.
-        if *resolved && (graph != self.graph || absent.iter().any(|&i| mutes[i] != self.mutes[i])) {
+        if let Some(first_transfer) = *resolved
+            && (first_transfer != transferred
+                || graph != self.graph
+                || mixer
+                    .channels()
+                    .map(|(_, ch)| ch.muted)
+                    .ne(self.mutes.iter().copied()))
+        {
             return Err(error("The confirmed Mixer routes changed during delivery."));
         }
-        for &index in absent.iter() {
-            self.mutes[index] = mutes[index];
+        for (muted, (_, channel)) in self.mutes.iter_mut().zip(mixer.channels()) {
+            *muted = channel.muted;
         }
         self.graph = graph;
-        *resolved = true;
+        *resolved = Some(transferred);
         Ok(())
     }
 
@@ -947,13 +1054,15 @@ impl ProjectDocument {
             .zip(&graph.sends)
             .map(|(key, send)| (self.mixer_entry_id(*key), send.token))
             .collect();
+        let delay_layout = super::delay::startup_layout(project, plan);
+        let return_state = ReturnState::startup(project, delay_layout.is_some());
         let strips = Arc::new(Strips {
             document: self.document.clone(),
-            shape: Mutex::new((self.revision, mixer.clone())),
+            shape: Mutex::new((self.revision, mixer.clone(), return_state)),
             rack: Mutex::new(initial.clone()),
             startup_rack: initial.clone(),
             private_gain: super::private_gain::owner(self, project)?,
-            delay_layout: super::delay::startup_layout(project, plan),
+            delay_layout,
             assignments: project
                 .assignment
                 .iter()

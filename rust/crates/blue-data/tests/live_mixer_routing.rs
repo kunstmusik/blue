@@ -1323,3 +1323,5 @@ fn removing_a_strip_after_refusal_keeps_mute_and_releases_solo_exclusion() {
         assert_eq!(update.graph().sends[0].gate, update.graph().strips[0].gate);
     }
 }
+
+mod fallback;
