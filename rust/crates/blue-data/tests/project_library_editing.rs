@@ -171,26 +171,84 @@ fn export_tolerates_seconds_conversion_noise_but_rejects_a_real_tempo_change() {
 
 #[test]
 fn export_rejects_a_seconds_repeat_that_would_fit_one_more_iteration() {
+    for tempo in ["60.00000003", "60.00000000000003"] {
+        let xml = SINE
+            .replacen(
+                "<score>",
+                r#"<score><timeContext><tempoMap><enabled>true</enabled>
+        <tempoPoint beat="0" tempo="60.00000003"/></tempoMap></timeContext>"#,
+                1,
+            )
+            .replacen(
+                "<score>i1 0 2 440 0.2</score>",
+                r#"<timeBehavior>1</timeBehavior>
+        <repeatPoint type="SECONDS"><totalSeconds>1</totalSeconds></repeatPoint>
+        <score>i1 0 1</score>"#,
+                1,
+            );
+        let xml = xml.replace("60.00000003", tempo);
+        let document = load(&xml);
+        let id = document.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        assert_eq!(
+            document.check_standalone_timing(&id),
+            Err(EditError::StandaloneTimingMismatch)
+        );
+    }
+}
+
+#[test]
+fn export_checks_the_end_even_when_the_phrase_itself_defines_the_repeat() {
     let xml = SINE
         .replacen(
             "<score>",
             r#"<score><timeContext><tempoMap><enabled>true</enabled>
-        <tempoPoint beat="0" tempo="60.00000003"/></tempoMap></timeContext>"#,
+              <tempoPoint beat="0" tempo="59.99999999999997"/></tempoMap></timeContext>"#,
             1,
         )
+        .replace(
+            "<subjectiveDuration type=\"BEATS\">\n            <csoundBeats>2</csoundBeats>\n          </subjectiveDuration>",
+            r#"<subjectiveDuration type="SECONDS"><totalSeconds>2</totalSeconds></subjectiveDuration>"#,
+        )
+        .replace("<score>i1 0 2 440 0.2</score>", "<timeBehavior>1</timeBehavior><score>i1 0 1</score>");
+    let doc = load(&xml);
+    let timeline = doc.keyed_score_timeline();
+    let object = &timeline[0].layers[0].objects[0];
+    assert!(object.duration_beats < 2.);
+    assert_eq!(
+        doc.check_standalone_timing(&object.key.to_opaque_id()),
+        Err(EditError::StandaloneTimingMismatch)
+    );
+}
+
+#[test]
+fn export_checks_descendant_start_times_that_determine_a_group_repeat() {
+    let xml = SINE
         .replacen(
-            "<score>i1 0 2 440 0.2</score>",
-            r#"<timeBehavior>1</timeBehavior>
-        <repeatPoint type="SECONDS"><totalSeconds>1</totalSeconds></repeatPoint>
-        <score>i1 0 1</score>"#,
+            "<score>",
+            r#"<score><timeContext><tempoMap><enabled>true</enabled>
+              <tempoPoint beat="0" tempo="60.00000000000003"/></tempoMap></timeContext>"#,
             1,
-        );
-    let document = load(&xml);
-    let id = document.keyed_score_timeline()[0].layers[0].objects[0]
+        )
+        .replace(
+            r#"<soundObject type="blue.soundObject.GenericScore">"#,
+            r#"<soundObject type="blue.soundObject.PolyObject">
+            <subjectiveDuration>4</subjectiveDuration><timeBehavior>1</timeBehavior>
+            <soundLayer name="Nested"><soundObject type="blue.soundObject.GenericScore">"#,
+        )
+        .replace(
+            "<startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
+            r#"<startTime type="SECONDS"><totalSeconds>1</totalSeconds></startTime>"#,
+        )
+        .replace("<score>i1 0 2 440 0.2</score>",
+            "<timeBehavior>2</timeBehavior><score>i1 0 1</score></soundObject></soundLayer>");
+    let doc = load(&xml);
+    let key = doc.keyed_score_timeline()[0].layers[0].objects[0]
         .key
         .to_opaque_id();
     assert_eq!(
-        document.check_standalone_timing(&id),
+        doc.check_standalone_timing(&key),
         Err(EditError::StandaloneTimingMismatch)
     );
 }

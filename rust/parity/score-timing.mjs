@@ -2,8 +2,18 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { Meter, MeterMap, MeasureMeterPair, TempoMap, TempoPoint, TimePosition } =
-  referenceRequire('index.js');
+const {
+  Meter,
+  MeterMap,
+  MeasureMeterPair,
+  TempoMap,
+  TempoPoint,
+  TimeBase,
+  TimeDuration,
+  TimePosition,
+  beatsToDuration,
+  beatsToTimePosition,
+} = referenceRequire('index.js');
 
 export function scoreTimingCases({ add, sparse, replace }) {
   const withStart = (xml, start) =>
@@ -12,6 +22,63 @@ export function scoreTimingCases({ add, sparse, replace }) {
       /(<soundObject type="blue.soundObject.GenericScore">\s*)<startTime type="BEATS">\s*<csoundBeats>0<\/csoundBeats>\s*<\/startTime>/,
       '$1' + start,
     );
+  // Both source bars span three quarter notes. The same phrase starts at
+  // beat 3.75, lasts 4.25 and repeats every 1.25, in different authored units.
+  for (const [numerator, denominator, entries] of [
+    [
+      3,
+      4,
+      [
+        { bar: 1, numerator: 7, denominator: 8 },
+        { bar: 2, numerator: 4, denominator: 4 },
+      ],
+    ],
+    [6, 8, [{ bar: 1, numerator: 4, denominator: 4 }]],
+  ]) {
+    const context =
+      '<timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>' +
+      `<meter><numBeats>${numerator}</numBeats><beatLength>${denominator}</beatLength></meter>` +
+      '</measureMeterPair></meterMap></timeContext>';
+    const eighths = denominator === 8;
+    const phrase =
+      `<startTime type="BBF"><bar>2</bar><beat>${eighths ? 2 : 1}</beat>` +
+      `<fraction>${eighths ? 50 : 75}</fraction></startTime>` +
+      `<subjectiveDuration type="BBST"><bars>1</bars><beats>${eighths ? 2 : 1}</beats>` +
+      `<sixteenth>${eighths ? 2 : 1}</sixteenth><ticks>0</ticks></subjectiveDuration>` +
+      `<repeatPoint type="BBT"><bars>0</bars><beats>${eighths ? 2 : 1}</beats>` +
+      `<ticks>${eighths ? 480 : 240}</ticks></repeatPoint>`;
+    const xml = replace(
+      replace(sparse, '<score>', '<score>' + context),
+      /(<soundObject type="blue.soundObject.GenericScore">\s*)<startTime[\s\S]*?<\/subjectiveDuration>/,
+      '$1' + phrase + '<timeBehavior>3</timeBehavior>',
+    );
+    const from = `${numerator}/${denominator}`;
+    const to = `${entries[0].numerator}/${entries[0].denominator}`;
+    add(`meter placement from ${from} to ${to}`, xml, {
+      scoreTimingSteps: [{ type: 'replaceMeters', entries }],
+    });
+  }
+  for (const [numerator, denominator] of [
+    [7, 8],
+    [4, 4],
+  ]) {
+    const xml = replace(
+      withStart(sparse, '<startTime type="BEATS"><csoundBeats>3.75</csoundBeats></startTime>'),
+      /(<soundObject type="blue.soundObject.GenericScore">[\s\S]*?)<subjectiveDuration[\s\S]*?<\/subjectiveDuration>/,
+      '$1<subjectiveDuration type="BBT"><bars>0</bars><beats>3</beats><ticks>0</ticks></subjectiveDuration>',
+    );
+    add(`meter duration fallback with onset in ${numerator}/${denominator}`, xml, {
+      scoreTimingSteps: [
+        {
+          type: 'replaceMeters',
+          entries: [
+            { bar: 1, numerator: 3, denominator: 4 },
+            { bar: 2, numerator, denominator },
+          ],
+        },
+      ],
+    });
+  }
   const points = [
     { beat: 0, bpm: 60, curve: 'LINEAR' },
     { beat: 2, bpm: 120, curve: 'CONSTANT' },
@@ -191,12 +258,44 @@ function applyReferenceTiming(project, edit) {
       break;
     }
     case 'replaceMeters': {
+      // Exercise the live data conversions used by Electron's patch-score-time.ts.
+      // In these fixtures only the first phrase carries musical placement units.
+      const phrase = score[0][0][0];
+      const musical = phrase.getStartTime().getTimeBase() === TimeBase.BBF;
+      const duration = phrase.getSubjectiveDuration();
+      const bbtSpan = duration.getTimeBase() === TimeBase.BBT;
+      const onset = phrase.getStartTime().toBeats(context);
+      const length = duration.toBeats(context);
+      const placement = musical && [
+        phrase.getStartTime().toBeats(context),
+        phrase.getSubjectiveDuration().toBeats(context),
+        phrase.getRepeatPoint().toBeats(context),
+      ];
       const next = new MeterMap();
       for (const { bar, numerator, denominator } of edit.entries) {
         next.add(new MeasureMeterPair(bar, new Meter(numerator, denominator)));
       }
       context.getMeterMap().replaceAll(next);
       tempo.recalculateBeatPositions(context);
+      if (bbtSpan) {
+        assert.deepEqual([onset, length], [3.75, 3]);
+        const meter = context.getMeterMap().getMeterAtBeat(onset);
+        const candidate = TimeDuration.bbt(0, length / meter.getBeatScale(), 0);
+        phrase.setSubjectiveDuration(
+          candidate.toBeats(context) === length
+            ? candidate
+            : beatsToDuration(length, TimeBase.BBT, context),
+        );
+      }
+      if (placement) {
+        assert.deepEqual(placement, [3.75, 4.25, 1.25]);
+        const [start, span, period] = placement;
+        // The 4/4 onset candidate in the mixed map decodes against 7/8.
+        // Electron falls back to the first meter for both spans in this case.
+        phrase.setStartTime(beatsToTimePosition(start, TimeBase.BBF, context));
+        phrase.setSubjectiveDuration(beatsToDuration(span, TimeBase.BBST, context));
+        phrase.setRepeatPoint(beatsToDuration(period, TimeBase.BBT, context));
+      }
       break;
     }
     default:
@@ -205,8 +304,6 @@ function applyReferenceTiming(project, edit) {
 }
 
 export function scoreTimingReference(project, edits, load) {
-  // The cases use authored BEATS and FRAME placements. Neither requires
-  // preserving meter-relative offsets when the meter entries change.
   const state = (p) => ({
     timing: projectTiming(p),
     xml: p.saveToString(),

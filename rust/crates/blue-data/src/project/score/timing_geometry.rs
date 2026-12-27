@@ -1,6 +1,6 @@
 //! Update derived score coordinates without replacing placements or their keys.
 use super::{
-    Content, Coordinate, Group, Object, SoundLayer,
+    Content, Coordinate, Group, Object, SoundLayer, TimeBehavior,
     nodes::{ScoreNode, ScoreNodeKind},
 };
 use crate::{
@@ -349,42 +349,64 @@ fn resolve(
     Coordinate::from_authored(authored, duration, context).map_err(|_| EditError::TimingCoordinate)
 }
 
-pub(super) fn check_standalone_timing(object: &Object) -> Result<(), EditError> {
-    // A small absolute shift can change how many repeats fit. Allow only
-    // conversion roundoff relative to the size of the resolved beat.
-    fn same_beat(left: f64, right: f64) -> bool {
-        (left - right).abs() <= 8. * f64::EPSILON * left.abs().max(right.abs())
-    }
+// A small absolute shift can change how many repeats fit. Allow only
+// conversion roundoff relative to the size of the resolved beat.
+fn same_beat(left: f64, right: f64) -> bool {
+    (left - right).abs() <= 8. * f64::EPSILON * left.abs().max(right.abs())
+}
 
-    fn check(node: ScoreNode<'_>, standalone: &TimeContext) -> Result<(), EditError> {
+pub(super) fn check_standalone_timing(object: &Object) -> Result<(), EditError> {
+    fn check(
+        node: ScoreNode<'_>,
+        standalone: &TimeContext,
+        in_repeat: bool,
+    ) -> Result<(), EditError> {
+        let mut children_repeat = in_repeat;
         if let ScoreNodeKind::Placement(object) = node.0 {
             let before = ObjectTimes::from_object(object);
             // Resolve without re-encoding. Equivalent tempo maps can differ by
             // a few floating-point steps when converting seconds to beats.
             let after = before.prepare(standalone, false)?;
-            if !same_beat(before.start.beats, after.start.beats)
-                || !same_beat(before.duration.beats, after.duration.beats)
-                || before
-                    .repeat
-                    .zip(after.repeat)
-                    .is_some_and(|(a, b)| !same_beat(a.beats, b.beats))
+            // A repeat can derive its period from the phrase itself, so
+            // even without a repeat point the last event can be lost.
+            let repeating = matches!(
+                object.basic.behavior,
+                TimeBehavior::Repeat | TimeBehavior::RepeatClassic
+            );
+            // Child start times and lengths also contribute to a repeating
+            // ancestor's phrase length, including through nested groups.
+            children_repeat |= repeating;
+            let changed = |a: Coordinate, b: Coordinate, exact: bool| {
+                if exact {
+                    a.beats != b.beats
+                } else {
+                    !same_beat(a.beats, b.beats)
+                }
+            };
+            if changed(before.start, after.start, in_repeat)
+                || changed(
+                    before.duration,
+                    after.duration,
+                    children_repeat || before.repeat.is_some(),
+                )
+                || before.repeat.map(|r| r.beats) != after.repeat.map(|r| r.beats)
             {
                 return Err(EditError::StandaloneTimingMismatch);
             }
         }
         for child in node.stored_children() {
-            check(child, standalone)?;
+            check(child, standalone, children_repeat)?;
         }
         Ok(())
     }
 
     // Match Object::read_live_cell, used for standalone SoundObject resources.
     let standalone = TimeContext::new(Default::default()).expect("valid default time context");
-    check(ScoreNode(ScoreNodeKind::Placement(object)), &standalone)
-}
-
-fn close_beat(left: f64, right: f64) -> bool {
-    (left - right).abs() <= 1e-9_f64.max(16. * f64::EPSILON * left.abs().max(right.abs()))
+    check(
+        ScoreNode(ScoreNodeKind::Placement(object)),
+        &standalone,
+        false,
+    )
 }
 
 fn reproject(
@@ -404,20 +426,32 @@ fn reproject(
     if duration
         && let Ok(authored) = meter_edit_duration(before.beats, base, onset, context)
         && let Ok(value) = resolve(authored, true, context)
-        && close_beat(before.beats, value.beats)
+        && before.beats == value.beats
     {
         return Ok(value);
     }
-    if let Ok(value) = resolved
-        && close_beat(before.beats, value.beats)
+    // A nested start can also affect a repeating ancestor. A single
+    // floating-point step can add a complete event at its final boundary.
+    let exact = |value: Coordinate| before.beats == value.beats;
+    if !duration
+        && let Ok(value) = resolved
+        && exact(value)
     {
         return Ok(value);
     }
-    let authored = authored_time_for_beat(before.beats, base, duration, context)
-        .map_err(|_| EditError::TimingCoordinate)?;
-    let value = resolve(authored, duration, context)?;
-    if !close_beat(before.beats, value.beats) {
-        return Err(EditError::TimingCoordinate);
+    // Prefer the first-meter spelling for a span if the onset spelling failed.
+    // Keep an exact historical coordinate when conversion itself loses precision.
+    if let Ok(authored) = authored_time_for_beat(before.beats, base, duration, context)
+        && let Ok(value) = resolve(authored, duration, context)
+        && exact(value)
+    {
+        return Ok(value);
     }
-    Ok(value)
+    resolved.and_then(|value| {
+        if exact(value) {
+            Ok(value)
+        } else {
+            Err(EditError::TimingCoordinate)
+        }
+    })
 }

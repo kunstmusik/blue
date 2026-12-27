@@ -202,6 +202,244 @@ fn meter_reencodes_nested_musical_placements_without_changing_beats_or_keys() {
 }
 
 #[test]
+fn meter_duration_uses_exact_onset_candidate_before_first_meter_fallback() {
+    let xml = attach_phrase(
+        "<startTime>3.75</startTime>",
+        r#"<subjectiveDuration type="BBT"><bars>0</bars><beats>3</beats><ticks>0</ticks></subjectiveDuration>"#,
+        "",
+    );
+    for (second, bars, beats) in [(meter(2, 7, 8), 1, 0), (meter(2, 4, 4), 0, 3)] {
+        let mut doc = load(&xml);
+        let original = save(&doc);
+        let before = placement(&doc);
+        let change = apply(
+            &mut doc,
+            ScoreTimingEdit::ReplaceMeters {
+                entries: vec![meter(1, 3, 4), second],
+            },
+        );
+        let saved = save(&doc);
+        let expected = format!("<bars>{bars}</bars><beats>{beats}</beats><ticks>0</ticks>");
+        assert!(
+            saved
+                .split_whitespace()
+                .collect::<String>()
+                .contains(&expected),
+            "{saved}"
+        );
+        assert_eq!(placement(&doc), before);
+        assert_eq!(placement(&load(&saved)).duration.beats, 3.);
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(save(&doc), original);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&doc), saved);
+    }
+}
+
+#[test]
+fn mixed_meter_keeps_track_clips_and_sound_objects_at_the_same_beats() {
+    let start =
+        r#"<startTime type="BBF"><bar>2</bar><beat>1</beat><fraction>75</fraction></startTime>"#;
+    let duration = r#"<subjectiveDuration type="BBST"><bars>1</bars><beats>1</beats><sixteenth>1</sixteenth><ticks>0</ticks></subjectiveDuration>"#;
+    let input = include_str!("../../../fixtures/mixer-track-audio.blue")
+        .replace(
+            "<trackLayerGroup",
+            "<timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>
+             <meter><numBeats>3</numBeats><beatLength>4</beatLength></meter>
+             </measureMeterPair></meterMap></timeContext><trackLayerGroup",
+        )
+        .replace(
+            "<startTime>0</startTime><duration>1</duration>",
+            &format!("{start}{duration}"),
+        )
+        .replacen(
+            "</audioClip>",
+            &format!(
+                r#"</audioClip><soundObject type="blue.soundObject.GenericScore">
+                   <name>Timing test phrase</name>{start}{duration}
+                   <timeBehavior>3</timeBehavior>
+                   <repeatPoint type="BBT"><bars>0</bars><beats>1</beats><ticks>240</ticks></repeatPoint>
+                   <score>i1 0 1</score></soundObject>"#,
+            ),
+            1,
+        )
+        .replace(
+            "<score trackLayerMuteSoloMode",
+            r#"<markersList><marker name="Cue" time="3.75"/></markersList><score trackLayerMuteSoloMode"#,
+        );
+    let mut doc = load(&input);
+    let original = save(&doc);
+    let timeline = doc.keyed_score_timeline();
+    let markers = doc.marker_state().unwrap().markers;
+    assert_eq!(markers[0].beat, Some(3.75));
+    let clip = &timeline[0].layers[0].clips[0];
+    assert_eq!(
+        (clip.start_beat, clip.duration_beats),
+        (Some(3.75), Some(4.25))
+    );
+    let phrase = placement(&doc);
+    assert_eq!((phrase.start.beats, phrase.duration.beats), (3.75, 4.25));
+    assert_eq!(phrase.repeat_point.unwrap().beats, 1.25);
+
+    // The 4/4 meter at onset would encode the duration as one bar plus
+    // one sixteenth. Decoded in 7/8 that is 3.625, losing 0.625 beats.
+    let change = apply(
+        &mut doc,
+        ScoreTimingEdit::ReplaceMeters {
+            entries: vec![meter(1, 7, 8), meter(2, 4, 4)],
+        },
+    );
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    assert_eq!(placement(&doc), phrase);
+    assert_eq!(doc.marker_state().unwrap().markers, markers);
+    assert_eq!(doc.transport().unwrap().project_seconds_at(3.75), 3.75);
+    let saved = save(&doc);
+    let compact = saved.split_whitespace().collect::<String>();
+    assert_eq!(
+        compact
+            .matches("<bar>2</bar><beat>1</beat><fraction>25</fraction>")
+            .count(),
+        2
+    );
+    assert_eq!(
+        compact
+            .matches("<bars>1</bars><beats>1</beats><sixteenth>2</sixteenth><ticks>0</ticks>")
+            .count(),
+        2
+    );
+    assert!(compact.contains("<bars>0</bars><beats>2</beats><ticks>480</ticks>"));
+    let reopened = load(&saved);
+    let restored = placement(&reopened);
+    assert_eq!(restored.start, phrase.start);
+    assert_eq!(restored.duration, phrase.duration);
+    assert_eq!(restored.repeat_point, phrase.repeat_point);
+    assert_eq!(reopened.marker_state().unwrap().markers, markers);
+    let groups = reopened.keyed_score_timeline();
+    let restored_clip = &groups[0].layers[0].clips[0];
+    assert_eq!(restored_clip.slot, clip.slot);
+    assert_eq!(restored_clip.start_beat, clip.start_beat);
+    assert_eq!(restored_clip.duration_beats, clip.duration_beats);
+    assert_eq!(save(&reopened), saved);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), original);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), saved);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+}
+
+#[test]
+fn a_short_positive_repeat_must_not_become_zero_when_meters_change() {
+    // One valid tick is smaller than an absolute tolerance of 1e-9 beats.
+    let xml = attach_phrase(
+        r#"<startTime type="BBT"><bar>1</bar><beat>1</beat><ticks>0</ticks></startTime>"#,
+        "<subjectiveDuration>1</subjectiveDuration>",
+        r#"<repeatPoint type="BBT"><bars>0</bars><beats>0</beats><ticks>1</ticks></repeatPoint>"#,
+    )
+    .replacen(
+        "<score>",
+        "<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>
+         <meter><numBeats>4</numBeats><beatLength>8388608</beatLength></meter>
+         </measureMeterPair></meterMap></timeContext>",
+        1,
+    );
+    assert_inexact_repeat_rejected(&xml, 4. / (8388608. * 960.), meter(1, 4, 4));
+}
+
+#[test]
+fn an_eighth_note_tick_that_cannot_be_preserved_in_four_four_keeps_redo() {
+    // A final odd tick in 6/8 would need half a tick in 4/4. The earlier
+    // coordinates are representable, so publication must wait for the repeat.
+    let xml = attach_phrase(
+        r#"<startTime type="BBT"><bar>2</bar><beat>1</beat><ticks>0</ticks></startTime>"#,
+        r#"<subjectiveDuration type="BBT"><bars>1</bars><beats>0</beats><ticks>0</ticks></subjectiveDuration>"#,
+        r#"<repeatPoint type="BBT"><bars>0</bars><beats>2</beats><ticks>1</ticks></repeatPoint>"#,
+    )
+    .replacen(
+        "<score>",
+        "<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>
+         <meter><numBeats>6</numBeats><beatLength>8</beatLength></meter>
+         </measureMeterPair></meterMap></timeContext>",
+        1,
+    );
+    assert_inexact_repeat_rejected(&xml, 1. + 1. / 1920., meter(1, 4, 4));
+}
+
+#[test]
+fn a_repeat_must_not_gain_a_whole_note_from_roundoff_at_the_end_boundary() {
+    // One input would drop a tick. The other represents the same rational
+    // duration, but its new evaluation would allow the second full event.
+    for (from, to, period, whole) in [
+        (
+            (1048576, 1073741824),
+            (1048576, 536870912),
+            (1048576, 1),
+            4096.,
+        ),
+        ((2, 5), (5, 5), (3, 240), 5.),
+    ] {
+        let (bars, ticks) = period;
+        let context = format!(
+            "<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>
+             <meter><numBeats>{}</numBeats><beatLength>{}</beatLength></meter>
+             </measureMeterPair></meterMap></timeContext>",
+            from.0, from.1
+        );
+        let xml = attach_phrase(
+            "<startTime>0</startTime>",
+            &format!("<subjectiveDuration>{}</subjectiveDuration>", 2. * whole),
+            &format!(r#"<repeatPoint type="BBT"><bars>{bars}</bars><beats>0</beats><ticks>{ticks}</ticks></repeatPoint>"#),
+        )
+        .replacen("<score>", &context, 1)
+        .replace(
+            "<timeBehavior>2</timeBehavior><score>i1 0 1 220 0.1",
+            &format!("<timeBehavior>1</timeBehavior><score>i1 0 {whole} 317 0.1"),
+        );
+        let doc = load(&xml);
+        let before = placement(&doc).repeat_point.unwrap().beats;
+        // RepeatClassic compares the note to the remaining duration.
+        assert!(2. * whole - before < whole, "{before:?} vs {whole}");
+        let csd = doc.to_disk_csd().unwrap();
+        let event_count = |text: &str| {
+            text.lines()
+                .filter(|line| {
+                    line.starts_with("i1") && line.split_whitespace().nth(3) == Some("317")
+                })
+                .count()
+        };
+        assert_eq!(event_count(&csd), 1, "{csd}");
+        let rounded = xml.replace(
+            &format!(r#"<repeatPoint type="BBT"><bars>{bars}</bars><beats>0</beats><ticks>{ticks}</ticks></repeatPoint>"#),
+            &format!("<repeatPoint>{whole}</repeatPoint>"),
+        );
+        let changed = load(&rounded).to_disk_csd().unwrap();
+        assert_eq!(event_count(&changed), 2, "{changed}");
+        assert_inexact_repeat_rejected(&xml, before, meter(1, to.0, to.1));
+    }
+}
+
+fn assert_inexact_repeat_rejected(xml: &str, expected: f64, destination: MeterChange) {
+    let mut doc = load(xml);
+    let phrase = placement(&doc);
+    assert_eq!(phrase.repeat_point.unwrap().beats, expected);
+    let prior = doc.keyed_score_timeline();
+    let visible = doc.score_timing().unwrap().meter_visible;
+    let change = apply(
+        &mut doc,
+        ScoreTimingEdit::SetMeterVisible { visible: !visible },
+    );
+    let redo = doc.replay(&change.inverse).unwrap();
+    let patch = doc.score_timing_patch(ScoreTimingEdit::ReplaceMeters {
+        entries: vec![destination],
+    });
+    reject(&mut doc, patch, EditError::TimingCoordinate);
+    assert_eq!(placement(&doc), phrase);
+    assert_eq!(doc.keyed_score_timeline(), prior);
+    doc.replay(&redo.inverse).unwrap();
+    assert_ne!(doc.score_timing().unwrap().meter_visible, visible);
+}
+
+#[test]
 fn invalid_meter_and_stale_commands_leave_existing_redo_available() {
     let input = attach_phrase(
         r#"<startTime type="BBF"><bar>1</bar><beat>1</beat><fraction>1</fraction></startTime>"#,
