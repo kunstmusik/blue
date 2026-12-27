@@ -1109,3 +1109,18 @@ The panned dynamic Mixer SHALL apply stereo Balance on an eligible new Subchanne
 - **WHEN** Balance moves from center to either endpoint
 - **THEN** the retained side has unity gain and the opposite side reaches silence without crossing lanes
 - **AND** the Subchannel's Pre and Post Sends are unchanged
+
+### Requirement: Place a retained processor in the dynamic route
+
+A dynamic companion with an eligible startup delay SHALL keep that processor's private history and execute the retained processor exactly once at its current supported location.
+
+#### Scenario: Move across a Send
+
+- **WHEN** a running delay moves from the Master to a source or eligible Subchannel and then across a Send
+- **THEN** the Send signal respects the authored order, including disabled entries
+- **AND** the same processor token and state follow the move without duplicate execution
+
+#### Scenario: Protect unsupported DSP
+
+- **WHEN** the proposed definition, writer, tap or target is unsupported
+- **THEN** the candidate is rejected with no approximate substitution and ordinary generation remains intact

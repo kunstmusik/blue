@@ -67,6 +67,24 @@ impl Startup {
         } else {
             graph.valid_fixed_layout()
         };
+        // Exactly one enabled private delay at startup owns warm token
+        // zero. A fixed or ordinary dynamic rack never opts into relocation.
+        if let Some(position) = owners
+            .as_deref()
+            .and_then(LiveMixerRoutingOwners::warm_placement)
+            && (position != (startup.post_site, 0)
+                || !graph.sends.is_empty()
+                || graph.strips.iter().any(|strip| strip.role == 1)
+                || !matches!(startup.initial().processors.as_slice(), [p]
+                    if p.enabled && p.stateful.is_some() && p.binding.is_none())
+                || !startup
+                    .initial()
+                    .matches_delay_layout(startup.cold_delay_layout()))
+        {
+            return Err(EngineError::InvalidInput(
+                "Invalid retained Mixer delay.".into(),
+            ));
+        }
         if !wire::document_id(document)
             || startup.strip_mutes().len() != graph.strips.len()
             || !valid
@@ -179,6 +197,15 @@ impl Peer<'_> {
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
                 let (limits, generation, rate) =
                     (observed.limits, observed.mixer.generation, snapshot.rate);
+                if startup
+                    .owners
+                    .as_deref()
+                    .and_then(LiveMixerRoutingOwners::warm_placement)
+                    .is_some()
+                    && effect.delay_layout.is_none()
+                {
+                    return Err(malformed());
+                }
                 if let Some(owners) = startup.owners.as_ref()
                     && self.observations.meter_request().is_some()
                 {
@@ -367,6 +394,27 @@ impl Session {
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
         }
+        let confirmed = self
+            .startup
+            .owners
+            .as_deref()
+            .and_then(LiveMixerRoutingOwners::warm_placement);
+        let placement = next_owners
+            .as_deref()
+            .and_then(LiveMixerRoutingOwners::warm_placement);
+        if placement.is_some() != confirmed.is_some() || (gates_only && placement != confirmed) {
+            return Err(DeliveryError::Unsupported);
+        }
+        if placement.is_some() {
+            // Never let retention of an unavailable replacement authorize
+            // moving the old processor. Only gate projections omit the rack.
+            match (gates_only, &rack) {
+                (true, None) => {}
+                (false, Some(candidate))
+                    if candidate.processors == self.startup.initial.processors => {}
+                _ => return Err(DeliveryError::Unsupported),
+            }
+        }
         if next_owners.is_some() {
             // Compiled faders retain their Csound channels. Only the new
             // Subchannels read graph levels. Do not issue a receipt for a stock
@@ -376,7 +424,10 @@ impl Session {
                     strip.level_db = compiled.level_db;
                 }
             }
-            if self.refusal != Refusal::None && !gates_only && graph != self.audible {
+            if self.refusal != Refusal::None
+                && !gates_only
+                && (graph != self.audible || placement != confirmed)
+            {
                 return Err(DeliveryError::Rejected(
                     "Restore the last confirmed Mixer routes or restart playback before applying more route changes.".into(),
                 ));
@@ -385,7 +436,7 @@ impl Session {
         let (effect, retained_rack) = self.capacity.prepare(
             &self.effect,
             rack.as_ref(),
-            graph != self.audible || mutes != self.startup.mutes,
+            graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
             revision,
         )?;
         if graph.sends.len() + effect.tokens.len() > self.limits.entries {
@@ -404,7 +455,7 @@ impl Session {
         // Compiled strip levels use ordinary channel writes. New Subchannels
         // take their level from the graph, so compare the entire image.
         let unchanged = if next_owners.is_some() {
-            graph == self.audible
+            graph == self.audible && placement == confirmed
         } else {
             graph
                 .strips
@@ -448,8 +499,17 @@ impl Session {
             base: self.base,
             desired: revision,
         };
-        let site = self.startup.post_site;
-        let candidate = encode(&fence, &graph, site, &effect)
+        // Keep the published graph Send-only for gate reconciliation.
+        // Both wire encoding and uncertain receipt recovery must see the
+        // same physical row including the retained token.
+        let materialized;
+        let (site, row) = if let Some((site, offset)) = placement {
+            materialized = warm_row(&graph, site, offset, &effect.tokens)?;
+            (site, materialized.as_slice())
+        } else {
+            (self.startup.post_site, effect.tokens.as_slice())
+        };
+        let candidate = encode(&fence, &graph, site, row, &effect)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         self.request = request;
         self.startup.revision = revision;
@@ -469,7 +529,7 @@ impl Session {
                 if observed.limits != self.limits {
                     return Err(DeliveryError::Unresolved(malformed()));
                 }
-                exact_snapshot(observed, &fence, &graph, self.rate, site, &effect.tokens)
+                exact_snapshot(observed, &fence, &graph, self.rate, site, row)
                     .ok_or(DeliveryError::Unresolved(malformed()))?
             }
             _ if receipt.audible != self.base => {
@@ -482,7 +542,7 @@ impl Session {
                 {
                     self.capacity.0 = rack.map(|rack| (revision, rack));
                 }
-                if next_owners.is_some() && graph != self.audible {
+                if next_owners.is_some() && (graph != self.audible || placement != confirmed) {
                     // A later edit may still contain the entire declined
                     // opening. Wait for a confirmed return to the safe graph.
                     self.refusal = if gates_only && self.refusal != Refusal::Routes {
@@ -721,15 +781,40 @@ impl Session {
     }
 }
 
+/// A validated route graph contains only Send tokens. Count disabled
+/// Sends too, just as the native authored chain does.
+fn warm_row(
+    graph: &LiveMixerRoutingGraph,
+    site: usize,
+    offset: usize,
+    tokens: &[u16],
+) -> Result<Vec<u16>, DeliveryError> {
+    let row = graph.chains.get(site).ok_or(DeliveryError::Unsupported)?;
+    if tokens != [0]
+        || offset > row.len()
+        || !graph
+            .strips
+            .iter()
+            .any(|strip| usize::from(strip.slot) == site / 2)
+        || row.iter().any(|&token| token < wire::SEND_OFFSET)
+    {
+        return Err(DeliveryError::Unsupported);
+    }
+    let mut row = row.clone();
+    row.insert(offset, tokens[0]);
+    Ok(row)
+}
+
 fn encode(
     fence: &wire::Fence<'_>,
     graph: &LiveMixerRoutingGraph,
-    post_site: usize,
+    site: usize,
+    row: &[u16],
     effect: &EffectProposal,
 ) -> Result<Vec<u8>, EngineError> {
     let mixer = wire::candidate_chains(
         &fence.encode(),
-        chains(graph, post_site, &effect.tokens),
+        chains(graph, site, row),
         &effect.tokens,
         effect.cold(),
     )?;
@@ -765,12 +850,12 @@ fn encode_graph(bytes: &mut Vec<u8>, graph: &LiveMixerRoutingGraph) {
 
 fn chains<'a>(
     graph: &'a LiveMixerRoutingGraph,
-    post_site: usize,
-    effect: &'a [u16],
+    target: usize,
+    row: &'a [u16],
 ) -> impl ExactSizeIterator<Item = &'a [u16]> {
     graph.chains.iter().enumerate().map(move |(site, chain)| {
-        if site == post_site {
-            effect
+        if site == target {
+            row
         } else {
             chain.as_slice()
         }
@@ -780,13 +865,13 @@ fn chains<'a>(
 fn matches_chains(
     observed: &[Vec<u16>],
     graph: &LiveMixerRoutingGraph,
-    post_site: usize,
-    effect: &[u16],
+    target: usize,
+    row: &[u16],
 ) -> bool {
     observed
         .iter()
         .map(Vec::as_slice)
-        .eq(chains(graph, post_site, effect))
+        .eq(chains(graph, target, row))
 }
 
 struct Status<'a> {
@@ -869,8 +954,8 @@ fn exact_snapshot(
     fence: &wire::Fence<'_>,
     desired: &LiveMixerRoutingGraph,
     rate: u32,
-    post_site: usize,
-    tokens: &[u16],
+    site: usize,
+    row: &[u16],
 ) -> Option<wire::Applied> {
     let snapshot = status.mixer.snapshot?;
     (status.mixer.ready
@@ -882,7 +967,7 @@ fn exact_snapshot(
         && status.sends == desired.sends
         && snapshot.document == fence.document
         && snapshot.rate == rate
-        && matches_chains(&snapshot.chains, desired, post_site, tokens)
+        && matches_chains(&snapshot.chains, desired, site, row)
         && snapshot.applied.request == fence.request
         && snapshot.applied.desired == u64::from(fence.desired))
     .then_some(snapshot.applied)
@@ -891,6 +976,48 @@ fn exact_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_delay_splices_once_into_sparse_rows_without_consuming_a_send() {
+        let mut graph = LiveMixerRoutingGraph {
+            ingress_epoch: 1,
+            strips: vec![LiveMixerRouteStrip {
+                slot: 7,
+                role: 1,
+                output: 1,
+                incarnation: 4,
+                level_db: 0.,
+                pan: 0.,
+                gate: 1.,
+            }],
+            sends: vec![],
+            chains: vec![vec![]; 512],
+        };
+        graph.chains[14] = vec![1026, 1024];
+        graph.chains[15] = vec![1025];
+        for (site, offset, expected) in [
+            (14, 0, vec![0, 1026, 1024]),
+            (14, 1, vec![1026, 0, 1024]),
+            (14, 2, vec![1026, 1024, 0]),
+            (15, 1, vec![1025, 0]),
+        ] {
+            let row = warm_row(&graph, site, offset, &[0]).unwrap();
+            assert_eq!(row, expected);
+            let observed: Vec<_> = chains(&graph, site, &row).map(<[u16]>::to_vec).collect();
+            assert!(matches_chains(&observed, &graph, site, &row));
+            assert!(!matches_chains(&observed, &graph, 3, &[0]));
+            assert_eq!(observed.iter().flatten().filter(|&&v| v == 0).count(), 1);
+        }
+        assert_eq!(graph.chains[14], [1026, 1024]);
+        for (site, offset) in [(4, 0), (512, 0), (14, 3)] {
+            assert!(warm_row(&graph, site, offset, &[0]).is_err());
+        }
+        for wrong in [&[][..], &[1], &[wire::BYPASS], &[0, 0]] {
+            assert!(warm_row(&graph, 14, 0, wrong).is_err());
+        }
+        graph.chains[14].push(0);
+        assert!(warm_row(&graph, 14, 0, &[0]).is_err());
+    }
 
     #[test]
     fn route_status_reads_the_exact_fixed_send_image() {

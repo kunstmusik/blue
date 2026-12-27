@@ -57,6 +57,21 @@ fn graph_with_send(output: u16, send: bool) -> LiveMixerRoutingGraph {
     graph
 }
 
+fn warm_graph() -> LiveMixerRoutingGraph {
+    let mut image = graph(1);
+    image.strips.remove(1);
+    image.strips[1].slot = 1;
+    image.strips[1].level_db = 0.;
+    image
+}
+
+// The delay is the only processor, with no new definitions or Sends.
+fn warm_rows(site: usize) -> Vec<u8> {
+    let mut rows = vec![0; 512 * 2 + 2];
+    rows[site * 2] = 1;
+    rows
+}
+
 #[derive(Default)]
 pub(super) struct Script {
     audible: u64,
@@ -79,7 +94,16 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-dynamic-gates" {
+            if mode == "routing-warm" {
+                let mut image = warm_graph();
+                let header = 2 + usize::from(u16::from_le_bytes(fence[..2].try_into().unwrap()));
+                let request =
+                    u64::from_le_bytes(fence[header + 8..header + 16].try_into().unwrap());
+                if request > 1 {
+                    image.strips[0].gate = 0.;
+                }
+                assert_eq!(proposed_graph, graph_bytes(image));
+            } else if mode == "routing-dynamic-gates" {
                 let mut expected = graph(2);
                 if self.audible == 0 {
                     expected.strips[0].gate = 0.0;
@@ -121,7 +145,16 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode == "routing-pre-retry" || mode.starts_with("routing-control-moved-") {
+            if mode == "routing-warm" {
+                // First proposal is declined. The subsequent mute may
+                // close a gate, but may not move the delay off Master.
+                let site = match request {
+                    1 | 3 => 0,
+                    2 | 4 => 3,
+                    _ => panic!("unexpected warm request {request}"),
+                };
+                assert_eq!(&fence[34..], warm_rows(site));
+            } else if mode == "routing-pre-retry" || mode.starts_with("routing-control-moved-") {
                 assert_eq!(&fence[34..38], &[1, 0, 0, 4]);
                 assert_eq!(&fence[38..], &[0; 1022]);
             } else if mode.starts_with("routing-snapshot")
@@ -150,6 +183,7 @@ impl Script {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
+            0x48 if mode == "routing-warm" && request == 1 => 7,
             0x48 if mode == "routing-dynamic-gates" && request == 2 => 7,
             0x48 if matches!(
                 mode,
@@ -218,7 +252,8 @@ impl Script {
         };
         mixer.extend_from_slice(&rate.to_le_bytes());
         mixer.extend_from_slice(&[0; 6]); // Owned, reserved, draining.
-        let installed = self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
+        let installed = mode == "routing-warm"
+            || self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
         let owners = u16::from(installed);
         for _ in 0..3 {
             mixer.extend_from_slice(&owners.to_le_bytes());
@@ -239,24 +274,27 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode == "routing-pre-retry"
-            || (self.audible != 0
-                && matches!(mode, "routing-control-site" | "routing-control-moved-pre"))
-        {
-            mixer.extend_from_slice(&[1, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
-        } else if mode.starts_with("routing-control-") {
-            // Site 0 empty, site 1 carries Send token 1024 (0x0400), sites 2..5 empty.
-            mixer.extend_from_slice(&[0, 0, 1, 0, 0, 4, 0, 0, 0, 0, 0, 0]);
+        if mode == "routing-warm" {
+            mixer.extend_from_slice(&warm_rows(3));
         } else {
-            mixer.extend_from_slice(&[0; 10]);
+            if mode == "routing-pre-retry"
+                || (self.audible != 0
+                    && matches!(mode, "routing-control-site" | "routing-control-moved-pre"))
+            {
+                mixer.extend_from_slice(&[1, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+            } else if mode.starts_with("routing-control-") {
+                // Site 0 empty, site 1 carries Send token 1024 (0x0400), sites 2..5 empty.
+                mixer.extend_from_slice(&[0, 0, 1, 0, 0, 4, 0, 0, 0, 0, 0, 0]);
+            } else {
+                mixer.extend_from_slice(&[0; 10]);
+            }
+            if installed {
+                mixer.extend_from_slice(&[1, 0, 0, 0]);
+            } else {
+                mixer.extend_from_slice(&[0; 2]);
+            }
+            mixer.extend_from_slice(&[0; 1012]);
         }
-        if installed {
-            mixer.extend_from_slice(&[1, 0, 0, 0]);
-        } else {
-            mixer.extend_from_slice(&[0; 2]);
-        }
-        mixer.extend_from_slice(&[0; 1012]);
-
         let mut bytes = vec![1];
         bytes.extend_from_slice(&1_u64.to_le_bytes());
         let slots = match mode {
@@ -290,6 +328,9 @@ impl Script {
             || (self.audible != 0 && mode == "routing-control-strip")
         {
             report.strips[0].incarnation += 1;
+        }
+        if mode == "routing-warm" {
+            report = warm_graph();
         }
         bytes.extend_from_slice(&graph_bytes(report));
         bytes
@@ -1065,5 +1106,98 @@ fn dynamic_denial_preserves_restore_handle_and_stale_response_never_retries() {
         .filter(|c| matches!(c, 0x47 | 0x4c))
         .collect();
     assert_eq!(ops, [0x4c; 4]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_declined_warm_move_cannot_ride_a_gate_and_restoration_permits_a_retry() {
+    use blue_data::project::{MixerEdit, MixerTap, ProjectDocument, ProjectOperation};
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-warm");
+    let mut doc = ProjectDocument::default();
+    let fixture = include_str!("../../../../../../fixtures/live-delay.blue");
+    let (start, tail) = fixture.split_once("</effect>").unwrap();
+    let (_, end) = tail.split_once("</effectsChain>").unwrap();
+    let xml = format!("{start}</effect></effectsChain>{end}").replace("<ksmps>64", "<ksmps>32");
+    assert!(doc.load_xml(&xml, "warm.blue", "host-test").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
+    let mut run = EngineSession::start_worker(
+        config,
+        pass(1),
+        program(),
+        None,
+        Some(Preparation::LiveRouting(preparation)),
+    )
+    .unwrap();
+    run.routing_binding = Some(startup.binding());
+    let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let move_delay = |channel: &str, tap| MixerEdit::MoveEntryTo {
+        target: master.post[0].id.clone(),
+        channel: channel.to_owned(),
+        tap,
+        index: 0,
+    };
+    let mut submit = |edit, gates| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+        let candidate = if gates {
+            doc.live_mixer_routing_gates(&startup)
+        } else {
+            doc.live_mixer_routing_update(&startup)
+        }
+        .unwrap();
+        run.publish_current_routing_and_effect(candidate, Arc::new(AtomicU32::new(doc.revision())))
+    };
+    assert!(matches!(
+        submit(move_delay(&source.id, MixerTap::Pre), false),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let mute = |muted| MixerEdit::SetChannelGates {
+        target: source.id.clone(),
+        muted: Some(muted),
+        solo: None,
+    };
+    assert_eq!(
+        submit(mute(true), true).unwrap().unwrap().audible_revision,
+        1
+    );
+    assert!(matches!(
+        submit(mute(false), true),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        submit(mute(true), true),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(
+        submit(move_delay(&master.id, MixerTap::Post), false)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        submit(move_delay(&source.id, MixerTap::Pre), false)
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        2
+    );
+    assert_eq!(
+        submit(move_delay(&master.id, MixerTap::Post), false)
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        3
+    );
+    run.stop().unwrap();
+    let writes: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|code| (0x48..=0x4c).contains(code))
+        .collect();
+    assert_eq!(writes, [0x48, 0x48, 0x49, 0x48, 0x49, 0x48, 0x49]);
     fs::remove_dir_all(&private.dir).unwrap();
 }

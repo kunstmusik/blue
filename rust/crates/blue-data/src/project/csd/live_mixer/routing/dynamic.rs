@@ -7,7 +7,9 @@ use crate::project::{
     mixer::{compiled_writer_targets, gates::ChannelRoutes},
 };
 
-pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
+pub(super) mod warm;
+
+pub(super) fn qualify(mixer: &Mixer, warm: Option<&Entry>) -> Result<(), CompileError> {
     if !mixer.enabled
         || mixer.channels().any(|(slot, ch)| {
             ch.automation.iter().any(|lane| lane.enabled)
@@ -16,14 +18,15 @@ pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
                         slot == MixerChannelSlot::Master || send.automation.enabled
                     }
                     Entry::Effect(effect) => {
-                        slot != MixerChannelSlot::Master
+                        (slot != MixerChannelSlot::Master
+                            && !warm.is_some_and(|item| std::ptr::eq(item, entry)))
                             || effect.parameters.iter().any(|p| p.automation.enabled)
                     }
                 })
         })
     {
         return Err(error(
-            "Dynamic routing requires an enabled Mixer without automation, with effects only on Master Post and Sends only on sources and Subchannels.",
+            "Dynamic routing requires an enabled Mixer without automation. Sends require sources or Subchannels. Only a qualified retained delay can move outside Master Post.",
         ));
     }
     Ok(())
@@ -32,6 +35,7 @@ pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
 #[derive(Debug)]
 pub(super) struct Startup {
     pub(super) panning: bool,
+    warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
     switches: Vec<(bool, bool)>,
     revision: u32,
@@ -70,6 +74,8 @@ impl Startup {
             .collect();
         Ok(Self {
             panning: mixer.panning,
+            warm: warm::eligible(mixer, &strips.startup_rack)
+                .then(|| warm::Placement::startup(strips)),
             graph: graph.clone(),
             switches: switches(mixer),
             revision: doc.revision,
@@ -95,7 +101,14 @@ impl Startup {
                 "Dynamic gates belong to a different Mixer compilation.",
             ));
         }
-        let mixer = &doc.compilable()?.mixer;
+        let project = doc.compilable()?;
+        let mixer = &project.mixer;
+        // A warm pass always has a confirmed site. An unqualified rack
+        // leaves the proposed site unknown, so with_gates can only tighten
+        // existing paths. Never publish the speculative graph or rack here.
+        let warm = self
+            .warm
+            .and_then(|_| self.candidate(startup, doc, project).ok()?.dynamic?.warm);
         // Only switches and their stable owners are proposals. The startup
         // graph is a placeholder until the worker obtains its last receipt.
         let strips = mixer
@@ -104,6 +117,7 @@ impl Startup {
             .collect();
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
+                warm,
                 keys: Keys {
                     strips,
                     sends: Vec::new(),
@@ -161,7 +175,8 @@ impl Startup {
                 "A new Subchannel needs Balance with default width and dual controls. Replay to use its panner.",
             ));
         }
-        let graph = project_graph(mixer, true, true)?;
+        let processor = self.processor(startup, doc, project)?;
+        let graph = project_graph(mixer, true, true, processor.map(|(_, entry)| entry))?;
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
         if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
@@ -178,8 +193,14 @@ impl Startup {
                 "A compiled Mixer input changed. Replay to update its destination.",
             ));
         }
-        let effect = doc.qualified_post_chain(project, strips.private_gain.as_ref())?;
-        strips.startup_rack.check_post_placement(doc)?;
+        let (effect, outside_post) = if processor.is_some() {
+            // This single owner has already been independently qualified.
+            (strips.startup_rack.clone(), Box::default())
+        } else {
+            let effect = doc.qualified_post_chain(project, strips.private_gain.as_ref())?;
+            strips.startup_rack.check_post_placement(doc)?;
+            (effect, doc.effects_outside_post(project))
+        };
         if !effect.matches_delay_layout(strips.delay_layout)
             || !effect.preserves_stateful_owners(&strips.startup_rack)
             || !effect.retains_writers(&strips.startup_rack)
@@ -191,6 +212,7 @@ impl Startup {
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
                 keys,
+                warm: processor.map(|(placement, _)| placement),
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
                 bindings: bindings(doc, mixer, strips),
@@ -206,7 +228,7 @@ impl Startup {
             fallback: None,
             parked: false,
             pinned_taps: Vec::new(),
-            outside_post: doc.effects_outside_post(project),
+            outside_post,
             retained: None,
             mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),
             graph,
@@ -253,6 +275,7 @@ enum GatePolicy {
 
 #[derive(Clone, Debug)]
 pub(super) struct Projection {
+    warm: Option<warm::Placement>,
     keys: Keys,
     switches: Vec<(bool, bool)>,
     gates: GatePolicy,
@@ -460,6 +483,7 @@ impl LiveMixerRoutingStartup {
             strips,
             sends,
             confirmed: Arc::new(Confirmed {
+                warm: profile.warm,
                 graph: self.graph.clone(),
                 switches: profile.switches.clone(),
             }),
@@ -474,11 +498,20 @@ impl LiveMixerRoutingStartup {
 /// produce identical gates. Neither a preview nor a proposal changes this.
 #[derive(Clone, Debug)]
 struct Confirmed {
+    warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
     switches: Vec<(bool, bool)>,
 }
 
 impl LiveMixerRoutingOwners {
+    /// Physical site and preceding Send count for the single retained delay.
+    /// Only the host interleaves its processor token into the Send graph.
+    pub fn warm_placement(&self) -> Option<(usize, usize)> {
+        self.confirmed
+            .warm
+            .map(|placement| placement.physical(&self.strips))
+    }
+
     /// Stable channel ID, physical slot and incarnation of each Subchannel without
     /// a compiled meter. A missing manual fader binding does not hide a tap.
     pub fn fresh_returns(&self) -> impl Iterator<Item = (&str, u16, u64)> {
@@ -493,6 +526,7 @@ impl LiveMixerRoutingOwners {
     pub fn same_switches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.binding.0, &other.binding.0)
             && self.confirmed.switches == other.confirmed.switches
+            && self.confirmed.warm == other.confirmed.warm
     }
 
     /// The manual controls backed by this ownership receipt. A gate-only
@@ -506,6 +540,7 @@ impl LiveMixerRoutingOwners {
         strips: &Bank,
         next: &LiveMixerRoutingGraph,
         switches: &[(bool, bool)],
+        warm: Option<warm::Placement>,
     ) -> Result<(), CompileError> {
         let mut removed = self
             .strips
@@ -519,7 +554,11 @@ impl LiveMixerRoutingOwners {
                 "Removing a Subchannel requires the confirmed routes and gates. Restore the Subchannel and apply other edits separately.",
             )
         };
-        if removed.next().is_some() || strips.len() + 1 != self.strips.len() {
+        if removed.next().is_some()
+            || strips.len() + 1 != self.strips.len()
+            || self.confirmed.warm != warm
+            || warm.is_some_and(|placement| !strips.contains_key(&placement.strip))
+        {
             return Err(refusal());
         }
         // Allocation preserves every surviving key and reserves every current
@@ -677,15 +716,20 @@ impl Confirmed {
             .collect();
         let mut values = compute_for_channels(&refs, &routes).gates.into_iter();
         let mut enabled = enabled.into_iter();
+        // A rejected transfer must never be acknowledged via a gate-only
+        // edit. Still allow a safety mute on the original signal path.
+        let pending_move = self.warm != projection.warm;
+        let mut tightened = false;
         let mut update = |gate: &mut f64| -> Result<(), CompileError> {
             let value = f64::from(
                 values
                     .next()
                     .ok_or_else(|| error("Missing confirmed Mixer gate."))?,
             );
-            if projection.gates == GatePolicy::NoOpenings && value > *gate {
+            if (pending_move || projection.gates == GatePolicy::NoOpenings) && value > *gate {
                 return Err(error("A pending Mixer change prevents opening this gate."));
             }
+            tightened |= value < *gate;
             *gate = value;
             Ok(())
         };
@@ -697,6 +741,11 @@ impl Confirmed {
                 update(&mut graph.sends[i].gate)?;
             }
             update(&mut strip.gate)?;
+        }
+        if pending_move && !tightened {
+            return Err(error(
+                "A pending Mixer delay change only permits closing existing gates.",
+            ));
         }
         Ok(next)
     }
@@ -810,9 +859,10 @@ impl LiveMixerRoutingCandidate {
         if !graph.valid_dynamic_layout() {
             return Err(error("Invalid physical Mixer routing layout."));
         }
-        owners.check_removal(&strips, &graph, &projection.switches)?;
+        owners.check_removal(&strips, &graph, &projection.switches, projection.warm)?;
         let controls = controls(&projection.bindings, &strips, &sends);
         let confirmed = Arc::new(Confirmed {
+            warm: projection.warm,
             graph: graph.clone(),
             switches: projection.switches.clone(),
         });
