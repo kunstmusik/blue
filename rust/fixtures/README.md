@@ -1,5 +1,11 @@
 # Rust project fixtures
 
+[live-delay.blue](live-delay.blue) is a Blue-authored GPL-3.0-or-later
+stereo study using the XML conventions of [automation-gain.blue](automation-gain.blue).
+Two independent cross-feedback delays surround an unequal gain. A pulse at each
+block and a continuous ramp expose order and timing changes. SHA-256
+`b027bab4b2001fac677e506109d2d68cf812d6401b7e72281dc2607a2498c8b2`.
+
 [resource-piano-roll.blue](resource-piano-roll.blue) is a synthetic Blue
 GPL-3.0-or-later project with two same-name PianoRoll definitions, a text
 peer, two linked Instances of the second roll and an independent copy. Its

@@ -15,3 +15,9 @@ A qualified live Mixer plan SHALL identify each eligible stateful startup proces
 - **WHEN** the body, dependencies, effective layout or owner identity no longer match the qualified startup processor
 - **THEN** the change cannot pass as a reorder
 - **AND** fresh ordinary generation uses the authored definitions regardless of the live decision
+
+#### Scenario: Bypass a qualified delay and restore it
+
+- **WHEN** the same startup delay is disabled and enabled again without removal
+- **THEN** its paused history resumes on that owner alone
+- **AND** the bypass interval neither advances that delay nor invokes a replacement

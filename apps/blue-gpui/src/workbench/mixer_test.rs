@@ -4,6 +4,7 @@ mod clipboard;
 mod definition;
 mod history;
 mod level;
+mod live_delay;
 mod meters;
 mod number;
 pub(super) mod paint_measurement;

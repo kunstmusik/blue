@@ -82,6 +82,9 @@ pub struct EnginePlan {
     clock_source: Arc<ClockSource>,
     #[serde(skip)]
     pub(super) binding_generation: Arc<()>,
+    // Keep the original stamp outside the publicly replaceable playback result.
+    #[serde(skip)]
+    pub(super) stock_mixer_source: Option<u64>,
     /// The live routing strips of this pass, once prepared.
     #[serde(skip)]
     pub(super) routed: Arc<Mutex<Option<Arc<Strips>>>>,
@@ -516,6 +519,7 @@ impl ProjectDocument {
                 &data.mixer,
                 playback.panner_bindings.as_ref(),
             )),
+            stock_mixer_source: playback.mixer_source_version(),
             playback,
             document: self.document.clone(),
             revision: self.revision,
@@ -644,6 +648,7 @@ impl ProjectDocument {
         }
         Ok(EnginePlan {
             panners: Default::default(),
+            stock_mixer_source: playback.mixer_source_version(),
             playback,
             document: self.document.clone(),
             revision: self.revision,

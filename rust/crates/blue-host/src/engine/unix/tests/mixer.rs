@@ -20,6 +20,8 @@ pub(super) struct Script {
 impl Script {
     pub(super) fn reply(&mut self, mode: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
         const GENERATION: u64 = 42;
+        let delay_chain = mode.ends_with("-delay");
+        let mode = mode.strip_suffix("-delay").unwrap_or(mode);
         if kind == 0x40 {
             assert!(payload.is_empty());
             let mut status = vec![111]; // Ready, cold, resource and owner snapshots.
@@ -31,8 +33,17 @@ impl Script {
             status.extend_from_slice(&64_u64.to_le_bytes());
             status.extend_from_slice(&48_000_u32.to_le_bytes());
             status.extend_from_slice(&[0; 6]); // Owned, reserved, draining.
-            status.extend_from_slice(&[0; 44]); // Empty owner and receipt evidence.
-            status.extend_from_slice(&[1, 0, 0, 0]); // One empty chain.
+            let count = if delay_chain { 3_u16 } else { 0 };
+            for field in [count, count, count] {
+                // Active, high water, resident.
+                status.extend_from_slice(&field.to_le_bytes());
+            }
+            status.extend_from_slice(&[0; 38]); // No releases, document or prior receipt.
+            status.extend_from_slice(&1_u16.to_le_bytes());
+            status.extend_from_slice(&count.to_le_bytes());
+            for slot in 0..count {
+                status.extend_from_slice(&slot.to_le_bytes());
+            }
             return status;
         }
         let id_len = u16::from_le_bytes(payload[..2].try_into().unwrap()) as usize;
@@ -48,6 +59,21 @@ impl Script {
             0x41 => {
                 assert_eq!(base, self.audible);
                 assert_eq!(u16::from_le_bytes(fence[32..34].try_into().unwrap()), 1);
+                if delay_chain {
+                    // A recovered move and its Undo keep the warm tokens.
+                    // No bytes for cold descriptions or replacement programs.
+                    let order = if request == 1 {
+                        [1_u16, 0, 2]
+                    } else {
+                        [0, 1, 2]
+                    };
+                    assert_eq!(
+                        &fence[34..],
+                        &[3, order[0], order[1], order[2]]
+                            .map(u16::to_le_bytes)
+                            .concat()
+                    );
+                }
                 if mode == "mixer-reject" && request == 1 {
                     7
                 } else {
@@ -61,7 +87,7 @@ impl Script {
                     // A structurally valid receipt for another request.
                     return receipt(3, GENERATION, base + 1, request + 1, revision);
                 }
-                if mode.starts_with("mixer-lost-") {
+                if mode.starts_with("mixer-lost-") && request == 1 {
                     thread::sleep(Duration::from_millis(325));
                 }
                 if mode == "mixer-adopting" {
@@ -110,6 +136,7 @@ pub(super) fn gain() -> LiveMixerCandidate {
             key: "gain-test".into(),
             enabled: true,
             binding: None,
+            stateful: None,
             lanes: [
                 LiveMixerLane {
                     input: LiveMixerInput::Left,
@@ -125,14 +152,20 @@ pub(super) fn gain() -> LiveMixerCandidate {
 }
 
 fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
+    start_with(config, LiveMixerCandidate::default())
+}
+
+fn start_with(
+    config: EngineConfig,
+    initial: LiveMixerCandidate,
+) -> Result<EngineSession, EngineError> {
     EngineSession::start_worker(
         config,
         pass(1),
         program(),
         None,
         Some(Preparation::LiveMixer(
-            LiveMixerPreparation::new("host-test", 1, 1, 0, None, LiveMixerCandidate::default())
-                .unwrap(),
+            LiveMixerPreparation::new("host-test", 1, 1, 0, None, initial).unwrap(),
         )),
     )
 }
@@ -252,4 +285,47 @@ fn live_mixer_recovery_uses_one_mutation_and_only_exact_proofs() {
     );
     run.stop().unwrap();
     fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn undo_follows_only_the_confirmed_delay_order_after_a_lost_reply() {
+    let mut doc = blue_data::project::ProjectDocument::default();
+    let xml = include_str!("../../../../../../fixtures/live-delay.blue");
+    assert!(doc.load_xml(xml, "study.blue", "host-test").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let original = startup.initial();
+    for applied in [false, true] {
+        let private = Private::new().unwrap();
+        let mode = if applied {
+            "mixer-lost-applied-delay"
+        } else {
+            "mixer-lost-fenced-delay"
+        };
+        let (config, trace) = scripted(&private, mode);
+        let mut run = start_with(config, original.clone()).unwrap();
+        let mut moved = original.clone();
+        moved.processors.swap(0, 1);
+        let response = run.publish_mixer(2, moved);
+        let mut expected = vec![0x41, 0x42, 0x43];
+        if applied {
+            assert_eq!(response.unwrap().unwrap().audible_revision, 1);
+            let undo = run.publish_mixer(3, original.clone()).unwrap().unwrap();
+            assert_eq!(undo.audible_revision, 2);
+            expected.extend([0x41, 0x42]);
+        } else {
+            assert!(matches!(response, Err(DeliveryError::Fenced)));
+            assert!(run.publish_mixer(3, original.clone()).unwrap().is_none());
+        }
+        assert!(run.state().unwrap().running);
+        run.stop().unwrap();
+        let writes: Vec<_> = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|code| (0x41..=0x44).contains(code))
+            .collect();
+        assert_eq!(writes, expected);
+        fs::remove_dir_all(&private.dir).unwrap();
+    }
 }

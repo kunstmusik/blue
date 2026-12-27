@@ -3,6 +3,10 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod live_mixer;
+mod live_mixer_effects {
+    pub(super) use super::{capture_config, edit};
+    mod delay;
+}
 
 use live_mixer::*;
 

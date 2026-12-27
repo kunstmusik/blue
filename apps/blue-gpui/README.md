@@ -1418,6 +1418,14 @@ frame. This requires a Blue Engine with qualified live mixer startup. Up to four
 processors qualify. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
+Try [the live delay study](../../rust/fixtures/live-delay.blue) during Score
+playback. Select the first delay under Master Post, press Alt+Down to move
+it past the gain and try Undo and Redo. Each delay keeps its own echoes.
+Bypassing a processor pauses its history until it is enabled again.
+This live path covers the study's specific fixed stereo cross-feedback
+delay and eligible gains present at startup. Other delay designs, user
+opcodes and changes to the processor set can require another Play.
+
 A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are
 `aout1 = ain1 * <gain>` and `aout2 = ain2 * <gain>`. Start with the

@@ -1,8 +1,8 @@
 //! Fixed strip identities with a variable native Mixer execution order.
 //! See the live routing contract and @blue/data's csd-live-routing.ts (MIT).
 use super::{
-    BIND, COMPLETE, CompileError, Layout, LiveMixerCandidate, MAX_SITES, ProjectDocument,
-    emit_bank, emit_post, error, smooth_master, uses_reserved_names, validate_sample_rate,
+    COMPLETE, CompileError, Layout, LiveMixerCandidate, MAX_SITES, ProjectDocument, emit_bank,
+    emit_post, error, smooth_master, uses_reserved_names, validate_sample_rate,
     validate_send_profile,
 };
 use crate::project::{
@@ -30,6 +30,7 @@ const SEND_OFFSET: u16 = 1024;
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
+    warm_source: Option<u64>,
     pub graph: LiveMixerRoutingGraph,
     mutes: Vec<bool>,
     pub post_site: usize,
@@ -307,8 +308,9 @@ impl Strips {
             })
             .map_err(|_| LiveControlError::BindingChanged)?;
         let chain = doc
-            .master_post_chain(&project.mixer)
+            .master_post_chain(project)
             .ok()
+            .filter(|candidate| candidate.preserves_stateful_owners(&rack))
             .filter(|candidate| candidate.retains_writers(&rack));
         Ok(Staged {
             shape,
@@ -332,6 +334,7 @@ impl LiveMixerRoutingStartup {
 
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
+            && super::valid_sources(plan, &self.csd_text, self.warm_source)
     }
 
     pub fn binding(&self) -> LiveMixerRoutingBinding {
@@ -779,7 +782,7 @@ impl ProjectDocument {
         let mixer = &project.mixer;
         validate_send_profile(self, mixer)?;
         let graph = authored_graph(mixer, true)?;
-        let initial = self.master_post_chain(mixer)?;
+        let initial = self.startup_post_chain(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
             error("Live routing needs stereo output, panning off and only fixed Sends (at most two Pre per source, none on submixes) outside Master Post.")
@@ -822,6 +825,9 @@ impl ProjectDocument {
             send_keys,
         });
         let startup = LiveMixerRoutingStartup {
+            warm_source: initial
+                .has_delay()
+                .then(|| super::source_version(&csd_text)),
             csd_text,
             mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),
             graph,
@@ -1116,7 +1122,7 @@ fn startup_csd(
     }
 
     output.push_str(header);
-    output.push_str(BIND);
+    initial.emit_bind(&mut output, plan, false)?;
     output.push_str(stock.get(bind..positions.gate_start)?);
     output.push_str(
         "kBlueRouteChanged blueMixerRouteBegin\n\

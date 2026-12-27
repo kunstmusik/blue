@@ -1,0 +1,81 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Live delay ownership</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Block attacks and held witness</name>
+        <instrumentText>aBlock phasor 750
+aSlow phasor 46.875
+aPulse = p4 * (0.03125 + 0.125 * int(1 - aBlock))
+aWitness = p5 * aSlow / 256
+blueMixerOut aPulse + aWitness, aPulse * 0.5 - aWitness</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer>
+    <enabled>true</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelList list="channels">
+      <channel><name>1</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+      </channel>
+    </channelList>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>0</level>
+      <effectsChain bin="pre"/>
+      <effectsChain bin="post">
+        <effect>
+          <style>MODERN</style><name>Delay</name><enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts>
+          <code>aLeft init 0
+aRight init 0
+aTapL delay ain1 + aRight * 0.5, 0.04
+aTapR delay ain2 + aLeft * 0.5, 0.04
+aLeft = aTapL
+aRight = aTapR
+aout1 = ain1 + aLeft
+aout2 = ain2 + aRight</code>
+        </effect>
+        <effect>
+          <style>MODERN</style><name>Gain</name><enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts>
+          <code>aout1 = ain1 * 0.5
+aout2 = ain2 * 0.25</code>
+        </effect>
+        <effect>
+          <style>MODERN</style><name>Delay</name><enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts>
+          <code>aLeft init 0
+aRight init 0
+aTapL delay ain1 + aRight * 0.5, 0.04
+aTapR delay ain2 + aLeft * 0.5, 0.04
+aLeft = aTapL
+aRight = aTapR
+aout1 = ain1 + aLeft
+aout2 = ain2 + aRight</code>
+        </effect>
+      </effectsChain>
+      <parameter name="Volume" label="dB" uniqueId="study-gain" min="-96" max="12" value="0" bdresolution="-1" automationEnabled="false"/>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>6</csoundBeats></subjectiveDuration>
+      <name>Score</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>6</csoundBeats></subjectiveDuration>
+          <name>Attacks, held ramp and tail</name><score>i1 0 4 1 0
+i1 0 4 0 1
+i1 4 2 0 0</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

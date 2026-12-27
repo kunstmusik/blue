@@ -63,6 +63,12 @@ pub struct RenderCsdResult {
 }
 
 impl RenderCsdResult {
+    pub(in crate::project) fn mixer_source_version(&self) -> Option<u64> {
+        self.live_mixer
+            .as_ref()
+            .map(|_| super::live_mixer::source_version(&self.csd_text))
+    }
+
     pub(super) fn new(csd_text: String) -> Self {
         Self {
             csd_text,

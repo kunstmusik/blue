@@ -74,9 +74,7 @@ impl Owner {
     }
 
     fn matches(&self, desired: &LiveMixerProcessor) -> bool {
-        self.processor.key == desired.key
-            && self.processor.lanes == desired.lanes
-            && self.processor.binding == desired.binding
+        self.processor.matches_owner(desired)
     }
 }
 
@@ -148,6 +146,21 @@ impl EffectChain {
     }
 
     fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
+        // Both delivery paths must check the last acknowledged owners, even
+        // for native callers supplying their own candidate. Admission by the
+        // project compiler alone cannot establish which order actually ran.
+        if self.owners.iter().any(|o| o.processor.stateful.is_some())
+            || candidate.processors.iter().any(|p| p.stateful.is_some())
+        {
+            let audible = LiveMixerCandidate {
+                processors: self.owners.iter().map(|o| o.processor.clone()).collect(),
+            };
+            if !candidate.preserves_stateful_owners(&audible) {
+                return Err(DeliveryError::InvalidInput(
+                    "A running delay requires the same processors. Replay to apply.".into(),
+                ));
+            }
+        }
         let processors = candidate.processors;
         if processors.len() > MAX_LIVE_MIXER_PROCESSORS
             || processors.iter().enumerate().any(|(i, processor)| {
@@ -486,6 +499,7 @@ mod tests {
             key: key.into(),
             enabled,
             binding: None,
+            stateful: None,
             lanes: [
                 LiveMixerLane {
                     input: LiveMixerInput::Left,
@@ -562,6 +576,60 @@ mod tests {
         let undo = chain.propose(initial.clone()).unwrap();
         assert_eq!(undo.tokens, [0]);
         assert_eq!(undo.cold().len(), 0);
+    }
+
+    #[test]
+    fn a_ringing_chain_moves_by_identity_without_a_new_compiler_request() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "delays.blue", "live-delay").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let initial = startup.initial();
+        assert_eq!(initial.processors.len(), 3);
+        assert!(initial.processors[0].stateful.is_some());
+        assert_eq!(
+            initial.processors[0].stateful,
+            initial.processors[2].stateful
+        );
+        let mut chain = EffectChain::startup(initial);
+        let mut moved = initial.clone();
+        moved.processors.swap(0, 1);
+        // A rejected preparation and a coalesced routing update leave the
+        // original order in force until the retry receives an applied reply.
+        let rejected = chain.propose(moved.clone()).unwrap();
+        chain.reserve(&rejected);
+        assert_eq!(chain.propose_routed(None).unwrap().tokens, [0, 1, 2]);
+        for (desired, expected) in [
+            (&moved, [1, 0, 2]),
+            (initial, [0, 1, 2]),
+            (&moved, [1, 0, 2]),
+        ] {
+            let proposal = chain.propose_routed(Some(desired.clone())).unwrap();
+            assert_eq!(proposal.tokens, expected);
+            assert_eq!(proposal.cold().len(), 0);
+            let payload = wire::candidate(&[], 1, 0, &proposal.tokens, proposal.cold()).unwrap();
+            // One strip, three tokens, no descriptor section.
+            assert_eq!(payload.len(), 2 + 2 + 3 * 2);
+            chain.reserve(&proposal);
+            chain.adopt(proposal);
+            assert_eq!(chain.next_slot, 3);
+            assert!(chain.unchanged(&chain.propose(desired.clone()).unwrap()));
+        }
+        for invalid in 0..4 {
+            let mut changed = moved.clone();
+            match invalid {
+                0 => changed.processors[1].key = "replacement".into(),
+                1 => changed.processors[1].stateful = None,
+                2 => changed.processors[0].lanes[0].gain = 0.75,
+                _ => changed.processors[2] = changed.processors[1].clone(),
+            }
+            assert!(matches!(
+                chain.propose(changed),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+            assert_eq!(chain.propose_routed(None).unwrap().tokens, [1, 0, 2]);
+        }
     }
 
     #[test]

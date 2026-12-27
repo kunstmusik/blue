@@ -38,9 +38,10 @@ mod coordinate;
 mod csd;
 mod csound_import;
 pub use csd::{
-    LiveMixerCandidate, LiveMixerGain, LiveMixerInput, LiveMixerLane, LiveMixerProcessor,
-    LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate,
-    LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
+    LiveMixerCandidate, LiveMixerDelay, LiveMixerGain, LiveMixerInput, LiveMixerLane,
+    LiveMixerProcessor, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding,
+    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
+    MAX_LIVE_MIXER_PROCESSORS,
 };
 pub use csound_import::{CsoundImport, CsoundScoreImport, import_csd, import_orc_sco};
 mod engine_plan;

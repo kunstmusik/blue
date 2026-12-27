@@ -17,6 +17,50 @@ void require(bool condition, const char *message) {
   }
 }
 
+// Publish only between performed blocks. Predict the first eligible frame
+// from this driver rather than from the receipt or the output correction.
+void testFirstEligibleStereoMove() {
+  MixerStartup startup;
+  startup.chains = {{0, 1, 2}};
+  startup.stereo[0] = startup.stereo[2] = true;
+  startup.coldBank = true;
+  auto mixer = std::make_unique<MixerRevisionPublication>(31, std::move(startup));
+  unsigned compilations = 0;
+  require(mixer->start(48000, {}, {}, [&](auto, const auto &, auto &, auto &) {
+    ++compilations;
+    return MixerOutcome::Failed;
+  }) && mixer->bind(), "could not bind the stereo move study");
+  const auto block = [&](uint64_t frame, const MixerChains &expected, bool correction) {
+    mixer->beginBlock(frame);
+    mixer->prepareControls();
+    require(mixer->smoothTopology() == correction, "missing or repeated move correction");
+    require(mixer->count(0) == 3, "lost or duplicated a processor");
+    for (unsigned i = 0; i < 3; ++i)
+      require(mixer->entry(0, i).slot == expected[0][i], "wrong order on the eligible block");
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+
+  const MixerChains original{{0, 1, 2}}, moved{{1, 0, 2}};
+  block(0, original, false);
+  for (uint64_t id = 1; id <= 3; ++id) {
+    const MixerRevisionFence fence{"delay", 31, id, id - 1, id + 1};
+    const auto &order = id % 2 ? moved : original;
+    const uint64_t frame = (id * 3 - 1) * 64;
+    require(mixer->prepare({fence, order}).outcome == MixerOutcome::Prepared, "prepare move");
+    block(frame - 64, id % 2 ? original : moved, false);
+    require(mixer->publish(fence).outcome == MixerOutcome::Pending, "publish move");
+    require(block(frame, order, true) == id, "move missed the first eligible block");
+    const auto receipt = mixer->inspect(fence);
+    require(receipt.outcome == MixerOutcome::Applied && receipt.sampleFrame == frame &&
+            receipt.audibleRevision == id, "incorrect move receipt");
+    block(frame + 64, order, false);
+  }
+  const auto status = mixer->status();
+  require(compilations == 0 && status.activeOwners == 3 && status.released == 0 &&
+          status.highWater == 3, "a pure move replaced or retired a processor");
+}
+
 void testFencesAndFade() {
   MixerStartup startup;
   startup.chains = {{0, 1, MixerSendOffset, 2}, {}};
@@ -680,6 +724,7 @@ int main() {
   testRoutingDependencySchedule();
   testRoutingBlockAndControlFences();
   testRoutingReturnRemoval();
+  testFirstEligibleStereoMove();
   testFencesAndFade();
   testBypassedColdStorageAndFreshUndo();
   testOccupiedColdRacks();

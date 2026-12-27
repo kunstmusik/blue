@@ -86,6 +86,20 @@ function addTwoTapCase(add) {
 
 export function mixerCases({ add }) {
   addTwoTapCase(add);
+  const delayed = readProjectXml(
+    readFileSync(new URL('../fixtures/live-delay.blue', import.meta.url), 'utf8'),
+    { kind: 'project', label: 'live delay' },
+  );
+  assert.ok(delayed.ok, JSON.stringify(delayed.diagnostics));
+  for (const [index, { channel }] of channelsOf(delayed.value.getMixer()).entries())
+    setChannelParameterIds(channel, 'delay-strip-' + index);
+  const post = delayed.value.getMixer().getMaster().getPostEffects();
+  assert.equal(post.length, 3);
+  assert.notEqual(post[0], post[2]);
+  assert.equal(post[0].getCode(), post[2].getCode());
+  add('ringing delay startup order', delayed.value.saveToString());
+  post.splice(1, 0, ...post.splice(0, 1));
+  add('ringing delay saved move', delayed.value.saveToString());
   const gain = readProjectXml(
     readFileSync(new URL('../fixtures/automation-gain.blue', import.meta.url), 'utf8'),
     { kind: 'project', label: 'automation' },
@@ -139,6 +153,20 @@ export function mixerCases({ add }) {
   const bypass = (target, enabled) => ({ type: 'setEntryEnabled', target, enabled });
   const remove = (target) => ({ type: 'removeEntry', target });
   const canonical = input.value.saveToString();
+  // Repeat the same order changes through the public native and WASM
+  // operations in a project with a Pre effect and a Send already present.
+  const serial = readProjectXml(canonical, { kind: 'project', label: 'delay history' });
+  assert.ok(serial.ok);
+  const effects = serial.value.getMixer().getMaster().getPostEffects();
+  effects.push(post[1].deepCopy(), post[2].deepCopy());
+  add('ringing delay order history', serial.value.saveToString(), {
+    mixerSteps: [
+      { op: move('second', 'post', 2), changed: true },
+      { op: move('second', 'post', 2), changed: false },
+      { op: move('second', 'post', 3), changed: true },
+      { op: move('second', 'post', 0), changed: true },
+    ],
+  });
   addEffectOpcodeCase(add, canonical);
   addEffectCopyCase(add, canonical);
   addRoutingCase(add, canonical);

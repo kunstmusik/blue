@@ -2480,6 +2480,94 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
         }))
     }
 
+    fn delay_startup(
+        doc: &ProjectDocument,
+        player: &mut crate::engine::Player,
+    ) -> (LiveMixerStartup, Queue) {
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let live = Live::new(plan.clone(), plan.live_state(doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&MixerStartup::Effects(fixed.clone()));
+        player.position = Some(0.5);
+        player.live = Some(live);
+        (fixed, queue)
+    }
+
+    #[test]
+    fn master_post_delay_refusal_undo_and_a_late_receipt_after_stop() {
+        use crate::engine::live::Delivery;
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "delay.blue", "delay").ok);
+        let mut player = crate::engine::Player::default();
+        let (fixed, queue) = delay_startup(&doc, &mut player);
+        let original = fixed.initial();
+        let mut moved = original.clone();
+        moved.processors.swap(0, 1);
+        let edit = MixerEdit::MoveEntry {
+            target: original.processors[0].key.clone(),
+            tap: MixerTap::Post,
+            index: 2,
+        };
+        let patch = doc.mixer_patch(edit);
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        let log = Log::default();
+        let delivery = Delivery::default();
+        queue
+            .deliver_fixed(&fixed, &delivery, &log, |_, candidate| {
+                assert_eq!(candidate, moved);
+                Err(DeliveryError::Rejected("test refusal".into()))
+            })
+            .unwrap();
+        assert!(
+            queue
+                .take_notice()
+                .unwrap()
+                .contains("previous mix continues")
+        );
+        assert_eq!(queue.lock().audible_rack.as_ref(), Some(original));
+        assert_eq!(doc.live_master_rack().unwrap(), moved);
+
+        // Undo is already audible. Redo is independent of the failed attempt.
+        let undo = doc.replay(&change.inverse).unwrap();
+        player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
+        queue
+            .deliver_fixed(&fixed, &delivery, &log, |_, candidate| {
+                assert_eq!(&candidate, original);
+                Ok(None)
+            })
+            .unwrap();
+        assert!(
+            log.lock()
+                .unwrap()
+                .shown()
+                .unwrap()
+                .contains("audio unchanged")
+        );
+        let redo = doc.replay(&undo.inverse).unwrap();
+        player.reconcile(Some((&doc, redo.inverse.live_edit().unwrap())));
+
+        // Stop with Redo in flight, undo while stopped and replay the very
+        // same document. Only the retired queue may see this late success.
+        let mut replay = None;
+        queue
+            .deliver_fixed(&fixed, &delivery, &log, |revision, candidate| {
+                assert_eq!(candidate, moved);
+                player.stop();
+                let _ = doc.replay(&redo.inverse).unwrap();
+                replay = Some(delay_startup(&doc, &mut player).1);
+                gain_receipt(revision, 1)
+            })
+            .unwrap();
+        let replay = replay.unwrap();
+        assert_eq!(queue.lock().audible_rack.as_ref(), Some(&moved));
+        assert_eq!(replay.lock().audible_rack.as_ref(), Some(original));
+        assert!(replay.take_notice().is_none());
+        assert!(player.live.is_some());
+    }
+
     #[test]
     fn master_gain_retains_only_the_acknowledged_bypass_on_incompatible_edits() {
         use crate::engine::live::{Delivery, Write};

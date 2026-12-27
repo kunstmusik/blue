@@ -19,3 +19,9 @@ No visible change. Exercise the current Mixer Push Up and Push Down commands and
 ## Constitution and license review
 
 The Rust model and project history own authored state. The host owns acknowledgements and resource lifetime. Preserve desktop permission checks and the native and WASM workspaces. Original Rust and controlled test inputs under the existing GPL-3.0-or-later scope. Consult [licensing](../../../LICENSING.md), the package manifests and the existing MIT native engine notices before implementation. Use Electron and historical tests as behavioral references. No copied source, new dependencies, Node services, platform bindings, packaging assets or notice changes are planned. If the engine contract must change, split it into its own reviewed change before depending on it and qualify the supported runtime builds separately.
+
+## Implementation decision
+
+Give each qualifying startup delay its own local Opcode, with a stable token referring to the original slot. The generated name accounts for the optional Master Pre entry. A fixed set of up to four slots avoids dynamic allocation and reinitialization on a move. Bypass skips processing while retaining the owner. Keep the separate private instrument path for eligible effects added after startup. Changes to a delay's definition, dependencies or identity cannot use this fast path.
+
+Check the text against an internal stamp kept outside the publicly replaceable playback result. Neither the stamp nor this storage appears in saved documents or the serialized plan. Check authored AudioFile postprocessing as well as voices and effects for references to generated names. Measure first-boundary eligibility at the native processing boundary separately from paced end-to-end captures.

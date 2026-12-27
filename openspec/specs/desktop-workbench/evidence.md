@@ -3153,3 +3153,11 @@ The [Library Item Editor](../../../apps/blue-gpui/src/workbench/library_item/sco
 The [headless tests](../../../apps/blue-gpui/src/workbench/library_item/editing_tests/score_test.rs) cover repeated edits while work is held, cancellation, a current failure, retry and a delayed failure during handoff to another item with identical values. The launch checks are deterministic. Different editors remain independent. They do not measure system load or actual window-manager teardown.
 
 The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,482 ordinary tests and 141 opt-in tests skipped.
+
+## Phase 261. Ringing Master Post effects
+
+Electron at `007e0ea3d` supplies the [strip commands](../../../packages/blue-app/src/renderer/components/workbench/panels/mixer/ChannelStrip.tsx) and [reconciliation reference](../../../packages/blue-app/src/main/live-mixer-reconciliation.ts). No controls or layout changed. [The GPUI test](../../../apps/blue-gpui/src/workbench/mixer_test/live_delay.rs) uses both Push menu commands, Alt+Up/Down, Undo to clean, a boundary no-op and modified key before Redo, stable selection and controls, Save and reload. The named ignored `master_post_delay_during_score_playback` case also waited for each audible receipt on one running Score, then rendered the saved and original orders. Both were the same length and the saved audio differed. [The independent signal and boundary checks](../csd-generation/evidence.md#phase-261-startup-delay-ownership) verify the actual order and echoes.
+
+[Desktop delivery](../../../apps/blue-gpui/src/engine/live/mixer.rs) separately simulates refusal, Undo, Stop and a late reply after replay. Review prompted checks for generated-name dependencies, replaceable playback text, paused bypass state, first eligibility and a lost reply. All are covered by regressions. No claim for hot insertion of delays, crossing a Send, shared playback, hardware, or other platforms.
+
+Passed the focused cases, `pnpm rust:verify`, `pnpm rust:ui:verify`, workspace tests and lint. The portable comparison included 1,022 project XML and 643 CSD cases on each target. Original Rust and study within existing scopes, original native test under the engine's license. No dependency, packaging, ABI or notice change.

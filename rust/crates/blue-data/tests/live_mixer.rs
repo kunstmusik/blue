@@ -1,3 +1,4 @@
+mod delay;
 use blue_data::project::{
     CsdOptions, EffectEdit, LiveEdit, LiveMixerCandidate, LiveMixerProcessor, MixerChannelKind,
     MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
