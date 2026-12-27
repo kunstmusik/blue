@@ -7,6 +7,7 @@ Extend apps/blue-gpui/src/workbench/offline/tests/authoring.rs and the Phase 178
 - [x] 1.3 Run Electron → GPUI → Electron and the reverse on fresh copies. Edit a step and automation point in the receiving app. Save, change a note, undo to clean, redo and undo before reopening in the origin. Compare XML and regenerated realtime and disk CSD. Explain each difference.
 - [x] 1.4 Log picker substitution, typed setup, unavailable gestures and failed reopen separately. Preserve last good files on failure.
 - [ ] 1.5 Include a meter change, reorder a layer and group, undo and redo a note and a layer edit, then undo to the saved state. Record any blocked step, especially Electron placement in a nested PianoRoll. Keep typed setup distinct from UI actions.
+- [ ] 1.6 Extend the same Welcome-created composition through an authored automation lane and a project-relative Track recording. Carry those exact bytes through both directions of the exchange. Report the last successful UI action and any blocked Electron step separately. Neither a fixture-based exchange nor the separate New Project study meets this combined check.
 
 ## Delivery
 

@@ -4,7 +4,8 @@ Use the 211a copies in apps/blue-gpui/src/workbench/offline/tests/authoring.rs a
 
 - [x] 1.1 Record the running Electron baseline for exchanged composition audio in design.md before implementation.
 - [x] 1.2 Record engine versions and both disk CSDs. Define frame and amplitude tolerances from the sample and control rates and format. Check WAV shape and windows across tempo, automation and Track entry.
-- [x] 1.3 Run Play, Stop and replay separately on controlled output. Cancel another render after progress, protect a pre-existing destination, check temporary cleanup and retry successfully. Record audible checks only with actual listening.
+- [x] 1.3 Run Play, Stop and replay separately on controlled output. Cancel after progress, check the destination and temporary files, then retry. Record audible checks only with actual listening.
+- [ ] 1.5 Verify cancellation preserves a pre-existing destination for every compared render path. Failed on Electron direct output, which overwrote both disposable sentinels. Keep this comparison open until that path passes or an explicit reference exception is recorded. Repeat with disposable files only.
 - [x] 1.4 Attempt the exact exchanged variable-tempo composition first. Record any Electron Play refusal. Pin a separate fixed-tempo control by digest before measuring. Success on that control leaves the original open. Cancel to a disposable sentinel path and check both excerpt staging and direct rendering for partial output, replacement and cleanup.
 
 ## Delivery

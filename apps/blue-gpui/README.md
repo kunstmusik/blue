@@ -1243,8 +1243,9 @@ A number is heard at once, or on the
 next note if the instrument reads it only when a note starts. Text, file and
 drawn line values are saved and heard on the next Play, and a notice says so.
 Mixer faders, mute, solo, effect bypass and Send on/off are heard at once.
-Turning the mixer on or off, panning settings, instrument enable and mute or
-solo of layers that are not audio tracks are heard on the next Play. An effect
+Turning the mixer on or off, enabling instruments and muting or soloing
+non-audio layers take effect on the next Play. Panning settings can update
+during ordinary stereo Score playback when panning was enabled at the start. An effect
 that is off at Play does nothing until you turn it on. If it cannot start then,
 it stays bypassed and playback continues. If its code cannot compile, or it
 uses a command, event or device opcode that must not run twice, it is heard on

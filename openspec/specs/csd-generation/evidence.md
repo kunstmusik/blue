@@ -491,3 +491,11 @@ Live TypeScript changes a level field from 80 to 76 in a second placement. Rust 
 The focused `bundled exchange` selection and full portable verification ran on native Rust, Node WASM and Chromium WASM. The checks exercise the live data models in memory. They do not launch either UI or a performer. See the [per-project inventory](../rust-development/bundled-project-compatibility.md) for separate desktop and script dispositions.
 
 The filtered run passed the two named examples alongside the comparison harness controls. Full `pnpm rust:verify` compared 1,019 XML cases, 640 CSD cases, 467 playback and Blue Live pairs and 636 standalone resource cases per Rust target. The focused byte-drift rejection, scoped formatting and lint, workspace `pnpm test` and `pnpm lint` passed.
+
+## Phase 260c Composition acceptance audit
+
+The [scheduled move checks](../../../rust/crates/blue-host/tests/scheduled_score.rs) distinguish the fixed startup program, the sounding instrument and the committed source pending Apply. An admissible note move keeps the pending body private to the same assignment and revision. A different body, identity or stale revision cannot use the earlier evidence. The ordinary `a_move_keeps_pending_assignment_text_private_and_scoped_to_one_revision` and opt-in silent `an_applied_move_admits_only_its_pending_assignment_body_on_explicit_apply` cases exercise that boundary separately. The check concerns committed pending edits. Unfinished editor text stays with its owner.
+
+[Continuous authoring](../../changes/exchange-authored-composition/tasks.md) still needs an automation lane and a project-relative recording in the same Welcome-created composition. [Compared render cancellation](../../changes/compare-exchanged-composition-audio/tasks.md) retains the observed Electron direct-output failure on disposable sentinels. The [desktop composition run](../desktop-workbench/evidence.md#phase-251b-perform-the-reopened-composition) and the staged-output conflict checks are separate observations. Neither resolves the Electron failure.
+
+[Release and archival decisions](../rust-development/migration-readiness.md#phase-260c-decision-gates) remain separate. Branch checks and local silent measurements cannot establish the full candidate workflow, installed recovery or hardware behavior.
