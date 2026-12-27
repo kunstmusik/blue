@@ -891,6 +891,7 @@ struct Peer<'a> {
     track_media: Option<track_media::Session>,
     input_capable: bool,
     evaluation_capable: bool,
+    structural_orchestra: bool,
     pending_fence: bool,
     audition_capable: bool,
     managed_input: Option<managed_input::Session>,
@@ -955,6 +956,7 @@ impl<'a> Peer<'a> {
             track_media: None,
             input_capable: false,
             evaluation_capable: false,
+            structural_orchestra: false,
             pending_fence: false,
             audition_capable: false,
             managed_input: None,
@@ -1153,6 +1155,7 @@ impl<'a> Peer<'a> {
                 .as_array()
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
+        self.structural_orchestra = has("live-orchestra-structural-v1");
         self.input_capable = has("project-input-v1");
         self.evaluation_capable = has("project-evaluate-v1");
         self.pending_fence = has("runtime-score-shared-pending-fence-v1");
@@ -1600,7 +1603,7 @@ impl<'a> Peer<'a> {
                     continue;
                 }
                 Command::ReplaceOrchestra(candidate, desired, answer) => {
-                    let result = self.replace_orchestra(*candidate, &desired, deadline);
+                    let result = self.replace_orchestra(candidate, &desired, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {

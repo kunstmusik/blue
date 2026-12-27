@@ -56,7 +56,11 @@ pub struct OrchestraRollback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OrchestraState {
     pub revision: u64,
-    /// Request supplying the current voice. Zero means the startup voice.
+    /// Whether the original owner accepts new onsets. Held notes retain leases.
+    pub active: bool,
+    /// Last adopted structural request, or zero for the original owner.
+    pub owner_request: u64,
+    /// Confirmed body, retained across withdrawal. Zero means startup.
     pub sounding_request: u64,
     pub last_rollback: Option<OrchestraRollback>,
 }

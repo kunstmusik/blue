@@ -13,6 +13,8 @@ use crate::project::{
 use std::{ops::Range, sync::Arc};
 
 mod mixer;
+mod retire;
+pub use retire::LiveOrchestraOwnerChange;
 
 const PATH: &str = "/blueData/arrangement";
 const MARKER: &str = ";@blue-live-orchestra-";

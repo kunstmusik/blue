@@ -21,7 +21,7 @@ pub(super) struct Session {
     run: u64,
     play_command: u64,
     last_record: u64,
-    requested: u32,
+    pub(super) requested: u32,
     last_frame: u64,
     rate: f64,
     quantum: u32,
@@ -526,6 +526,15 @@ impl Peer<'_> {
         if session.paused {
             return Err(DeliveryError::Rejected(
                 "Resume playback before publishing live Score edits.".into(),
+            ));
+        }
+        if session
+            .orchestra
+            .as_ref()
+            .is_some_and(|live| !live.permits_note_move(candidate.revision))
+        {
+            return Err(DeliveryError::InvalidInput(
+                "The live Orchestra owner changed before this note move.".into(),
             ));
         }
         let note = candidate

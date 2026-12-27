@@ -114,7 +114,16 @@ impl Writer {
     }
 
     pub(super) fn matches_layout(&self, doc: &ProjectDocument) -> bool {
-        strips(doc).is_ok_and(|next| self.strips == next)
+        strips(doc).is_ok_and(|mut next| {
+            // SetEnabled can promote a legacy name-only source to the same
+            // explicit assignment. strips() checked that assignment's ID.
+            // Compare every other field, including the original strip key.
+            let source = &mut next[0];
+            if self.strips[0].association.is_empty() && source.association == source.name {
+                source.association.clear();
+            }
+            self.strips == next
+        })
     }
 
     pub(super) fn matches(&self, engine: &EnginePlan, score: &ScheduledScore) -> bool {
@@ -133,10 +142,13 @@ impl Writer {
         if !self.matches_layout(doc) {
             return Err(unavailable());
         }
-        // Only these values belong to the installed writer. Never substitute
+        // Restore the proven startup link and writer seeds only. Never substitute
         // an entire channel, which could conceal a new route or automation.
         let mut snapshot = doc.clone();
         let data = snapshot.current.as_mut().ok_or_else(unavailable)?;
+        data.mixer.sources[0]
+            .association
+            .clone_from(&self.strips[0].association);
         for (slot, (level, fixed, muted, solo)) in SLOTS.into_iter().zip(self.seeds) {
             let c = data.mixer.channel_mut(slot);
             c.values[LEVEL_INDEX] = level;

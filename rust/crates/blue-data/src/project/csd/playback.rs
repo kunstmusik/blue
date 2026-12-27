@@ -15,8 +15,8 @@ pub use gates::{GateLocator, MixerGate, MixerGateBindings};
 pub(in crate::project) use runtime::clip_requirements;
 pub use runtime::{
     ClipHost, ClipUpdateBatch, ClipUpdateRefusal, CompiledClipGraph, CompiledInstrument,
-    CompiledTrackInstrument, LiveOrchestraOwner, LiveOrchestraPlan, PreparedClip,
-    PreparedClipEvent, PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent,
+    CompiledTrackInstrument, LiveOrchestraOwner, LiveOrchestraOwnerChange, LiveOrchestraPlan,
+    PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent,
     PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
     ScheduledScoreEvent, ScheduledTempoPoint,
 };

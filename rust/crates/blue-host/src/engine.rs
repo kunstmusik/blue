@@ -632,6 +632,11 @@ enum RoutedMixerEdit {
     },
 }
 
+enum OrchestraEdit {
+    Body(Box<blue_data::project::LiveOrchestraPlan>),
+    Owner(Box<blue_data::project::LiveOrchestraOwnerChange>),
+}
+
 type Answer = Result<EngineState, EngineError>;
 enum Command {
     ObserveAutomated(
@@ -676,7 +681,7 @@ enum Command {
         SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
     ),
     ReplaceOrchestra(
-        Box<blue_data::project::LiveOrchestraPlan>,
+        OrchestraEdit,
         Arc<AtomicU32>,
         SyncSender<Result<(OrchestraApplied, u64), DeliveryError>>,
     ),
@@ -1964,14 +1969,28 @@ impl EngineSession {
         candidate: blue_data::project::LiveOrchestraPlan,
         desired: Arc<AtomicU32>,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        self.orchestra_edit(OrchestraEdit::Body(Box::new(candidate)), desired)
+    }
+
+    /// Withdraw or restore the original assignment for future onsets. The
+    /// second result is the last confirmed body request, not the owner receipt.
+    pub fn set_current_orchestra_owner(
+        &mut self,
+        change: blue_data::project::LiveOrchestraOwnerChange,
+        desired: Arc<AtomicU32>,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        self.orchestra_edit(OrchestraEdit::Owner(Box::new(change)), desired)
+    }
+
+    fn orchestra_edit(
+        &mut self,
+        edit: OrchestraEdit,
+        desired: Arc<AtomicU32>,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
-            .send(Command::ReplaceOrchestra(
-                Box::new(candidate),
-                desired,
-                send,
-            ))
+            .send(Command::ReplaceOrchestra(edit, desired, send))
             .is_err()
         {
             return Err(DeliveryError::Unresolved(

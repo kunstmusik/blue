@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 mod launcher;
 mod live_orchestra;
-pub use live_orchestra::{LiveOrchestraOwner, LiveOrchestraPlan};
+pub use live_orchestra::{LiveOrchestraOwner, LiveOrchestraOwnerChange, LiveOrchestraPlan};
 mod scheduled;
 pub(in crate::project) use launcher::clip_requirements;
 pub use launcher::{

@@ -1,4 +1,4 @@
-//! US1 body replacement and initialization status. Wire layout is defined
+//! Body replacement, structural ownership and initialization status. Wire layout is defined
 //! in specs/131-dynamic-orchestra-crud/contracts/engine.md.
 use super::{Owner, Reader, owner_bytes};
 use crate::engine::{EngineError, protocol::MAX_REQUEST};
@@ -23,24 +23,54 @@ impl Fence {
         bytes
     }
 
-    pub fn prepare(self, target: u32, source: &str) -> Result<Vec<u8>, EngineError> {
-        let mut bytes = self.bytes();
-        if source.is_empty()
-            || source.contains('\0')
-            || source.len() > MAX_REQUEST - bytes.len() - 32
-        {
+    /// One structural operation. Only Prepare is v2. The startup owner
+    /// key and route are both the original public instrument number.
+    pub fn change_owner(self, target: u32, restore: Option<&str>) -> Result<Vec<u8>, EngineError> {
+        if !(1..=32767).contains(&target) {
             return Err(EngineError::InvalidInput(
-                "Invalid or oversized live Orchestra source.".into(),
+                "Invalid Orchestra target.".into(),
             ));
         }
+        let mut bytes = self.bytes();
+        bytes[0] = 2;
+        bytes.extend([1, u8::from(restore.is_none())]);
+        bytes.extend(target.to_le_bytes());
+        bytes.extend(u64::from(target).to_le_bytes());
+        if let Some(source) = restore {
+            // Install only into the vacant slot. The host supplies the
+            // confirmed body, never the uncommitted text from the editor.
+            for value in [0, self.request, u64::from(target)] {
+                bytes.extend(value.to_le_bytes());
+            }
+            append_source(&mut bytes, source)?;
+        }
+        Ok(bytes)
+    }
+
+    pub fn prepare(self, target: u32, source: &str) -> Result<Vec<u8>, EngineError> {
+        let mut bytes = self.bytes();
         for value in [u64::from(target), self.request, u64::from(target)] {
             bytes.extend(value.to_le_bytes());
         }
         bytes.extend(target.to_le_bytes());
-        bytes.extend((source.len() as u32).to_le_bytes());
-        bytes.extend(source.as_bytes());
+        append_source(&mut bytes, source)?;
         Ok(bytes)
     }
+}
+
+fn append_source(bytes: &mut Vec<u8>, source: &str) -> Result<(), EngineError> {
+    if source.is_empty()
+        || source.contains('\0')
+        || source.len() > SOURCE_BUDGET
+        || source.len() > MAX_REQUEST - bytes.len() - 4
+    {
+        return Err(EngineError::InvalidInput(
+            "Invalid or oversized live Orchestra source.".into(),
+        ));
+    }
+    bytes.extend((source.len() as u32).to_le_bytes());
+    bytes.extend(source.as_bytes());
+    Ok(())
 }
 
 pub(crate) fn status(owner: Owner, after: u64) -> Vec<u8> {
@@ -186,6 +216,39 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn structural_prepare_preserves_v1_fence_and_uses_the_original_owner() {
+        let fence = Fence {
+            owner: Owner {
+                session: 1,
+                generation: 2,
+            },
+            request: 3,
+            base: 4,
+            score: 6,
+        };
+        let withdraw = fence.change_owner(7, None).unwrap();
+        let install = fence.change_owner(7, Some("a=1")).unwrap();
+        for payload in [&withdraw, &install] {
+            assert_eq!(payload[0], 2);
+            assert_eq!(&payload[1..57], &fence.bytes()[1..]);
+        }
+        assert_eq!(hex(&withdraw[57..]), "0101070000000700000000000000");
+        assert_eq!(
+            hex(&install[57..]),
+            concat!(
+                "0100070000000700000000000000",
+                "00000000000000000300000000000000070000000000000003000000613d31"
+            )
+        );
+        for id in [0, 32768] {
+            assert!(fence.change_owner(id, None).is_err());
+        }
+        for bad in ["", "a\0b"] {
+            assert!(fence.change_owner(7, Some(bad)).is_err());
+        }
     }
 
     #[test]

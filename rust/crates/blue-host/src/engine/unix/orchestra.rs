@@ -3,13 +3,13 @@
 //! only after preparation and updates the sounding version from receipts.
 use super::{EngineError, Peer, Request, TICK, scheduled::wire_revision};
 use crate::engine::{
-    DeliveryError, OrchestraApplied, OrchestraRollback, OrchestraState,
+    DeliveryError, OrchestraApplied, OrchestraEdit, OrchestraRollback, OrchestraState,
     shared::wire::{
         Owner,
         orchestra::{self, Fence, Outcome, Receipt},
     },
 };
-use blue_data::project::{LiveOrchestraPlan, ScheduledScore};
+use blue_data::project::{HistoryState, LiveOrchestraPlan, ScheduledScore};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     thread,
@@ -51,8 +51,32 @@ impl RequestedBody {
     }
 }
 
+// A restored assignment can already contain a committed but unapplied
+// body. Apply does not change the document revision. Only that exact
+// history state can publish a body at the same revision as a restoration.
+struct OwnerFence {
+    revision: u32,
+    restored: Option<HistoryState>,
+}
+
+impl OwnerFence {
+    fn rejects(&self, revision: u32, edit: &OrchestraEdit) -> bool {
+        if revision != self.revision {
+            return revision < self.revision;
+        }
+        match edit {
+            OrchestraEdit::Owner(_) => true,
+            OrchestraEdit::Body(plan) => self.restored.as_ref() != Some(&plan.history_state()),
+        }
+    }
+}
+
 pub(super) struct Session {
     startup: LiveOrchestraPlan,
+    // A structural operation changes dispatch, not the confirmed body.
+    active: bool,
+    owner_request: u64,
+    owner_fence: Option<OwnerFence>,
     sounding: Version,
     previous: Option<Version>,
     last_request: u64,
@@ -95,6 +119,9 @@ impl Stage {
 impl Session {
     fn new(plan: LiveOrchestraPlan) -> Self {
         Self {
+            active: true,
+            owner_request: 0,
+            owner_fence: None,
             sounding: Version {
                 source: plan.source().into(),
                 request: 0,
@@ -107,6 +134,14 @@ impl Session {
             failure_cursor: 0,
             last_rollback: None,
         }
+    }
+
+    pub(super) fn permits_note_move(&self, revision: u32) -> bool {
+        self.active
+            && self
+                .owner_fence
+                .as_ref()
+                .is_none_or(|last| revision > last.revision)
     }
 
     // Pin even an idempotent Apply. A later initialization failure can
@@ -225,6 +260,8 @@ impl Peer<'_> {
         }
         Ok(OrchestraState {
             revision: live.revision,
+            active: live.active,
+            owner_request: live.owner_request,
             sounding_request: live.sounding.request,
             last_rollback: live.last_rollback,
         })
@@ -232,20 +269,17 @@ impl Peer<'_> {
 
     pub(super) fn replace_orchestra(
         &mut self,
-        candidate: LiveOrchestraPlan,
+        edit: OrchestraEdit,
         desired: &AtomicU32,
         deadline: Instant,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         let mut session = self.scheduled.take().ok_or(DeliveryError::Unsupported)?;
-        let result = match session.orchestra.as_mut() {
-            Some(live) => self.apply_orchestra(
-                live,
-                session.owner,
-                &session.score,
-                candidate,
-                desired,
-                deadline,
-            ),
+        let result = match session.orchestra.take() {
+            Some(mut live) => {
+                let result = self.apply_orchestra(&mut live, &session, edit, desired, deadline);
+                session.orchestra = Some(live);
+                result
+            }
             None => Err(DeliveryError::Unsupported),
         };
         self.scheduled = Some(session);
@@ -255,25 +289,53 @@ impl Peer<'_> {
     fn apply_orchestra(
         &mut self,
         live: &mut Session,
-        owner: Owner,
-        scheduled: &ScheduledScore,
-        candidate: LiveOrchestraPlan,
+        session: &super::scheduled::Session,
+        edit: OrchestraEdit,
         desired: &AtomicU32,
         deadline: Instant,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
-        let revision = candidate.score().revision;
+        let owner = session.owner;
+        let scheduled = &session.score;
+        let revision = match &edit {
+            OrchestraEdit::Body(plan) => plan.score().revision,
+            OrchestraEdit::Owner(change) => change.revision(),
+        };
         let current = || desired.load(Ordering::Acquire) == revision;
         if !current() {
             return Err(DeliveryError::Fenced);
         }
-        live.startup
-            .check_replacement(&candidate, scheduled)
-            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-        if revision < live.requested.revision {
+        if live
+            .owner_fence
+            .as_ref()
+            .is_some_and(|last| last.rejects(revision, &edit))
+            || revision < live.requested.revision
+        {
             return Err(DeliveryError::InvalidInput(
                 "The live Orchestra edit is obsolete.".into(),
             ));
         }
+        match &edit {
+            OrchestraEdit::Body(plan) => {
+                if !live.active {
+                    return Err(DeliveryError::Rejected(
+                        "Restore the original assignment before applying its code.".into(),
+                    ));
+                }
+                live.startup.check_replacement(plan, scheduled)
+            }
+            OrchestraEdit::Owner(change) => {
+                if !self.structural_orchestra {
+                    return Err(DeliveryError::Unsupported);
+                }
+                if revision <= session.requested || revision <= live.requested.revision {
+                    return Err(DeliveryError::InvalidInput(
+                        "A newer project revision is required for an owner change.".into(),
+                    ));
+                }
+                live.startup.check_owner_change(change, scheduled)
+            }
+        }
+        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         let score = wire_revision(scheduled.revision);
         let outcome = self
             .sync_orchestra(live, owner, score, deadline)
@@ -287,18 +349,36 @@ impl Peer<'_> {
             return Err(DeliveryError::Fenced);
         }
         let base_request = live.sounding.request;
-        if live.confirm_unchanged(&candidate, scheduled)? {
-            return Ok((OrchestraApplied::Unchanged, base_request));
-        }
         let fence = Fence {
             owner,
             request: live.last_request + 1,
             base: live.revision,
             score,
         };
-        let prepare = fence
-            .prepare(candidate.target(), candidate.source())
-            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        let prepare = match &edit {
+            OrchestraEdit::Body(plan) => {
+                if live.confirm_unchanged(plan, scheduled)? {
+                    return Ok((OrchestraApplied::Unchanged, base_request));
+                }
+                fence.prepare(plan.target(), plan.source())
+            }
+            OrchestraEdit::Owner(change) => {
+                // Pin even a locally unchanged restoration or a refused request.
+                // A later branch must not silently reuse the same revision.
+                live.owner_fence = Some(OwnerFence {
+                    revision,
+                    restored: (live.active && change.active()).then(|| change.history_state()),
+                });
+                if live.active == change.active() {
+                    return Ok((OrchestraApplied::Unchanged, base_request));
+                }
+                fence.change_owner(
+                    live.startup.target(),
+                    change.active().then_some(live.sounding.source.as_str()),
+                )
+            }
+        }
+        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         if !current() {
             return Err(DeliveryError::Fenced);
         }
@@ -330,18 +410,32 @@ impl Peer<'_> {
             return Err(DeliveryError::Unresolved(unexpected_map()));
         }
         live.revision = status.applied;
-        live.previous = Some(std::mem::replace(
-            &mut live.sounding,
-            Version {
-                source: candidate.source().into(),
-                request: fence.request,
-            },
-        ));
+        match &edit {
+            OrchestraEdit::Body(plan) => {
+                live.previous = Some(std::mem::replace(
+                    &mut live.sounding,
+                    Version {
+                        source: plan.source().into(),
+                        request: fence.request,
+                    },
+                ));
+            }
+            OrchestraEdit::Owner(change) => {
+                // Native structural adoption has no initialization predecessor.
+                live.previous = None;
+                live.active = change.active();
+                live.owner_request = fence.request;
+                live.owner_fence = Some(OwnerFence {
+                    revision,
+                    restored: live.active.then(|| change.history_state()),
+                });
+            }
+        }
         // A recovered Applied receipt can precede a later initialization
         // rollback. Check the map before reporting the confirmed edit.
         self.sync_orchestra(live, owner, score, deadline)
             .map_err(DeliveryError::Unresolved)?;
-        if live.sounding.request != fence.request {
+        if matches!(edit, OrchestraEdit::Body(_)) && live.sounding.request != fence.request {
             return Err(DeliveryError::Rejected(
                 "A note failed initialization. The previous Orchestra body was restored.".into(),
             ));

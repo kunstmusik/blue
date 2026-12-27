@@ -3,6 +3,8 @@ mod meters;
 #[cfg(unix)]
 mod mixer;
 #[cfg(unix)]
+mod orchestra_owner;
+#[cfg(unix)]
 mod pause_audition;
 #[cfg(unix)]
 mod routing;
@@ -114,6 +116,7 @@ fn scripted_peer() {
     let mut deletions = 0;
     let mut evaluations = 0;
     let mut scheduled = SharedScript::default();
+    let mut orchestra_owner = orchestra_owner::Script::default();
     let mut pause_audition = pause_audition::Script::default();
     let mut mixer = mixer::Script::default();
     let mut routing = routing::Script::default();
@@ -155,18 +158,10 @@ fn scripted_peer() {
             pause_audition.complete(end);
         }
         let (status, payload) = match code {
-            9 if mode == "meters-orchestra" => (
+            9 if mode.starts_with("meters-orchestra") => (0, orchestra_owner::capabilities(&mode)),
+            0x50..=0x54 if mode.starts_with("meters-orchestra") => (
                 0,
-                protocol::CAPABILITIES
-                    .replace(
-                        r#""batch-automations-v1""#,
-                        r#""batch-automations-v1","runtime-score-shared-v1","live-orchestra-v1""#,
-                    )
-                    .into_bytes(),
-            ),
-            0x50 if mode == "meters-orchestra" => (
-                0,
-                meters::orchestra_status(&bytes[5..n], pause_audition.revision()),
+                orchestra_owner.reply(&mode, code, &bytes[5..n], pause_audition.revision()),
             ),
             9 if mode == "meters-transition" => {
                 let mut capabilities: serde_json::Value =

@@ -933,6 +933,7 @@ mod scheduled_score {
     use super::*;
     mod mixer_order;
     mod mixer_voice;
+    mod retire;
 
     // One dry stereo strip feeding Master, with no inserts or panning.
     fn dry_score(target: u32, first_beats: u32) -> ProjectDocument {
