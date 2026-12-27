@@ -116,14 +116,14 @@ fn exercise_send_lane(sequence: SendSequence) {
                     })?;
                     let mut state = queue.lock();
                     state
-                        .send_lanes
+                        .dynamic_lanes
                         .refresh(gate, true, owners.controls().to_vec());
-                    state.send_lanes.topology_pending = false;
+                    state.dynamic_lanes.topology_pending = false;
                     state.dynamic_pending = false;
                     order.push(if gate { "gate" } else { "route" });
                     Ok(())
                 }
-                Write::SendAutomation(target, curve) => {
+                Write::DynamicAutomation(target, curve) => {
                     assert_eq!(target.owner, owner);
                     order.push(if curve.is_some() { "assign" } else { "release" });
                     Ok(())
@@ -170,12 +170,12 @@ fn exercise_send_lane(sequence: SendSequence) {
         live.commit(&doc, LiveEdit::Automation);
         let mut order = vec![];
         let mut refuse = |write| match write {
-            Write::SendAutomation(target, None) => {
+            Write::DynamicAutomation(target, None) => {
                 assert_eq!(target.owner, owner);
                 order.push("release");
                 Err(DeliveryError::Rejected("fixed amount refused".into()))
             }
-            Write::SendAutomation(target, Some(_)) => {
+            Write::DynamicAutomation(target, Some(_)) => {
                 assert_eq!(target.owner, owner);
                 order.push("restore curve");
                 Ok(())
@@ -185,19 +185,19 @@ fn exercise_send_lane(sequence: SendSequence) {
         if !immediate {
             worker.drain(&live.plan, &queue, &mut refuse).unwrap();
             assert!(worker.blocks_opening());
-            assert!(queue.lock().send_lanes.locked(&id));
+            assert!(queue.lock().dynamic_lanes.locked(&id));
         }
         let restored = doc.replay(&removed.inverse).unwrap();
         live.commit(&doc, LiveEdit::Automation);
         worker.drain(&live.plan, &queue, &mut refuse).unwrap();
         assert_eq!(order, ["release", "restore curve"]);
         assert!(!worker.blocks_opening());
-        assert!(queue.lock().send_lanes.locked(&id));
+        assert!(queue.lock().dynamic_lanes.locked(&id));
         doc.replay(&restored.inverse).unwrap();
         live.commit(&doc, LiveEdit::Automation);
         worker
             .drain(&live.plan, &queue, |write| {
-                let Write::SendAutomation(target, None) = write else {
+                let Write::DynamicAutomation(target, None) = write else {
                     panic!("expected release")
                 };
                 assert_eq!(target.owner, owner);
@@ -207,7 +207,7 @@ fn exercise_send_lane(sequence: SendSequence) {
             .unwrap();
         assert_eq!(order, ["release", "restore curve", "retry release"]);
         assert!(!worker.blocks_opening());
-        assert!(!queue.lock().send_lanes.locked(&id));
+        assert!(!queue.lock().dynamic_lanes.locked(&id));
         return;
     }
     if sequence == SendSequence::Destination {
@@ -279,13 +279,13 @@ fn exercise_send_lane(sequence: SendSequence) {
             id: id.clone(),
         },
     );
-    assert!(queue.lock().send_lanes.locked(&id));
+    assert!(queue.lock().dynamic_lanes.locked(&id));
     match sequence {
         SendSequence::Pending => assert_eq!(drain(&live), ["gate", "assign", "release"]),
         SendSequence::Confirmed => assert_eq!(drain(&live), ["gate", "release"]),
         SendSequence::Destination => assert_eq!(drain(&live), ["release"]),
         SendSequence::RefusedRelease { .. } => unreachable!(),
     }
-    assert!(!queue.lock().send_lanes.locked(&id));
+    assert!(!queue.lock().dynamic_lanes.locked(&id));
     assert!(queue.lock().dynamic_controls.is_none());
 }

@@ -1353,9 +1353,12 @@ to that Send and edit its points while the note continues. The curve follows
 the current playhead. Remove the assignment to hear the stored amount and
 regain manual control. Undo and Redo follow the same changes.
 
-This works for one new Send at a time with a compatible engine. While that
-curve is active, changes requiring a new routing graph can wait for the next
-Play. Restart playback to hear deferred changes, including on older engines.
+With a compatible engine, that Send can play alongside automation on a new
+Subchannel’s level and, with panning enabled, Balance. The Score chooser
+offers level and Send. Balance playback supports an assigned line, but the
+chooser does not yet offer it. Muting the strip leaves the curves in place.
+Edits affecting several lines at once or changing routing may require the
+next Play. Restart playback to hear deferred changes, including on older engines.
 
 Click the output under a strip to choose a
 Subchannel or Master. A warning marks an unresolved or ambiguous destination.

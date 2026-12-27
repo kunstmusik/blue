@@ -8,7 +8,7 @@ pub(super) type Group = std::collections::BTreeSet<String>;
 
 // Keep disjoint groups separate so a rejected gesture cannot block an
 // independent lane. Overlaps form one group until a complete replacement.
-fn fence(groups: &mut Vec<Group>, mut affected: Group) {
+pub(super) fn fence(groups: &mut Vec<Group>, mut affected: Group) {
     groups.retain(|group| {
         if group.is_disjoint(&affected) {
             return true;

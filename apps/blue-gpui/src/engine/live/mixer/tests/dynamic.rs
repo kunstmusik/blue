@@ -13,6 +13,10 @@ pub(super) fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> LiveEdit {
 }
 
 pub(super) fn start() -> (ProjectDocument, Live, MixerStartup) {
+    start_with_panning(false)
+}
+
+pub(super) fn start_with_panning(panning: bool) -> (ProjectDocument, Live, MixerStartup) {
     let fixture = include_str!("../../../../../../../rust/fixtures/live-terminal-return.blue");
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(fixture, "dynamic.blue", "dynamic").ok);
@@ -24,6 +28,9 @@ pub(super) fn start() -> (ProjectDocument, Live, MixerStartup) {
         },
     );
     edit(&mut doc, MixerEdit::RemoveSubchannel { target: room.id });
+    if panning {
+        edit(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
+    }
     let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
     let startup = MixerStartup::prepare(&doc, &plan).unwrap();
     let MixerStartup::Routing(layout, _, state) = &startup else {

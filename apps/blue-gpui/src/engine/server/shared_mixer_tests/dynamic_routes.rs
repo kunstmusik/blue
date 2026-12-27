@@ -4,14 +4,19 @@ use super::*;
 use crate::history::ProjectHistory;
 
 fn study() -> ProjectDocument {
-    // One held note, no initial Sends or returns. Distinct frequencies make
+    held_score(11, "<mixer>")
+}
+
+fn held_score(seconds: u32, mixer: &str) -> ProjectDocument {
+    // One held note, no initial Sends or Subchannels. Distinct frequencies make
     // cross-lane leakage observable as well as preserving the gain ratio.
     let xml = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
         .replace("44100", "48000")
         .replace("0.16, 440", "0.16, 448\naSide poscil 0.08, 712")
         .replace("aTone, aTone * 0.5", "aTone, aSide")
-        .replace("<csoundBeats>6", "<csoundBeats>11")
-        .replace("i1 0 6", "i1 0 11");
+        .replace("<mixer>", mixer)
+        .replace("<csoundBeats>6", &format!("<csoundBeats>{seconds}"))
+        .replace("i1 0 6", &format!("i1 0 {seconds}"));
     load(&xml, "held-dynamic-mixer")
 }
 
@@ -480,6 +485,7 @@ fn dynamic_return_meters_track_stereo_pcm_clear_removal_and_restore_at_both_scal
 }
 
 mod cold_inserts;
+mod subchannel_automation;
 mod warm_transfers;
 
 #[test]

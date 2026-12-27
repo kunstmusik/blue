@@ -609,7 +609,7 @@ impl super::Desired {
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
         self.dynamic_pending |= layout.is_dynamic();
         if layout.is_dynamic() && !decision.as_ref().is_some_and(|c| c.gates_only()) {
-            self.send_lanes.topology_pending = true;
+            self.dynamic_lanes.topology_pending = true;
         }
         // Dynamic barriers each own their fence through delivery. A queued
         // restoration can change inserts after an earlier move succeeds,
@@ -1119,9 +1119,9 @@ impl Queue {
                 }
                 let fresh = revision >= state.dynamic_floor;
                 state
-                    .send_lanes
+                    .dynamic_lanes
                     .receipt(gates_only, fresh, confirmed_controls.clone());
-                state.send_lanes.topology_pending = state.pending.iter().any(|p| {
+                state.dynamic_lanes.topology_pending = state.pending.iter().any(|p| {
                     matches!(p, Pending::Routing(r) if !r.decision.as_ref().is_some_and(|c| c.gates_only()))
                 });
                 if revision >= state.dynamic_floor

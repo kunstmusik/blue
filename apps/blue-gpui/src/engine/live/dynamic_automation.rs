@@ -1,5 +1,5 @@
-//! A Send created after Play has no compiled channel. Only the worker's
-//! receipt can lend its pass-local control to one Score automation edit.
+//! Sends and Subchannels added after Play have no compiled channels. Only
+//! the worker's receipt can lend a control to one Score automation edit.
 use super::{
     Arc, BTreeMap, Delivery, DeliveryError, DynamicMixerControl, EngineLiveState, Live, Queue,
     Write, automation::Group, mixer::Mailbox,
@@ -7,24 +7,43 @@ use super::{
 use blue_data::project::{DynamicMixerKind, DynamicMixerTarget, EngineAutomation};
 use blue_host::engine::Curve;
 
-use blue_data::project::{MixerTap, ProjectDocument};
+use blue_data::project::{MixerChannelKind, MixerPanMode, MixerTap, ProjectDocument};
 
 #[derive(Clone, Debug, PartialEq)]
-struct Site {
-    channel: String,
-    tap: MixerTap,
-    index: usize,
-    destination: String,
+enum Site {
+    Send {
+        channel: String,
+        tap: MixerTap,
+        index: usize,
+        destination: String,
+    },
+    // The target already binds the strip identity, parameter and slot.
+    Subchannel {
+        destination: String,
+    },
 }
 
 impl Site {
     fn resolve(doc: &ProjectDocument, target: &DynamicMixerTarget) -> Option<Self> {
-        for channel in doc.mixer_snapshot().channels {
+        let mixer = doc.mixer_snapshot();
+        if target.kind != DynamicMixerKind::Send {
+            let channel = mixer.channels.into_iter().find(|c| c.id == target.owner)?;
+            if channel.kind != MixerChannelKind::Submix
+                || target.kind == DynamicMixerKind::Pan
+                    && (!mixer.panning_enabled || channel.pan_mode != MixerPanMode::Balance)
+            {
+                return None;
+            }
+            return Some(Self::Subchannel {
+                destination: channel.output_target?,
+            });
+        }
+        for channel in mixer.channels {
             for (tap, entries) in [(MixerTap::Pre, channel.pre), (MixerTap::Post, channel.post)] {
                 for (index, entry) in entries.into_iter().enumerate() {
                     if entry.id == target.owner {
                         let send = entry.send?;
-                        return Some(Self {
+                        return Some(Self::Send {
                             channel: channel.id,
                             tap,
                             index,
@@ -113,10 +132,7 @@ impl Lanes {
             self.known.retain(|t| targets.contains(t));
         } else {
             self.topology = Arc::new(());
-            self.known = targets
-                .into_iter()
-                .filter(|t| t.kind == DynamicMixerKind::Send)
-                .collect();
+            self.known = targets;
             self.released.clear();
             self.restricted = !fresh;
         }
@@ -180,18 +196,34 @@ impl Lanes {
 }
 
 impl Live {
-    pub(super) fn send_automation(
+    pub(super) fn dynamic_automation(
         &self,
         next: &EngineLiveState,
         owners: &Group,
         doc: &ProjectDocument,
-    ) -> Result<Option<Change>, String> {
-        if owners.len() != 1 {
+    ) -> Result<Option<Vec<Change>>, String> {
+        if owners.is_empty() {
             return Ok(None);
         }
+        let mut changes = Vec::new();
+        for id in owners {
+            let Some(change) = self.dynamic_change(next, id, doc)? else {
+                return Ok(None);
+            };
+            changes.push(change);
+        }
+        Ok(Some(changes))
+    }
+
+    fn dynamic_change(
+        &self,
+        next: &EngineLiveState,
+        id: &str,
+        doc: &ProjectDocument,
+    ) -> Result<Option<Change>, String> {
         let (target, topology, retained, needs_owner) = {
             let desired = self.queue.desired()?;
-            let lanes = &desired.send_lanes;
+            let lanes = &desired.dynamic_lanes;
             if desired.epoch != self.epoch
                 || lanes.topology_pending
                 || desired.shared_routes.is_some()
@@ -199,10 +231,7 @@ impl Live {
             {
                 return Ok(None);
             }
-            let mut targets = lanes
-                .known
-                .iter()
-                .filter(|t| owners.contains(&t.parameter_id));
+            let mut targets = lanes.known.iter().filter(|t| t.parameter_id == id);
             let Some(target) = targets.next() else {
                 return Ok(None);
             };
@@ -268,7 +297,83 @@ impl Live {
 }
 
 impl Delivery {
-    pub(super) fn deliver_send_automation(
+    // A grouped edit has no native batch writer. Undo can nevertheless
+    // restore exactly what is still sounding, without a single engine call.
+    pub(super) fn compare_dynamic_group(
+        &mut self,
+        queue: &Queue,
+        changes: &[Change],
+    ) -> Result<(), String> {
+        // Compare potentially long curves off the queue lock. Each receipt
+        // belongs to one pass and its projection onto that pass's clock.
+        let ids: Group = changes
+            .iter()
+            .map(|c| c.target.parameter_id.clone())
+            .collect();
+        let same = changes.iter().all(|change| {
+            let id = &change.target.parameter_id;
+            !self.failed_dynamic_releases.contains(id)
+                && self.confirmed_dynamic.get(id).is_some_and(|last| {
+                    last.epoch == change.epoch
+                        && Arc::ptr_eq(&last.topology, &change.topology)
+                        && last.target == change.target
+                        && last.site == change.site
+                        && last.definition == change.definition
+                })
+        });
+        let mut desired = queue.desired()?;
+        if desired.epoch != changes[0].epoch {
+            return Ok(());
+        }
+        let lanes = &desired.dynamic_lanes;
+        let restored = same
+            && matches!(desired.mixer, Mailbox::Active(_))
+            && desired.shared_routes.is_none()
+            && desired.pending_switch.is_none()
+            && !lanes.awaiting_gate
+            && changes.iter().all(|change| {
+                lanes.known.contains(&change.target)
+                    && Arc::ptr_eq(&change.topology, &lanes.topology)
+                    && lanes.owns(&change.target, &change.site).ok()
+                        == Some(change.definition.is_some())
+            });
+        if restored {
+            self.deferred.retain(|g| !g.is_subset(&ids));
+        } else {
+            super::automation::fence(&mut self.deferred, ids);
+            desired.notice = Some(format!(
+                "Mixer automation at revision {} was deferred. The lines are saved and heard together on the next Play.",
+                changes[0].revision
+            ));
+        }
+        Ok(())
+    }
+
+    fn confirm_dynamic(&mut self, change: Change, lanes: &Lanes) {
+        self.confirmed_dynamic
+            .retain(|_, c| c.epoch == change.epoch && Arc::ptr_eq(&c.topology, &change.topology));
+        let id = change.target.parameter_id.clone();
+        let released = change.definition.is_none();
+        self.confirmed_dynamic.insert(id.clone(), change);
+        if !released {
+            return;
+        }
+
+        // Only explicit, confirmed handbacks on this same topology and
+        // pass can retire the group. A partial or failed release cannot.
+        let handed_back = |member: &String| {
+            !self.failed_dynamic_releases.contains(member)
+                && self.confirmed_dynamic.get(member).is_some_and(|last| {
+                    last.definition.is_none()
+                        && Arc::ptr_eq(&last.topology, &lanes.topology)
+                        && lanes.known.contains(&last.target)
+                })
+        };
+        self.deferred
+            .retain(|group| !group.contains(&id) || !group.iter().all(handed_back));
+    }
+
+    pub(super) fn deliver_dynamic_automation(
         &mut self,
         queue: &Queue,
         change: Change,
@@ -288,11 +393,11 @@ impl Delivery {
             }
             (
                 matches!(desired.mixer, Mailbox::Active(_))
-                    && !desired.send_lanes.awaiting_gate
-                    && Arc::ptr_eq(&desired.send_lanes.topology, &change.topology)
-                    && desired.send_lanes.known.contains(target),
+                    && !desired.dynamic_lanes.awaiting_gate
+                    && Arc::ptr_eq(&desired.dynamic_lanes.topology, &change.topology)
+                    && desired.dynamic_lanes.known.contains(target),
                 desired.pending_switch.is_some(),
-                desired.send_lanes.owns(target, &change.site),
+                desired.dynamic_lanes.owns(target, &change.site),
             )
         };
         let outcome = if !current || active.is_err() {
@@ -304,6 +409,10 @@ impl Delivery {
             // A queued curve edit cannot create a lane after its assignment failed.
             Err(DeliveryError::Fenced)
         } else if switching
+            // A lane may have been deleted without restoring its fixed
+            // value. Only that lane may write until its state is known.
+            || (!self.failed_dynamic_releases.is_empty()
+                && !self.failed_dynamic_releases.contains(id))
             || self.pending_restore
             || self.awaiting_automation_value()
             || !self.declined.is_empty()
@@ -317,12 +426,12 @@ impl Delivery {
                 "A previous multi-line change must be applied together.".into(),
             ))
         } else {
-            // The model admits only the canonical continuous Send domain.
+            // All admitted Mixer lanes have continuous resolution.
             let curve = definition
                 .as_ref()
                 .map(|value| Curve::projected(value, "-1"));
             attempted = true;
-            send(Write::SendAutomation(target.clone(), curve))
+            send(Write::DynamicAutomation(target.clone(), curve))
         };
         if let Err(error @ DeliveryError::Unresolved(_)) = &outcome {
             return Err(error.to_string());
@@ -332,17 +441,27 @@ impl Delivery {
             return Ok(());
         }
         let fresh = revision >= desired.dynamic_floor;
-        desired.send_lanes.complete(&change, outcome.is_ok(), fresh);
+        desired
+            .dynamic_lanes
+            .complete(&change, outcome.is_ok(), fresh);
         if let Err(error) = outcome {
             if attempted && !assign && matches!(active, Ok(true)) {
                 // Deletion may have landed even if the fixed amount did not.
-                self.failed_send_releases.insert(id.clone());
+                self.failed_dynamic_releases.insert(id.clone());
             }
+            let control = match target.kind {
+                DynamicMixerKind::Send => "Send",
+                DynamicMixerKind::Level => "Subchannel level",
+                DynamicMixerKind::Pan => "Subchannel Balance",
+            };
             desired.notice = Some(format!(
-                "Send automation at revision {revision} was deferred. It is saved and is heard on the next Play. {error}"
+                "{control} automation at revision {revision} was deferred. It is saved and is heard on the next Play. {error}"
             ));
         } else {
-            self.failed_send_releases.remove(id);
+            self.failed_dynamic_releases.remove(id);
+            if attempted {
+                self.confirm_dynamic(change, &desired.dynamic_lanes);
+            }
         }
         Ok(())
     }
@@ -370,7 +489,7 @@ mod tests {
             needs_owner: false,
             topology: lanes.topology.clone(),
             target: target(1),
-            site: Site {
+            site: Site::Send {
                 channel: "source".into(),
                 tap: MixerTap::Pre,
                 index: 0,
@@ -400,7 +519,10 @@ mod tests {
         assert!(lanes.owns(&target(1), &retry.site).unwrap());
         assert!(lanes.owns(&target(2), &retry.site).is_err());
         let mut moved = retry.site.clone();
-        moved.destination = "different".into();
+        let Site::Send { destination, .. } = &mut moved else {
+            unreachable!()
+        };
+        *destination = "different".into();
         assert!(lanes.owns(&target(1), &moved).is_err());
         lanes.complete(&retry, true, true);
         assert!(!lanes.locked("amount"));
@@ -409,14 +531,14 @@ mod tests {
     #[test]
     fn a_retired_pass_cannot_lend_its_lane_to_the_next_pass() {
         let queue = Queue::default();
-        let assign = change(&queue.desired().unwrap().send_lanes, 1, true);
+        let assign = change(&queue.desired().unwrap().dynamic_lanes, 1, true);
         queue
             .desired()
             .unwrap()
-            .send_lanes
+            .dynamic_lanes
             .complete(&assign, true, true);
         queue.finish_pass().unwrap();
-        assert!(!queue.desired().unwrap().send_lanes.locked("amount"));
+        assert!(!queue.desired().unwrap().dynamic_lanes.locked("amount"));
     }
 
     #[test]
@@ -426,7 +548,7 @@ mod tests {
         let (assign, mut movement, release) = {
             let mut state = queue.desired().unwrap();
             state.mixer = Mailbox::Active(None);
-            let lanes = &mut state.send_lanes;
+            let lanes = &mut state.dynamic_lanes;
             lanes.refresh(false, true, vec![target(1)]);
             let assign = change(lanes, 1, true);
             let movement = change(lanes, 2, true);
@@ -436,16 +558,16 @@ mod tests {
         };
         movement.needs_owner = true;
         delivery
-            .deliver_send_automation(&queue, assign, &mut |_| {
+            .deliver_dynamic_automation(&queue, assign, &mut |_| {
                 Err(DeliveryError::Rejected("refused".into()))
             })
             .unwrap();
         for edit in [movement, release] {
             delivery
-                .deliver_send_automation(&queue, edit, &mut |_| panic!("no sounding owner"))
+                .deliver_dynamic_automation(&queue, edit, &mut |_| panic!("no sounding owner"))
                 .unwrap();
         }
-        assert!(!queue.desired().unwrap().send_lanes.locked("amount"));
+        assert!(!queue.desired().unwrap().dynamic_lanes.locked("amount"));
         assert!(!delivery.blocks_opening());
     }
 
@@ -457,7 +579,7 @@ mod tests {
             let release = {
                 let mut state = queue.desired().unwrap();
                 state.mixer = Mailbox::Active(None);
-                let lanes = &mut state.send_lanes;
+                let lanes = &mut state.dynamic_lanes;
                 lanes.refresh(false, true, vec![target(1)]);
                 let assign = change(lanes, 1, true);
                 lanes.complete(&assign, true, true);
@@ -471,9 +593,11 @@ mod tests {
                 release
             };
             delivery
-                .deliver_send_automation(&queue, release, &mut |_| panic!("unconfirmed endpoint"))
+                .deliver_dynamic_automation(&queue, release, &mut |_| {
+                    panic!("unconfirmed endpoint")
+                })
                 .unwrap();
-            assert!(queue.desired().unwrap().send_lanes.locked("amount"));
+            assert!(queue.desired().unwrap().dynamic_lanes.locked("amount"));
             assert!(!delivery.blocks_opening());
             assert!(queue.take_notice().unwrap().contains("deferred"));
         }

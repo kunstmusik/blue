@@ -8,8 +8,8 @@ use blue_data::project::{
 };
 use blue_host::engine::{AutomationUpdate, DeliveryError, DynamicMixerControl, EngineSession};
 
+mod dynamic_automation;
 mod dynamic_preview;
-mod send_automation;
 use dynamic_preview::Drag;
 
 mod automation;
@@ -20,7 +20,7 @@ pub(crate) use mixer::MixerStartup;
 pub(crate) use observation::AutomatedSubscription;
 
 enum Pending {
-    SendAutomation(send_automation::Change),
+    DynamicAutomation(Vec<dynamic_automation::Change>),
     Controls(EngineLiveUpdate),
     Routing(mixer::RoutingUpdate),
     Automation(
@@ -130,7 +130,7 @@ struct Overlay {
 
 #[derive(Default)]
 struct Desired {
-    send_lanes: send_automation::Lanes,
+    dynamic_lanes: dynamic_automation::Lanes,
     dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
     dynamic_pending: bool,
     // The last ordered barrier that may replace the confirmed inserts.
@@ -255,7 +255,7 @@ impl Queue {
         desired.readback = None;
         desired.shared_routes = None;
         desired.dynamic_controls = None;
-        desired.send_lanes = Default::default();
+        desired.dynamic_lanes = Default::default();
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
         desired.changed = true;
@@ -557,7 +557,7 @@ impl Live {
         desired.changed |= desired.preview.take().is_some();
         if routing.is_some_and(|r| r.is_dynamic()) {
             desired.dynamic_floor = doc.revision();
-            desired.send_lanes.restrict();
+            desired.dynamic_lanes.restrict();
             desired.dynamic_controls = None;
             desired.routed_queued = None;
         }
@@ -653,7 +653,7 @@ impl Live {
             .projection(self.state.changed_automation_ids(&next))
             .map_err(|e| e.to_string())?;
         let lane = if dynamic && !self.live_input && kind == LiveEdit::Automation {
-            self.send_automation(&next, &owners, doc)?
+            self.dynamic_automation(&next, &owners, doc)?
         } else {
             None
         };
@@ -704,7 +704,7 @@ impl Live {
         self.refresh_routed(doc, waiting);
         // A step that may also switch gates or Sends needs the route owner.
         let structural = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
-        // Fresh return levels have no channel in the compiled orchestra.
+        // New Subchannel levels have no channel in the compiled orchestra.
         // Keep ordinary writes when the current graph cannot be admitted.
         let dynamic_level = dynamic && kind == LiveEdit::Manual;
         let routes = (routing.as_deref())
@@ -733,8 +733,8 @@ impl Live {
         // Presentation-only edits advance the document fence, but can
         // never leave a pass waiting for an audio receipt.
         if let Some(lane) = lane {
-            if lane.epoch == desired.epoch {
-                edits.push(Pending::SendAutomation(lane));
+            if lane.iter().all(|c| c.epoch == desired.epoch) {
+                edits.push(Pending::DynamicAutomation(lane));
             } else {
                 // The preceding pass ended while the model projected this lane.
                 desired.notice = Some(DEFERRED.into());
@@ -835,8 +835,10 @@ impl Live {
         // route edits must not supersede a route on the other side of this write.
         desired.routing_fence = None;
         for edit in &edits {
-            if let Pending::SendAutomation(change) = edit {
-                desired.send_lanes.reserve(change);
+            if let Pending::DynamicAutomation(request) = edit
+                && let [change] = request.as_slice()
+            {
+                desired.dynamic_lanes.reserve(change);
             }
         }
         desired.pending.extend(edits);
@@ -1035,7 +1037,7 @@ impl Player {
         }
         let dynamic = if let Some((owner, id, value)) = dynamic {
             if desired.dynamic_pending
-                || desired.send_lanes.locked(&id)
+                || desired.dynamic_lanes.locked(&id)
                 || !matches!(desired.mixer, mixer::Mailbox::Active(_))
             {
                 return None;
@@ -1049,7 +1051,7 @@ impl Player {
                     let target = c.target();
                     target.owner == owner && target.parameter_id == id
                 })
-                .or_else(|| desired.send_lanes.released(&owner, &id))?;
+                .or_else(|| desired.dynamic_lanes.released(&owner, &id))?;
             Some(Drag {
                 identity: identity.clone(),
                 control: control.clone(),
@@ -1363,7 +1365,7 @@ impl Player {
                     values.extend(update.values.into_iter().map(|v| (v.channel, v.value)));
                 }
                 Pending::Routing(_) => gates += 1,
-                Pending::Automation(..) | Pending::SendAutomation(_) => curves += 1,
+                Pending::Automation(..) | Pending::DynamicAutomation(_) => curves += 1,
             }
         }
         (values, gates, curves)
@@ -1437,7 +1439,8 @@ impl Player {
 #[derive(Default)]
 pub(super) struct Delivery {
     dynamic: Option<Drag<DynamicMixerControl>>,
-    failed_send_releases: automation::Group,
+    confirmed_dynamic: BTreeMap<String, dynamic_automation::Change>,
+    failed_dynamic_releases: automation::Group,
     sounding: Values,
     committed: Values,
     /// Last accepted non-preview gains while the authored bypass awaits
@@ -1471,7 +1474,7 @@ pub(super) struct Delivery {
 }
 
 enum Write {
-    SendAutomation(
+    DynamicAutomation(
         blue_data::project::DynamicMixerTarget,
         Option<blue_host::engine::Curve>,
     ),
@@ -1490,7 +1493,7 @@ impl Delivery {
         self.held_back
             || self.pending_restore
             || self.awaiting_automation_value()
-            || !self.failed_send_releases.is_empty()
+            || !self.failed_dynamic_releases.is_empty()
     }
 
     fn awaiting_automation_value(&self) -> bool {
@@ -1506,7 +1509,7 @@ impl Delivery {
     ) -> Result<(), String> {
         self.drain(plan, queue, |request| match request {
             Write::Delete(channel) => session.delete_automation(channel),
-            Write::SendAutomation(target, curve) => {
+            Write::DynamicAutomation(target, curve) => {
                 // Only a successful gate-only barrier may renew an endpoint
                 // between enqueue and delivery. Require the current host Arc.
                 let handles = session
@@ -1581,7 +1584,7 @@ impl Delivery {
             Write::Delete(_)
             | Write::Automation(_)
             | Write::Create(_)
-            | Write::SendAutomation(..) => {
+            | Write::DynamicAutomation(..) => {
                 panic!("unexpected automation")
             }
             Write::Gates(_)
@@ -1653,8 +1656,13 @@ impl Delivery {
                     }
                     continue;
                 }
-                Pending::SendAutomation(change) => {
-                    // Restore every preceding preview before handing a Send
+                Pending::DynamicAutomation(mut changes) => {
+                    if changes.len() > 1 {
+                        self.compare_dynamic_group(queue, &changes)?;
+                        continue;
+                    }
+                    let change = changes.pop().expect("one projected Mixer lane");
+                    // Restore every preceding preview before handing a control
                     // over. Its curve may immediately raise the audible level.
                     self.pending_restore = !self
                         .apply(plan, queue, self.committed.clone(), &mut send)?
@@ -1662,7 +1670,7 @@ impl Delivery {
                     if self.pending_restore {
                         queue.desired()?.changed = true;
                     }
-                    self.deliver_send_automation(queue, change, &mut send)?;
+                    self.deliver_dynamic_automation(queue, change, &mut send)?;
                     continue;
                 }
                 Pending::Automation(revision, owners, proposal) => {
@@ -1671,12 +1679,13 @@ impl Delivery {
                     self.apply(plan, queue, self.committed.clone(), &mut send)?;
                     // Defer the whole transaction before any delete, hold,
                     // curve write or release can change a Mixer level.
-                    let proposal = if queue.desired()?.pending_switch.is_some()
+                    let proposal = if (!self.failed_dynamic_releases.is_empty()
+                        || queue.desired()?.pending_switch.is_some())
                         && proposal
                             .as_ref()
                             .is_ok_and(|lanes| lanes.iter().any(|lane| lane.manual_value().level))
                     {
-                        Err("Mixer switches are not confirmed.".into())
+                        Err("Mixer levels or switches are not confirmed.".into())
                     } else {
                         proposal
                     };
@@ -1697,8 +1706,14 @@ impl Delivery {
                 }
             };
             let count = edit.values.len();
-            edit.values
-                .retain(|value| !self.lane(plan, &value.channel).0);
+            // A route curve might be gone without restoring its fixed
+            // value. A compiled fader or panner can amplify that unknown
+            // mix too. Defer these edits before the retry queue: parking
+            // them as declined would also prevent the handback repair.
+            edit.values.retain(|value| {
+                (!value.level || self.failed_dynamic_releases.is_empty())
+                    && !self.lane(plan, &value.channel).0
+            });
             // A knob is silent beneath a curve the engine never took.
             let unheard = |channel: &String| !self.lane(plan, channel).0;
             // The next Play may refuse that curve too, so promise nothing.
@@ -1795,6 +1810,19 @@ impl Delivery {
             let retrying = self.refused.is_some_and(|stalled| stalled < RESTORE_LIMIT);
             if !std::mem::take(&mut desired.changed) && !retrying {
                 return Ok(());
+            }
+            // Revoke the gesture rather than reviving a stale preview
+            // when a later automation receipt repairs the Mixer.
+            if !self.failed_dynamic_releases.is_empty()
+                && desired
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| p.values.values().any(|v| v.level))
+            {
+                desired.preview = None;
+                desired.notice = Some(
+                    "Live Mixer preview is unavailable because a level is not confirmed.".into(),
+                );
             }
             desired
                 .preview
@@ -2197,7 +2225,7 @@ impl Delivery {
         }
         self.drain(plan, queue, |write| {
             // A route revision cannot be seeded into the next pass.
-            if matches!(write, Write::Routing(_) | Write::SendAutomation(..)) {
+            if matches!(write, Write::Routing(_) | Write::DynamicAutomation(..)) {
                 queue.notify(DEFERRED);
             }
             Ok(())
@@ -2210,7 +2238,8 @@ impl Delivery {
                 "Cannot repeat with an unconfirmed automation value. Start playback again.".into(),
             );
         }
-        self.failed_send_releases.clear();
+        self.confirmed_dynamic.clear();
+        self.failed_dynamic_releases.clear();
         let mut lanes = self.confirmed.clone();
         let mut values = Vec::new();
         for (channel, value) in &self.committed {
@@ -2775,7 +2804,7 @@ mod tests {
             .drain(&plan, &queue, |request| {
                 match request {
                     Write::Delete(_)
-                    | Write::SendAutomation(..)
+                    | Write::DynamicAutomation(..)
                     | Write::Automation(_)
                     | Write::Create(_)
                     | Write::Routing(_)
