@@ -1,7 +1,7 @@
 //! Editable text and scalar fields of portable, detached library resources.
 use super::{Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
 use crate::project::{
-    EditError, OpcodeDefinition, ProjectOpcodeStyle,
+    BsbInterface, EditError, OpcodeDefinition, ProjectOpcodeStyle,
     instrument::{BSB, GenericInstrument},
     xml::{MAX_NODES, valid_text},
 };
@@ -104,6 +104,26 @@ pub struct ResourceOpcodeEdit {
     pub comments: String,
 }
 
+/// One validated value for a knob on a particular immutable library instrument.
+/// The widget ID alone cannot distinguish independent drafts of the same XML.
+#[derive(Clone, Debug)]
+pub struct ResourceKnobEdit {
+    owner: Weak<GenericInstrument>,
+    widget: String,
+    original: f64,
+    value: f64,
+}
+
+impl ResourceKnobEdit {
+    pub fn widget(&self) -> &str {
+        &self.widget
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+}
+
 struct EditableField {
     field: ResourceField,
     tag: &'static str,
@@ -149,7 +169,7 @@ impl Resource {
                 context.as_ref().map(|ctx| ctx.clock.as_ref()),
             );
         }
-        self.edited_root_xml(edits, &[])
+        self.edited_root_xml(edits, &[], &[])
     }
 
     /// Ordered private UDOs, including an empty list for a BSB with no definitions.
@@ -176,22 +196,62 @@ impl Resource {
         }
     }
 
+    /// Detached instrument controls, without any project routing destinations.
+    pub fn bsb_interface(&self) -> Result<Option<BsbInterface>, String> {
+        self.bsb_instrument()
+            .map(|instrument| instrument.control_interface(Vec::new()))
+            .transpose()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Capture a validated value at gesture completion. Keep the latest value
+    /// per widget and submit all fields against this same immutable resource.
+    pub fn bsb_knob_edit(&self, widget: &str, value: f64) -> Result<ResourceKnobEdit, String> {
+        let instrument = self
+            .bsb_instrument()
+            .ok_or("Knob editing requires a BlueSynthBuilder instrument.")?;
+        let original = instrument
+            .control_interface(Vec::new())
+            .and_then(|interface| interface.validate_knob(widget, value))
+            .map_err(|error| error.to_string())?;
+        Ok(ResourceKnobEdit {
+            owner: Arc::downgrade(instrument),
+            widget: widget.into(),
+            original,
+            value,
+        })
+    }
+
     /// Prepare root fields and private bodies together against one saved item.
     pub fn edited_xml_with_opcodes(
         &self,
         edits: &[(ResourceFieldKey, String)],
         opcodes: &[ResourceOpcodeEdit],
     ) -> Result<String, String> {
-        if opcodes.is_empty() {
-            return self.edited_xml(edits);
-        }
-        self.edited_root_xml(edits, opcodes)
+        self.edited_xml_with_bsb(edits, opcodes, &[])
     }
 
-    fn edited_instrument_xml(&self, opcodes: &[ResourceOpcodeEdit]) -> Result<String, String> {
+    /// Prepare a single checked library replacement, including pending UDOs and knobs.
+    pub fn edited_xml_with_bsb(
+        &self,
+        edits: &[(ResourceFieldKey, String)],
+        opcodes: &[ResourceOpcodeEdit],
+        knobs: &[ResourceKnobEdit],
+    ) -> Result<String, String> {
+        if opcodes.is_empty() && knobs.is_empty() {
+            return self.edited_xml(edits);
+        }
+        self.edited_root_xml(edits, opcodes, knobs)
+    }
+
+    fn edited_instrument_xml(
+        &self,
+        opcodes: &[ResourceOpcodeEdit],
+        knobs: &[ResourceKnobEdit],
+    ) -> Result<String, String> {
         let instrument = self
             .bsb_instrument()
-            .ok_or("Private UDO editing requires a BlueSynthBuilder instrument.")?;
+            .ok_or("Control and private UDO editing requires a BlueSynthBuilder instrument.")?;
         let owner = Arc::downgrade(instrument);
         let mut seen = BTreeSet::new();
         let mut candidate = instrument.as_ref().clone();
@@ -211,6 +271,23 @@ impl Resource {
                 .edit_body(target.index, &target.definition, &edit.code, &edit.comments)
                 .map_err(|error| format!("UDO {}: {error}", target.index + 1))?;
         }
+        let mut widgets = BTreeSet::new();
+        for edit in knobs {
+            if !owner.ptr_eq(&edit.owner) {
+                return Err("The selected knob belongs to another library draft.".into());
+            }
+            if !widgets.insert(edit.widget()) {
+                return Err("A knob was supplied more than once.".into());
+            }
+            // A loaded knob and its fixed parameter can legitimately differ.
+            // Returning to the displayed value must preserve both and the preset.
+            if edit.original == edit.value() {
+                continue;
+            }
+            candidate
+                .apply_library_knob(edit.widget(), edit.value())
+                .map_err(|error| error.to_string())?;
+        }
         let draft = Self(Payload::Instrument(Arc::new(candidate)));
         Ok(draft.editor_xml())
     }
@@ -219,6 +296,7 @@ impl Resource {
         &self,
         edits: &[(ResourceFieldKey, String)],
         opcodes: &[ResourceOpcodeEdit],
+        knobs: &[ResourceKnobEdit],
     ) -> Result<String, String> {
         let fields = self.editable_fields();
         let mut seen = BTreeSet::new();
@@ -239,13 +317,14 @@ impl Resource {
             }
         }
 
-        if changes.is_empty() && opcodes.is_empty() {
+        let structured = !opcodes.is_empty() || !knobs.is_empty();
+        if changes.is_empty() && !structured {
             return Ok(self.editor_xml());
         }
-        let mut xml = if opcodes.is_empty() {
-            self.editor_xml()
+        let mut xml = if structured {
+            self.edited_instrument_xml(opcodes, knobs)?
         } else {
-            self.edited_instrument_xml(opcodes)?
+            self.editor_xml()
         };
 
         // Only replace root leaves. Nested opcodes, presets, or widgets can
@@ -271,7 +350,7 @@ impl Resource {
         let candidate = Self::read(&xml, &source, &mut Vec::new())
             .map_err(|issue| format!("{} {}", issue.path, issue.message))?;
         let saved = candidate.editor_xml();
-        if !opcodes.is_empty() && xml != saved {
+        if structured && xml != saved {
             return Err("The edited BlueSynthBuilder instrument would change on reload.".into());
         }
         Ok(saved)

@@ -1,6 +1,8 @@
-//! Shared measured controls for Orchestra, Machine and project effect editors.
-//! Each binding uses a document-local key and a captured revision.
+//! Shared measured controls for Orchestra, Machine, effect and Library Item editors.
+//! Project bindings use a document-local key and captured revision. Detached
+//! resources are scoped to a single editor mount.
 mod designer;
+mod detached;
 mod field;
 mod gesture;
 mod layout;
@@ -24,6 +26,7 @@ use blue_data::project::{
     ArrangementEdit, BsbEdit, BsbInterface, EditError, EffectEdit, MachineEdit, MixerEdit,
     ProjectDocument, ProjectOperation, SoundObjectPatch,
 };
+pub(super) use detached::{DetachedKnobs, KnobAction, KnobRequest};
 use gesture::{Drag, Frame};
 use gpui_kit::{component::scroll::ScrollableElement, *};
 use layout::Layout;

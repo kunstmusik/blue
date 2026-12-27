@@ -257,6 +257,48 @@ struct DetachedAssignment {
     restore_as: ArrangementActionKind,
 }
 
+impl GenericInstrument {
+    pub(in crate::project) fn control_interface(
+        &self,
+        channels: Vec<String>,
+    ) -> Result<BsbInterface, EditError> {
+        let builder = self
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?;
+        builder.interface.root.projection(
+            &builder.parameters,
+            builder.presets.as_ref(),
+            channels,
+            builder.interface.grid(),
+        )
+    }
+
+    /// Only called on the unpublished library candidate. No project channels,
+    /// live parameters or Machine phase participate in this edit.
+    pub(in crate::project) fn apply_library_knob(
+        &mut self,
+        widget: &str,
+        value: f64,
+    ) -> Result<(), EditError> {
+        let builder = Arc::make_mut(
+            self.builder
+                .as_mut()
+                .ok_or(EditError::MissingBsbInstrument)?,
+        );
+        builder.interface.root.edit_controls(
+            &mut builder.parameters,
+            &mut builder.presets,
+            &[],
+            &BsbEdit::SetValue {
+                widget: widget.into(),
+                value,
+            },
+        )?;
+        Ok(())
+    }
+}
+
 impl ProjectDocument {
     /// Replacement keys for one instrument's graphic interface, in code-generation order.
     pub fn instrument_replacement_keys(
@@ -276,16 +318,7 @@ impl ProjectDocument {
     pub fn bsb_interface(&self, target: &str) -> Result<BsbInterface, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         let (_, _, voice) = locate_instrument(project, &self.document, &self.identities, target)?;
-        let builder = voice
-            .builder
-            .as_ref()
-            .ok_or(EditError::MissingBsbInstrument)?;
-        builder.interface.root.projection(
-            &builder.parameters,
-            builder.presets.as_ref(),
-            subchannels(project),
-            builder.interface.grid(),
-        )
+        voice.control_interface(subchannels(project))
     }
 
     /// Current controls for one BlueX7 instrument.

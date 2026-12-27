@@ -82,6 +82,26 @@ const nestedLibrarySynth =
   '<comments>Local voice oscillator</comments></udo>' +
   '</opcodeList>' +
   '</instrument>';
+function editedLibrarySynths() {
+  const loaded = readResourceXml('instrument', nestedLibrarySynth, {
+    kind: 'library',
+    label: 'Nested Synth',
+  });
+  assert.ok(loaded.ok, JSON.stringify(loaded.diagnostics));
+  const voice = loaded.value;
+  assert.equal(voice.updateWidgetValue('freq', 660), true);
+  const knob = voice.saveAsXML().toXml();
+  assert.match(knob, /<value>660<\/value>/);
+  assert.match(knob, /<parameter [^>]*name="freq"[^>]*value="660\.0"/);
+  assert.ok(knob.includes('<setting name="freq">ver2:440</setting>'));
+  const opcode = voice.getOpcodeList().getOpcode(0);
+  opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 2\nxout aSig');
+  opcode.setComments('Octave');
+  return [
+    ['instrument', knob],
+    ['instrument', voice.saveAsXML().toXml()],
+  ];
+}
 const inputs = [
   ['instrument', instrument],
   ['instrument', nestedLibrarySynth],
@@ -146,6 +166,7 @@ const inputs = [
   ...jmaskResources,
   ...rhinoResources,
   ...writerResources,
+  ...editedLibrarySynths(),
 ];
 
 export function resourceSuite(matches) {

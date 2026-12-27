@@ -118,6 +118,7 @@ impl Item {
         };
         let ticket = self.invalidate();
         self.sync_roll_ui(window, cx);
+        self.sync_knobs(window, cx);
         let close = cx.weak_entity();
         let cancel = close.clone();
         let reload = close.clone();

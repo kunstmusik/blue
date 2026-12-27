@@ -559,11 +559,12 @@ impl LibraryPanels {
                 self.user.focus_handle(cx)
             }
             PanelKey::ProjectSounds => self.project.focus_handle(cx),
-            _ => {
-                let item = self.item.read(cx);
-                item.roll_focus(window, cx)
+            _ => self.item.update(cx, |item, cx| {
+                // A frame reveal can precede its first render.
+                item.remount(window, cx);
+                item.surface_focus(window, cx)
                     .unwrap_or_else(|| item.focus.clone())
-            }
+            }),
         }
     }
 }

@@ -1,7 +1,7 @@
 use blue_data::project::{
     ArrangementEdit, BsbEdit, BsbInterface, BsbKind, BsbWidget, EditError, InstrumentClipboard,
-    MixerEdit, MixerTap, ProjectDocument, ProjectOpcodeEdit, ProjectOperation, Resource,
-    ResourceFieldKey, ResourceKind, ResourceOpcodeEdit, ResourceOrigin, ResourceSource,
+    MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOpcodeEdit, ProjectOperation,
+    Resource, ResourceFieldKey, ResourceKind, ResourceOpcodeEdit, ResourceOrigin, ResourceSource,
     read_resource_xml,
 };
 
@@ -663,6 +663,20 @@ fn extract_block<'a>(csd: &'a str, start_prefix: &str, end_marker: &str) -> &'a 
 }
 
 fn assert_two_copy_bsb_csd(csd: &str) {
+    let udo1 = extract_block(csd, "opcode VoiceTone,a,kik", "endop");
+    let udo2 = extract_block(csd, "opcode uniqueUDO0,a,kik", "endop");
+    assert!(udo1.contains("kFreq * iMult * 2"), "{udo1}");
+    assert!(udo2.contains("poscil kAmp, kFreq * iMult\n"), "{udo2}");
+    assert!(!udo2.contains("kFreq * iMult * 2"), "{udo2}");
+
+    assert_voice_calls(
+        csd,
+        ["VoiceTone", "1.5", "300", "0.16"],
+        ["uniqueUDO0", "1", "440", "0.12"],
+    );
+}
+
+fn assert_voice_calls(csd: &str, first: [&str; 4], second: [&str; 4]) {
     let mut inits = std::collections::HashMap::new();
     for line in csd.lines().map(str::trim) {
         if let Some((var, val)) = line.split_once(" init ")
@@ -675,15 +689,10 @@ fn assert_two_copy_bsb_csd(csd: &str) {
         }
     }
 
-    let udo1 = extract_block(csd, "opcode VoiceTone,a,kik", "endop");
-    let udo2 = extract_block(csd, "opcode uniqueUDO0,a,kik", "endop");
-    assert!(udo1.contains("kFreq * iMult * 2"), "{udo1}");
-    assert!(udo2.contains("poscil kAmp, kFreq * iMult\n"), "{udo2}");
-    assert!(!udo2.contains("kFreq * iMult * 2"), "{udo2}");
-
     let instr2 = extract_block(csd, "instr 2\t;Nested Synth", "endin");
     let instr3 = extract_block(csd, "instr 3\t;Nested Synth", "endin");
-    let check_call = |block: &str, opcode: &str, mult: &str, freq: &str, amp: &str| {
+    let mut variables = std::collections::HashSet::new();
+    let mut check_call = |block: &str, [opcode, mult, freq, amp]: [&str; 4]| {
         let line = block
             .lines()
             .map(str::trim)
@@ -699,10 +708,12 @@ fn assert_two_copy_bsb_csd(csd: &str) {
         assert_eq!(inits.get(args[0]).copied(), Some(freq), "freq arg {line}");
         assert_eq!(args[1], mult, "mult arg {line}");
         assert_eq!(inits.get(args[2]).copied(), Some(amp), "amp arg {line}");
-        assert_ne!(args[0], args[2]);
+        for var in [args[0], args[2]] {
+            assert!(variables.insert(var.to_owned()), "shared variable {var}");
+        }
     };
-    check_call(instr2, "VoiceTone", "1.5", "300", "0.16");
-    check_call(instr3, "uniqueUDO0", "1", "440", "0.12");
+    check_call(instr2, first);
+    check_call(instr3, second);
 }
 
 #[test]
@@ -879,28 +890,33 @@ fn detached_bsb_rejects_stale_repeated_and_invalid_edits_atomically() {
     assert_eq!(original.edited_xml(&[]).unwrap(), before);
 }
 
+fn transfer_study() -> ProjectDocument {
+    load(&STUDY.replace(
+        "<score>i1 0 0.5</score>",
+        "<score>i2 0.25 0.5\ni3 1 0.5</score>",
+    ))
+}
+
+fn paste_instrument(document: &mut ProjectDocument, xml: &str) -> ProjectChange {
+    let insert_after = Some(document.instrument_targets().last().unwrap().id.clone());
+    let clipboard = InstrumentClipboard::from_library_xml(xml).unwrap();
+    document
+        .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+            ArrangementEdit::Paste {
+                insert_after,
+                clipboard,
+            },
+        )))
+        .unwrap()
+        .unwrap()
+}
+
 #[test]
 fn detached_bsb_transfer_keeps_the_previous_voice_through_replay_and_reload() {
     let library = standalone(ResourceKind::Instrument, &nested_bsb_library_xml());
     let original = library.edited_xml(&[]).unwrap();
-    let mut document = load(&STUDY.replace(
-        "<score>i1 0 0.5</score>",
-        "<score>i2 0.25 0.5\ni3 1 0.5</score>",
-    ));
-    let paste = |document: &mut ProjectDocument, xml: &str| {
-        let insert_after = Some(document.instrument_targets().last().unwrap().id.clone());
-        let clipboard = InstrumentClipboard::from_library_xml(xml).unwrap();
-        document
-            .submit(ProjectOperation::Arrangement(document.arrangement_patch(
-                ArrangementEdit::Paste {
-                    insert_after,
-                    clipboard,
-                },
-            )))
-            .unwrap()
-            .unwrap()
-    };
-    paste(&mut document, &original);
+    let mut document = transfer_study();
+    paste_instrument(&mut document, &original);
     let one = save(&document);
     let edited = library
         .edited_xml_with_opcodes(
@@ -915,7 +931,7 @@ fn detached_bsb_transfer_keeps_the_previous_voice_through_replay_and_reload() {
     let saved = standalone(ResourceKind::Instrument, &edited);
     assert_eq!(saved.edited_xml(&[]).unwrap(), edited);
     assert_eq!(save(&document), one);
-    let transfer = paste(&mut document, &edited);
+    let transfer = paste_instrument(&mut document, &edited);
     let two = save(&document);
     let redo = document.replay(&transfer.inverse).unwrap();
     assert_eq!(save(&document), one);
@@ -962,6 +978,95 @@ fn detached_bsb_transfer_keeps_the_previous_voice_through_replay_and_reload() {
         assert!(
             extract_block(&csd, "instr 3\t;Nested Synth", "endin").contains("aTone uniqueUDO0 ")
         );
+    }
+}
+
+#[test]
+fn transferred_knob_revision_keeps_independent_bindings_and_recall_in_both_profiles() {
+    let library = standalone(ResourceKind::Instrument, &nested_bsb_library_xml());
+    let mut document = transfer_study();
+    paste_instrument(&mut document, &library.edited_xml(&[]).unwrap());
+    let one = save(&document);
+    let savepoint = document.history_state();
+    let knob = library.bsb_knob_edit("lib-freq-knob", 660.0).unwrap();
+    let revised = library.edited_xml_with_bsb(&[], &[], &[knob]).unwrap();
+    let transfer = paste_instrument(&mut document, &revised);
+    let two = save(&document);
+    let (first, second) = {
+        let targets = document.instrument_targets();
+        (targets[1].id.clone(), targets[2].id.clone())
+    };
+    assert_ne!(first, second);
+    let (old_ids, ..) = nested_bsb_state(&document.bsb_interface(&first).unwrap());
+    let (new_ids, ..) = nested_bsb_state(&document.bsb_interface(&second).unwrap());
+    let mut ids = std::collections::HashSet::new();
+    for id in old_ids.iter().chain(&new_ids) {
+        assert!(!NESTED_BSB_SOURCE_IDS.contains(&id.as_str()));
+        assert!(ids.insert(id), "duplicate ID {id}");
+    }
+
+    let check =
+        |project: &ProjectDocument, preset: Option<&str>, freq: f64, mult: usize, amp: f64| {
+            let targets = project.instrument_targets();
+            let old = project.bsb_interface(&targets[1].id).unwrap();
+            let new = project.bsb_interface(&targets[2].id).unwrap();
+            assert_eq!(old.selected_preset_id, None);
+            assert_eq!(new.selected_preset_id.as_deref(), preset);
+            assert_eq!(nested_bsb_state(&old), (old_ids.clone(), 440.0, 0, 0.12));
+            assert_eq!(nested_bsb_state(&new), (new_ids.clone(), freq, mult, amp));
+            for csd in [
+                project.to_disk_csd().unwrap(),
+                project.to_realtime_playback_csd().unwrap().csd_text,
+            ] {
+                let voice = extract_block(&csd, "opcode VoiceTone,a,kik", "endop");
+                assert!(voice.contains("poscil kAmp, kFreq * iMult\n"), "{voice}");
+                assert_voice_calls(
+                    &csd,
+                    ["VoiceTone", "1", "440", "0.12"],
+                    [
+                        "VoiceTone",
+                        ["1", "1.5"][mult],
+                        &freq.to_string(),
+                        &amp.to_string(),
+                    ],
+                );
+            }
+        };
+    check(&document, None, 660.0, 0, 0.12);
+    assert_ne!(document.history_state(), savepoint);
+    let redo = document.replay(&transfer.inverse).unwrap();
+    assert_eq!(document.history_state(), savepoint);
+    assert_eq!(save(&document), one);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(document.instrument_targets()[2].id, second);
+    assert_eq!(save(&document), two);
+    check(&load(&two), None, 660.0, 0, 0.12);
+
+    for (preset, freq, mult, amp) in [
+        ("preset-high", 300.0, 1, 0.16),
+        ("preset-base", 440.0, 0, 0.12),
+    ] {
+        let before = save(&document);
+        let recall = document
+            .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+                ArrangementEdit::Bsb {
+                    target: second.clone(),
+                    edit: BsbEdit::Recall {
+                        preset: preset.into(),
+                    },
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        check(&document, Some(preset), freq, mult, amp);
+        let after = save(&document);
+        let redo = document.replay(&recall.inverse).unwrap();
+        assert_eq!(save(&document), before);
+        document.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&document), after);
+        let reopened = load(&after);
+        assert_eq!(save(&reopened), after);
+        check(&reopened, Some(preset), freq, mult, amp);
     }
 }
 
@@ -1028,4 +1133,153 @@ fn effect_automation_snap_must_survive_canonical_reload() {
         assert_eq!(document.revision(), revision);
         assert_eq!(save(&document), before);
     }
+}
+
+#[test]
+fn detached_bsb_knobs_keep_nested_bindings_and_combine_with_text_and_opcodes() {
+    let xml = nested_bsb_library_xml();
+    let original = standalone(ResourceKind::Instrument, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    let interface = original.bsb_interface().unwrap().unwrap();
+    assert!(interface.channels.is_empty());
+    let (ids, ..) = nested_bsb_state(&interface);
+    let unchanged = original.bsb_knob_edit("lib-freq-knob", 440.0).unwrap();
+    assert_eq!(
+        original
+            .edited_xml_with_bsb(&[], &[], &[unchanged])
+            .unwrap(),
+        before
+    );
+    let freq = original.bsb_knob_edit("lib-freq-knob", 550.0).unwrap();
+    assert_eq!(freq.widget(), "lib-freq-knob");
+    assert_eq!(freq.value(), 550.0);
+    let amp = original.bsb_knob_edit("lib-amp-knob", 0.18).unwrap();
+    let voice = ResourceOpcodeEdit {
+        target: original.bsb_opcodes().unwrap().remove(0),
+        code: NESTED_BSB_VOICE_EDITED.into(),
+        comments: "Voice revision".into(),
+    };
+    let saved = original
+        .clone()
+        .edited_xml_with_bsb(
+            &[(ResourceFieldKey::Name, "Revised synth".into())],
+            &[voice],
+            &[amp, freq],
+        )
+        .unwrap();
+
+    // Compare the entire canonical resource, including untouched preset values,
+    // dropdown links and both fixed parameter values, with independently authored XML.
+    let expected = xml
+        .replace("Nested Synth", "Revised synth")
+        .replace(NESTED_BSB_VOICE_ORIGINAL, NESTED_BSB_VOICE_EDITED)
+        .replace("Local voice oscillator", "Voice revision")
+        .replace("<value>440</value>", "<value>550</value>")
+        .replace(r#"value="440""#, r#"value="550""#)
+        .replace("<value>0.12</value>", "<value>0.18</value>")
+        .replace(r#"value="0.12""#, r#"value="0.18""#);
+    assert_eq!(
+        saved,
+        standalone(ResourceKind::Instrument, &expected)
+            .edited_xml(&[])
+            .unwrap()
+    );
+    let reopened = standalone(ResourceKind::Instrument, &saved);
+    assert_eq!(reopened.edited_xml(&[]).unwrap(), saved);
+    assert_eq!(
+        nested_bsb_state(&reopened.bsb_interface().unwrap().unwrap()),
+        (ids, 550.0, 0, 0.18)
+    );
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+    assert_eq!(original.bsb_interface().unwrap().unwrap(), interface);
+}
+
+#[test]
+fn detached_bsb_knobs_reject_invalid_locked_and_foreign_targets_without_publication() {
+    let xml = nested_bsb_library_xml();
+    let original = standalone(ResourceKind::Instrument, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    let id = "lib-freq-knob";
+    for bad in [f64::NAN, f64::INFINITY, 199.0, 1001.0] {
+        assert!(original.bsb_knob_edit(id, bad).is_err());
+    }
+    for bad in ["lib-inner-group", "lib-mult-dd", "missing"] {
+        assert!(original.bsb_knob_edit(bad, 0.0).is_err());
+    }
+    let generic = standalone(
+        ResourceKind::Instrument,
+        r#"<instrument type="blue.orchestra.GenericInstrument"/>"#,
+    );
+    assert!(generic.bsb_interface().unwrap().is_none());
+    assert!(generic.bsb_knob_edit(id, 550.0).is_err());
+    let ambiguous = xml.replace(
+        "<objectName>mult</objectName>",
+        "<objectName>freq</objectName>",
+    );
+    let automated = xml.replacen(
+        r#"automationEnabled="false""#,
+        r#"automationEnabled="true""#,
+        1,
+    );
+    let disabled = xml.replacen("<automationAllowed>true", "<automationAllowed>false", 1);
+    let unbound = xml.replacen("<objectName>freq</objectName>", "<objectName/>", 1);
+    for locked in [ambiguous, automated, disabled, unbound] {
+        let item = standalone(ResourceKind::Instrument, &locked);
+        let canonical = item.edited_xml(&[]).unwrap();
+        assert!(item.bsb_knob_edit(id, 550.0).is_err());
+        assert_eq!(item.edited_xml(&[]).unwrap(), canonical);
+        let amp = item.bsb_knob_edit("lib-amp-knob", 0.2).unwrap();
+        let saved = item.edited_xml_with_bsb(&[], &[], &[amp]).unwrap();
+        let expected = locked
+            .replace("<value>0.12</value>", "<value>0.2</value>")
+            .replace(r#"value="0.12""#, r#"value="0.2""#);
+        assert_eq!(
+            saved,
+            standalone(ResourceKind::Instrument, &expected)
+                .edited_xml(&[])
+                .unwrap()
+        );
+    }
+    let foreign = standalone(ResourceKind::Instrument, &xml);
+    let knobs = [
+        original.bsb_knob_edit(id, 660.0).unwrap(),
+        foreign.bsb_knob_edit("lib-amp-knob", 0.16).unwrap(),
+    ];
+    let root = [(ResourceFieldKey::Name, "New name".into())];
+    let opcodes = [ResourceOpcodeEdit {
+        target: original.bsb_opcodes().unwrap().remove(0),
+        code: NESTED_BSB_VOICE_EDITED.into(),
+        comments: "Pending".into(),
+    }];
+    assert!(
+        original
+            .edited_xml_with_bsb(&root, &opcodes, &knobs)
+            .is_err()
+    );
+    assert!(
+        original
+            .edited_xml_with_bsb(&root, &opcodes, &[knobs[0].clone(), knobs[0].clone()])
+            .is_err()
+    );
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+}
+
+#[test]
+fn detached_bsb_return_to_original_preserves_independent_fixed_value() {
+    let xml = nested_bsb_library_xml().replace(r#"value="440""#, r#"value="480""#);
+    let original = standalone(ResourceKind::Instrument, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    let baseline = standalone(ResourceKind::Instrument, &nested_bsb_library_xml());
+    assert_ne!(baseline.edited_xml(&[]).unwrap(), before);
+    assert_eq!(
+        nested_bsb_state(&original.bsb_interface().unwrap().unwrap()).1,
+        440.
+    );
+    let unchanged = original.bsb_knob_edit("lib-freq-knob", 440.).unwrap();
+    assert_eq!(
+        original
+            .edited_xml_with_bsb(&[], &[], &[unchanged])
+            .unwrap(),
+        before
+    );
 }

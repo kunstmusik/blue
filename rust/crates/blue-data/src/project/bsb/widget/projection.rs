@@ -673,6 +673,27 @@ impl From<&Resolution> for BsbResolution {
 }
 
 impl BsbInterface {
+    pub(in crate::project) fn validate_knob(&self, id: &str, next: f64) -> Result<f64, EditError> {
+        let widget = find_widget(&self.widgets, id).ok_or(EditError::MissingBsbWidget)?;
+        let BsbKind::Knob {
+            min,
+            max,
+            value,
+            binding,
+            ..
+        } = &widget.kind
+        else {
+            return Err(EditError::InvalidBsbValue);
+        };
+        match binding.lock {
+            Some(BsbBindingLock::Ambiguous) => return Err(EditError::AmbiguousBsbBinding),
+            Some(BsbBindingLock::Automated) => return Err(EditError::BsbAutomation),
+            None if binding.manual_id().is_none() => return Err(EditError::InvalidBsbValue),
+            None => {}
+        }
+        super::performance::bounded(next, *min, *max).map(|_| *value)
+    }
+
     /// Resolve every scalar of a numeric gesture in widget order. An unbound,
     /// ambiguous, automated or nonnumeric component makes the edit ineligible.
     pub fn numeric_parameter_ids(&self, edit: &crate::project::BsbEdit) -> Option<Vec<&str>> {
@@ -734,7 +755,8 @@ impl BsbInterface {
 }
 
 impl BsbBinding {
-    fn manual_id(&self) -> Option<&str> {
+    /// A uniquely bound parameter that accepts manual control changes.
+    pub fn manual_id(&self) -> Option<&str> {
         (self.automation_allowed && !self.automation_enabled && self.lock.is_none())
             .then_some(self.parameter_id.as_deref())
             .flatten()

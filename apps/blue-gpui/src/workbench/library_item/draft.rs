@@ -1,6 +1,16 @@
 //! A library draft owns only detached buffers. A hidden dirty item keeps its
 //! baseline and typed values, never a GPUI input tied to an obsolete window.
+mod knobs;
 mod private;
+
+// Recreating an editor gives its controls new focus handles. Never turn
+// the next keystroke on a saved knob into a change to a different knob.
+enum SurfaceFocus {
+    Roll,
+    Interface,
+    Knob(String),
+}
+
 use super::{Content, Item, Origin, publish::ConflictKind};
 use crate::csound::{self, completion};
 use blue_data::project::{
@@ -16,6 +26,7 @@ use gpui_kit::{
     },
     *,
 };
+use knobs::Knobs;
 pub(super) use private::Private;
 use private::Snapshot;
 use std::sync::Arc;
@@ -29,6 +40,7 @@ pub(super) struct Parked {
     pub content: Content,
     values: Values,
     private: Snapshot,
+    knobs: Option<Knobs>,
     index: usize,
     roll: Option<ResourcePianoRoll>,
     roll_view: Option<super::roll_ui::RollView>,
@@ -43,11 +55,14 @@ pub(super) type Values = Vec<(Key, String)>;
 pub(super) struct Submission {
     pub(super) fields: Values,
     roll: Option<(String, u32)>,
+    knobs: Option<u32>,
     private: Snapshot,
 }
 
 pub(super) struct Draft {
     pub private: Option<Private>,
+    pub knobs: Option<Knobs>,
+    knob_mount: Option<knobs::Mount>,
     pub roll: Option<ResourcePianoRoll>,
     pub roll_view: Option<super::roll_ui::RollView>,
     pub kind: LibraryType,
@@ -154,6 +169,8 @@ impl Draft {
         }
         Self {
             private,
+            knobs: None,
+            knob_mount: None,
             roll: None,
             roll_view: None,
             kind: model
@@ -169,6 +186,29 @@ impl Draft {
             baseline,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn source_index(&self) -> Option<usize> {
+        self.index
+            .checked_sub(usize::from(self.roll.is_some() || self.knobs.is_some()))
+    }
+
+    fn last_tab(&self) -> usize {
+        self.long.len()
+            + usize::from(self.private.is_some())
+            + usize::from(self.roll.is_some() || self.knobs.is_some())
+    }
+
+    pub(super) fn generation(&self) -> Option<u32> {
+        self.roll
+            .as_ref()
+            .map(ResourcePianoRoll::generation)
+            .or_else(|| {
+                self.knobs
+                    .as_ref()
+                    .filter(|_| self.index == 0)
+                    .map(Knobs::generation)
+            })
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
@@ -209,6 +249,7 @@ impl Draft {
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.composing(cx)
             || self.private.as_ref().is_some_and(|p| p.dirty(cx))
+            || self.knobs.as_ref().is_some_and(Knobs::dirty)
             || self.roll.as_ref().is_some_and(ResourcePianoRoll::dirty)
             || self.baseline.iter().any(|(key, v)| {
                 if *key == Key::SoundRepeat && !self.repeat_active(cx) {
@@ -267,6 +308,7 @@ impl Draft {
         Submission {
             fields: self.values(cx),
             private: self.private_snapshot(cx),
+            knobs: self.knobs.as_ref().map(Knobs::generation),
             roll: self
                 .roll
                 .as_ref()
@@ -320,7 +362,7 @@ impl Item {
         if self.request != request
             || self.busy
             || draft.host != window.window_handle()
-            || !self.active_udo_editor(cx)
+            || !self.active_item_editor(cx)
             || draft.composing(cx)
             || draft.udo_style.is_none_or(|current| current == style)
         {
@@ -358,16 +400,16 @@ impl Item {
         cx: &App,
     ) -> Option<Vec<completion::Definition>> {
         let draft = self.draft.as_ref()?;
-        if self.busy || draft.host != window.window_handle() || !self.active_udo_editor(cx) {
+        if self.busy || draft.host != window.window_handle() || !self.active_item_editor(cx) {
             return None;
         }
         if let Some(private) = &draft.private
-            && draft.index == draft.long.len()
+            && draft.source_index() == Some(draft.long.len())
         {
             return (!private.comments && private.editor()?.entity_id() == source)
                 .then(|| private.scope());
         }
-        let (key, editor) = draft.long.get(draft.index)?;
+        let (key, editor) = draft.long.get(draft.source_index()?)?;
         if *key != Key::Code || editor.entity_id() != source {
             return None;
         }
@@ -389,7 +431,7 @@ impl Item {
         )
     }
 
-    fn active_udo_editor(&self, cx: &App) -> bool {
+    fn active_item_editor(&self, cx: &App) -> bool {
         let Some(owner) = self.owner.upgrade() else {
             return false;
         };
@@ -526,6 +568,9 @@ impl Item {
 
     fn park(&mut self, cx: &mut Context<Self>) {
         self.cancel_roll_ui(cx);
+        if let Some(draft) = &mut self.draft {
+            draft.retire_knobs(cx);
+        }
         let conflict = self.conflict_kind();
         if self.dirty(cx)
             && let Some(draft) = self.draft.take()
@@ -535,12 +580,62 @@ impl Item {
                 content,
                 values: draft.values(cx),
                 private: draft.private_snapshot(cx),
+                knobs: draft.knobs,
                 index: draft.index,
                 roll: draft.roll,
                 roll_view: draft.roll_view,
                 conflict,
             });
         }
+    }
+
+    fn remembered_focus(&self, window: &Window, cx: &App) -> Option<SurfaceFocus> {
+        if !self.surface_focus(window, cx)?.is_focused(window) {
+            return None;
+        }
+        if let Some(editor) = self.knob_editor() {
+            Some(
+                editor
+                    .read(cx)
+                    .focused_widget(window)
+                    .map_or(SurfaceFocus::Interface, |id| {
+                        SurfaceFocus::Knob(id.to_owned())
+                    }),
+            )
+        } else {
+            Some(SurfaceFocus::Roll)
+        }
+    }
+
+    fn restore_focus(&self, previous: Option<SurfaceFocus>, window: &mut Window, cx: &mut App) {
+        let Some(previous) = previous else { return };
+        let Some(draft) = &self.draft else { return };
+        if draft.host != window.window_handle() || draft.index != 0 {
+            return;
+        }
+        let focus = match previous {
+            SurfaceFocus::Roll => self.roll_focus(window, cx),
+            SurfaceFocus::Knob(id) if draft.knobs.is_some() => self
+                .knob_editor()
+                .and_then(|e| e.read(cx).widget_focus(&id))
+                .or_else(|| Some(self.focus.clone())),
+            SurfaceFocus::Interface if draft.knobs.is_some() => Some(self.focus.clone()),
+            _ => None,
+        };
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
+    }
+
+    pub(super) fn surface_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        self.roll_focus(window, cx).or_else(|| {
+            let draft = self.draft.as_ref()?;
+            (draft.host == window.window_handle() && draft.index == 0 && draft.knobs.is_some())
+                .then(|| {
+                    self.knob_focus(window, cx)
+                        .unwrap_or_else(|| self.focus.clone())
+                })
+        })
     }
 
     pub(super) fn switch(
@@ -572,7 +667,7 @@ impl Item {
         } else {
             self.mount(content, Vec::new(), 0, window, cx);
         }
-        if let Some(focus) = self.roll_focus(window, cx) {
+        if let Some(focus) = self.surface_focus(window, cx) {
             window.focus(&focus, cx);
         }
         true
@@ -597,7 +692,7 @@ impl Item {
             self.user
                 .update(cx, |tree, cx| tree.restore_preview_selection(Some(id), cx));
         }
-        if let Some(focus) = self.roll_focus(window, cx) {
+        if let Some(focus) = self.surface_focus(window, cx) {
             window.focus(&focus, cx);
         }
     }
@@ -621,22 +716,29 @@ impl Item {
             && !self.busy
             && d.host == window.window_handle()
             && !d.composing(cx)
-            && index <= d.long.len() + usize::from(d.roll.is_some() || d.private.is_some())
+            && index <= d.last_tab()
             && index != d.index
         {
             d.index = index;
-            if let Some(private) = &d.private {
-                let focus = if index == d.long.len() {
-                    private.editor().map(|e| e.focus_handle(cx))
+            if d.knobs.is_some() || d.private.is_some() {
+                let focus = if d.source_index() == Some(d.long.len()) {
+                    d.private
+                        .as_ref()
+                        .and_then(Private::editor)
+                        .map(|e| e.focus_handle(cx))
                 } else {
-                    d.long.get(index).map(|(_, e)| e.focus_handle(cx))
+                    d.source_index()
+                        .and_then(|i| d.long.get(i))
+                        .map(|(_, e)| e.focus_handle(cx))
                 };
                 self.invalidate();
+                self.sync_knobs(window, cx);
+                let focus = focus.or_else(|| self.surface_focus(window, cx));
                 window.focus(&focus.unwrap_or_else(|| self.focus.clone()), cx);
             } else if d.roll.is_some() {
                 self.invalidate();
                 self.sync_roll_ui(window, cx);
-                if let Some(focus) = self.roll_focus(window, cx) {
+                if let Some(focus) = self.surface_focus(window, cx) {
                     window.focus(&focus, cx);
                 }
             }
@@ -671,8 +773,27 @@ impl Item {
             };
             model.resource.piano_roll_draft(target).ok()
         });
+        let knobs = match (&content.origin, &content.model) {
+            (Origin::User { id, revision }, Some(model))
+                if model.node.as_ref().is_some_and(|node| {
+                    node.library_type == LibraryType::Instrument
+                        && node.id == *id
+                        && node.revision == *revision
+                }) =>
+            {
+                match model.resource.bsb_interface() {
+                    Ok(interface) => interface.map(Knobs::new),
+                    Err(error) => {
+                        self.notice = Some(format!("Interface unavailable. {error}"));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         self.restore(
             Parked {
+                knobs,
                 content,
                 values,
                 index,
@@ -693,25 +814,23 @@ impl Item {
             index,
             roll,
             roll_view,
+            knobs,
             private,
             conflict,
         } = parked;
-        let focused = self
-            .roll_editor()
-            .is_some_and(|editor| editor.read(cx).focus_handle().is_focused(window));
+        let focused = self.remembered_focus(window, cx);
         self.cancel_roll_ui(cx);
         self.draft = content.model.as_ref().map(|m| {
             let mut draft = Draft::new(m, values, private, index, window, cx);
-            draft.index = index
-                .min(draft.long.len() + usize::from(roll.is_some() || draft.private.is_some()));
+            draft.knobs = knobs;
             draft.roll = roll;
+            draft.index = index.min(draft.last_tab());
             draft.roll_view = roll_view;
             draft
         });
         self.display(content, window, cx);
-        if focused && let Some(focus) = self.roll_focus(window, cx) {
-            window.focus(&focus, cx);
-        }
+        self.sync_knobs(window, cx);
+        self.restore_focus(focused, window, cx);
         if let Some(kind) = conflict {
             self.note_library_conflict(kind, window, cx, false);
         }
@@ -737,19 +856,25 @@ impl Item {
             .roll_editor()
             .and_then(|editor| editor.read(cx).resource_view());
         let conflict = self.conflict_kind();
-        if let Some(draft) = self.draft.take()
+        // Capture before taking the draft. Both the Piano Roll and the
+        // Interface own their focus handles through the mounted document.
+        let focused = self.remembered_focus(window, cx);
+        if let Some(mut draft) = self.draft.take()
             && let Some(content) = self.content.take()
         {
+            draft.retire_knobs(cx);
             let state = Parked {
                 content,
                 values,
                 private: draft.private_snapshot(cx),
+                knobs: draft.knobs,
                 index: draft.index,
                 roll: draft.roll,
                 roll_view: view.or(draft.roll_view),
                 conflict,
             };
             self.restore(state, window, cx);
+            self.restore_focus(focused, window, cx);
         }
     }
 

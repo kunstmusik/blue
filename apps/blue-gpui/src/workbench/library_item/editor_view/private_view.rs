@@ -18,7 +18,7 @@ impl Item {
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
-        if draft.index != draft.long.len() || draft.composing(cx) {
+        if draft.source_index() != Some(draft.long.len()) || draft.composing(cx) {
             return;
         }
         let Some(private) = &mut draft.private else {

@@ -287,7 +287,12 @@ fn assert_no_source_ids(identity: &BsbIdentity) {
     }
 }
 
-fn verify_bsb_disk_wave(wave: &[u8]) {
+fn verify_bsb_disk_wave(
+    wave: &[u8],
+    frequencies: [usize; 2],
+    first_peak: std::ops::RangeInclusive<u16>,
+    peak_ratio: std::ops::RangeInclusive<f64>,
+) {
     let (rate, samples) = stereo_pcm16(wave);
     assert_eq!(rate, 32_000);
     assert!(
@@ -307,10 +312,11 @@ fn verify_bsb_disk_wave(wave: &[u8]) {
         );
     }
     let measure = |range: std::ops::Range<usize>,
-                   expected_crossings: usize,
+                   hz: usize,
                    peak_range: std::ops::RangeInclusive<u16>|
      -> (usize, u16) {
         let tone = &samples[range];
+        let expected_crossings = tone.len() * hz / rate as usize;
         let peak = tone.iter().map(|s| s.unsigned_abs()).max().unwrap();
         let crossings = tone
             .windows(2)
@@ -322,16 +328,17 @@ fn verify_bsb_disk_wave(wave: &[u8]) {
         );
         assert!(
             crossings.abs_diff(expected_crossings) <= 1,
-            "expected {expected_crossings} upward crossings, got {crossings}"
+            "expected {hz} Hz ({expected_crossings} upward crossings), got {crossings}"
         );
         (crossings, peak)
     };
-    let (crossings1, peak1) = measure(9600..22_400, 360, 4900..=5600);
-    let (crossings2, peak2) = measure(33_600..46_400, 176, 3600..=4300);
+    // The central 400 ms of each half-second note, starting at 0.25 and 1 s.
+    let (crossings1, peak1) = measure(9600..22_400, frequencies[0], first_peak);
+    let (crossings2, peak2) = measure(33_600..46_400, frequencies[1], 3600..=4300);
     let ratio = f64::from(peak1) / f64::from(peak2);
     assert!(
-        (1.25..=1.42).contains(&ratio),
-        "expected copy 1 / copy 2 peak ratio in 1.25..=1.42, got {ratio:.3} ({peak1}/{peak2})"
+        peak_ratio.contains(&ratio),
+        "expected copy 1 / copy 2 peak ratio in {peak_ratio:?}, got {ratio:.3} ({peak1}/{peak2})"
     );
     eprintln!(
         "Structured BSB WAV verified: frames={}, rate={rate}, copy1=(crossings={crossings1}, peak={peak1}), copy2=(crossings={crossings2}, peak={peak2}), ratio={ratio:.3}",
@@ -937,7 +944,12 @@ fn library_bsb_instrument_copies_presets_udos_reopen_and_render(cx: &mut TestApp
     wait_until(&mut view, "Structured BSB WAV was not published", || {
         wave.is_file()
     });
-    verify_bsb_disk_wave(&fs::read(&wave).unwrap());
+    verify_bsb_disk_wave(
+        &fs::read(&wave).unwrap(),
+        [900, 440],
+        4900..=5600,
+        1.25..=1.42,
+    );
     wait_for_render_worker(cx, &mut view);
     click(&mut view, "offline-dismiss");
     cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
@@ -950,6 +962,119 @@ fn library_bsb_instrument_copies_presets_udos_reopen_and_render(cx: &mut TestApp
     library.close().unwrap();
     crate::recents::flush(cx);
     cx.update(library_transfer::clear);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound 7 on a disposable profile and project"]
+fn library_bsb_saved_knob_only_changes_the_next_transfer_and_render(cx: &mut TestAppContext) {
+    use blue_data::project::{ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml};
+
+    let (dir, shell, mut view) = test_support::open_score(cx, &bsb_project_xml(), true);
+    let path = dir.path().join("score.blue");
+    cx.update(|cx| crate::recents::install_at(dir.path().join("recents.json"), cx));
+    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
+    let (mut library, _) = Client::open(&profile, Arc::default()).unwrap();
+    let root = library.get_root(LibraryType::Instrument).unwrap();
+    let node = library
+        .create_item(
+            LibraryType::Instrument,
+            &root.id,
+            BSB_LIBRARY_LABEL,
+            &bsb_library_payload(),
+        )
+        .unwrap();
+
+    // Use persisted item bytes for each detached transfer. Only Orchestra
+    // Paste publishes a project command. Neither note supplies a pitch p-field.
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    let paste = |view: &mut VisualTestContext, row, xml| {
+        let copy = Transfer::detached(node.library_type, node.display_name.clone(), xml);
+        view.update(|_, cx| library_transfer::copy(copy, cx));
+        orchestra_menu(view, row);
+        click(view, "orchestra-paste");
+    };
+    let original = library.get_item_payload(&node.id).unwrap();
+    assert_eq!(original.support_status, SupportStatus::Supported);
+    paste(&mut view, "instrument-0", original.payload_xml.clone());
+
+    let loaded = read_resource_xml(
+        &original.payload_xml,
+        &ResourceSource {
+            kind: ResourceKind::Instrument,
+            origin: ResourceOrigin::Library,
+            label: node.display_name.clone(),
+            id_prefix: "library".into(),
+        },
+    );
+    assert!(loaded.report.ok, "{:?}", loaded.report);
+    let resource = loaded.value.unwrap();
+    let (identity, freq, mult, amp) = bsb_controls(&resource.bsb_interface().unwrap().unwrap());
+    assert_eq!((freq, mult, amp), (440.0, 0, 0.12));
+    let edit = resource
+        .bsb_knob_edit(&identity.freq_widget, 660.0)
+        .unwrap();
+    let candidate = resource.edited_xml_with_bsb(&[], &[], &[edit]).unwrap();
+    let saved = library
+        .update_item(&node.id, node.revision, &node.display_name, &candidate)
+        .unwrap();
+    assert_eq!(saved.revision, node.revision + 1);
+    library.close().unwrap();
+    let (mut library, _) = Client::open(&profile, Arc::default()).unwrap();
+    let updated = library.get_item_payload(&node.id).unwrap();
+    assert_eq!(updated.support_status, SupportStatus::Supported);
+    assert_eq!(updated.payload_xml, candidate);
+    paste(&mut view, "instrument-1", updated.payload_xml);
+    library.close().unwrap();
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let (_, project) = workbench(&mut view);
+    cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::CloseWindow);
+    view.run_until_parked();
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    drop((shell, project));
+    cx.update(library_transfer::clear);
+
+    let mut view = welcome(cx);
+    click(&mut view, "welcome-open");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.run_until_parked();
+    let (_, project) = workbench(&mut view);
+    cx.read(|cx| {
+        let p = project.read(cx);
+        let doc = p.history().unwrap().document();
+        let [_, first, second] = p.instruments() else {
+            panic!("expected two transferred instruments");
+        };
+        for (row, assignment, hz) in [(first, "2", 440.0), (second, "3", 660.0)] {
+            assert_eq!(row.arrangement_id, assignment);
+            let interface = doc.bsb_interface(&row.id).unwrap();
+            assert!(interface.selected_preset_id.is_none());
+            let (identity, freq, mult, amp) = bsb_controls(&interface);
+            assert_no_source_ids(&identity);
+            assert_eq!((freq, mult, amp), (hz, 0, 0.12));
+            let opcodes = doc.instrument_opcode_state(&row.id).unwrap();
+            assert_eq!(opcodes.opcodes[0].code, VOICE_TONE_ORIGINAL);
+        }
+    });
+
+    let wave = dir.path().join("Library knob copies.wav");
+    render(cx, &mut view, &wave);
+    wait_until(&mut view, "Library knob WAV was not published", || {
+        wave.is_file()
+    });
+    verify_bsb_disk_wave(
+        &fs::read(&wave).unwrap(),
+        [440, 660],
+        3600..=4300,
+        0.99..=1.01,
+    );
+    wait_for_render_worker(cx, &mut view);
+    click(&mut view, "offline-dismiss");
+    crate::recents::flush(cx);
 }
 
 fn library_row_center(view: &mut VisualTestContext, id: &str) -> Point<Pixels> {

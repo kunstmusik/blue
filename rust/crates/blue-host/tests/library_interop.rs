@@ -349,3 +349,77 @@ fn reopen_library_voice() {
     check_instrument(&mut client, 3, "Nested Synth", "nested synth");
     client.close().unwrap();
 }
+
+fn library_synth(xml: &str) -> blue_data::project::Resource {
+    use blue_data::project::{ResourceOrigin, ResourceSource, read_resource_xml};
+    let source = ResourceSource {
+        kind: ResourceKind::Instrument,
+        origin: ResourceOrigin::Library,
+        label: "Nested Synth".into(),
+        id_prefix: "library".into(),
+    };
+    read_resource_xml(xml, &source).value.unwrap()
+}
+
+fn edit_knob(combined: bool) {
+    use blue_data::project::ResourceOpcodeEdit;
+
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 1);
+    let name = "Nested Synth";
+    let id = check_instrument(&mut client, 0, name, "nested synth");
+    let original = client.get_item_payload(&id).unwrap();
+    let voice = library_synth(&original.payload_xml);
+    let freq = "library-instrument-3-2";
+    let knob = voice.bsb_knob_edit(freq, 660.0).unwrap();
+    let opcode = combined.then(|| ResourceOpcodeEdit {
+        target: voice.bsb_opcodes().unwrap().remove(0),
+        code: "kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 2\nxout aSig".into(),
+        comments: "Octave".into(),
+    });
+    let xml = voice
+        .edited_xml_with_bsb(&[], opcode.as_slice(), &[knob])
+        .unwrap();
+    assert_eq!(xml, bsb(1, &id).payload_xml);
+    let reloaded = library_synth(&xml);
+    let unchanged = reloaded.bsb_knob_edit(freq, 660.0).unwrap();
+    assert_eq!(
+        reloaded
+            .edited_xml_with_bsb(&[], &[], &[unchanged])
+            .unwrap(),
+        xml
+    );
+
+    let saved = client.update_item(&id, 1, name, &xml).unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(matches!(
+        client.update_item(&id, 1, name, &original.payload_xml),
+        Err(Error::Rejected(message)) if message == "Stale revision"
+    ));
+    assert_eq!(client.get_snapshot().unwrap().content_revision, 2);
+    assert_eq!(check_instrument(&mut client, 1, name, "nested synth"), id);
+    client.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn edit_library_knob() {
+    edit_knob(false);
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn edit_library_knob_and_opcode() {
+    edit_knob(true);
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn reopen_library_knob() {
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 3);
+    let id = check_instrument(&mut client, 2, "Nested Synth", "nested synth");
+    let xml = client.get_item_payload(&id).unwrap().payload_xml;
+    assert_eq!(library_synth(&xml).save_xml(), xml);
+    client.close().unwrap();
+}

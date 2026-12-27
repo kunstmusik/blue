@@ -163,3 +163,27 @@ fn inserted_curves_are_independent_of_the_library_copy() {
     assert_eq!(parameters(&document, 1), original);
     assert_eq!(library.xml(), detached);
 }
+
+#[test]
+fn detached_bsb_edits_fixed_pan_without_quantizing_it_or_changing_curves() {
+    use blue_data::project::{ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml};
+    let source = ResourceSource {
+        kind: ResourceKind::Instrument,
+        origin: ResourceOrigin::Library,
+        label: "Swept".into(),
+        id_prefix: "swept".into(),
+    };
+    let read = |xml| read_resource_xml(xml, &source).value.unwrap();
+    let original = read(VOICE);
+    let before = original.edited_xml(&[]).unwrap();
+    assert!(original.bsb_knob_edit("gain-knob", 0.9).is_err());
+    let edit = original.bsb_knob_edit("pan-knob", 0.37).unwrap();
+    let result = original.edited_xml_with_bsb(&[], &[], &[edit]).unwrap();
+    let expected = VOICE
+        .replace("<value>0.25</value>", "<value>0.37</value>")
+        .replace(r#"value="0.25""#, r#"value="0.37""#);
+    assert_eq!(result, read(&expected).edited_xml(&[]).unwrap());
+    assert_eq!(read(&result).edited_xml(&[]).unwrap(), result);
+    assert!(result.contains(r#"bdresolution="0.05""#));
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+}

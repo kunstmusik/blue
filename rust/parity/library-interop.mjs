@@ -90,6 +90,8 @@ try {
   await historicalResources(electron);
   await libraryPianoRoll(electron);
   await libraryVoice(electron);
+  await libraryVoice(electron, 'edit_library_knob');
+  await libraryVoice(electron, 'edit_library_knob_and_opcode');
   await migration(electron);
   await unknown(electron);
   console.log('Live Electron ↔ Rust SQLite comparison passed');
@@ -588,7 +590,8 @@ async function unknown(electron) {
   }
 }
 
-async function libraryVoice(electron) {
+async function libraryVoice(electron, test = 'edit_library_voice') {
+  const knob = test !== 'edit_library_voice';
   const paths = profile();
   const client = await open(electron, paths);
   const displayName = 'Nested Synth';
@@ -616,7 +619,7 @@ async function libraryVoice(electron) {
     return expected;
   };
   try {
-    const original = record(0, instruments[0]);
+    const original = record(0, instruments[knob ? 1 : 0]);
     const item = await client.createItem({
       libraryType: 'instrument',
       parentId: (await client.getRoot('instrument')).id,
@@ -626,31 +629,47 @@ async function libraryVoice(electron) {
     const voice = read(original.payloadXml);
     const opcode = voice.getOpcodeList().getOpcode(0);
     assert.equal(opcode.getName(), 'VoiceTone');
-    voice.setComment('Library voice');
-    opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 3\nxout aSig');
-    opcode.setComments('Third harmonic');
-    record(1, voice.saveAsXML().toXml());
-    opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 4\nxout aSig');
-    opcode.setComments('Fourth harmonic');
-    const expected = record(2, voice.saveAsXML().toXml());
+    if (knob) {
+      const before = voice.saveAsXML().toXml();
+      assert.equal(voice.updateWidgetValue('freq', 660), true);
+      assert.equal(
+        voice.saveAsXML().toXml(),
+        before
+          .replace('<value>440</value>', '<value>660</value>')
+          .replace('value="440.0"', 'value="660.0"'),
+      );
+      if (test === 'edit_library_knob_and_opcode') {
+        opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 2\nxout aSig');
+        opcode.setComments('Octave');
+      }
+    } else {
+      voice.setComment('Library voice');
+      opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 3\nxout aSig');
+      opcode.setComments('Third harmonic');
+      record(1, voice.saveAsXML().toXml());
+      opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 4\nxout aSig');
+      opcode.setComments('Fourth harmonic');
+    }
+    const index = knob ? 1 : 2;
+    const expected = record(index, voice.saveAsXML().toXml());
 
-    run(paths, 'edit_library_voice');
+    run(paths, test);
     await assert.rejects(
       client.updateItem(item.id, item.revision, 'stale', original),
       /stale revision/i,
     );
-    assert.equal((await client.getSnapshot()).contentRevision, 3);
+    assert.equal((await client.getSnapshot()).contentRevision, index + 1);
     const node = await client.getNode(item.id);
-    assert.equal(node.revision, 3);
+    assert.equal(node.revision, index + 1);
     const stored = await client.getItemPayload(item.id);
     checkClassification(stored, expected);
     const reopened = read(stored.payloadXml);
     assert.equal(reopened.saveAsXML().toXml(), expected.payloadXml);
     reopened.getOpcodeList().getOpcode(0).setComments('Reviewed in Electron');
-    const revised = record(3, reopened.saveAsXML().toXml(), true);
+    const revised = record(index + 1, reopened.saveAsXML().toXml(), true);
     await client.updateItem(item.id, node.revision, displayName, revised);
   } finally {
     await client.close();
   }
-  run(paths, 'reopen_library_voice');
+  run(paths, knob ? 'reopen_library_knob' : 'reopen_library_voice');
 }

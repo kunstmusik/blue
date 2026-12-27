@@ -187,24 +187,7 @@ impl BsbSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [Subscription; 3] {
-        let view = cx.weak_entity();
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape"
-                && window.window_handle() == frame.host
-                && view.update(cx, |s, cx| s.cancel(cx)).unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        });
-        let blur = cx.on_blur(focus, window, |s, _, cx| {
-            s.cancel(cx);
-        });
-        let activation = cx.observe_window_activation(window, |s, w, cx| {
-            if !w.is_window_active() {
-                s.cancel(cx);
-            }
-        });
-        [escape, blur, activation]
+        guards(frame, focus, window, cx, Self::cancel)
     }
 
     pub(super) fn press_handler(
@@ -466,35 +449,71 @@ impl BsbSurface {
     }
 
     pub(super) fn capture(view: WeakEntity<Self>, window: &mut Window) {
-        let moves = view.clone();
-        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture
-                && moves.upgrade().is_some_and(|v| v.read(cx).dragging())
-            {
-                let _ = moves.update(cx, |s, cx| {
-                    if e.pressed_button == Some(MouseButton::Left) {
-                        s.advance(e.position, e.modifiers, false, window, cx);
-                    } else {
-                        s.cancel(cx);
-                    }
-                });
-            }
-        });
-        let up = view.clone();
-        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture
-                && e.button == MouseButton::Left
-                && up.upgrade().is_some_and(|v| v.read(cx).dragging())
-            {
-                let _ = up.update(cx, |s, cx| {
-                    s.advance(e.position, e.modifiers, true, window, cx)
-                });
-            }
-        });
-        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture {
-                let _ = view.update(cx, |s, cx| s.cancel(cx));
-            }
-        });
+        capture(view, window, Self::dragging, Self::advance, Self::cancel);
     }
+}
+
+pub(super) fn guards<T: 'static>(
+    frame: Frame,
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    cancel: fn(&mut T, &mut Context<T>) -> bool,
+) -> [Subscription; 3] {
+    let view = cx.weak_entity();
+    let escape = cx.intercept_keystrokes(move |event, window, cx| {
+        if event.keystroke.key == "escape"
+            && window.window_handle() == frame.host
+            && view.update(cx, cancel).unwrap_or(false)
+        {
+            cx.stop_propagation();
+        }
+    });
+    let blur = cx.on_blur(focus, window, move |s, _, cx| {
+        cancel(s, cx);
+    });
+    let activation = cx.observe_window_activation(window, move |s, w, cx| {
+        if !w.is_window_active() {
+            cancel(s, cx);
+        }
+    });
+    [escape, blur, activation]
+}
+
+pub(super) fn capture<T: 'static>(
+    view: WeakEntity<T>,
+    window: &mut Window,
+    dragging: fn(&T) -> bool,
+    advance: fn(&mut T, Point<Pixels>, Modifiers, bool, &mut Window, &mut Context<T>),
+    cancel: fn(&mut T, &mut Context<T>) -> bool,
+) {
+    let moves = view.clone();
+    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && moves.upgrade().is_some_and(|v| dragging(v.read(cx)))
+        {
+            let _ = moves.update(cx, |s, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    advance(s, e.position, e.modifiers, false, window, cx);
+                } else {
+                    cancel(s, cx);
+                }
+            });
+        }
+    });
+    let up = view.clone();
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture
+            && e.button == MouseButton::Left
+            && up.upgrade().is_some_and(|v| dragging(v.read(cx)))
+        {
+            let _ = up.update(cx, |s, cx| {
+                advance(s, e.position, e.modifiers, true, window, cx)
+            });
+        }
+    });
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            let _ = view.update(cx, cancel);
+        }
+    });
 }

@@ -10,7 +10,9 @@ mod editing;
 mod piano_roll;
 mod preview;
 mod sound_editing;
-pub use editing::{ResourceField, ResourceFieldKey, ResourceOpcode, ResourceOpcodeEdit};
+pub use editing::{
+    ResourceField, ResourceFieldKey, ResourceKnobEdit, ResourceOpcode, ResourceOpcodeEdit,
+};
 pub use piano_roll::ResourcePianoRoll;
 pub use preview::ResourcePreview;
 

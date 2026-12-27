@@ -63,6 +63,8 @@ Use the user tree’s context menu to create a folder, rename, duplicate, move, 
 
 Select a PianoRoll in the user library to edit notes in the **Notes** tab. It uses its own beat grid. Undo and Redo stay local while you work in that grid, even with no more edits to undo. Save updates the library entry only. Earlier copies in projects stay independent. If another window saved first, you can keep your draft open or reload the saved revision. A conflict never triggers an automatic retry.
 
+In a user BlueSynthBuilder instrument, open **Interface** to adjust a manually bound knob. Drag or use the keyboard. Escape cancels a drag. While the knob has focus, Undo and Redo stay with this item. Save writes the knob changes, instrument text and private opcode edits together. Revert reloads the saved item. Your current project and previously inserted copies keep their sound. Insert the saved instrument again to use the new values. Automated and unbound knobs and other control types are read-only here.
+
 For a user BlueSynthBuilder instrument, open **UDO** and select an existing declaration. Arrow keys select a row and Enter focuses its editor. **Code** and **Comments** belong to that declaration. The instrument’s own Comments tab is separate. Save publishes the changed instrument fields and all private code together. Revert discards them together. Names, signatures and order are read-only here. A project copy changes only when you explicitly edit that copy.
 
 Before closing, reverting or quitting, Blue counts the current editor and

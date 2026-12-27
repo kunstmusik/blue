@@ -22,6 +22,9 @@ pub(super) struct RollUi {
 impl super::LibraryPanels {
     pub(in crate::workbench) fn roll_layout_changed(&self, cx: &mut App) {
         // A tab can be hidden and restored before the next paint or focus change.
+        if let Some(editor) = self.item.read(cx).knob_editor() {
+            editor.update(cx, |editor, cx| editor.cancel(cx));
+        }
         if let Some(editor) = self.item.read(cx).roll_editor() {
             editor.update(cx, |editor, cx| editor.cancel_if_dock_changed(cx));
         }

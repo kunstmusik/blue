@@ -68,7 +68,8 @@ impl Item {
         let submitted = draft.submission(cx);
         let edits = submitted.fields.clone();
         let private_edits = draft.private_edits(&submitted);
-        // A private address is meaningful only against this exact payload.
+        let knob_edits = draft.knobs.as_ref().map(|k| k.edits()).unwrap_or_default();
+        // Knobs and private declarations belong to this exact payload.
         // Recheck bytes as well as revision before a user-initiated retry.
         let private_original = draft.private.as_ref().map(|_| content.xml.clone());
         let baseline = model.resource.clone();
@@ -95,6 +96,7 @@ impl Item {
         self.busy = true;
         self.notice = None;
         let request = self.invalidate();
+        self.sync_knobs(window, cx);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             if reload {
@@ -141,7 +143,7 @@ impl Item {
                 Some((xml, original)) => (xml, Some(original)),
                 None => (
                     baseline
-                        .edited_xml_with_opcodes(&edits, &private_edits)
+                        .edited_xml_with_bsb(&edits, &private_edits, &knob_edits)
                         .map_err(Error::Rejected)?,
                     private_original,
                 ),
@@ -258,6 +260,7 @@ impl Item {
                                         item.rebind_fields(Vec::new(), window, cx);
                                     } else {
                                         item.sync_roll_ui(window, cx);
+                                        item.sync_knobs(window, cx);
                                         cx.notify();
                                     }
                                     return acknowledged_mount.then_some(item.request);
@@ -269,6 +272,7 @@ impl Item {
                                             .into(),
                                     );
                                     item.sync_roll_ui(window, cx);
+                                    item.sync_knobs(window, cx);
                                     if !reload {
                                         item.note_library_conflict(ConflictKind::ChangedDuringSave,window, cx, false);
                                     }
@@ -312,6 +316,7 @@ impl Item {
                                 item.reload_failed = reload;
                                 item.notice = Some(error.to_string());
                                 item.sync_roll_ui(window, cx);
+                                item.sync_knobs(window, cx);
                                 if !reload && is_stale_item_save(&error) {
                                     item.note_library_conflict(ConflictKind::StaleRevision,window, cx, visible);
                                 }
@@ -379,6 +384,9 @@ impl Workbench {
         let request = request.clone();
         let writing = request.mutation.is_write();
         panels.item.update(cx, |item, cx| {
+            if let Some(editor) = item.knob_editor() {
+                editor.update(cx, |s, cx| s.cancel(cx));
+            }
             item.busy = true;
             cx.notify();
         });

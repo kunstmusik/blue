@@ -32,8 +32,7 @@ impl Item {
         self.request == request
             && !self.busy
             && self.draft.as_ref().is_some_and(|draft| {
-                draft.host == window.window_handle()
-                    && draft.roll.as_ref().map(|roll| roll.generation()) == generation
+                draft.host == window.window_handle() && draft.generation() == generation
             })
     }
 
@@ -66,12 +65,14 @@ impl Item {
             .map(|(_, editor)| editor);
         let request = self.request;
         let lock_actions = self.busy || draft.composing(cx);
-        let generation = draft.roll.as_ref().map(|roll| roll.generation());
-        let roll = generation.is_some();
-        let source_index = draft.index.checked_sub(usize::from(roll));
+        let generation = draft.generation();
+        let roll = draft.roll.is_some();
+        let structured = roll || draft.private.is_some() || draft.knobs.is_some();
+        let source_index = draft.source_index();
         let tabs = roll
             .then_some(("piano-roll", "Notes"))
             .into_iter()
+            .chain(draft.knobs.as_ref().map(|_| ("interface", "Interface")))
             .chain(
                 draft
                     .long
@@ -160,6 +161,33 @@ impl Item {
                     .filter(|_| source_index == Some(draft.long.len())),
                 |body, private| body.child(self.private_view(private, lock_actions, cx)),
             )
+            .when(draft.index == 0 && draft.knobs.is_some(), |body| {
+                body.child(
+                    div()
+                        .flex_none()
+                        .px(unit(8.))
+                        .py(unit(4.))
+                        .blue_text(TextRole::Callout)
+                        .text_color(rgb(palette::MUTED))
+                        // The canvas is hidden while busy. Keep its focus
+                        // inside the editor, including a read-only Interface.
+                        .track_focus(&if lock_actions {
+                            self.surface_focus(window, cx)
+                                .unwrap_or_else(|| self.focus.clone())
+                        } else {
+                            self.focus.clone()
+                        })
+                        .child(if self.busy {
+                            "Working…"
+                        } else {
+                            "Edit manual knobs here. Other controls are read only."
+                        }),
+                )
+                .when_some(
+                    self.knob_editor().filter(|_| !lock_actions),
+                    |body, editor| body.child(editor),
+                )
+            })
             .when_some(self.roll_editor(), |body, editor| {
                 body.child(
                     div()
@@ -243,9 +271,7 @@ impl Item {
             .overflow_hidden()
             .id(("library-editor-viewport", request))
             .debug_selector(|| "library-editor-viewport".into())
-            .when(roll || draft.private.is_some(), |viewport| {
-                viewport.overflow_scroll()
-            })
+            .when(structured, |viewport| viewport.overflow_scroll())
             .when_some(draft.private.as_ref(), |viewport, p| {
                 viewport.track_scroll(&p.viewport)
             })
@@ -289,11 +315,13 @@ impl Item {
                     .on_action(|_: &crate::UndoProject, _, cx| cx.stop_propagation())
                     .on_action(|_: &crate::RedoProject, _, cx| cx.stop_propagation())
             })
-            .when(roll || draft.private.is_some(), |root| {
+            .when(structured, |root| {
                 root.on_action(
                     cx.listener(move |item, _: &crate::SaveProject, window, cx| {
                         if item.editor_action_current(request, generation, window) {
-                            if item.roll_editor().is_some_and(|editor| {
+                            if item.knob_editor().is_some_and(|editor| {
+                                editor.update(cx, |editor, cx| editor.cancel(cx))
+                            }) || item.roll_editor().is_some_and(|editor| {
                                 editor.update(cx, |editor, cx| editor.cancel(cx))
                             }) {
                                 return;
@@ -318,11 +346,7 @@ impl Item {
 
     fn editor_toolbar(&self, dirty: bool, locked: bool, cx: &Context<Self>) -> Div {
         let request = self.request;
-        let generation = self
-            .draft
-            .as_ref()
-            .and_then(|d| d.roll.as_ref())
-            .map(|r| r.generation());
+        let generation = self.draft.as_ref().and_then(Draft::generation);
         let conflict = self.has_library_conflict();
         let status = if self.busy {
             "Working…"

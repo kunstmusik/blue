@@ -106,7 +106,7 @@ impl Studio {
             assert!(!item.busy);
             assert_eq!(item.dirty(cx), dirty, "{:?}", item.notice);
             let draft = item.draft.as_ref().unwrap();
-            assert_eq!(draft.index, draft.long.len());
+            assert_eq!(draft.source_index(), Some(draft.long.len()));
             let private = draft.private.as_ref().unwrap();
             assert_eq!((private.selected, private.comments), (selected, comments));
             let history = item.project.read(cx).history().unwrap();
@@ -305,7 +305,7 @@ fn composing_blocks_transition_then_float_and_dock_retire_old_inputs(cx: &mut Te
         });
         s.item.update(cx, |item, cx| {
             item.revert(window, cx);
-            item.select_tab(0, window, cx);
+            item.select_tab(1, window, cx);
             assert!(item.start_publish(false, window, cx).is_none());
         });
         old.update(cx, |input, cx| {
