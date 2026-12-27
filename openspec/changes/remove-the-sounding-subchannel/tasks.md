@@ -1,6 +1,6 @@
 ## Shared placement prerequisite
 
-- [ ] 0.1 Recheck the shared owner, ordered site and capacity contracts after 303a–303d. Rebase the scenarios on that implementation before adding gesture support.
+- [ ] 0.1 Recheck the shared owner, ordered site and capacity contracts after 303a–303f. Rebase the scenarios on that implementation before adding gesture support.
 
 ## Implementation
 

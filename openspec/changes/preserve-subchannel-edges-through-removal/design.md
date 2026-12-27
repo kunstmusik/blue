@@ -8,7 +8,7 @@ Exercise the running Score path on separate main output, incoming Pre and Post, 
 
 ## Dependency and checkpoint
 
-Resume after Phases 303a–303d. Express removal and restoration as a change to the common processor and strip owner graph. Do not add a special route for one delay. Preserve the original behavior scenarios while rebasing. Earlier unpublished experiments have no runtime verification and do not constitute support.
+Resume after Phases 303a–303f. Express removal and restoration as a change to the common processor and strip owner graph. Do not add a special route for one delay. Preserve the original behavior scenarios while rebasing. Earlier unpublished experiments have no runtime verification and do not constitute support.
 
 The reusable checks compare the entire before and after graph, identify stale writes by strip incarnation and confirm that a live processor remains reserved through its fade. Capture a held source, compare each output through the topology correction, then exercise Undo, Redo, control changes and replay. Reject old meter values on a recreated strip while preserving the Master and surviving lanes. An older draining owner and a newly installed owner fading in require distinct checks.
 

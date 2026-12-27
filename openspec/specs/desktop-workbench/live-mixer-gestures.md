@@ -6,7 +6,7 @@ This matrix starts from the Phase 256e baseline. The Electron column records sou
 
 ## Shared execution model
 
-Phases 303a–303d precede the remaining gestures. [Electron’s storage and site loop](../../../packages/blue-data/src/blue-data/csd-mixer-codegen.ts#L1198) and [the engine lifecycle](../../../docs/blue-engine.md#how-an-effect-moves-starts-and-retires) provide distinct comparisons for four aspects of each edit.
+Phases 303a–303f precede the remaining gestures. The host must resolve physical token order and cumulative Send offsets consistently before shared and Score playback can use the same operations. Admission rules remain specific to each writer. [Electron’s storage and site loop](../../../packages/blue-data/src/blue-data/csd-mixer-codegen.ts#L1198) and [the engine lifecycle](../../../docs/blue-engine.md#how-an-effect-moves-starts-and-retires) provide distinct comparisons for four aspects of each edit.
 
 | Aspect               | What to prove                                                                                                                                                                                             |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
