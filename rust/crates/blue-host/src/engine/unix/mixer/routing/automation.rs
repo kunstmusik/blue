@@ -1,0 +1,274 @@
+//! One worker owns both the route locks and the ordinary automation budget.
+//! Channel names stay private even after a successful install.
+use super::{DynamicMixerKind, Peer, Session};
+use crate::engine::{AutomationUpdate, Curve, DeliveryError, DeliveryResult, DynamicMixerControl};
+use blue_data::project::DynamicMixerTarget;
+use std::time::Instant;
+
+pub(super) struct Lanes {
+    supported: bool,
+    locked: Vec<DynamicMixerControl>,
+}
+
+impl Lanes {
+    pub(super) fn new(supported: bool) -> Self {
+        Self {
+            supported,
+            locked: Vec::new(),
+        }
+    }
+
+    // A gate receipt can refresh every handle. Compare complete target
+    // identities across receipts, but require a current Arc on every call.
+    pub(super) fn owns(&self, control: &DynamicMixerControl) -> bool {
+        self.locked
+            .iter()
+            .any(|held| held.target() == control.target())
+    }
+
+    pub(super) fn require_retained(&self, proposed: &[DynamicMixerTarget]) -> DeliveryResult {
+        if self
+            .locked
+            .iter()
+            .any(|held| !proposed.contains(held.target()))
+        {
+            return Err(DeliveryError::Rejected(
+                "Release Mixer automation before changing its routing owner.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn channel(
+        &self,
+        startup: &super::LiveMixerRoutingGraph,
+        control: &DynamicMixerControl,
+    ) -> Result<String, DeliveryError> {
+        if !self.supported {
+            return Err(DeliveryError::Unsupported);
+        }
+        let target = control.target();
+        let compiled = match target.kind {
+            DynamicMixerKind::Send => startup.sends.iter().any(|s| s.token == target.token),
+            _ => startup.strips.iter().any(|s| s.slot == target.token),
+        };
+        if compiled {
+            return Err(DeliveryError::Unsupported);
+        }
+        let field = match target.kind {
+            DynamicMixerKind::Send => "send",
+            DynamicMixerKind::Level => "level",
+            DynamicMixerKind::Pan => "pan",
+        };
+        Ok(format!(
+            "blue_route_{field}_{}_{}",
+            target.token, target.incarnation
+        ))
+    }
+
+    fn confirm(
+        &mut self,
+        control: DynamicMixerControl,
+        assigned: bool,
+        result: DeliveryResult,
+    ) -> DeliveryResult {
+        result?;
+        if !assigned {
+            self.locked.retain(|held| held.target() != control.target());
+        } else if !self.owns(&control) {
+            self.locked.push(control);
+        }
+        Ok(())
+    }
+}
+
+impl Peer<'_> {
+    pub(in crate::engine::unix) fn automate_route(
+        &mut self,
+        control: DynamicMixerControl,
+        curve: Option<Curve>,
+        deadline: Instant,
+    ) -> DeliveryResult {
+        let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
+        let result = session.automate(self, control, curve, deadline);
+        self.routing = Some(session);
+        result
+    }
+}
+
+// The ordinary catalog validates point counts, time ordering and finiteness.
+// Prevent extrapolation before the first point and rounding beyond the
+// admitted lane's limits even when every authored value is in range.
+fn validate_route_curve(target: &DynamicMixerTarget, curve: &Curve) -> DeliveryResult {
+    if curve.resolution != "-1" || curve.points.first().is_none_or(|&(time, _)| time != 0.) {
+        return Err(DeliveryError::InvalidInput(
+            "Mixer route automation requires continuous resolution and a point at time zero."
+                .into(),
+        ));
+    }
+    if curve
+        .points
+        .iter()
+        .any(|&(_, value)| !target.accepts(value))
+    {
+        return Err(DeliveryError::InvalidInput(
+            "Invalid Mixer automation amount.".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl Session {
+    fn automate(
+        &mut self,
+        peer: &mut Peer<'_>,
+        control: DynamicMixerControl,
+        curve: Option<Curve>,
+        deadline: Instant,
+    ) -> DeliveryResult {
+        let kind = self.confirmed_kind(&control)?;
+        let channel = self.automation.channel(&self.startup.graph, &control)?;
+        let target = control.target();
+        let assigned = curve.is_some();
+        let result = if let Some(curve) = curve {
+            validate_route_curve(target, &curve)?;
+            let installed = peer.automations.contains(&channel);
+            let entry = AutomationUpdate { channel, curve };
+            if installed {
+                peer.update_automations(&[entry], deadline)
+            } else {
+                peer.create_automations(&[entry], deadline)
+            }
+        } else {
+            if !self.automation.owns(&control) {
+                return Err(DeliveryError::Fenced);
+            }
+            // A definite restore refusal leaves the lock but no definition.
+            // Retrying release skips the acknowledged deletion. Reassignment
+            // creates a definition again. Ambiguous replies retire the peer.
+            peer.delete_automation(&channel, deadline)?;
+            self.write_confirmed(
+                peer,
+                target.token,
+                kind,
+                target.incarnation,
+                target.amount,
+                deadline,
+            )
+        };
+        self.automation.confirm(control, assigned, result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blue_data::project::{LiveMixerRouteSend, LiveMixerRoutingGraph};
+    use std::sync::Arc;
+
+    fn lane(kind: DynamicMixerKind) -> DynamicMixerControl {
+        DynamicMixerControl(Arc::new(DynamicMixerTarget {
+            owner: "test".into(),
+            parameter_id: "p".into(),
+            token: if kind == DynamicMixerKind::Send {
+                1024
+            } else {
+                3
+            },
+            incarnation: 42,
+            amount: 0.25,
+            kind,
+        }))
+    }
+
+    #[test]
+    fn route_curves_cannot_extrapolate_or_quantize_past_the_lane_limits() {
+        for kind in [
+            DynamicMixerKind::Send,
+            DynamicMixerKind::Level,
+            DynamicMixerKind::Pan,
+        ] {
+            let control = lane(kind);
+            let mut curve = Curve {
+                kind: crate::engine::CurveKind::Linear,
+                resolution: "-1".into(),
+                points: vec![(0., 0.), (2., 1.)],
+            };
+            validate_route_curve(control.target(), &curve).unwrap();
+            curve.points[0].0 = 1.;
+            assert!(validate_route_curve(control.target(), &curve).is_err());
+            curve.points[0].0 = 0.;
+            curve.resolution = "0.6".into();
+            assert!(validate_route_curve(control.target(), &curve).is_err());
+        }
+    }
+
+    #[test]
+    fn only_an_admitted_noncompiled_lane_gets_a_private_name() {
+        let mut graph = LiveMixerRoutingGraph {
+            ingress_epoch: 1,
+            strips: vec![],
+            sends: vec![],
+            chains: vec![],
+        };
+        let send = lane(DynamicMixerKind::Send);
+        assert!(matches!(
+            Lanes::new(false).channel(&graph, &send),
+            Err(DeliveryError::Unsupported)
+        ));
+        let lanes = Lanes::new(true);
+        assert_eq!(
+            lanes.channel(&graph, &send).unwrap(),
+            "blue_route_send_1024_42"
+        );
+        assert_eq!(
+            lanes.channel(&graph, &lane(DynamicMixerKind::Pan)).unwrap(),
+            "blue_route_pan_3_42"
+        );
+        assert_eq!(
+            lanes
+                .channel(&graph, &lane(DynamicMixerKind::Level))
+                .unwrap(),
+            "blue_route_level_3_42"
+        );
+        graph.sends.push(LiveMixerRouteSend {
+            token: 1024,
+            destination: 1,
+            incarnation: 1,
+            enabled: true,
+            amount: 0.5,
+            gate: 1.,
+        });
+        assert!(matches!(
+            lanes.channel(&graph, &send),
+            Err(DeliveryError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn refusal_and_incomplete_restore_never_unlock_or_retarget_a_lane() {
+        let mut lanes = Lanes::new(true);
+        let original = lane(DynamicMixerKind::Send);
+        let refreshed = lane(DynamicMixerKind::Send);
+        let declined = || Err(DeliveryError::Rejected("declined".into()));
+        assert!(lanes.confirm(original.clone(), true, declined()).is_err());
+        assert!(!lanes.owns(&original));
+        lanes.confirm(original.clone(), true, Ok(())).unwrap();
+        assert!(lanes.confirm(original.clone(), true, declined()).is_err());
+        assert!(lanes.confirm(original, false, declined()).is_err());
+        assert!(lanes.owns(&refreshed));
+        assert!(!lanes.owns(&lane(DynamicMixerKind::Pan)));
+        lanes
+            .require_retained(std::slice::from_ref(refreshed.target()))
+            .unwrap();
+        let mut replaced = refreshed.target().clone();
+        replaced.incarnation += 1;
+        assert!(lanes.require_retained(&[replaced]).is_err());
+        let mut renamed = refreshed.target().clone();
+        renamed.parameter_id.push('2');
+        assert!(lanes.require_retained(&[renamed]).is_err());
+        assert!(lanes.require_retained(&[]).is_err());
+        lanes.confirm(refreshed, false, Ok(())).unwrap();
+        lanes.require_retained(&[]).unwrap();
+    }
+}

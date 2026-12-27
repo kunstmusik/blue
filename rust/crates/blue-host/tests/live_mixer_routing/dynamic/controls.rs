@@ -146,6 +146,7 @@ fn balance_is_distinct_from_level_and_cannot_follow_a_reused_slot() {
     let mut audio = Capture::start(&doc, 1., false);
     let source = doc.mixer_snapshot().channels[0].id.clone();
     let mut previous: Option<DynamicMixerControl> = None;
+    let mut balanced = None;
     for i in 0..2 {
         edit(&mut doc, MixerEdit::AddSubchannel {});
         let room = doc.mixer_snapshot().channels[1].id.clone();
@@ -181,11 +182,159 @@ fn balance_is_distinct_from_level_and_cannot_follow_a_reused_slot() {
                 Err(DeliveryError::Fenced)
             ));
             sample(&mut audio, "replacement still centered", 1.);
+            let hold = || blue_host::engine::Curve {
+                kind: blue_host::engine::CurveKind::Linear,
+                resolution: "-1".into(),
+                points: vec![(0., 0.25), (10., 0.25)],
+            };
+            assert!(matches!(
+                audio.run.set_dynamic_mixer_automation(&old, Some(hold())),
+                Err(DeliveryError::Fenced)
+            ));
+            audio
+                .run
+                .set_dynamic_mixer_automation(pan, Some(hold()))
+                .unwrap();
+            let now = audio.run.state().unwrap().sample_frames;
+            balanced = Some(master_windows(&mut audio.run, now));
+            audio.run.set_dynamic_mixer_automation(pan, None).unwrap();
+            sample(&mut audio, "Balance released", 1.);
         }
         if i == 0 {
             edit(&mut doc, MixerEdit::RemoveSubchannel { target: room });
             audio.adopt(&doc, "removed", 1.);
         }
     }
+    audio.verify_with(|pcm| {
+        let rms = stereo_rms(pcm, balanced.unwrap());
+        for (lane, amplitude) in [0.16, 0.04].into_iter().enumerate() {
+            let expected = amplitude * level(-6.) / std::f64::consts::SQRT_2;
+            assert!((rms[lane] - expected).abs() < 1e-4, "Balance {rms:?}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn held_send_uses_the_running_clock_and_resumes_its_stored_amount() {
+    use blue_host::engine::{AutomationUpdate, Curve, CurveKind};
+    let mut doc = held(false);
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let dry = level(-6.);
+    let mut audio = Capture::start(&doc, dry, false);
+
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let tap = add_send(&mut doc, &source, MixerTap::Pre, &room, 0.25);
+    audio.adopt(&doc, "stored Send", dry + 0.25);
+    let send = binding(&audio, &tap);
+    let curve = |amount| Curve {
+        kind: CurveKind::Step,
+        resolution: "-1".into(),
+        // Already past the step at install. A restarted clock would
+        // produce silence on the wet path in the measured window.
+        points: vec![(0., 0.), (0.2, amount), (10., amount)],
+    };
+    audio
+        .run
+        .set_dynamic_mixer_automation(&send, Some(curve(0.5)))
+        .unwrap();
+    sample(&mut audio, "installed", dry + 0.5);
+    assert!(matches!(
+        audio.run.write_dynamic_mixer_control(&send, 0.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let name = format!(
+        "blue_route_send_{}_{}",
+        send.target().token,
+        send.target().incarnation
+    );
+    assert!(matches!(
+        audio.run.update_automations(vec![AutomationUpdate {
+            channel: name,
+            curve: curve(0.)
+        }]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    let delayed = Curve {
+        kind: CurveKind::Linear,
+        points: vec![(1., 0.), (2., 1.)],
+        ..curve(0.)
+    };
+    let quantized = Curve {
+        resolution: "0.6".into(),
+        ..curve(1.)
+    };
+    for invalid in [curve(1.1), delayed, quantized] {
+        assert!(matches!(
+            audio.run.set_dynamic_mixer_automation(&send, Some(invalid)),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            audio.run.write_dynamic_mixer_control(&send, 0.),
+            Err(DeliveryError::Rejected(_))
+        ));
+    }
+    sample(
+        &mut audio,
+        "refused curves preserve the installed amount",
+        dry + 0.5,
+    );
+    for muted in [true, false] {
+        edit(
+            &mut doc,
+            MixerEdit::SetChannelGates {
+                target: room.clone(),
+                muted: Some(muted),
+                solo: None,
+            },
+        );
+        audio
+            .run
+            .publish_current_routing_and_effect(
+                doc.live_mixer_routing_gates(&audio.startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+            .unwrap()
+            .unwrap();
+        sample(
+            &mut audio,
+            "Send across gate publication",
+            if muted { dry } else { dry + 0.5 },
+        );
+    }
+    assert!(matches!(
+        audio.run.set_dynamic_mixer_automation(&send, None),
+        Err(DeliveryError::Fenced)
+    ));
+    let send = binding(&audio, &tap);
+    assert!(matches!(
+        audio.run.write_dynamic_mixer_control(&send, 0.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let fader = binding(&audio, &room);
+    audio
+        .run
+        .set_dynamic_mixer_automation(&fader, Some(curve(-6.)))
+        .unwrap();
+    sample(&mut audio, "independent level", dry + 0.5 * level(-6.));
+    audio
+        .run
+        .set_dynamic_mixer_automation(&send, Some(curve(0.75)))
+        .unwrap();
+    sample(&mut audio, "updated", dry + 0.75 * level(-6.));
+    audio.run.set_dynamic_mixer_automation(&send, None).unwrap();
+    sample(&mut audio, "released", dry + 0.25 * level(-6.));
+    audio
+        .run
+        .set_dynamic_mixer_automation(&fader, None)
+        .unwrap();
+    sample(&mut audio, "restored level", dry + 0.25);
+    audio.run.write_dynamic_mixer_control(&send, 0.).unwrap();
+    assert!(matches!(
+        audio.run.set_dynamic_mixer_automation(&send, None),
+        Err(DeliveryError::Fenced)
+    ));
+    sample(&mut audio, "manual", dry);
     audio.verify();
 }

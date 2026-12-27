@@ -19,6 +19,7 @@ use std::{
     time::Instant,
 };
 
+mod automation;
 mod cold;
 mod private_gain;
 
@@ -170,6 +171,7 @@ pub(in crate::engine::unix) struct Session {
     effect: EffectChain,
     scoped_numeric: bool,
     capacity: RackCapacity,
+    automation: automation::Lanes,
 }
 
 impl Session {
@@ -185,6 +187,7 @@ impl Peer<'_> {
         &mut self,
         startup: Startup,
         mut state: EngineState,
+        route_automation: bool,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut effect = EffectChain::startup(&startup.initial);
@@ -257,6 +260,7 @@ impl Peer<'_> {
                     rate,
                     last_frame: None,
                     capacity: RackCapacity::default(),
+                    automation: automation::Lanes::new(route_automation),
                     effect,
                 });
                 return Ok(state);
@@ -431,6 +435,7 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    self.automation.require_retained(proposed.controls())?;
                     next_owners = Some(Box::new(proposed));
                 } else {
                     candidate
@@ -809,6 +814,29 @@ impl Session {
         }
     }
 
+    fn confirmed_kind(
+        &self,
+        control: &DynamicMixerControl,
+    ) -> Result<MixerRouteControlKind, DeliveryError> {
+        if !self.startup.controls.as_ref().is_some_and(|controls| {
+            controls
+                .iter()
+                .any(|current| Arc::ptr_eq(&current.0, &control.0))
+        }) {
+            return Err(DeliveryError::Fenced);
+        }
+        let target = control.target();
+        let kind = match target.kind {
+            DynamicMixerKind::Send => MixerRouteControlKind::Send,
+            DynamicMixerKind::Level => MixerRouteControlKind::Level,
+            DynamicMixerKind::Pan => MixerRouteControlKind::Pan,
+        };
+        if self.control_incarnation(target.token, kind) != Some(target.incarnation) {
+            return Err(DeliveryError::Fenced);
+        }
+        Ok(kind)
+    }
+
     fn write_control(
         &mut self,
         peer: &mut Peer<'_>,
@@ -827,12 +855,11 @@ impl Session {
                 (token, kind, incarnation)
             }
             RouteControl::Dynamic(control) => {
-                if !self.startup.controls.as_ref().is_some_and(|controls| {
-                    controls
-                        .iter()
-                        .any(|current| Arc::ptr_eq(&current.0, &control.0))
-                }) {
-                    return Err(DeliveryError::Fenced);
+                let kind = self.confirmed_kind(&control)?;
+                if self.automation.owns(&control) {
+                    return Err(DeliveryError::Rejected(
+                        "Mixer control is automated.".into(),
+                    ));
                 }
                 let target = control.target();
                 if !target.accepts(value) {
@@ -840,17 +867,21 @@ impl Session {
                         "Invalid dynamic mixer value.".into(),
                     ));
                 }
-                let kind = match target.kind {
-                    DynamicMixerKind::Send => MixerRouteControlKind::Send,
-                    DynamicMixerKind::Level => MixerRouteControlKind::Level,
-                    DynamicMixerKind::Pan => MixerRouteControlKind::Pan,
-                };
-                if self.control_incarnation(target.token, kind) != Some(target.incarnation) {
-                    return Err(DeliveryError::Fenced);
-                }
                 (target.token, kind, target.incarnation)
             }
         };
+        self.write_confirmed(peer, token, kind, incarnation, value, deadline)
+    }
+
+    fn write_confirmed(
+        &mut self,
+        peer: &mut Peer<'_>,
+        token: u16,
+        kind: MixerRouteControlKind,
+        incarnation: u64,
+        value: f64,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
         for attempt in 0..2 {
             let request = self
                 .request

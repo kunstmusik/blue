@@ -12,6 +12,15 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     let features = data["features"].as_array_mut().unwrap();
     features.push("live-mixer-v2".into());
     features.push("qualified-live-mixer-start-v1".into());
+    if matches!(
+        mode,
+        "routing-dynamic-preview" | "routing-dynamic-automation"
+    ) {
+        features.push("live-mixer-route-automation-v1".into());
+    }
+    if mode == "routing-dynamic-automation" {
+        features.push("live-mixer-route-automation-handoff-v1".into());
+    }
     if mode != "routing-old" {
         features.push("live-mixer-routing-v1".into());
     }
@@ -114,7 +123,10 @@ impl Script {
                     expected.strips[0].gate = 0.0;
                 }
                 assert_eq!(proposed_graph, graph_bytes(expected));
-            } else if matches!(mode, "routing-dynamic" | "routing-dynamic-preview") {
+            } else if matches!(
+                mode,
+                "routing-dynamic" | "routing-dynamic-preview" | "routing-dynamic-automation"
+            ) {
                 // The new return is third in authored order but occupies
                 // the fourth physical slot. Master must remain at slot 2.
                 assert_eq!(proposed_graph.len(), 2 + 4 * 37 + 2);
@@ -407,7 +419,10 @@ impl Script {
         let request = u64_at(8);
         let base = u64_at(16);
         let desired = u64_at(24);
-        if mode == "routing-dynamic-preview" {
+        if matches!(
+            mode,
+            "routing-dynamic-preview" | "routing-dynamic-automation"
+        ) {
             let fields = &rest[32..];
             assert_eq!((base, self.audible, desired), (1, 1, 1));
             assert_eq!(fields.len(), 27);
@@ -419,6 +434,10 @@ impl Script {
             );
             assert_eq!(fields[18], MixerRouteControlKind::Level as u8);
             let amount = f64::from_le_bytes(fields[19..27].try_into().unwrap());
+            if mode == "routing-dynamic-automation" {
+                assert_eq!(amount, 0.);
+                return control_receipt([8, 3][self.controls - 1], 1, request, desired);
+            }
             assert_eq!(amount, [-3., -9., 0., -6.][self.controls - 1]);
             let outcome = [3, 8, 3, 5][self.controls - 1];
             return control_receipt(outcome, if outcome == 5 { 2 } else { 1 }, request, desired);
@@ -1125,6 +1144,13 @@ fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_i
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+fn route_curve(value: f64) -> Curve {
+    Curve {
+        resolution: "-1".into(),
+        ..test_automation("", value).curve
+    }
+}
+
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn dynamic_denial_preserves_restore_handle_and_stale_response_never_retries() {
@@ -1147,6 +1173,12 @@ fn dynamic_denial_preserves_restore_handle_and_stale_response_never_retries() {
     let [level] = &*controls else {
         panic!("expected a single Subchannel")
     };
+    // The original automation feature alone cannot protect a handoff.
+    // Reject the install while retaining ordinary preview support.
+    assert!(matches!(
+        run.set_dynamic_mixer_automation(level, Some(route_curve(-6.))),
+        Err(DeliveryError::Unsupported)
+    ));
     run.write_dynamic_mixer_control(level, -3.).unwrap();
     assert!(matches!(
         run.write_dynamic_mixer_control(level, -9.),
@@ -1586,5 +1618,54 @@ fn routed_launcher_requires_both_feature_sets_before_creating_a_performer() {
         assert_eq!(fs::read(&trace).unwrap(), [9, 0x13]);
         assert_reaped(&trace);
     }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn refused_restore_keeps_automation_locked_and_retries_only_the_scoped_write() {
+    use blue_data::project::{MixerEdit, ProjectOperation};
+    let private = Private::new().unwrap();
+    let (mut run, mut doc, startup, trace) =
+        dynamic_session(&private, "routing-dynamic-automation");
+    doc.submit(ProjectOperation::Mixer(
+        doc.mixer_patch(MixerEdit::AddSubchannel {}),
+    ))
+    .unwrap()
+    .unwrap();
+    run.publish_current_routing_and_effect(
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        Arc::new(AtomicU32::new(doc.revision())),
+    )
+    .unwrap()
+    .unwrap();
+    let controls = run.confirmed_dynamic_routes().unwrap();
+    let level = &controls[0];
+    run.set_dynamic_mixer_automation(level, Some(route_curve(-6.)))
+        .unwrap();
+    assert!(matches!(
+        run.set_dynamic_mixer_automation(level, Some(route_curve(-3.))),
+        Err(DeliveryError::Rejected(_))
+    ));
+    assert!(matches!(
+        run.write_dynamic_mixer_control(level, -9.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    assert!(matches!(
+        run.set_dynamic_mixer_automation(level, None),
+        Err(DeliveryError::Rejected(_))
+    ));
+    assert!(matches!(
+        run.write_dynamic_mixer_control(level, -9.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    run.set_dynamic_mixer_automation(level, None).unwrap();
+    run.stop().unwrap();
+    let ops: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|c| matches!(c, 0x27 | 0x21 | 0x22 | 0x4c))
+        .collect();
+    assert_eq!(ops, [0x27, 0x21, 0x22, 0x4c, 0x4c]);
     fs::remove_dir_all(&private.dir).unwrap();
 }

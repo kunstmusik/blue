@@ -325,6 +325,15 @@ fn scripted_peer() {
                 writer = bytes[5..21].to_vec();
                 (0, Vec::new())
             }
+            0x27 | 0x22 | 0x21 if mode == "routing-dynamic-automation" => {
+                let body = &bytes[if code == 0x27 { 7 } else { 5 }..n];
+                assert!(body.starts_with(b"blue_route_level_3_"));
+                match code {
+                    0x27 => (0, vec![1, 0, 1, 0, 0, 0]),
+                    0x21 => (1, b"[AUTOMATION_BUSY] injected update refusal".to_vec()),
+                    _ => (0, Vec::new()),
+                }
+            }
             0x27 if mode.starts_with("automation-") => {
                 batch_creates += 1;
                 let count = u16::from_le_bytes([bytes[5], bytes[6]]);

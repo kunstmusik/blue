@@ -186,7 +186,8 @@ pub struct EngineProgram {
 }
 
 impl Curve {
-    fn projected(value: &blue_data::project::EngineAutomation, resolution: &str) -> Self {
+    /// Convert an engine projection without losing its decimal resolution.
+    pub fn projected(value: &blue_data::project::EngineAutomation, resolution: &str) -> Self {
         use blue_data::project::EngineCurve;
         Self {
             kind: match value.curve {
@@ -526,6 +527,7 @@ enum Delivery {
     Automations(Vec<AutomationUpdate>),
     Install(Vec<AutomationUpdate>),
     Remove(String),
+    RouteAutomation(DynamicMixerControl, Option<Curve>),
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1713,6 +1715,11 @@ impl EngineSession {
     ) -> Result<(), DeliveryError> {
         for entry in &entries {
             self.reject_pan_automation(&entry.channel)?;
+            if !self.automation_channels.contains(&entry.channel) {
+                return Err(DeliveryError::InvalidInput(
+                    "Expected a compiled automation of this pass.".into(),
+                ));
+            }
         }
         self.deliver(Delivery::Automations(entries))
     }
@@ -1928,6 +1935,20 @@ impl EngineSession {
     /// A fixed pass has no such targets. A dynamic pass can start empty.
     pub fn confirmed_dynamic_routes(&self) -> Option<Arc<[DynamicMixerControl]>> {
         self.dynamic_controls.clone()
+    }
+
+    /// Install or replace an elapsed-time curve on a confirmed, noncompiled
+    /// route of an ordinary Score. Curves must start at zero elapsed seconds
+    /// and use continuous resolution ("-1"). None releases the curve and restores the
+    /// stored amount. A refused restore keeps the lane locked for retry.
+    /// Submit in document order. A handle identifies an endpoint, not an
+    /// edit revision. Refresh handles after a routing publication.
+    pub fn set_dynamic_mixer_automation(
+        &mut self,
+        control: &DynamicMixerControl,
+        curve: Option<Curve>,
+    ) -> Result<(), DeliveryError> {
+        self.deliver(Delivery::RouteAutomation(control.clone(), curve))
     }
 
     /// Preview an acknowledged Send amount, new Subchannel level or Balance.

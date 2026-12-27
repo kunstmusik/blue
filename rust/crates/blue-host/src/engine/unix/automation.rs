@@ -20,6 +20,10 @@ pub(super) struct InstalledAutomations {
 }
 
 impl InstalledAutomations {
+    pub(super) fn contains(&self, channel: &str) -> bool {
+        self.definitions.contains_key(channel)
+    }
+
     pub(super) fn register(&mut self, entries: &[(&str, &Curve)], ids: Vec<u32>) {
         for (&(channel, curve), id) in entries.iter().zip(ids) {
             let points = curve.points.len();
