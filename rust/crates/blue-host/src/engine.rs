@@ -587,6 +587,34 @@ impl DynamicMixerControl {
     }
 }
 
+#[test]
+fn dynamic_balance_cannot_borrow_the_fader_domain_on_the_same_slot() {
+    use blue_data::project::{DynamicMixerKind, DynamicMixerTarget};
+    let control = |kind, parameter_id: &str, amount| {
+        DynamicMixerControl(Arc::new(DynamicMixerTarget {
+            owner: "room".into(),
+            parameter_id: parameter_id.into(),
+            token: 3,
+            incarnation: 7,
+            amount,
+            kind,
+        }))
+    };
+    let balance = control(DynamicMixerKind::Pan, "position", 0.5);
+    let fader = control(DynamicMixerKind::Level, "level", -6.);
+    for value in [0., 0.5, 1.] {
+        assert!(balance.target().accepts(value));
+    }
+    for value in [-1., 1.01, -96., 12.] {
+        assert!(!balance.target().accepts(value));
+        assert!(fader.target().accepts(value));
+    }
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!balance.target().accepts(value));
+        assert!(!fader.target().accepts(value));
+    }
+}
+
 type DynamicControls = Option<Arc<[DynamicMixerControl]>>;
 type RoutingReply = (Option<MixerApplied>, DynamicControls);
 
@@ -1800,7 +1828,7 @@ impl EngineSession {
         self.dynamic_controls.clone()
     }
 
-    /// Preview an acknowledged Send amount or newly installed return level.
+    /// Preview an acknowledged Send amount, fresh return level or Balance.
     /// Restore with the binding's committed amount. Never rebase a stale handle.
     pub fn write_dynamic_mixer_control(
         &mut self,

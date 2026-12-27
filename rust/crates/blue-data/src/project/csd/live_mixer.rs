@@ -15,9 +15,9 @@ pub use delay::LiveMixerDelay;
 pub use gain::LiveMixerGain;
 pub(in crate::project) use routing::Strips;
 pub use routing::{
-    DynamicMixerTarget, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding,
-    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingOwners,
-    LiveMixerRoutingStartup,
+    DynamicMixerKind, DynamicMixerTarget, LiveMixerRouteSend, LiveMixerRouteStrip,
+    LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
+    LiveMixerRoutingOwners, LiveMixerRoutingStartup,
 };
 use std::{fmt::Write, sync::Arc};
 

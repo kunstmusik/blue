@@ -65,11 +65,12 @@ impl Settings {
 
     pub(super) fn changes(
         &self,
-        after: &Self,
+        state: &EngineLiveState,
         generation: &Arc<()>,
         writes: &mut Vec<EngineManualValue>,
         deferred: &mut Option<LiveControlError>,
     ) {
+        let after = &state.pan;
         for (key, value) in &after.values {
             // Adding a strip is its own structural edit. Even with the same
             // name or slot it must never take a removed strip's writer.
@@ -77,7 +78,13 @@ impl Settings {
                 continue;
             }
             let Some((channel, _)) = after.ordinary.as_ref().and_then(|p| p.0.get(key)) else {
-                *deferred = Some(LiveControlError::Unsupported);
+                // A newly admitted Subchannel has a native Balance lane.
+                // Returning to that mode reuses the acknowledged route,
+                // without sending a mode change to a compiled strip.
+                if !matches!(key, Setting::Mode(id) if *value == 0. && state.routed_pans.contains_key(id))
+                {
+                    *deferred = Some(LiveControlError::Unsupported);
+                }
                 continue;
             };
             writes.push(EngineManualValue {

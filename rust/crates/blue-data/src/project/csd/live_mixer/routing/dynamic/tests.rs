@@ -94,7 +94,7 @@ fn fresh_return_uses_a_spare_slot_and_undo_starts_a_new_lifetime() {
     assert_eq!(added.sends[0].destination, 2);
     assert!(initial.controls().is_empty());
     let level = target(&owners, &destination);
-    assert!(!level.send);
+    assert_eq!(level.kind, DynamicMixerKind::Level);
     assert_eq!(
         level.parameter_id,
         doc.mixer_control_parameter_id(&destination, None).unwrap()
@@ -111,7 +111,7 @@ fn fresh_return_uses_a_spare_slot_and_undo_starts_a_new_lifetime() {
     let (removed, retired) = resolve(&doc, &startup, &owners);
     assert_eq!(removed.strips, startup.graph.strips);
     assert_eq!(retired.controls().len(), 1);
-    assert!(retired.controls()[0].send);
+    assert_eq!(retired.controls()[0].kind, DynamicMixerKind::Send);
     assert_eq!(removed.sends[0].destination, 1);
     assert_eq!(removed.sends[0].incarnation, added.sends[0].incarnation);
     let redo = doc.replay(&removal.inverse).unwrap();
@@ -134,7 +134,12 @@ fn independent_duplicates_reorder_and_move_between_taps_and_strips() {
     let source = &doc.mixer_snapshot().channels[0];
     let original = source.post[0].id.clone();
     assert_eq!(owners.controls().len(), 2);
-    assert!(owners.controls().iter().all(|t| t.send));
+    assert!(
+        owners
+            .controls()
+            .iter()
+            .all(|t| t.kind == DynamicMixerKind::Send)
+    );
     let compiled = target(&owners, &original).clone();
     assert_eq!(compiled.token, 1024);
     assert_eq!(

@@ -6704,3 +6704,13 @@ The desktop SHALL retain existing control and history behavior for compiled ster
 - **WHEN** a composer operates an existing panner, edits a route and undoes or redoes a panner change
 - **THEN** the held signal follows supported operations without restarting playback
 - **AND** unsupported shapes and changes of the global enable setting retain an honest replay indication
+
+### Requirement: Edit fresh Balance during playback
+
+The workbench SHALL use the current committed Balance value for cancellation and the current owner for preview and history.
+
+#### Scenario: Drag and restore a Subchannel
+
+- **WHEN** the composer drags Balance, cancels, commits another value and undoes that edit
+- **THEN** previews and commits follow the same sounding Subchannel and a cancelled gesture leaves no history entry
+- **AND** unsupported fresh Stereo or Dual Pan targets wait for replay

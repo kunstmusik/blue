@@ -38,8 +38,8 @@ mod coordinate;
 mod csd;
 mod csound_import;
 pub use csd::{
-    DynamicMixerTarget, LiveMixerCandidate, LiveMixerDelay, LiveMixerGain, LiveMixerInput,
-    LiveMixerLane, LiveMixerProcessor, LiveMixerRouteSend, LiveMixerRouteStrip,
+    DynamicMixerKind, DynamicMixerTarget, LiveMixerCandidate, LiveMixerDelay, LiveMixerGain,
+    LiveMixerInput, LiveMixerLane, LiveMixerProcessor, LiveMixerRouteSend, LiveMixerRouteStrip,
     LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
     LiveMixerRoutingOwners, LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
 };

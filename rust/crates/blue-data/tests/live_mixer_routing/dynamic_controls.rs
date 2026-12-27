@@ -272,7 +272,7 @@ fn panned_dynamic_companions_keep_the_compiled_dsp_and_manual_writers() {
 }
 
 #[test]
-fn panned_dynamic_new_returns_are_neutral_until_replay() {
+fn panned_dynamic_new_returns_refuse_uncompiled_modes_and_width() {
     use blue_data::project::{MixerPanControl, MixerPanMode};
     let mut doc = load(PROJECT, "pan");
     mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
@@ -310,11 +310,6 @@ fn panned_dynamic_new_returns_are_neutral_until_replay() {
         },
         MixerEdit::SetPanValue {
             target: room.clone(),
-            control: MixerPanControl::Position,
-            value: 0.25,
-        },
-        MixerEdit::SetPanValue {
-            target: room.clone(),
             control: MixerPanControl::Width,
             value: 0.5,
         },
@@ -324,5 +319,165 @@ fn panned_dynamic_new_returns_are_neutral_until_replay() {
         assert!(startup.installed_controls(&plan, &doc).is_ok());
         doc.replay(&change.inverse).unwrap();
         assert!(doc.live_mixer_routing_update(&startup).is_ok());
+    }
+}
+
+#[test]
+fn fresh_balance_and_level_share_a_slot_but_not_a_writer() {
+    use blue_data::project::{DynamicMixerKind, MixerPanControl};
+    let mut doc = load(PROJECT, "balance");
+    mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let fresh = startup
+        .csd_text
+        .split_once("aBlueReturn_0 blueMixerRouteRead")
+        .unwrap()
+        .1;
+    let (taps, panned) = fresh
+        .split_once("aBlueReturn_0 *= min(1, 2 * (1 - kBlueRoutePan))")
+        .unwrap();
+    assert_eq!(taps.matches("blueMixerRouteSend").count(), 2);
+    assert!(
+        panned
+            .find("aBlueReturn_1 *= min(1, 2 * kBlueRoutePan)")
+            .unwrap()
+            < panned.find("aBlueReturn_0 *= kBlueRouteGate").unwrap()
+    );
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let pan = doc
+        .mixer_control_parameter_id(&room, Some(MixerPanControl::Position))
+        .unwrap()
+        .to_owned();
+    let level = doc
+        .mixer_control_parameter_id(&room, None)
+        .unwrap()
+        .to_owned();
+    let width = doc
+        .mixer_control_parameter_id(&room, Some(MixerPanControl::Width))
+        .unwrap();
+    assert_ne!(pan, level);
+    let initial = startup.live_state(&plan, &doc).unwrap();
+    assert!(initial.dynamic_preview(&room, &level, -7.));
+    assert!(!initial.dynamic_preview(&room, width, 0.5));
+    assert!(!initial.dynamic_preview(&source(&doc, 0), &pan, 0.5));
+    for value in [-7., -0.001, 1.001, f64::INFINITY, f64::NAN] {
+        assert!(!initial.dynamic_preview(&room, &pan, value));
+    }
+    let mut owners = startup.dynamic_owners().unwrap();
+    assert!(owners.controls().is_empty());
+    for value in [0.5, 0., 1., 0.25] {
+        if value != 0.5 {
+            mix(
+                &mut doc,
+                MixerEdit::SetPanValue {
+                    target: room.clone(),
+                    control: MixerPanControl::Position,
+                    value,
+                },
+            );
+        }
+        let state = startup.installed_controls(&plan, &doc).unwrap();
+        assert!(state.dynamic_preview(&room, &pan, value));
+        assert!(state.manual_preview(&room, &pan, value).is_err());
+        let update = initial.update_to(&state).unwrap();
+        assert!(
+            update.deferred.is_none() && update.values.is_empty(),
+            "{update:?}"
+        );
+        let mut candidate = doc.live_mixer_routing_update(&startup).unwrap();
+        owners = candidate.resolve_dynamic(&owners, 8, 8).unwrap();
+        let graph = candidate.graph();
+        assert!(graph.valid_dynamic_layout());
+        assert_eq!(graph.strips[1].pan, value);
+        assert_eq!(owners.controls().len(), 2);
+        for target in owners.controls() {
+            assert_eq!(target.owner, room);
+            assert_eq!(target.token, graph.strips[1].slot);
+            assert_eq!(target.incarnation, graph.strips[1].incarnation);
+            let (id, expected) = match target.kind {
+                DynamicMixerKind::Pan => (&pan, value),
+                DynamicMixerKind::Level => (&level, graph.strips[1].level_db),
+                DynamicMixerKind::Send => unreachable!(),
+            };
+            assert_eq!(&target.parameter_id, id);
+            assert_eq!(target.amount, expected);
+        }
+        assert_ne!(owners.controls()[0].kind, owners.controls()[1].kind);
+    }
+    let removal = mix(
+        &mut doc,
+        MixerEdit::RemoveSubchannel {
+            target: room.clone(),
+        },
+    );
+    let retired = doc
+        .live_mixer_routing_update(&startup)
+        .unwrap()
+        .resolve_dynamic(&owners, 8, 8)
+        .unwrap();
+    assert!(retired.controls().is_empty());
+    doc.replay(&removal.inverse).unwrap();
+    let restored = doc
+        .live_mixer_routing_update(&startup)
+        .unwrap()
+        .resolve_dynamic(&retired, 8, 8)
+        .unwrap();
+    let revived = restored
+        .controls()
+        .iter()
+        .find(|t| t.kind == DynamicMixerKind::Pan)
+        .unwrap();
+    assert_eq!(revived.parameter_id, pan);
+    assert_eq!(revived.amount, 0.25);
+    assert_ne!(revived.incarnation, owners.controls()[0].incarnation);
+}
+
+#[test]
+fn switching_back_to_a_routed_balance_is_not_deferred() {
+    use blue_data::project::{MixerPanControl, MixerPanMode};
+    for mode in [MixerPanMode::StereoPan, MixerPanMode::DualPan] {
+        let mut doc = load(PROJECT, "restore balance");
+        mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+        mix(&mut doc, MixerEdit::AddSubchannel {});
+        let room = doc.mixer_snapshot().channels[1].id.clone();
+        let installed = startup.installed_controls(&plan, &doc).unwrap();
+        mix(
+            &mut doc,
+            MixerEdit::SetPanMode {
+                target: room.clone(),
+                mode,
+            },
+        );
+        mix(
+            &mut doc,
+            MixerEdit::SetPanValue {
+                target: room.clone(),
+                control: MixerPanControl::Position,
+                value: 0.25,
+            },
+        );
+        assert!(doc.live_mixer_routing_update(&startup).is_err());
+        let waiting = startup.installed_controls(&plan, &doc).unwrap();
+        assert_eq!(
+            installed.update_to(&waiting).unwrap().deferred,
+            Some(LiveControlError::Unsupported)
+        );
+        mix(
+            &mut doc,
+            MixerEdit::SetPanMode {
+                target: room,
+                mode: MixerPanMode::Balance,
+            },
+        );
+        let qualified = startup.installed_controls(&plan, &doc).unwrap();
+        let update = waiting.update_to(&qualified).unwrap();
+        assert_eq!(update.deferred, None);
+        assert!(update.values.is_empty());
+        let next = doc.live_mixer_routing_update(&startup).unwrap();
+        assert_eq!(next.graph().strips[1].pan, 0.25);
     }
 }

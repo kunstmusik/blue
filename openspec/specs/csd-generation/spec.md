@@ -1099,3 +1099,13 @@ A supported stereo Score with compiled pan controls SHALL preserve its existing 
 
 - **WHEN** a new route requires a writer the pass did not compile or cannot authorize
 - **THEN** the unsupported change is deferred without substituting a different stereo mode
+
+### Requirement: Balance a new Subchannel
+
+The panned dynamic Mixer SHALL apply stereo Balance on an eligible new Subchannel after its Post chain and before its output gate and meter. Unpanned playback and ordinary CSD MUST remain unchanged.
+
+#### Scenario: Independent stereo endpoints
+
+- **WHEN** Balance moves from center to either endpoint
+- **THEN** the retained side has unity gain and the opposite side reaches silence without crossing lanes
+- **AND** the Subchannel's Pre and Post Sends are unchanged

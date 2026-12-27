@@ -150,15 +150,15 @@ impl Startup {
             return Err(error("Replay to change Mixer panning enablement."));
         }
         // Panned startup has no returns. All later submixes use the
-        // generic return path, which currently has no panner writers.
+        // generic path, which has a single Balance coordinate.
         if self.panning
             && mixer
                 .subs
                 .iter()
-                .any(|ch| ch.mode != "balance" || ch.values[1..] != [0.5, 1., 0., 1.])
+                .any(|ch| ch.mode != "balance" || ch.values[2..] != [1., 0., 1.])
         {
             return Err(error(
-                "A new Subchannel needs centered Balance with default pan controls. Replay to use its panner.",
+                "A new Subchannel needs Balance with default width and dual controls. Replay to use its panner.",
             ));
         }
         let graph = project_graph(mixer, true, true)?;
@@ -269,6 +269,14 @@ struct Owner {
 
 type Bank = HashMap<NodeId, Owner>;
 
+/// Level and Balance share a strip slot but have independent write lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DynamicMixerKind {
+    Send,
+    Level,
+    Pan,
+}
+
 /// An immutable manual control in one resolved graph. The host still
 /// validates the same owner, parameter, kind and lifetime before writing.
 #[derive(Debug, Clone, PartialEq)]
@@ -278,21 +286,24 @@ pub struct DynamicMixerTarget {
     /// Send token or physical return slot.
     pub token: u16,
     pub incarnation: u64,
-    /// Confirmed Send amount or return fader value in dB.
+    /// Confirmed Send amount, return level (dB) or Balance (0 to 1).
     pub amount: f64,
-    pub send: bool,
+    pub kind: DynamicMixerKind,
 }
 
 impl DynamicMixerTarget {
     /// Motion stays in the domain authorized on acquisition. The captured
     /// target is immutable until the gesture is cancelled or superseded.
     pub fn accepts(&self, value: f64) -> bool {
-        preview_range(self.send).contains(&value)
+        preview_range(self.kind).contains(&value)
     }
 }
 
-fn preview_range(send: bool) -> std::ops::RangeInclusive<f64> {
-    if send { 0.0..=1.0 } else { -96.0..=12.0 }
+fn preview_range(kind: DynamicMixerKind) -> std::ops::RangeInclusive<f64> {
+    match kind {
+        DynamicMixerKind::Send | DynamicMixerKind::Pan => 0.0..=1.0,
+        DynamicMixerKind::Level => -96.0..=12.0,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -301,7 +312,7 @@ struct Binding {
     owner: String,
     parameter_id: String,
     amount: f64,
-    send: bool,
+    kind: DynamicMixerKind,
 }
 
 fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Binding> {
@@ -315,17 +326,17 @@ fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Bindi
             .collect::<HashMap<_, _>>()
     });
     let mut bindings = Vec::new();
-    let mut add = |key, owner: String, id: &str, amount, send| {
+    let mut add = |key, owner: String, id: &str, amount, kind| {
         // Old XML can carry a wider level range than the live fader.
         // Never start a preview whose original value cannot be restored.
-        let restorable = preview_range(send).contains(&amount);
+        let restorable = preview_range(kind).contains(&amount);
         if restorable && eligible.get(id) == Some(&owner) {
             bindings.push(Binding {
                 key,
                 owner,
                 parameter_id: id.to_owned(),
                 amount,
-                send,
+                kind,
             });
         }
     };
@@ -337,14 +348,29 @@ fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Bindi
                 doc.mixer_channel_id(key),
                 &ch.ids[LEVEL_INDEX],
                 ch.values[LEVEL_INDEX],
-                false,
+                DynamicMixerKind::Level,
             );
+            if mixer.panning {
+                add(
+                    key,
+                    doc.mixer_channel_id(key),
+                    &ch.ids[BALANCE_INDEX],
+                    ch.values[BALANCE_INDEX],
+                    DynamicMixerKind::Pan,
+                );
+            }
         }
         for tap in [MixerTap::Pre, MixerTap::Post] {
             let keys = doc.identities.mixer_entry_keys(slot, tap);
             for (&key, entry) in keys.iter().zip(&ch.chains[tap.slot()]) {
                 if let Entry::Send(send) = entry {
-                    add(key, doc.mixer_entry_id(key), &send.id, send.level, true);
+                    add(
+                        key,
+                        doc.mixer_entry_id(key),
+                        &send.id,
+                        send.level,
+                        DynamicMixerKind::Send,
+                    );
                 }
             }
         }
@@ -356,7 +382,7 @@ fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMi
     bindings
         .iter()
         .map(|b| {
-            let owner = if b.send {
+            let owner = if b.kind == DynamicMixerKind::Send {
                 sends[&b.key]
             } else {
                 strips[&b.key]
@@ -367,7 +393,7 @@ fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMi
                 token: owner.slot,
                 incarnation: owner.incarnation,
                 amount: b.amount,
-                send: b.send,
+                kind: b.kind,
             }
         })
         .collect()

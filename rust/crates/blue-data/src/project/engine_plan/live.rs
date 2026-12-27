@@ -106,9 +106,9 @@ pub struct EngineLiveState {
     uncompiled: Vec<String>,
     waiting_rack: Option<u64>,
     routed_sends: Option<Arc<HashSet<String>>>,
-    /// Only a return created during this run has a native fader. Its pan
-    /// controls and the compiled faders still follow their ordinary policy.
+    /// Only returns created during this run use these native writers.
     routed_levels: HashMap<String, String>,
+    routed_pans: HashMap<String, String>,
     dynamic_routes: bool,
     /// Only startup owners still on their compiled strip and tap may preview.
     previewable_sends: HashSet<String>,
@@ -399,6 +399,7 @@ impl EnginePlan {
             waiting_rack: None,
             routed_sends: None,
             routed_levels: HashMap::new(),
+            routed_pans: HashMap::new(),
             dynamic_routes: false,
             previewable_sends: HashSet::new(),
         })
@@ -686,12 +687,16 @@ impl EngineLiveState {
             .routed_levels
             .get(owner)
             .is_some_and(|id| id == parameter_id);
+        let pan = self
+            .routed_pans
+            .get(owner)
+            .is_some_and(|id| id == parameter_id);
         let send = self
             .routed_sends
             .as_ref()
             .is_some_and(|s| s.contains(owner));
-        let valid =
-            (level && (-96.0..=12.0).contains(&value)) || (send && (0.0..=1.0).contains(&value));
+        let valid = (level && (-96.0..=12.0).contains(&value))
+            || ((send || pan) && (0.0..=1.0).contains(&value));
         valid
             && self.parameters.iter().any(|p| {
                 p.owner == owner
@@ -820,7 +825,7 @@ impl EngineLiveState {
         let mut values = vec![];
         let mut deferred = None;
         self.pan
-            .changes(&after.pan, &self.generation, &mut values, &mut deferred);
+            .changes(after, &self.generation, &mut values, &mut deferred);
         let mut curved = vec![];
         for current in &mut held.parameters {
             let Some(&old) = before.get(&(current.owner.as_str(), current.id.as_str())) else {
@@ -843,6 +848,7 @@ impl EngineLiveState {
             let value = current.manual.unwrap_or(current.fixed);
             if old.manual.unwrap_or(old.fixed) == value
                 || after.routed_levels.get(&current.owner) == Some(&current.id)
+                || after.routed_pans.get(&current.owner) == Some(&current.id)
                 || after
                     .routed_sends
                     .as_ref()
@@ -945,16 +951,18 @@ impl EngineLiveState {
     }
 
     /// Applied only after the entire authored routing candidate qualifies.
-    /// The graph takes all Sends, all switches and the new returns' levels.
+    /// The graph takes all Sends, all switches and the new returns' levels and Balance.
     /// Keep their parameters for identity and automation comparisons without
     /// inventing any preview channels or ordinary control writers.
     pub(in crate::project) fn with_dynamic_routes(
         mut self,
         sends: HashSet<String>,
         levels: HashMap<String, String>,
+        pans: HashMap<String, String>,
     ) -> Self {
         self.dynamic_routes = true;
         self.routed_levels = levels;
+        self.routed_pans = pans;
         self.uncompiled.retain(|entry| !entry.starts_with("send:"));
         for switch in self.switches.values_mut() {
             switch.heard = true;

@@ -1,5 +1,6 @@
 //! The address a gesture captured must identify the same sounding owner.
 use super::*;
+use blue_data::project::DynamicMixerKind;
 use blue_host::engine::DynamicMixerControl;
 
 fn binding(audio: &Capture, owner: &str) -> DynamicMixerControl {
@@ -66,7 +67,8 @@ fn dynamic_previews_restore_both_lanes_and_fence_reincarnated_targets() {
     let fader = binding(&audio, &room);
     let send = binding(&audio, &tap);
     assert_eq!(audio.run.confirmed_dynamic_routes().unwrap().len(), 2);
-    assert!(!fader.target().send && send.target().send);
+    assert_eq!(fader.target().kind, DynamicMixerKind::Level);
+    assert_eq!(send.target().kind, DynamicMixerKind::Send);
     for (old, new) in [(&old_room, &fader), (&old_tap, &send)] {
         assert_eq!(old.target().token, new.target().token);
         assert_eq!(old.target().owner, new.target().owner);
@@ -132,4 +134,58 @@ fn startup_send_handle_cannot_cross_an_identical_replay() {
         .unwrap();
     sample(&mut second, "current pass", gain * 1.5);
     second.verify();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn balance_is_distinct_from_level_and_cannot_follow_a_reused_slot() {
+    let xml = include_str!("../../../../../fixtures/automation-gain.blue")
+        .replace("<mixer>", r#"<mixer panningEnabled="true" panLawDb="-3">"#);
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "balance.blue", "balance").ok);
+    let mut audio = Capture::start(&doc, 1., false);
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let mut previous: Option<DynamicMixerControl> = None;
+    for i in 0..2 {
+        edit(&mut doc, MixerEdit::AddSubchannel {});
+        let room = doc.mixer_snapshot().channels[1].id.clone();
+        edit(
+            &mut doc,
+            MixerEdit::SetOutput {
+                target: source.clone(),
+                destination: room.clone(),
+            },
+        );
+        audio.adopt(&doc, "center", 1.);
+        let controls = audio.run.confirmed_dynamic_routes().unwrap();
+        assert_eq!(controls.len(), 2);
+        let find = |kind| controls.iter().find(|c| c.target().kind == kind).unwrap();
+        let pan = find(DynamicMixerKind::Pan);
+        let level = find(DynamicMixerKind::Level);
+        assert_eq!(pan.target().amount, 0.5);
+        assert_eq!(pan.target().owner, room);
+        assert_eq!(level.target().owner, room);
+        assert_ne!(pan.target().parameter_id, level.target().parameter_id);
+        for invalid in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                audio.run.write_dynamic_mixer_control(pan, invalid),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        if let Some(old) = previous.replace(pan.clone()) {
+            assert_eq!(old.target().token, pan.target().token);
+            assert_ne!(old.target().owner, room);
+            assert_ne!(old.target().incarnation, pan.target().incarnation);
+            assert!(matches!(
+                audio.run.write_dynamic_mixer_control(&old, 0.),
+                Err(DeliveryError::Fenced)
+            ));
+            sample(&mut audio, "replacement still centered", 1.);
+        }
+        if i == 0 {
+            edit(&mut doc, MixerEdit::RemoveSubchannel { target: room });
+            audio.adopt(&doc, "removed", 1.);
+        }
+    }
+    audio.verify();
 }

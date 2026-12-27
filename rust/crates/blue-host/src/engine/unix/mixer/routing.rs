@@ -7,8 +7,8 @@ use crate::engine::{
     unix::{Peer, Request, TICK},
 };
 use blue_data::project::{
-    LiveMixerCandidate, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingGraph,
-    LiveMixerRoutingOwners, LiveMixerRoutingStartup,
+    DynamicMixerKind, LiveMixerCandidate, LiveMixerRouteSend, LiveMixerRouteStrip,
+    LiveMixerRoutingGraph, LiveMixerRoutingOwners, LiveMixerRoutingStartup,
 };
 use std::{
     sync::{
@@ -591,10 +591,10 @@ impl Session {
                         "Invalid dynamic mixer value.".into(),
                     ));
                 }
-                let kind = if target.send {
-                    MixerRouteControlKind::Send
-                } else {
-                    MixerRouteControlKind::Level
+                let kind = match target.kind {
+                    DynamicMixerKind::Send => MixerRouteControlKind::Send,
+                    DynamicMixerKind::Level => MixerRouteControlKind::Level,
+                    DynamicMixerKind::Pan => MixerRouteControlKind::Pan,
                 };
                 if self.control_incarnation(target.token, kind) != Some(target.incarnation) {
                     return Err(DeliveryError::Fenced);

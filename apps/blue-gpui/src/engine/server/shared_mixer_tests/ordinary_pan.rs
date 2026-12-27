@@ -373,3 +373,166 @@ fn measure_pan(routed: bool) {
         }
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn fresh_balance_preserves_stereo_lanes_history_and_upstream_sends() {
+    const STEP: f64 = 0.625;
+    let unity = [1., 1.];
+    let g = gain(-6.);
+    let center = [g, g];
+    let left = [g, 0.];
+    let right = [0., g];
+    let quarter = [g, 0.5 * g];
+    let gains = [
+        unity,
+        unity,
+        unity,
+        center,
+        left,
+        center, // Preview, cancel.
+        right,
+        quarter,
+        center,
+        quarter, // Preview, commit a different value, undo, redo.
+        right,
+        unity,
+        quarter, // A drag interrupted by deletion, then Undo.
+        right,
+        quarter,                     // Retired gesture cannot cancel a new one.
+        [2. * g, 1.5 * g],           // Post adds the attenuated but unbalanced source.
+        [1. + 2. * g, 1. + 1.5 * g], // Pre adds the original source.
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("return-balance.pcm"));
+    let mut history = ProjectHistory::new(project(true));
+    let doc = history.document();
+    let request = play_as_workbench(
+        &mut player,
+        doc,
+        PlaybackSnapshot::for_test(doc.clone(), false),
+    );
+    assert!(
+        matches!(&request.mixer, Some(MixerStartup::Routing(layout, ..)) if layout.is_dynamic())
+    );
+    let mut stage = 0;
+    let mut drag: Option<crate::engine::Preview> = None;
+    let stereo = perform_stereo(&mut player, request, |player, elapsed| {
+        if stage + 1 == gains.len() || elapsed < STEP * (stage + 1) as f64 {
+            return;
+        }
+        let doc = history.document();
+        let channels = doc.mixer_snapshot().channels;
+        let room = || channels[1].id.clone();
+        let edit = match stage {
+            0 => Some(MixerEdit::AddSubchannel {}),
+            1 => Some(MixerEdit::SetChannelLevel {
+                target: room(),
+                level: -6.,
+            }),
+            2 => Some(MixerEdit::SetOutput {
+                target: channels[0].id.clone(),
+                destination: room(),
+            }),
+            3 | 5 | 9 | 12 => {
+                let id = doc
+                    .mixer_control_parameter_id(&room(), Some(Control::Position))
+                    .unwrap();
+                let targets = |v| vec![(room(), id.to_owned(), v)];
+                let Some(lease) = player.preview(
+                    doc.document_id(),
+                    doc.revision(),
+                    targets(if stage < 9 { 0.5 } else { 0.25 }),
+                ) else {
+                    assert!(
+                        elapsed < STEP * (stage + 1) as f64 + 0.2,
+                        "stage {stage}: {}",
+                        player.messages()
+                    );
+                    return;
+                };
+                assert!(!lease.update(targets(-0.1)));
+                assert!(!lease.update(targets(1.1)));
+                let fader = doc.mixer_control_parameter_id(&room(), None).unwrap();
+                assert!(!lease.update(vec![(room(), fader.to_owned(), 0.)]));
+                assert!(lease.update(targets(if stage == 3 { 0. } else { 1. })));
+                if stage == 12 {
+                    let old = drag.take().unwrap();
+                    assert!(!old.update(targets(0.)));
+                    drop(old);
+                }
+                drag = Some(lease);
+                None
+            }
+            4 | 13 => {
+                drop(drag.take().unwrap());
+                None
+            }
+            6 => Some(MixerEdit::SetPanValue {
+                target: room(),
+                control: Control::Position,
+                value: 0.25,
+            }),
+            7 | 8 | 11 => {
+                history.travel(stage == 8).unwrap().unwrap();
+                None
+            }
+            10 => Some(MixerEdit::RemoveSubchannel { target: room() }),
+            14 | 15 => Some(MixerEdit::AddSend {
+                channel: room(),
+                tap: if stage == 14 {
+                    MixerTap::Post
+                } else {
+                    MixerTap::Pre
+                },
+                destination: channels[2].id.clone(),
+            }),
+            _ => unreachable!(),
+        };
+        let changed = edit.is_some() || matches!(stage, 7 | 8 | 11);
+        if let Some(edit) = edit {
+            let label = edit.label();
+            let patch = history.document().mixer_patch(edit);
+            history
+                .perform(ProjectOperation::Mixer(patch), label, &[], None)
+                .unwrap()
+                .unwrap();
+        }
+        if changed {
+            let kind = history.live_change(matches!(stage, 7 | 11)).unwrap();
+            assert_eq!(
+                player.reconcile(Some((history.document(), kind))),
+                None,
+                "stage {stage}: {}",
+                player.messages()
+            );
+            if stage == 6 {
+                drop(drag.take().unwrap());
+            }
+        }
+        stage += 1;
+    });
+    assert_eq!(stage + 1, gains.len());
+    let messages = player.messages().to_lowercase();
+    assert!(
+        !messages.contains("using ordinary mixer playback") && !messages.contains("next play"),
+        "{messages}"
+    );
+    for (lane, samples) in stereo.iter().enumerate() {
+        let reference = window(samples, 0.375, 0.125);
+        close(
+            tone(reference, [448., 712.][lane]),
+            [0.16, 0.08][lane] * gain(-6.),
+        );
+        for (index, scale) in gains.iter().enumerate() {
+            let measured = window(samples, STEP * index as f64 + 0.375, 0.125);
+            let error = measured
+                .iter()
+                .zip(reference)
+                .map(|(observed, original)| (observed - original * scale[lane]).abs())
+                .fold(0., f64::max);
+            assert!(error < 1e-5, "lane {lane}, window {index}: {error}");
+        }
+    }
+}

@@ -20,8 +20,11 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+// Position is the first pan parameter after the level.
+const BALANCE_INDEX: usize = 1;
+
 mod dynamic;
-pub use dynamic::{DynamicMixerTarget, LiveMixerRoutingOwners};
+pub use dynamic::{DynamicMixerKind, DynamicMixerTarget, LiveMixerRoutingOwners};
 mod fallback;
 use fallback::{ReturnState, RouteEdit, Shape};
 
@@ -513,6 +516,7 @@ impl LiveMixerRoutingStartup {
             let sends = fixed_send_keys(doc, mixer)
                 .map(|key| doc.mixer_entry_id(key))
                 .collect();
+            let mut pans = HashMap::new();
             let levels = mixer
                 .subs
                 .iter()
@@ -521,11 +525,16 @@ impl LiveMixerRoutingStartup {
                     let key = doc
                         .identities
                         .mixer_channel_key(MixerChannelSlot::Submix(index));
-                    (!self.strips.strip_keys.contains(&key))
-                        .then(|| (doc.mixer_channel_id(key), channel.ids[LEVEL_INDEX].clone()))
+                    (!self.strips.strip_keys.contains(&key)).then(|| {
+                        let id = doc.mixer_channel_id(key);
+                        if profile.panning {
+                            pans.insert(id.clone(), channel.ids[BALANCE_INDEX].clone());
+                        }
+                        (id, channel.ids[LEVEL_INDEX].clone())
+                    })
                 })
                 .collect();
-            return Ok(state.with_dynamic_routes(sends, levels));
+            return Ok(state.with_dynamic_routes(sends, levels, pans));
         }
         let mut staged = self.strips.stage(doc)?;
         if strict {
@@ -970,7 +979,8 @@ impl LiveMixerRoutingGraph {
             let output = usize::from(strip.output);
             if usize::from(strip.slot) != slot
                 || strip.incarnation == 0
-                || strip.pan != 0.0
+                || !(0.0..=1.0).contains(&strip.pan)
+                || (strip.pan != 0.0 && (!dynamic || strip.role != 1))
                 || !matches!(strip.gate, 0.0 | 1.0)
                 || (strip.level_db != f64::NEG_INFINITY
                     && (!strip.level_db.is_finite() || strip.level_db >= 20.0 * f64::MAX.log10()))
@@ -1394,7 +1404,13 @@ fn project_graph(
             },
             incarnation: SLOT_EPOCH,
             level_db: channel.values[LEVEL_INDEX],
-            pan: 0.0,
+            // A panned pass starts without submixes. Compiled source and
+            // Master panners keep their existing Csound channel owners.
+            pan: if dynamic && mixer.panning && role == 1 {
+                channel.values[BALANCE_INDEX]
+            } else {
+                0.
+            },
             gate: f64::from(gates.next().unwrap()),
         });
     }
@@ -1517,7 +1533,12 @@ fn emit_route_tap(output: &mut String, graph: &LiveMixerRoutingGraph, tap: Mixer
 
 // Only newly allocated returns can reach this branch. Scratch buses, gate
 // ramps and meter accumulation belong to the native slot and incarnation.
-fn emit_fresh_return(output: &mut String, graph: &LiveMixerRoutingGraph, meters: bool) {
+fn emit_fresh_return(
+    output: &mut String,
+    graph: &LiveMixerRoutingGraph,
+    meters: bool,
+    panning: bool,
+) {
     output.push_str(
         "else\n\
         kBlueRouteRole, kBlueRouteLevel, kBlueRoutePan, kBlueRouteGate blueMixerRouteControls kBlueRouteSlot\n\
@@ -1535,6 +1556,13 @@ fn emit_fresh_return(output: &mut String, graph: &LiveMixerRoutingGraph, meters:
         writeln!(output, "aBlueReturn_{lane} *= kBlueLevelGain").unwrap();
     }
     emit_route_tap(output, graph, MixerTap::Post, "aBlueReturn");
+    if panning {
+        // Like compiled Balance, neither tap hears the output panner.
+        output.push_str(
+            "aBlueReturn_0 *= min(1, 2 * (1 - kBlueRoutePan))\n\
+            aBlueReturn_1 *= min(1, 2 * kBlueRoutePan)\n",
+        );
+    }
     output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
     for lane in 0..STEREO {
         writeln!(output, "aBlueReturn_{lane} *= kBlueRouteGate").unwrap();
@@ -1698,6 +1726,7 @@ fn startup_csd(
             &mut output,
             graph,
             plan.playback.meter_binding_map.is_some(),
+            mixer.panning,
         );
     }
     output.push_str("endif\nkBlueRouteOrdinal += 1\nod\n");

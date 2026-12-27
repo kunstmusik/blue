@@ -1402,7 +1402,7 @@ left and right positions to cross. Use arrows for 0.01 steps, Home and End
 for the limits or double-click to reset a control. Automation locks its
 own parameter. Turning panning off preserves the settings.
 
-With panning enabled at the start of an ordinary stereo Score pass, you can change a compiled strip’s mode, the pan law and boost while listening. On a supported stereo Score that starts with empty chains, you can keep adjusting those strips while adding Subchannels and Sends. Shared playback and switching a new Subchannel to Stereo Pan or Dual Pan need a new Play. A refused setting keeps the previous value.
+With panning enabled at the start of an ordinary stereo Score pass, you can change a compiled strip’s mode, the pan law and boost while listening. On a supported stereo Score that starts with empty chains, you can keep adjusting those strips while adding Subchannels and Sends. You can adjust Balance on a new Subchannel in that pass. Its Pre and Post Sends both take the signal before Balance. Shared playback and switching a new Subchannel to Stereo Pan or Dual Pan need a new Play. A refused setting keeps the previous value.
 
 Right-click a **Pre** or **Post** chain and choose **Add New Effect**.
 The draft starts in Edit Mode with two inputs, two outputs and Modern style.
