@@ -73,9 +73,7 @@ impl Processing {
                                 }
                             }
                             Entry::Effect(fx)
-                                if !fx.enabled
-                                    && (unfit(fx, width).is_some()
-                                        || repeats_harm(fx, &definitions)) =>
+                                if !fx.enabled && !fx.can_switch_on(width, &definitions) =>
                             {
                                 excluded.insert(format!("effect:{owner}:{tap}:{position}"));
                             }
@@ -422,6 +420,14 @@ const ONCE_ONLY: &[&str] = &[
 const PYTHON: &[&str] = &[
     "pyinit", "pyrun", "pycall", "pyeval", "pyexec", "pyassign", "pyl",
 ];
+
+impl Effect {
+    /// A closed gate still needs the effect definition when it can safely
+    /// initialize. Mixer moves must preserve that pass's UDO order too.
+    pub(in crate::project) fn can_switch_on(&self, width: usize, definitions: &str) -> bool {
+        unfit(self, width).is_none() && !repeats_harm(self, definitions)
+    }
+}
 
 /// Whether the effect, or an opcode it uses, names one of `ONCE_ONLY` or runs
 /// Python.

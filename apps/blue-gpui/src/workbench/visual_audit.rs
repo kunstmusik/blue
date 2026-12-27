@@ -1,5 +1,6 @@
 //! Opt-in macOS capture using GPUI's native offscreen windows on the main thread.
 //! Only install in-memory application defaults and a temporary zoom profile.
+mod mixer_moves;
 mod samples;
 use super::{PanelKey, Workbench};
 use crate::{
@@ -40,9 +41,10 @@ pub(super) fn offscreen_options(mut options: WindowOptions, cx: &App) -> WindowO
 
 pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
-    let extended = match args.next().as_deref().and_then(|value| value.to_str()) {
-        Some("--visual-audit") => false,
-        Some("--typography-audit") => true,
+    let (extended, moves) = match args.next().as_deref().and_then(|value| value.to_str()) {
+        Some("--visual-audit") => (false, false),
+        Some("--mixer-moves-audit") => (false, true),
+        Some("--typography-audit") => (true, false),
         _ => return Ok(false),
     };
     let output = args
@@ -55,7 +57,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     }
     let scratch = tempfile::tempdir()?;
     let fixture = scratch.path().join("sine.blue");
-    fs::write(&fixture, SINE)?;
+    fs::write(&fixture, if moves { mixer_moves::STUDY } else { SINE })?;
     let mut manifest = tempfile::NamedTempFile::new_in(&output)?;
     writeln!(
         manifest,
@@ -65,6 +67,12 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
+    if moves {
+        scenarios.extend([
+            ("wide-send".into(), 1200, 768, 100),
+            ("small-send".into(), 900, 650, 120),
+        ]);
+    }
     if extended {
         scenarios.clear();
         for (name, width, height) in [("wide", 1200, 768), ("small", 900, 650)] {
@@ -97,6 +105,40 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             configure(cx);
             zoom::install(cx, Some(saved));
         });
+        if moves {
+            let send = scenario.ends_with("-send");
+            let fixture = if send {
+                let file = scratch.path().join("send.blue");
+                fs::write(&file, mixer_moves::SEND_STUDY)?;
+                file
+            } else {
+                fixture.clone()
+            };
+            let (window, shell) = mount(
+                &mut app,
+                viewport,
+                ProjectEditor::open(fixture.clone(), true).into(),
+            )?;
+            activate(&mut app, window, &shell, PanelKey::Mixer)?;
+            mixer_moves::capture(
+                &mut app,
+                window,
+                &shell,
+                &folder,
+                send,
+                |name, scale, w, h| {
+                    writeln!(
+                        manifest,
+                        "{scenario}\t{name}\tmixer-move\t{width}\t{height}\t{percent}\t{scale}\t{w}\t{h}"
+                    )
+                },
+            )?;
+            app.update_window(window, |_, window, _| window.remove_window())
+                .map_err(io::Error::other)?;
+            app.run_until_parked();
+            app.update(zoom::finish_writes);
+            continue;
+        }
         let mut score_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
         for sample in samples::samples(extended, percent) {
@@ -147,8 +189,10 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                         let baseline = score_pixels.as_ref().expect("Score captured first");
                         let changed = image
                             .as_raw()
-                            .chunks_exact(4)
-                            .zip(baseline.chunks_exact(4))
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(baseline.as_chunks::<4>().0.iter())
                             .filter(|(a, b)| a != b)
                             .take(32)
                             .count();

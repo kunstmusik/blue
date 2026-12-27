@@ -26,6 +26,7 @@ pub use routing::{MixerOutputChoice, MixerRoutingIssue};
 pub use send_editing::{MixerSend, MixerSendMoveChoice, SendTransfer};
 mod effects;
 use super::EditError;
+use super::editing::identity::MixerEntryLocation;
 use super::xml::Issue;
 use super::xml::{Element, Result, Writer, double, valid_text};
 pub(super) use effects::{Effect, Entry, Send};
@@ -1232,7 +1233,49 @@ impl Mixer {
             .collect()
     }
 
+    /// Project the proposed chain without touching entries or allocating new
+    /// keys. UDO comparisons must identify owners by their original locations.
+    pub(super) fn projected_chain(
+        &self,
+        channel: MixerChannelSlot,
+        tap: MixerTap,
+        movement: Option<(MixerEntryLocation, MixerEntryLocation)>,
+    ) -> impl Iterator<Item = (MixerEntryLocation, &Entry)> {
+        let same_chain = |at: MixerEntryLocation| at.channel == channel && at.tap == tap;
+        let leaving = movement
+            .map(|(from, _)| from)
+            .filter(|&from| same_chain(from));
+        let arriving = movement.filter(|&(_, to)| same_chain(to));
+        let len = self.channel(channel).chains[tap.slot()].len() - usize::from(leaving.is_some())
+            + usize::from(arriving.is_some());
+        (0..len).map(move |mut index| {
+            let original = if let Some((from, to)) = arriving
+                && index == to.index
+            {
+                from
+            } else {
+                // Invert insertion first, then removal.
+                index -= usize::from(arriving.is_some_and(|(_, to)| index > to.index));
+                index += usize::from(leaving.is_some_and(|from| index >= from.index));
+                MixerEntryLocation {
+                    channel,
+                    tap,
+                    index,
+                }
+            };
+            let entry = &self.channel(original.channel).chains[original.tap.slot()][original.index];
+            (original, entry)
+        })
+    }
+
     pub(super) fn render_sub_slots(&self) -> Vec<usize> {
+        self.projected_sub_slots(None)
+    }
+
+    pub(super) fn projected_sub_slots(
+        &self,
+        movement: Option<(MixerEntryLocation, MixerEntryLocation)>,
+    ) -> Vec<usize> {
         let indices = self
             .subs
             .iter()
@@ -1248,18 +1291,24 @@ impl Mixer {
         let routes: Vec<_> = self
             .subs
             .iter()
-            .map(|channel| {
+            .enumerate()
+            .map(|(slot, channel)| {
                 let output = aliases.get(&bus_alias(gates::target_name(&channel.output)));
-                let sends = channel.chains.iter().flatten().filter_map(|entry| {
-                    let Entry::Send(send) = entry else {
-                        return None;
-                    };
-                    let &target = indices.get(send.target.as_str())?;
-                    Some(ReturnRoute {
-                        target,
-                        emitted: send.enabled,
+                let sends = MixerTap::ALL
+                    .into_iter()
+                    .flat_map(|tap| {
+                        self.projected_chain(MixerChannelSlot::Submix(slot), tap, movement)
                     })
-                });
+                    .filter_map(|(_, entry)| {
+                        let Entry::Send(send) = entry else {
+                            return None;
+                        };
+                        let &target = indices.get(send.target.as_str())?;
+                        Some(ReturnRoute {
+                            target,
+                            emitted: send.enabled,
+                        })
+                    });
                 output
                     .into_iter()
                     .map(|&target| ReturnRoute {

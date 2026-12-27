@@ -28,8 +28,9 @@ pub(super) use editing::ProjectOpcodeText;
 pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
 pub use exchange::OpcodeDefinition;
 pub(super) use references::{
-    guard_effect_aliases, guard_inserted_instrument_opcodes, guard_removed_instrument_opcodes,
-    guard_removed_track_opcodes, guard_renumbered_opcodes, guard_retired_effect_opcodes,
+    WriterDefinitions, guard_effect_aliases, guard_inserted_instrument_opcodes,
+    guard_moved_entry_opcodes, guard_removed_instrument_opcodes, guard_removed_track_opcodes,
+    guard_renumbered_opcodes, guard_retired_effect_opcodes,
 };
 
 #[derive(Retained, Clone, Debug, Default, PartialEq, Eq)]

@@ -361,6 +361,18 @@ impl Live {
         let Ok(mut desired) = self.queue.desired() else {
             return false;
         };
+        // A relocation holds the entire rack, including a subsequent switch
+        // on a sibling. Report that even when the previous notice was read.
+        if matches!(kind, LiveEdit::Bypass | LiveEdit::MixerEffects)
+            && desired
+                .audible_rack
+                .as_ref()
+                .is_some_and(|rack| rack.check_post_placement(doc).is_err())
+        {
+            desired.notice = Some(format!(
+                "{DEFERRED} Master Post stays unchanged until the moved effect returns or playback restarts."
+            ));
+        }
         // Undone back to what was compiled, nothing waits any more.
         // Some deferred notices go on to give their reason.
         let deferred = |notice: &str| notice.starts_with(DEFERRED);

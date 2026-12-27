@@ -1328,8 +1328,13 @@ A muted return can block an included send. When the mixer is bypassed, strip
 gate buttons are disabled with an explanation and score headers control Event
 flags.
 
-Select an insert and use **Alt+Up** or **Alt+Down** to reorder it. Right-click
-to move it between Pre and Post, enable or bypass it, or confirm removal.
+Drag an effect or Send to an insertion line above or below a row, or drop
+on empty chain space to append. This moves the original, including its controls,
+between compatible strips and Pre or Post. Press Escape to cancel. To place it
+with the keyboard, choose **Move Effect** or **Move Send** with **Alt+M**,
+then Tab to the destination and press Space. **Alt+Up** and **Alt+Down**
+push one position. Right-click to bypass or remove the entry. A library
+drop still makes an independent copy. Some changes take effect on the next Play.
 Choose **Add Send** or focus a Pre or Post chain and press Insert or
 **Alt+Enter**. Pick a return or Master to create the send. Master cannot
 originate one. Double-click a send or press Enter to change the destination
@@ -1425,6 +1430,11 @@ Bypassing a processor pauses its history until it is enabled again.
 This live path covers the study's specific fixed stereo cross-feedback
 delay and eligible gains present at startup. Other delay designs, user
 opcodes and changes to the processor set can require another Play.
+
+If you move an effect out of a running Master Post rack to a chain that
+cannot take it live, the original rack keeps sounding. Other bypass
+changes in that rack wait too. Return the effect or start playback again
+to use the new order. Independent level changes can still be heard.
 
 A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are

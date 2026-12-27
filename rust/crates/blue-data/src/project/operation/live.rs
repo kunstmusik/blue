@@ -126,6 +126,18 @@ impl UndoOperation {
                 {
                     Some(LiveEdit::MixerEffects)
                 }
+                MixerEdit::MoveEntryTo {
+                    target,
+                    channel,
+                    tap: MixerTap::Post,
+                    ..
+                } if master_post_effect(document, target)
+                    && document
+                        .resolve_mixer_channel(channel)
+                        .is_ok_and(|(_, slot)| slot == MixerChannelSlot::Master) =>
+                {
+                    Some(LiveEdit::MixerEffects)
+                }
                 MixerEdit::MoveEntry {
                     target,
                     tap: MixerTap::Post,
@@ -175,6 +187,7 @@ impl UndoOperation {
                 MixerEdit::AddSubchannel {}
                 | MixerEdit::RemoveSubchannel { .. }
                 | MixerEdit::MoveEntry { .. }
+                | MixerEdit::MoveEntryTo { .. }
                 | MixerEdit::RemoveEntry { .. }
                 | MixerEdit::AddEffect { .. }
                 | MixerEdit::DuplicateEffect { .. }

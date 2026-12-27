@@ -6,6 +6,8 @@ mod drafts;
 mod inserts;
 mod level;
 mod meters;
+mod moves;
+pub(super) use moves::RowMove;
 mod number;
 mod pan;
 mod pointer;
@@ -45,6 +47,7 @@ pub(super) struct MixerPanel {
     local_library_copy: Option<super::library_transfer::Transfer>,
     draft: Option<MixerDraft>,
     status: Option<String>,
+    move_issue: Option<String>,
     chains: HashMap<String, [ChainState; 2]>,
     routing: routing::Routing,
     faders: HashMap<String, Fader>,
@@ -59,6 +62,8 @@ pub(super) struct MixerPanel {
     channel_scroll: ScrollHandle,
     host: Option<AnyWindowHandle>,
     presentation: u64,
+    row_epoch: u64,
+    row_activation: Option<Subscription>,
 }
 
 struct Projection {
@@ -382,6 +387,7 @@ impl MixerPanel {
             local_library_copy: None,
             draft: None,
             status: None,
+            move_issue: None,
             chains: HashMap::new(),
             routing: routing::Routing::new(cx),
             faders: HashMap::new(),
@@ -396,6 +402,8 @@ impl MixerPanel {
             channel_scroll: ScrollHandle::default(),
             host: None,
             presentation: 0,
+            row_epoch: 0,
+            row_activation: None,
         };
         panel.refresh(cx);
         panel
@@ -411,6 +419,7 @@ impl MixerPanel {
         }
         self.host = host;
         self.presentation += 1;
+        self.row_activation = None;
         self.routing.menu = None;
         self.resume_field(cx);
         self.level_drag = None;
@@ -453,6 +462,7 @@ impl MixerPanel {
         self.level_drag = None;
         self.pan_drag = None;
         self.routing.menu = None;
+        self.move_issue = None;
         if stamp.as_ref().map(|p| &p.document) != previous.map(|p| &p.document) {
             self.selected = None;
             self.status = None;
@@ -542,7 +552,9 @@ impl MixerPanel {
             return;
         };
         match &patch.op {
-            MixerEdit::MoveEntry { target, .. } | MixerEdit::MoveSend { target, .. } => {
+            MixerEdit::MoveEntry { target, .. }
+            | MixerEdit::MoveEntryTo { target, .. }
+            | MixerEdit::MoveSend { target, .. } => {
                 self.refresh(cx);
                 self.reveal_entry(target, window, cx);
             }
@@ -586,10 +598,18 @@ impl MixerPanel {
                         }
                     }
                     let viewport = self.scroll.bounds();
-                    if bounds.top() < viewport.top() {
-                        self.scroll.set_offset(point(px(0.), px(0.)));
+                    // Reveal the selected list by the minimum displacement.
+                    // At high zoom, jumping to an end can hide Pre entirely.
+                    let delta = if bounds.top() < viewport.top() {
+                        viewport.top() - bounds.top()
                     } else if bounds.bottom() > viewport.bottom() {
-                        self.scroll.scroll_to_bottom();
+                        viewport.bottom() - bounds.bottom()
+                    } else {
+                        px(0.)
+                    };
+                    if delta != px(0.) {
+                        self.scroll
+                            .set_offset(self.scroll.offset() + point(px(0.), delta));
                     }
                     self.select(chain, Some(target), window, cx);
                     return;

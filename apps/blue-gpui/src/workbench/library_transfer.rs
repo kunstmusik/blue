@@ -180,6 +180,7 @@ pub(super) enum DragOrigin {
 /// row as a resolver until its press crosses the native drag threshold.
 pub(super) struct ProjectDrag {
     pub origin: DragOrigin,
+    pub mixer_row: Option<super::mixer::RowMove>,
     kind: LibraryType,
     name: String,
     source: Box<DragSource>,
@@ -216,6 +217,7 @@ impl ProjectDrag {
             kind,
             name,
             origin,
+            mixer_row: None,
             source: Box::new(source),
             resolved: OnceCell::new(),
             escape: OnceCell::new(),
@@ -243,7 +245,14 @@ impl ProjectDrag {
                 }
             })
         });
+        let moving = self
+            .mixer_row
+            .as_ref()
+            .is_some_and(|row| row.start(window, cx));
         let result = self.resolved.get_or_init(|| {
+            if self.mixer_row.is_some() && !moving {
+                return Err("Drag unavailable");
+            }
             let value = (self.source)(window, cx)?;
             if value.kind != self.kind || !value.valid(cx) {
                 return Err("Drag unavailable");
@@ -255,8 +264,10 @@ impl ProjectDrag {
         preview(
             match result {
                 Ok(_) => &self.name,
+                Err(_) if moving => &self.name,
                 Err(reason) => reason,
             },
+            moving,
             cx,
         )
     }
@@ -282,16 +293,28 @@ pub(super) fn drag_value<'a>(data: &'a dyn Any, cx: &App) -> Option<&'a Transfer
     transfer.valid(cx).then_some(transfer)
 }
 
-fn preview(name: &str, cx: &mut App) -> Entity<DragPreview> {
-    cx.new(|_| DragPreview(name.to_owned().into()))
+fn preview(name: &str, moving: bool, cx: &mut App) -> Entity<DragPreview> {
+    cx.new(|_| DragPreview {
+        label: name.to_owned().into(),
+        moving,
+    })
 }
 
-pub(super) struct DragPreview(SharedString);
+pub(super) struct DragPreview {
+    label: SharedString,
+    moving: bool,
+}
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::style::drag_root(cx)
-            .max_w(unit(240.))
+        let chip = crate::style::drag_root(cx);
+        // Keep the pointer and the insertion edge uncovered on short rows.
+        let chip = if self.moving {
+            chip.relative().top(-unit(36.))
+        } else {
+            chip
+        };
+        chip.max_w(unit(240.))
             .h(unit(26.))
             .flex()
             .items_center()
@@ -303,7 +326,7 @@ impl Render for DragPreview {
             .child(
                 div()
                     .truncate()
-                    .child(crate::style::observed("drag-preview", self.0.clone())),
+                    .child(crate::style::observed("drag-preview", self.label.clone())),
             )
     }
 }

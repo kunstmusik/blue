@@ -225,6 +225,7 @@ pub(super) fn exercise_mixer(
             Some(
                 "addSend"
                     | "moveSend"
+                    | "moveEntryTo"
                     | "setSendDestination"
                     | "setSendAmount"
                     | "duplicateSend"
@@ -419,6 +420,7 @@ pub(super) fn exercise_mixer(
             Some("renameSubchannel") => Some("Rename Subchannel"),
             Some("removeSubchannel") => Some("Remove Subchannel"),
             Some("addSend") => Some("Add Send"),
+            Some("moveEntryTo") => Some("Move Mixer Chain Entry"),
             Some("moveSend") => Some("Move Send"),
             Some("setSendDestination") => Some("Set Send Destination"),
             Some("setSendAmount") => Some("Set Send Amount"),
@@ -502,7 +504,7 @@ pub(super) fn exercise_mixer(
                 "duplicateEffect" => EditError::WrongMixerEntryKind,
                 "pasteEffect" => EditError::MixerEntryIndex,
                 "addSend" => EditError::MixerRouting(MixerRoutingIssue::MasterCannotRoute),
-                "moveSend" | "setSendDestination" => {
+                "moveSend" | "moveEntryTo" | "setSendDestination" => {
                     EditError::MixerRouting(MixerRoutingIssue::Feedback)
                 }
                 "setSendAmount" if !(0.0..=1.0).contains(&op["amount"].as_f64().unwrap()) => {

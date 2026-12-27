@@ -230,7 +230,7 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 let to = chain_end(mixer, channel, *tap);
-                self.move_mixer_entry(key, from, to)
+                self.move_mixer_entry(key, from, to)?
             }
             MixerEdit::SetSendDestination {
                 target,

@@ -37,9 +37,10 @@ fn variant(edit: &MixerEdit) -> usize {
         SetSendAmount { .. } => 26,
         DuplicateSend { .. } => 27,
         PasteSend { .. } => 28,
+        MoveEntryTo { .. } => 29,
     }
 }
-const VARIANTS: usize = 29;
+const VARIANTS: usize = 30;
 
 const EFFECT: &str = "<effect><name>Insert</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts><code>aout1 = ain1\naout2 = ain2</code></effect>";
 
@@ -53,7 +54,7 @@ fn project() -> ProjectDocument {
         <channelListGroups><channelList listName="Tracks" association="group"><channel association="one"><name>one</name><outChannel>Master</outChannel></channel></channelList></channelListGroups>
         <channelList list="channels"><channel><name>1</name><outChannel>Master</outChannel>{chain}</channel></channelList>
         <channelList list="subChannels"><channel><name>Room</name><outChannel>Master</outChannel></channel><channel><name>Delay</name><outChannel>Master</outChannel></channel></channelList>
-        <channel><name>Master</name><outChannel>Master</outChannel><effectsChain bin="pre"/><effectsChain bin="post">{EFFECT}</effectsChain></channel></mixer>
+        <channel><name>Master</name><outChannel>Master</outChannel><effectsChain bin="pre"/><effectsChain bin="post">{EFFECT}{EFFECT}</effectsChain></channel></mixer>
         <score><trackLayerGroup name="Tracks" uniqueId="group"><tracks><track name="one" uniqueId="one"/></tracks></trackLayerGroup></score></blueData>"#
     );
     let mut document = ProjectDocument::default();
@@ -163,6 +164,24 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 enabled: false,
             },
             MixerSendEnabled,
+        ),
+        (
+            MixerEdit::MoveEntryTo {
+                target: master_effect.clone(),
+                channel: source.clone(),
+                tap,
+                index: 1,
+            },
+            Compiled,
+        ),
+        (
+            MixerEdit::MoveEntryTo {
+                target: master_effect.clone(),
+                channel: master.clone(),
+                tap,
+                index: 2,
+            },
+            MixerEffects,
         ),
         (
             MixerEdit::MoveEntry {

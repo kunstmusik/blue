@@ -6458,3 +6458,37 @@ Blue SHALL keep a qualified stateful stereo Master Post effect sounding through 
 - **WHEN** the session refuses an order or loses the acknowledgement while the composer undoes or stops playback
 - **THEN** the project keeps its latest authored state and Blue reconciles the actual audible order before further publication
 - **AND** a stale result cannot advance the new order or consume a later performance
+
+### Requirement: Reject partial live effect transfers
+
+A session MUST preserve the acknowledged Master Post rack when a still-existing effect has moved to a chain the session cannot adopt. Blue SHALL report the deferred rack and continue to handle independently admissible controls.
+
+#### Scenario: A refused removal precedes a move
+
+- **WHEN** a requested removal never sounds and the same effect moves to another strip after Undo
+- **THEN** a later routing update cannot remove just the original sounding processor
+- **AND** sibling rack bypass changes wait for a compatible rack or a new Play
+
+### Requirement: Position-aware internal Mixer moves
+
+The desktop Mixer SHALL move an existing effect or Send by stable entry identity within or between compatible strips and taps, by pointer and keyboard. It SHALL preserve controls, automation and the owning editor. A committed move SHALL be one reversible project action, selecting and revealing the entry in its destination chain.
+
+#### Scenario: Drop before or after a row
+
+- **WHEN** the composer drags an existing entry over either half of a row, including a Send
+- **THEN** an insertion indicator identifies the slot and release moves the same entry there, adjusting for same-chain removal exactly once. Dropping on unoccupied chain space appends, including in an empty chain
+
+#### Scenario: Choose an exact position without dragging
+
+- **WHEN** the composer invokes Move Effect or Move Send by menu or Alt+M
+- **THEN** the desktop offers chain and position choices with unavailable Send destinations explained. Push commands and Alt+Arrow remain available. A successful move focuses the destination and Undo and Redo preserve the entry identity
+
+#### Scenario: Refuse a stale or unsafe move
+
+- **WHEN** the composer cancels, drops adjacent to the unchanged position, leaves the owning frame, changes the document or revision, targets another project or requests a forbidden route
+- **THEN** no move or fallback copy occurs. Existing drafts and history remain available and a rejected route cannot detach the source
+
+#### Scenario: Keep library transfers independent
+
+- **WHEN** the composer drops a library effect into a chain or transfers a project effect to the library
+- **THEN** the transfer remains an independent copy and does not move a project entry

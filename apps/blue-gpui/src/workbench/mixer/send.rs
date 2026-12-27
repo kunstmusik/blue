@@ -7,7 +7,8 @@ use super::{Chain, GesturePreview, MixerPanel, Request, Stamp, inserts::Scope};
 use crate::style::{palette, unit};
 use amount::{AmountGesture, Geometry};
 use blue_data::project::{
-    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerOutputChoice, MixerTap,
+    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerOutputChoice,
+    MixerTap,
 };
 use gpui_kit::{
     component::{
@@ -34,6 +35,8 @@ pub(super) struct SendDialog {
 }
 
 struct Focus {
+    choices: Vec<FocusHandle>,
+    scroll: ScrollHandle,
     dismiss: FocusHandle,
     destination: FocusHandle,
     targets: FocusHandle,
@@ -41,7 +44,10 @@ struct Focus {
 }
 
 enum Mode {
-    Choose { move_send: bool, rows: Vec<Choice> },
+    Choose {
+        moving: Option<MixerEntryKind>,
+        rows: Vec<Choice>,
+    },
     Edit(Box<Editor>),
 }
 
@@ -183,15 +189,7 @@ impl MixerPanel {
                 )
             })
             .collect();
-        self.mount_send(
-            scope,
-            Mode::Choose {
-                move_send: false,
-                rows,
-            },
-            window,
-            cx,
-        );
+        self.mount_send(scope, Mode::Choose { moving: None, rows }, window, cx);
     }
 
     pub(super) fn open_send_editor(
@@ -213,7 +211,7 @@ impl MixerPanel {
         }
     }
 
-    pub(super) fn open_move_send(
+    pub(super) fn open_move_entry(
         &mut self,
         scope: &Scope,
         chain: Chain,
@@ -224,66 +222,102 @@ impl MixerPanel {
         if !self.send_mount_ready(scope, window, cx) {
             return;
         }
-        let Some((source, entry)) = self.send_at(chain, target) else {
-            return;
-        };
-        if entry.send.is_none() {
-            return;
-        }
-        let Some(choices) = self
-            .project
-            .read(cx)
-            .history()
-            .and_then(|history| history.document().mixer_send_move_choices(target).ok())
-        else {
+        let Some((_, entry)) = self.send_at(chain, target) else {
             return;
         };
         let Some(state) = self.state.as_ref() else {
             return;
         };
-        let channels = state
+        let Some(issues) = self.move_issues(entry, cx) else {
+            return;
+        };
+        // Keep the familiar destination shortcuts first. Offer every other
+        // useful gap by ordinal too, including between identically named rows.
+        let mut rows = vec![];
+        let mut positions = vec![];
+        let mut counts = std::collections::HashMap::new();
+        let names: Vec<_> = state
             .mixer
             .channels
             .iter()
             .enumerate()
-            .map(|(index, channel)| (channel.id.as_str(), (index, channel)))
-            .collect::<std::collections::HashMap<_, _>>();
-        let rows = choices
-            .into_iter()
-            .filter_map(|choice| {
-                channels
-                    .get(choice.id.as_str())
-                    .map(|&(index, channel)| (choice, index, channel))
-            })
-            .flat_map(|(choice, index, channel)| {
+            .map(|(index, channel)| {
                 let mut name = super::view::display_name(channel, index);
                 if channel.track_group_start.is_some() && !channel.group.is_empty() {
                     name = format!("{name} ({})", channel.group);
                 }
-                [MixerTap::Pre, MixerTap::Post]
-                    .into_iter()
-                    .filter_map(move |tap| {
-                        if source.id == choice.id && chain.tap == tap {
-                            return None;
-                        }
-                        let tap_label = Chain { channel: 0, tap }.label();
-                        Some(Choice {
-                            label: format!("{name} {tap_label}"),
-                            reason: choice.issue.as_ref().map(ToString::to_string),
-                            operation: choice.issue.is_none().then(|| MixerEdit::MoveSend {
-                                target: target.to_owned(),
-                                channel: choice.id.clone(),
-                                tap,
-                            }),
-                            selected: false,
-                        })
-                    })
+                *counts.entry(name.clone()).or_insert(0) += 1;
+                name
             })
             .collect();
+        for (index, (channel, mut name)) in state.mixer.channels.iter().zip(names).enumerate() {
+            if counts[&name] > 1 {
+                name = format!("{name} · Strip {}", index + 1);
+            }
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                let destination = Chain {
+                    channel: index,
+                    tap,
+                };
+                let entries = destination.entries(&state.mixer);
+                let label = format!("{name} {}", destination.label());
+                let reason = issues.get(&channel.id);
+                let at = |slot| MixerEdit::MoveEntryTo {
+                    target: target.to_owned(),
+                    channel: channel.id.clone(),
+                    tap,
+                    index: slot,
+                };
+                if destination != chain {
+                    rows.push(Choice {
+                        label: if entries.is_empty() {
+                            label.clone()
+                        } else {
+                            format!("{label} · End")
+                        },
+                        reason: reason.cloned(),
+                        operation: reason.is_none().then(|| {
+                            if entry.send.is_some() {
+                                MixerEdit::MoveSend {
+                                    target: target.to_owned(),
+                                    channel: channel.id.clone(),
+                                    tap,
+                                }
+                            } else {
+                                at(entries.len())
+                            }
+                        }),
+                        selected: false,
+                    });
+                    if reason.is_some() {
+                        continue;
+                    }
+                }
+                for slot in 0..=entries.len() {
+                    if super::moves::unchanged(entries, slot, target) {
+                        continue;
+                    }
+                    let position = if let Some(next) = entries.get(slot) {
+                        format!("Before {}. {}", slot + 1, next.name)
+                    } else if destination == chain {
+                        "End".to_owned()
+                    } else {
+                        continue;
+                    };
+                    positions.push(Choice {
+                        label: format!("{label} · {position}"),
+                        reason: None,
+                        operation: Some(at(slot)),
+                        selected: false,
+                    });
+                }
+            }
+        }
+        rows.extend(positions);
         self.mount_send(
             scope,
             Mode::Choose {
-                move_send: true,
+                moving: Some(entry.kind),
                 rows,
             },
             window,
@@ -320,18 +354,37 @@ impl MixerPanel {
         };
         self.cancel_slider_drag(cx);
         self.status = None;
+        let scroll = ScrollHandle::new();
+        let mut guards = Vec::new();
+        let mut choices = Vec::new();
+        if let Mode::Choose { rows, .. } = &mode {
+            for (index, choice) in rows.iter().enumerate() {
+                let handle = cx.focus_handle().tab_stop(choice.operation.is_some());
+                let list = scroll.clone();
+                guards.push(cx.on_focus(&handle, window, move |_, _, cx| {
+                    list.scroll_to_item(index);
+                    cx.notify();
+                }));
+                choices.push(handle);
+            }
+        }
         let focus = Focus {
+            choices,
+            scroll,
             dismiss: cx.focus_handle().tab_stop(true),
             destination: cx.focus_handle().tab_stop(true),
             targets: cx.focus_handle(),
             amount: cx.focus_handle().tab_stop(true),
         };
         let title = match &mode {
+            Mode::Choose { moving: None, .. } => "Add Send",
             Mode::Choose {
-                move_send: false, ..
-            } => "Add Send",
+                moving: Some(MixerEntryKind::Effect),
+                ..
+            } => "Move Effect",
             Mode::Choose {
-                move_send: true, ..
+                moving: Some(MixerEntryKind::Send),
+                ..
             } => "Move Send",
             Mode::Edit(_) => "Edit Send",
         };
@@ -467,7 +520,10 @@ impl MixerPanel {
             scope: scope.clone(),
             mode,
             focus,
-            _guards: vec![keys, blur, menu_blur, activation, resize, zoom],
+            _guards: {
+                guards.extend([keys, blur, menu_blur, activation, resize, zoom]);
+                guards
+            },
         });
         initial.focus(window, cx);
         cx.notify();

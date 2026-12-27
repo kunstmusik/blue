@@ -3,8 +3,8 @@
 use super::{
     Opcode, OpcodeList, OpcodeOwner,
     names::{
-        AssignmentCandidate, AuthoredBindings, BindingOwner, RemovedOwners, active_code,
-        affected_machine_exports, authored_bindings,
+        AssignmentCandidate, AuthoredBindings, BindingOwner, EffectCandidate, RemovedOwners,
+        active_code, affected_machine_exports, authored_bindings,
     },
     signatures::{modern_inputs, same_callable},
 };
@@ -439,6 +439,65 @@ pub(in crate::project) fn guard_renumbered_opcodes(
         Some(AssignmentCandidate::Reorder(assignments, sources)),
         None,
     );
+    guard_reordered_opcodes(project, before, after)
+}
+
+/// A Send move can also change return order and therefore UDO precedence.
+pub(in crate::project) fn guard_moved_entry_opcodes(
+    project: &BlueData,
+    from: MixerEntryLocation,
+    to: MixerEntryLocation,
+) -> Result<(), EditError> {
+    if !project.mixer.enabled {
+        return Ok(());
+    }
+    let mut has_closed = false;
+    let mut count = 0;
+    for (_, channel) in project.mixer.channels() {
+        for entry in channel.chains.iter().flatten() {
+            if let Entry::Effect(effect) = entry
+                && !effect.code.is_empty()
+            {
+                has_closed |= !effect.enabled;
+                count += 1;
+            }
+        }
+    }
+    if count < 2 {
+        return Ok(());
+    }
+    for playback in [false, true] {
+        if playback && !has_closed {
+            break;
+        }
+        let bindings = |movement| {
+            authored_bindings(
+                project,
+                &project.opcodes,
+                None,
+                Some(EffectCandidate::Order { movement, playback }),
+            )
+        };
+        let before = bindings(None);
+        let after = bindings(Some((from, to)));
+        if before.wrappers == after.wrappers {
+            continue;
+        }
+        for (slot, (old, new)) in before.wrappers.iter().zip(&after.wrappers).enumerate() {
+            if old != new {
+                guard_projected_export(project, None, &format!("blueEffect{slot}"), None)?;
+            }
+        }
+        guard_reordered_opcodes(project, before, after)?;
+    }
+    Ok(())
+}
+
+fn guard_reordered_opcodes(
+    project: &BlueData,
+    before: AuthoredBindings,
+    after: AuthoredBindings,
+) -> Result<(), EditError> {
     let nobody = RemovedOwners {
         assignment: None,
         tracks: &HashSet::new(),
@@ -574,7 +633,12 @@ pub(in crate::project) fn guard_effect_aliases(
     compare_bindings(
         project,
         authored_bindings(project, &project.opcodes, None, None),
-        authored_bindings(project, &project.opcodes, None, Some((location, candidate))),
+        authored_bindings(
+            project,
+            &project.opcodes,
+            None,
+            Some(EffectCandidate::Replace(location, candidate)),
+        ),
         original.map(|effect| Projection::Effect(effect, candidate)),
     )
 }
@@ -710,6 +774,108 @@ pub(in crate::project) fn guard_retired_effect_opcodes(
         }
     }
     Ok(())
+}
+
+/// A move can change which return has already run when an effect calls a
+/// project or exported UDO. Follow all authored overloads, including calls
+/// from other UDOs. Keep ambiguous owners rather than guessing a signature.
+#[derive(Default)]
+pub(in crate::project) struct WriterDefinitions(HashMap<String, Vec<String>>);
+
+impl WriterDefinitions {
+    pub(in crate::project) fn collect(project: &BlueData) -> Result<Self, EditError> {
+        let mut definitions = Self::default();
+        definitions.add(project.opcodes.definitions());
+        definitions.globals(&project.global_orc)?;
+        for assignment in project.assignment.iter().filter(|a| a.enabled) {
+            let instrument = &assignment.instrument;
+            definitions.add(instrument.opcodes.definitions());
+            definitions.globals(
+                &assignment.expand_target(&instrument.expand_controls(&instrument.global_orc, 0)),
+            )?;
+        }
+        for instrument in project
+            .score
+            .track_instruments()
+            .map(|(_, instrument)| instrument)
+            .filter(|instrument| instrument.enabled())
+            .chain(project.machine_instruments())
+        {
+            definitions.add(instrument.opcodes.definitions());
+            definitions.globals(&instrument.expand_controls(&instrument.global_orc, 0))?;
+        }
+        for (_, channel) in project.mixer.channels() {
+            for entry in channel.chains.iter().flatten() {
+                if let Entry::Effect(effect) = entry {
+                    definitions.add(effect.opcodes.definitions());
+                }
+            }
+        }
+        Ok(definitions)
+    }
+
+    fn globals(&mut self, source: &str) -> Result<(), EditError> {
+        let active = active_code(source);
+        if active
+            .lines()
+            .any(|line| line.trim_start().starts_with("#include"))
+        {
+            return Err(EditError::MixerUnresolvedWriter);
+        }
+        if active.split(token_separator).any(|token| token == "opcode") {
+            let definitions = super::OpcodeDefinition::parse_csound(source)
+                .map_err(|_| EditError::MixerUnresolvedWriter)?;
+            self.add(definitions);
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, definitions: impl IntoIterator<Item = super::OpcodeDefinition>) {
+        for definition in definitions {
+            let bodies = self.0.entry(definition.name.trim().to_owned()).or_default();
+            bodies.push(definition.code);
+            bodies.push(definition.inputs);
+        }
+    }
+
+    pub(in crate::project) fn visit_calls<'a>(
+        &'a self,
+        effect: &Effect,
+        mut visit: impl FnMut(&str),
+    ) -> Result<(), EditError> {
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+        let mut unresolved = false;
+        let mut enqueue = |code: &str, pending: &mut Vec<&'a str>| {
+            for token in active_code(code).split(token_separator) {
+                if matches!(
+                    token,
+                    "opcoderef" | "OpcodeDef" | "compileorc" | "compilestr" | "evalstr"
+                ) || super::names::is_generated_alias(token)
+                    || token
+                        .strip_prefix("blueEffect")
+                        .is_some_and(|id| id.parse::<usize>().is_ok())
+                {
+                    unresolved = true;
+                }
+                if let Some((name, bodies)) = self.0.get_key_value(token)
+                    && seen.insert(name)
+                {
+                    pending.extend(bodies.iter().map(String::as_str));
+                }
+            }
+        };
+        visit_effect_code(effect, |code| enqueue(code, &mut pending));
+        while let Some(body) = pending.pop() {
+            visit(body);
+            enqueue(body, &mut pending);
+        }
+        if unresolved {
+            Err(EditError::MixerUnresolvedWriter)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 fn visit_effect_code(effect: &Effect, mut visit: impl FnMut(&str)) {

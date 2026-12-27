@@ -170,6 +170,12 @@ impl Session {
         }
         let (graph, rack, mutes) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
+                candidate.retain_relocated_effects(
+                    self.effect
+                        .owners
+                        .iter()
+                        .map(|owner| owner.processor.key.as_str()),
+                );
                 candidate
                     .resolve_retained_routes(&self.audible, &self.startup.mutes)
                     .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;

@@ -661,6 +661,7 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       { type: 'setPanValue', target: channel.id, control: 'right', value: channel.dualPanRight },
       { type: 'setEntryEnabled', target: entry.id, enabled: !entry.enabled },
       { type: 'moveEntry', target: entry.id, tap: 'post', index: 0 },
+      { type: 'moveEntryTo', target: entry.id, channel: channel.id, tap: 'post', index: 0 },
       { type: 'removeEntry', target: entry.id },
       {
         type: 'editEffect',
@@ -769,6 +770,10 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     edits.push({ type: 'setEntryEnabled', target: entry.id, enabled: 'true' });
     // @ts-expect-error chain taps must be pre or post
     edits.push({ type: 'moveEntry', target: entry.id, tap: 'tail', index: 0 });
+    // @ts-expect-error a positioned transfer needs a destination channel
+    edits.push({ type: 'moveEntryTo', target: entry.id, tap: 'pre', index: 0 });
+    // @ts-expect-error a positioned transfer needs an insertion slot
+    edits.push({ type: 'moveEntryTo', target: entry.id, channel: channel.id, tap: 'pre' });
     // @ts-expect-error removal requires an entry key
     edits.push({ type: 'removeEntry', index: 0 });
     // @ts-expect-error internal effect restores cannot be replayed by the public API

@@ -34,6 +34,7 @@ const sendEditTypes = new Set([
   'setSendDestination',
   'setSendAmount',
   'moveSend',
+  'moveEntryTo',
   'duplicateSend',
   'pasteSend',
 ]);
@@ -610,6 +611,30 @@ function addSendCase(add, canonical) {
   setChannelParameterIds(monitor, 'send-monitor');
   mixer.getSubChannels().push(monitor);
 
+  const place = (target, channel, tap, index, changed = true, rejected = false) => ({
+    op: { type: 'moveEntryTo', target, channel, tap, index },
+    changed,
+    rejected,
+  });
+  add('mixer positions effects and automated Sends across strips', input.value.saveToString(), {
+    mixerSteps: [
+      place('first', 'channel:source', 'pre', 1),
+      place('first', 'channel:source', 'pre', 2, false),
+      place('first', 'channel:source', 'pre', 3),
+      place('second', 'channel:monitor', 'post', 0),
+      place('send', 'channel:monitor', 'post', 1),
+      place('send', 'channel:bus', 'pre', 0, false, true),
+      place('send', 'channel:source', 'post', 0),
+      place('first', 'channel:master', 'post', 0),
+      place('second', 'channel:master', 'post', 1),
+      {
+        op: { type: 'setSendAmount', target: 'send', amount: 0.5 },
+        changed: false,
+        rejected: true,
+      },
+    ],
+  });
+
   const insert = {
     type: 'addSend',
     channel: 'channel:source',
@@ -720,6 +745,16 @@ function editSend(mixer, op, channels, aliases, copied, bind, rejected) {
       route(entry, owner, destination.getName(), true);
       if (!rejected) entry.setSendChannel(destination.getName());
       break;
+    case 'moveEntryTo': {
+      if (entry instanceof Send) route(entry, owner, entry.getSendChannel(), true);
+      if (rejected) break;
+      const index = oldChain.indexOf(entry);
+      assert.ok(index >= 0 && op.index <= chain.length);
+      oldChain.splice(index, 1);
+      chain.splice(chain === oldChain && index < op.index ? op.index - 1 : op.index, 0, entry);
+      aliases[op.target].channel = owner;
+      break;
+    }
     case 'moveSend':
       route(entry, owner, entry.getSendChannel(), true);
       if (!rejected && chain !== oldChain) {

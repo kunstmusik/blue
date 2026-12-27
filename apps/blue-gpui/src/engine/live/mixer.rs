@@ -648,6 +648,11 @@ impl Queue {
                 // checking gate openings and recording cancellation amounts.
                 let (confirmed_graph, mutes) = {
                     let state = self.desired().map_err(delivery_failure)?;
+                    if let Some(rack) = &state.audible_rack {
+                        candidate.retain_relocated_effects(
+                            rack.processors.iter().map(|owner| owner.key.as_str()),
+                        );
+                    }
                     (
                         state.audible_graph.clone().ok_or(DeliveryError::Fenced)?,
                         state.confirmed_mutes.clone(),
@@ -720,7 +725,7 @@ impl Queue {
         log: &Log,
         publish: impl FnOnce(u32, T) -> Result<Option<MixerApplied>, DeliveryError>,
     ) -> Result<(), String> {
-        let snapshot = {
+        let (doc, placement) = {
             let mut state = self.desired()?;
             // A control or cancelled preview may have arrived between
             // the drain and this poll. Preview restores have no pending edit.
@@ -732,14 +737,20 @@ impl Queue {
             {
                 return Ok(());
             }
-            match &mut state.mixer {
-                Mailbox::Active(slot) => slot.take(),
-                _ => None,
-            }
+            let Mailbox::Active(slot) = &mut state.mixer else {
+                return Ok(());
+            };
+            let Some(doc) = slot.take() else {
+                return Ok(());
+            };
+            let placement = state
+                .audible_rack
+                .as_ref()
+                .map_or(Ok(()), |rack| rack.check_post_placement(&doc));
+            (doc, placement)
         };
-        let Some(doc) = snapshot else { return Ok(()) };
         let revision = doc.revision();
-        let candidate = self.compiled(prepare(&doc));
+        let candidate = self.compiled(placement.and_then(|()| prepare(&doc)));
         if !matches!(self.desired()?.mixer, Mailbox::Active(None)) {
             return Ok(());
         }
@@ -3828,6 +3839,131 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
         assert_eq!(after.strips[0].gate, 0.);
         assert!(after.sends.iter().all(|s| s.gate == 0.));
         assert_eq!(after.strips[2].gate, 1.);
+    }
+
+    #[test]
+    fn a_sibling_bypass_waits_for_the_relocated_master_rack() {
+        for routed in [false, true] {
+            let (mut pass, _, queue) = master_gain_pass(routed);
+            let original = queue.lock().audible_rack.clone().unwrap();
+            let target = pass.entry("Master", 1);
+            let sibling = pass.entry("Master", 0);
+            pass.apply(MixerEdit::MoveEntryTo {
+                target,
+                channel: pass.channel("1"),
+                tap: MixerTap::Post,
+                index: 0,
+            });
+            assert!(pass.notice().is_some());
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: sibling,
+                enabled: false,
+            });
+            assert!(pass.notice().unwrap().contains("Master Post"));
+            assert!(!pass.doc.mixer_snapshot().channels.last().unwrap().post[0].enabled);
+            assert_eq!(queue.lock().audible_rack.as_ref(), Some(&original));
+            pass.undo_to(0);
+            assert_eq!(pass.doc.live_master_rack().unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn a_cross_strip_effect_move_cannot_publish_only_the_master_removal() {
+        use crate::engine::live::{Delivery, Write};
+        for routed in [false, true] {
+            // One literal gain in Master Post. The Source and Send are live.
+            let mut pass = Pass::new(true);
+            let fixed = pass.doc.prepare_live_mixer_startup(&pass.plan).unwrap();
+            if !routed {
+                let live = Live::new(pass.plan.clone(), pass.plan.live_state(&pass.doc).unwrap());
+                live.queue()
+                    .activate_mixer(&MixerStartup::Effects(fixed.clone()));
+                pass.player.live = Some(live);
+            }
+            let queue = pass.player.live.as_ref().unwrap().queue();
+            let log = Log::default();
+            let mut delivery = Delivery::default();
+            let plan = pass.plan.clone();
+            let target = pass.entry("Master", 0);
+            let source = pass.channel("1");
+            let send = pass.entry("1", 0);
+            let mut drain = |moved: bool| {
+                let mut fader = false;
+                let mut amount = None;
+                let mut heard = false;
+                delivery
+                    .drain(&plan, &queue, |write| {
+                        match write {
+                            Write::Controls(values) => {
+                                fader |= values.iter().any(|(_, level)| *level == -9.0)
+                            }
+                            Write::Gates(_) => {}
+                            Write::Routing(update) => {
+                                return queue.deliver_routing_with(update, &log, |candidate, _| {
+                                    assert_eq!(candidate.retain_effect(), moved);
+                                    if !moved {
+                                        assert_eq!(candidate.effect(), fixed.initial());
+                                        heard = true;
+                                    }
+                                    amount = Some(candidate.graph().sends[0].amount);
+                                    gain_receipt(
+                                        candidate.revision(),
+                                        u64::from(candidate.revision()),
+                                    )
+                                });
+                            }
+                            _ => panic!("unexpected control"),
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                if !routed {
+                    queue
+                        .deliver_fixed(&fixed, &delivery, &log, |revision, candidate| {
+                            assert!(!moved, "a partial removal reached the fixed engine");
+                            assert_eq!(&candidate, fixed.initial());
+                            heard = true;
+                            gain_receipt(revision, u64::from(revision))
+                        })
+                        .unwrap();
+                }
+                assert_eq!(queue.lock().audible_rack.as_ref(), Some(fixed.initial()));
+                (fader, amount, heard)
+            };
+
+            pass.apply(MixerEdit::MoveEntryTo {
+                target,
+                channel: source.clone(),
+                tap: MixerTap::Post,
+                index: 0,
+            });
+            assert!(pass.notice().is_some());
+            assert!(pass.doc.live_mixer_candidate(&fixed).is_err());
+            drain(true);
+            pass.apply(MixerEdit::SetChannelLevel {
+                target: source,
+                level: -9.0,
+            });
+            assert!(drain(true).0);
+            if routed {
+                pass.apply(MixerEdit::SetSendAmount {
+                    target: send,
+                    amount: 0.25,
+                });
+                assert_eq!(drain(true).1, Some(0.25));
+            }
+            pass.undo_to(1);
+            drain(true);
+            let change = pass.applied.pop().unwrap();
+            let undo = pass.doc.replay(&change.inverse).unwrap();
+            pass.follow(&undo);
+            assert!(drain(false).2, "Undo must restore a qualified rack");
+            let redo = pass.doc.replay(&undo.inverse).unwrap();
+            pass.follow(&redo);
+            assert!(pass.notice().is_some());
+            assert!(pass.doc.live_mixer_candidate(&fixed).is_err());
+            drain(true);
+        }
     }
 
     #[test]

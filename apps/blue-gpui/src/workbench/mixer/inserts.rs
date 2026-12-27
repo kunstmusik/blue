@@ -17,9 +17,25 @@ pub(super) struct Scope {
     window: AnyWindowHandle,
     root: EntityId,
     presentation: u64,
+    row_epoch: u64,
 }
 
 impl Scope {
+    // GPUI keeps an initiating press under the element ID even when listeners
+    // are replaced. Never carry that press into a newer presentation or edit.
+    pub(super) fn row_id(&self, id: &str) -> SharedString {
+        let epoch = self.row_epoch;
+        format!(
+            "{}:{}:{}:{epoch}:{id}",
+            self.stamp.document, self.stamp.revision, self.presentation
+        )
+        .into()
+    }
+
+    pub(super) fn row_current(&self, panel: &MixerPanel, window: &Window, cx: &App) -> bool {
+        self.row_epoch == panel.row_epoch && self.current(panel, window, cx)
+    }
+
     pub(super) fn same_document(&self, other: &Self) -> bool {
         self.stamp.document == other.stamp.document
     }
@@ -34,6 +50,7 @@ impl Scope {
             window: window.window_handle(),
             root: crate::window_content_id(window, cx)?,
             presentation: panel.presentation,
+            row_epoch: panel.row_epoch,
         })
     }
 
@@ -77,7 +94,7 @@ impl Scope {
 enum MenuCommand {
     Add,
     AddSend,
-    MoveSend,
+    MoveEntry,
     EditSend,
     Open(super::EffectView),
     Edit(MixerEdit),
@@ -241,9 +258,9 @@ impl MixerPanel {
                             match command {
                                 MenuCommand::Add => p.new_effect(chain, &scope, window, cx),
                                 MenuCommand::AddSend => p.open_add_send(&scope, chain, window, cx),
-                                MenuCommand::MoveSend => {
+                                MenuCommand::MoveEntry => {
                                     if let Some(target) = &id {
-                                        p.open_move_send(&scope, chain, target, window, cx);
+                                        p.open_move_entry(&scope, chain, target, window, cx);
                                     }
                                 }
                                 MenuCommand::EditSend => {
@@ -294,11 +311,19 @@ impl MixerPanel {
                     .separator()
                     .item(item("mixer-push-up", "Push Up", edit(Choice::Up)))
                     .item(item("mixer-push-down", "Push Down", edit(Choice::Down)));
-                if send {
+                if send || effect {
                     menu = menu.item(item(
-                        "mixer-move-send",
-                        "Move Send…",
-                        Some(MenuCommand::MoveSend),
+                        if send {
+                            "mixer-move-send"
+                        } else {
+                            "mixer-move-effect"
+                        },
+                        if send {
+                            "Move Send…"
+                        } else {
+                            "Move Effect…"
+                        },
+                        Some(MenuCommand::MoveEntry),
                     ));
                 }
                 menu = menu
@@ -469,14 +494,13 @@ impl MixerPanel {
             return;
         }
         if let Some(i) = index
-            && ((key == "enter" && !modifiers.alt)
-                || (key == "m" && modifiers.alt && entries[i].kind == MixerEntryKind::Send))
+            && ((key == "enter" && !modifiers.alt) || (key == "m" && modifiers.alt))
         {
             let target = entries[i].id.clone();
-            if entries[i].kind == MixerEntryKind::Effect {
+            if modifiers.alt {
+                self.open_move_entry(scope, chain, &target, window, cx);
+            } else if entries[i].kind == MixerEntryKind::Effect {
                 self.request_interface(&target, scope, window, cx);
-            } else if modifiers.alt {
-                self.open_move_send(scope, chain, &target, window, cx);
             } else {
                 self.open_send_editor(scope, chain, &target, window, cx);
             }

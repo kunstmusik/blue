@@ -495,6 +495,82 @@ fn route_through_return(doc: &mut ProjectDocument) -> blue_data::project::Projec
 }
 
 #[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn a_fenced_removal_cannot_hide_a_later_cross_strip_move_from_the_route_owner() {
+    use std::sync::{Arc, atomic::AtomicU32};
+    let (_dir, capture, config) = capture_config("relocated-gain");
+    let mut doc = bound_gain_study();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id;
+    let mut windows = vec![(master_windows(&mut run, 0), [0.375, 0.375])];
+    let literal = startup.initial().processors[1].key.clone();
+    let channel = doc
+        .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+        .unwrap();
+    let removal = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: literal.clone(),
+        },
+    );
+    let proposal = doc.live_mixer_routing_update(&startup).unwrap();
+    assert!(!proposal.retain_effect());
+    assert_eq!(proposal.effect().processors.len(), 1);
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            proposal,
+            Arc::new(AtomicU32::new(doc.revision() + 1))
+        ),
+        Err(blue_host::engine::DeliveryError::Fenced)
+    ));
+    // The engine never saw the deletion or its Undo. Projection alone now
+    // has no record of the second owner still running in Master Post.
+    doc.replay(&removal.inverse).unwrap();
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: literal,
+            channel,
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+        .unwrap()
+    };
+    assert!(publish(&mut run, &doc).is_none());
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: startup.initial().processors[0].key.clone(),
+            enabled: false,
+        },
+    );
+    assert!(publish(&mut run, &doc).is_none());
+    let now = run.state().unwrap().sample_frames;
+    windows.push((master_windows(&mut run, now), [0.375, 0.375]));
+    doc.replay(&bypass.inverse).unwrap();
+    doc.replay(&moved.inverse).unwrap();
+    assert!(publish(&mut run, &doc).is_none());
+    let _route = route_through_return(&mut doc);
+    let applied = publish(&mut run, &doc).unwrap();
+    assert_eq!(applied.audible_revision, 1);
+    windows.push((
+        master_windows(&mut run, applied.sample_frame),
+        [0.375 * 10_f64.powf(-6. / 20.); 2],
+    ));
+    assert_eq!(run.state().unwrap().pass_id, pass);
+    run.stop().unwrap();
+    verify_held_gain(&fs::read(capture).unwrap(), windows);
+}
+
+#[test]
 fn bound_master_gain_study_qualifies_for_fixed_and_routed_reordering() {
     let mut doc = bound_gain_study();
     let plan = doc.to_realtime_engine_plan().unwrap();

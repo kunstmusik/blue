@@ -37,15 +37,19 @@ impl Render for SendForm {
             return body;
         };
         match &dialog.mode {
-            Mode::Choose { move_send, rows } => body
+            Mode::Choose { moving, rows } => body
                 .debug_selector(|| "mixer-send-chooser".into())
                 .gap(unit(8.))
-                .child(div().text_color(rgb(palette::MUTED)).child(if *move_send {
-                    "Choose a destination chain"
-                } else {
-                    "Choose a destination"
-                }))
-                .child(self.choices(rows, window, form))
+                .child(
+                    div()
+                        .text_color(rgb(palette::MUTED))
+                        .child(if moving.is_some() {
+                            "Choose a chain and position"
+                        } else {
+                            "Choose a destination"
+                        }),
+                )
+                .child(self.choices(rows, window, form, &dialog.focus))
                 .when(rows.iter().all(|row| row.operation.is_none()), |body| {
                     body.child(
                         div()
@@ -139,9 +143,17 @@ fn endpoint(value: &'static str) -> Div {
 }
 
 impl SendForm {
-    fn choices(&self, rows: &[Choice], window: &Window, form: EntityId) -> Stateful<Div> {
+    fn choices(
+        &self,
+        rows: &[Choice],
+        window: &Window,
+        form: EntityId,
+        focus: &super::Focus,
+    ) -> Stateful<Div> {
         div()
             .id("mixer-send-choices")
+            .debug_selector(|| "mixer-send-list".into())
+            .track_scroll(&focus.scroll)
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -153,6 +165,7 @@ impl SendForm {
                     .debug_selector(move || format!("mixer-send-choice-{index}"))
                     .child(
                         Button::new(("mixer-send-choice", index))
+                            .track_focus(&focus.choices[index])
                             .flex()
                             .flex_col()
                             .items_start()
@@ -168,9 +181,13 @@ impl SendForm {
                                 styles.disabled(|style| style.text_color(rgb(palette::MUTED)))
                             })
                             .disabled(!selectable)
-                            .accessibility_label(row.label.clone())
+                            .accessibility_label(match &row.reason {
+                                Some(reason) => format!("{} — {reason}", row.label),
+                                None => row.label.clone(),
+                            })
                             .child(
                                 div()
+                                    .blue_text(TextRole::Body)
                                     .flex()
                                     .flex_col()
                                     .items_start()

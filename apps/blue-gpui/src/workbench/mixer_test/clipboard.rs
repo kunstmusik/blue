@@ -1,5 +1,7 @@
 //! Exercise the real chain list in both frame types. No system clipboard
 //! content participates in transfer of an effect.
+mod move_choices;
+
 use super::*;
 use crate::workbench::PanelKey;
 use gpui_kit::{component::input, px, size};
@@ -317,7 +319,7 @@ fn dragging_a_library_effect_enables_it_like_paste(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn dragging_a_project_effect_copies_to_the_hovered_chain(cx: &mut TestAppContext) {
+fn dragging_a_project_effect_moves_to_the_hovered_chain(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx);
     menu(&mut view, PRE_GAIN);
     click(&mut view, "mixer-toggle-entry");
@@ -325,20 +327,33 @@ fn dragging_a_project_effect_copies_to_the_hovered_chain(cx: &mut TestAppContext
     assert!(!before.channels[2].pre[0].enabled);
     drag_to_bus(&mut view, PRE_GAIN);
     let after = mixer(cx, &project);
-    assert_eq!(after.channels[2].pre, before.channels[2].pre);
-    assert_eq!(after.channels[1].pre.len(), 1);
-    assert!(!after.channels[1].pre[0].enabled);
-    assert_eq!(
-        after.channels[1].pre[0].name,
-        before.channels[2].pre[0].name
-    );
-    assert_ne!(after.channels[1].pre[0].id, before.channels[2].pre[0].id);
-    assert_history(cx, &project, true, Some("Paste Project Effect"));
+    assert!(after.channels[2].pre.is_empty());
+    assert_eq!(after.channels[1].pre, before.channels[2].pre);
+    assert_history(cx, &project, true, Some("Move Mixer Chain Entry"));
+    assert!(view.debug_bounds("mixer-entry-selected-1-pre-0").is_some());
+    // Keyboard actions follow the moved entry without a click.
+    key(&mut view, "alt-m");
+    assert!(view.debug_bounds("mixer-send-chooser").is_some());
+    key(&mut view, "escape");
+    project_key(&mut view, "z");
+    assert_eq!(mixer(cx, &project), before);
+    project_key(&mut view, "shift-z");
+    assert_eq!(mixer(cx, &project), after);
 }
 
 fn drag_to_bus(view: &mut VisualTestContext, source: &'static str) {
-    let from = view.debug_bounds(source).unwrap().center();
     let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    start_drag(view, source, to);
+    release(view, to);
+}
+
+fn release(view: &mut VisualTestContext, to: gpui::Point<gpui::Pixels>) {
+    view.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+}
+
+fn start_drag(view: &mut VisualTestContext, source: &'static str, to: gpui::Point<gpui::Pixels>) {
+    let from = view.debug_bounds(source).unwrap().center();
     let mods = Modifiers::default();
     view.simulate_mouse_move(from, None, mods);
     view.run_until_parked();
@@ -346,8 +361,92 @@ fn drag_to_bus(view: &mut VisualTestContext, source: &'static str) {
     view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), MouseButton::Left, mods);
     view.simulate_mouse_move(to, MouseButton::Left, mods);
     view.update(|_, cx| assert!(cx.has_active_drag()));
-    view.simulate_mouse_up(to, MouseButton::Left, mods);
-    view.run_until_parked();
+}
+
+#[gpui::test]
+fn both_row_halves_move_a_delay_only_once_and_adjacent_slots_preserve_redo(
+    cx: &mut TestAppContext,
+) {
+    const FIRST: &str = "mixer-entry-1-post-0";
+    const SECOND: &str = "mixer-entry-1-post-1";
+    let xml = include_str!("../../../../../rust/fixtures/live-delay.blue");
+    let (_dir, _, project, mut view) = setup_with_xml_focus(cx, xml, FIRST);
+    let before = mixer(cx, &project);
+    let mut swapped = before.clone();
+    swapped.channels[1].post.swap(0, 1);
+    let above = view.debug_bounds(FIRST).unwrap().center() - gpui::point(px(0.), px(5.));
+    let below = view.debug_bounds(SECOND).unwrap().center() + gpui::point(px(0.), px(5.));
+    let adjacent = view.debug_bounds(SECOND).unwrap().center() - gpui::point(px(0.), px(5.));
+    for (source, at) in [(FIRST, below), (SECOND, above)] {
+        start_drag(&mut view, source, at);
+        assert_eq!(mixer(cx, &project), before);
+        release(&mut view, at);
+        assert_eq!(mixer(cx, &project), swapped);
+        project_key(&mut view, "z");
+        assert_eq!(mixer(cx, &project), before);
+        assert_history(cx, &project, false, None);
+    }
+    start_drag(&mut view, FIRST, adjacent);
+    release(&mut view, adjacent);
+    start_drag(&mut view, FIRST, below);
+    key(&mut view, "escape");
+    view.update(|_, cx| assert!(!cx.has_active_drag()));
+    release(&mut view, below);
+    assert_history(cx, &project, false, None);
+    project_key(&mut view, "shift-z");
+    assert_eq!(mixer(cx, &project), swapped);
+}
+
+#[gpui::test]
+fn drag_an_effect_before_a_send_then_move_the_send_across_it_and_refuse_feedback(
+    cx: &mut TestAppContext,
+) {
+    let xml = STUDY.replacen(r#"<effectsChain bin="pre"/>"#,r#"<effectsChain bin="pre"><send><sendChannel>Bus</sendChannel><level>0.4</level></send></effectsChain>"#,1);
+    let (_dir, _, project, mut view) = setup_with_xml(cx, &xml);
+    let before = mixer(cx, &project);
+    const SOURCE: &str = "mixer-entry-0-pre-0";
+    const NEXT: &str = "mixer-entry-0-pre-1";
+    let above = view.debug_bounds(SOURCE).unwrap().center() - gpui::point(px(0.), px(5.));
+    start_drag(&mut view, PRE_GAIN, above);
+    release(&mut view, above);
+    let moved = mixer(cx, &project);
+    assert_eq!(moved.channels[0].pre[0], before.channels[2].pre[0]);
+    assert_eq!(moved.channels[0].pre[1], before.channels[0].pre[0]);
+    start_drag(&mut view, NEXT, above);
+    release(&mut view, above);
+    let reordered = mixer(cx, &project);
+    assert_eq!(reordered.channels[0].pre[0], before.channels[0].pre[0]);
+    drag_to_bus(&mut view, SOURCE);
+    assert_eq!(mixer(cx, &project), reordered);
+    assert!(view.debug_bounds("mixer-status").is_some());
+    project_key(&mut view, "z");
+    assert!(view.debug_bounds("mixer-status").is_none());
+    assert_eq!(mixer(cx, &project), moved);
+    project_key(&mut view, "z");
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
+fn move_effect_menu_and_alt_m_choose_positions_for_same_name_effects(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    menu(&mut view, PRE_GAIN);
+    click(&mut view, "mixer-move-effect");
+    // Four empty chains, Master Post append, then before its first row.
+    click(&mut view, "mixer-send-choice-5");
+    let moved = mixer(cx, &project);
+    assert_eq!(moved.channels[2].post[0], before.channels[2].pre[0]);
+    assert_eq!(moved.channels[2].post[1], before.channels[2].post[0]);
+    project_key(&mut view, "z");
+    assert_eq!(mixer(cx, &project), before);
+    click(&mut view, PRE_GAIN);
+    key(&mut view, "alt-m");
+    click(&mut view, "mixer-send-choice-4");
+    let appended = mixer(cx, &project);
+    assert_eq!(appended.channels[2].post[1], before.channels[2].pre[0]);
+    project_key(&mut view, "z");
+    assert_history(cx, &project, false, None);
 }
 
 #[gpui::test]
@@ -582,4 +681,125 @@ fn offline_library_effect_saved_gain_only_changes_the_next_paste(cx: &mut TestAp
     eprintln!("First and combined stereo peaks {before}, {after}");
     assert!((244..=247).contains(&before), "first copy peak {before}");
     assert!(before.abs_diff(2 * after) <= 2, "peaks {before}, {after}");
+}
+
+#[gpui::test]
+fn an_internal_effect_drop_cannot_paste_into_another_projects_mixer(cx: &mut TestAppContext) {
+    let (_dir, _, source, mut main) = setup(cx);
+    let (_dir2, _, target, mut other) = setup(cx);
+    let before = mixer(cx, &source);
+    let untouched = mixer(cx, &target);
+    main.update(|window, _| window.activate_window());
+    main.run_until_parked();
+    let at = other.debug_bounds(BUS_PRE).unwrap().center();
+    start_drag(&mut main, PRE_GAIN, at);
+    other.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    release(&mut other, at);
+    assert_eq!(mixer(cx, &source), before);
+    assert_eq!(mixer(cx, &target), untouched);
+    assert_history(cx, &source, false, None);
+    assert_history(cx, &target, false, None);
+}
+
+#[gpui::test]
+fn a_replaced_presentation_cannot_move_or_copy_an_armed_row(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    let at = view.debug_bounds(BUS_PRE).unwrap().center();
+    start_drag(&mut view, PRE_GAIN, at);
+    view.update(|_, cx| {
+        let panel = shell.read(cx).mixer.clone().unwrap();
+        panel.update(cx, |panel, cx| panel.test_invalidate_presentation(cx));
+        shell.update(cx, |shell, cx| shell.mixer_layout_changed(cx));
+    });
+    view.run_until_parked();
+    release(&mut view, at);
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
+fn moving_an_open_effect_between_strips_keeps_its_window_and_controls(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    let target = &before.channels[2].pre[0].id;
+    windows::double_click(&mut view, PRE_GAIN);
+    let frame = cx.read(|cx| shell.read(cx).effect_handle(target)).unwrap();
+    let snapshot = || {
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .effect_snapshot(target)
+                .unwrap()
+        })
+    };
+    let original = snapshot();
+    view.update(|window, _| window.activate_window());
+    drag_to_bus(&mut view, PRE_GAIN);
+    for (key_name, strip) in [(None, 1), (Some("z"), 2), (Some("shift-z"), 1)] {
+        if let Some(name) = key_name {
+            project_key(&mut view, name);
+        }
+        assert_eq!(&mixer(cx, &project).channels[strip].pre[0].id, target);
+        assert_eq!(snapshot(), original);
+        cx.read(|cx| {
+            assert_eq!(shell.read(cx).effect_handle(target), Some(frame));
+            assert!(cx.windows().contains(&frame));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_press_cannot_arm_a_move_on_a_new_presentation(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    let from = view.debug_bounds(PRE_GAIN).unwrap().center();
+    let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, MouseButton::Left, mods);
+    view.update(|_, cx| {
+        let panel = shell.read(cx).mixer.clone().unwrap();
+        panel.update(cx, |panel, cx| panel.test_invalidate_presentation(cx));
+        shell.update(cx, |shell, cx| shell.mixer_layout_changed(cx));
+    });
+    view.run_until_parked();
+    view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), MouseButton::Left, mods);
+    view.simulate_mouse_move(to, MouseButton::Left, mods);
+    view.update(|_, cx| assert!(!cx.has_active_drag()));
+    release(&mut view, to);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
+fn an_auxiliary_release_cancels_the_row_move(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx);
+    let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    start_drag(&mut view, PRE_GAIN, to);
+    view.simulate_mouse_up(to, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    release(&mut view, to);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
+fn a_lost_press_outside_the_window_cannot_start_an_entry_drag(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx);
+    let from = view.debug_bounds(PRE_GAIN).unwrap().center();
+    let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    let mods = Modifiers::default();
+    view.update(|window, _| window.activate_window());
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, MouseButton::Left, mods);
+    view.run_until_parked();
+    view.deactivate_window();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), None, mods);
+    view.simulate_mouse_move(to, None, mods);
+    view.update(|_, cx| assert!(!cx.has_active_drag()));
+    release(&mut view, to);
+    assert_history(cx, &project, false, None);
 }

@@ -199,6 +199,252 @@ fn add_both_taps_and_edit_full_precision_amounts_without_losing_redo() {
 }
 
 #[test]
+fn positioned_moves_keep_effect_and_send_owners_in_one_history() {
+    let fixture = with_source_send(&AUTOMATED.replace(">Bus<", ">Master<")).replace(
+        r#"<soundLayer name="Layer 1">"#,
+        r#"<soundLayer name="Layer 1"><parameterId>send-original</parameterId><parameterId>master-pre-gain</parameterId>"#,
+    );
+    let mut doc = load(&fixture);
+    let before = xml(&doc);
+    let snapshot = doc.mixer_snapshot();
+    let saved = doc.history_state();
+    let master = channel(&doc, "Master");
+    let bus = channel(&doc, "Bus");
+    let original = channel(&doc, "1").pre.pop().unwrap();
+    let first = &master.pre[0];
+    let second = &master.post[0];
+    let rows = doc.effect_opcode_state(&first.id).unwrap().opcodes;
+    assert!(!rows.is_empty());
+    let place = |entry: &MixerEntry, index| MixerEdit::MoveEntryTo {
+        target: entry.id.clone(),
+        channel: bus.id.clone(),
+        tap: MixerTap::Post,
+        index,
+    };
+    let stale = doc.mixer_patch(place(second, 0));
+    let a = apply(&mut doc, place(first, 0));
+    assert_eq!(
+        doc.submit(ProjectOperation::Mixer(stale)).unwrap_err(),
+        EditError::StaleRevision
+    );
+    let b = apply(&mut doc, place(second, 1));
+    let send = apply(&mut doc, place(&original, 1));
+    let moved = channel(&doc, "Bus").post;
+    assert_eq!(moved[0].id, first.id);
+    assert_eq!(moved[1].id, original.id);
+    assert_eq!(moved[2].id, second.id);
+    assert_eq!(doc.effect_opcode_state(&first.id).unwrap().opcodes, rows);
+    assert_eq!(gate(&doc, &moved[1]).entry_identity, "send:send-original");
+    let positioned = xml(&doc);
+    assert!(positioned.contains("<parameterId>send-original</parameterId>"));
+    assert!(positioned.contains("<parameterId>master-pre-gain</parameterId>"));
+    assert_eq!(xml(&load(&positioned)), positioned);
+    let moved_again = apply(&mut doc, place(first, 3));
+    assert_eq!(channel(&doc, "Bus").post[2].id, first.id);
+    let redo = doc.replay(&moved_again.inverse).unwrap();
+    let revision = doc.revision();
+    for slot in [1, 2] {
+        assert!(submit(&mut doc, place(&original, slot)).unwrap().is_none());
+    }
+    assert_eq!(doc.revision(), revision);
+    reject(
+        &mut doc,
+        place(first, usize::MAX),
+        EditError::MixerEntryIndex,
+    );
+    let foreign = channel(&load(&fixture), "Bus");
+    reject(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: first.id.clone(),
+            channel: foreign.id,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+        EditError::InvalidMixerChannelTarget,
+    );
+    let undo = doc.replay(&redo.inverse).unwrap();
+    doc.replay(&undo.inverse).unwrap();
+    let redo_send = doc.replay(&send.inverse).unwrap();
+    let redo_b = doc.replay(&b.inverse).unwrap();
+    let redo_a = doc.replay(&a.inverse).unwrap();
+    assert_eq!(doc.history_state(), saved);
+    assert_eq!(doc.mixer_snapshot(), snapshot);
+    assert_eq!(xml(&doc), before);
+    doc.replay(&redo_a.inverse).unwrap();
+    doc.replay(&redo_b.inverse).unwrap();
+    doc.replay(&redo_send.inverse).unwrap();
+    assert_eq!(xml(&doc), positioned);
+    assert_eq!(channel(&doc, "Bus").post, moved);
+    assert_eq!(doc.effect_opcode_state(&first.id).unwrap().opcodes, rows);
+}
+
+#[test]
+fn moving_an_effect_or_send_cannot_rebind_an_external_opcode_call() {
+    let strip = |name: &str, factor| {
+        format!(
+            r#"<channel><name>{name}</name><outChannel>Master</outChannel>
+        <effectsChain bin="pre"><effect><name>Gain</name><enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts><code>aout1 = ain1
+aout2 = ain2</code>
+          <opcodeList><udo><opcodeName>ScaleWet</opcodeName><outTypes>k</outTypes><inTypes>k</inTypes>
+          <codeBody>kValue xin
+xout kValue * {factor}</codeBody></udo></opcodeList>
+        </effect></effectsChain></channel>"#
+        )
+    };
+    // Independent returns compile B before A. An A → B Send reverses them.
+    let fixture = with_source_send(&AUTOMATED.replace(">Bus<", ">B<"))
+        .replace(
+            "</channelList>\n    <channel>",
+            &format!(
+                "{}{}</channelList>\n    <channel>",
+                strip("A", 2),
+                strip("B", 3)
+            ),
+        )
+        .replace("aTone poscil", "kWet ScaleWet 1\naTone poscil");
+    let closed = fixture.replacen(
+        "<effect><name>Gain</name><enabled>true",
+        "<effect><name>Gain</name><enabled>false",
+        1,
+    );
+    for input in [&fixture, &closed] {
+        let mut doc = load(input);
+        let a = channel(&doc, "A");
+        let source = channel(&doc, "1");
+        for (entry, destination) in [(&a.pre[0], &source), (&source.pre[0], &a)] {
+            reject(
+                &mut doc,
+                MixerEdit::MoveEntryTo {
+                    target: entry.id.clone(),
+                    channel: destination.id.clone(),
+                    tap: MixerTap::Pre,
+                    index: 0,
+                },
+                EditError::ProjectOpcodeReferenced,
+            );
+        }
+    }
+    // A disabled effect that cannot initialize in this pass has no wrapper or UDO.
+    let mut doc = load(&closed.replacen("<numIns>2", "<numIns>1", 1));
+    let entry = channel(&doc, "A").pre[0].id.clone();
+    let destination = channel(&doc, "1").id;
+    apply(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: entry,
+            channel: destination,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+}
+
+#[test]
+fn an_external_wrapper_call_blocks_renumbering_without_embedded_udos() {
+    let mut fixture = STUDY.to_owned();
+    while let Some(start) = fixture.find("<opcodeList>") {
+        let end = start + fixture[start..].find("</opcodeList>").unwrap() + "</opcodeList>".len();
+        fixture.replace_range(start..end, "");
+    }
+    for enabled in ["true", "false"] {
+        let input = fixture
+            .replace("aTone poscil", "aL, aR blueEffect0 aIn, aIn\naTone poscil")
+            .replacen(
+                "<enabled>true</enabled>\n          <numIns>",
+                &format!("<enabled>{enabled}</enabled>\n          <numIns>"),
+                1,
+            );
+        let mut doc = load(&input);
+        let master = channel(&doc, "Master");
+        assert_eq!(master.pre[0].enabled, enabled == "true");
+        let source = channel(&doc, "1");
+        reject(
+            &mut doc,
+            MixerEdit::MoveEntryTo {
+                target: master.post[0].id.clone(),
+                channel: source.id,
+                tap: MixerTap::Pre,
+                index: 0,
+            },
+            EditError::ProjectOpcodeReferenced,
+        );
+    }
+}
+
+#[test]
+fn a_writer_must_precede_its_bus_after_an_effect_or_send_move() {
+    let writer = r#"<effect><name>Writer</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts>
+        <code>ga_bluesub_Bus_0 += ain1
+aout1 = ain1
+aout2 = ain2</code></effect>"#;
+    let fixture = with_source_send(&AUTOMATED.replace(">Bus<", ">Wet<")).replace(
+        "</channelList>\n    <channel>",
+        &format!(
+            r#"<channel><name>Wet</name><outChannel>Master</outChannel>
+               <effectsChain bin="pre">{writer}</effectsChain></channel></channelList>
+    <channel>"#
+        ),
+    );
+    let calls = fixture.replace("ga_bluesub_Bus_0 += ain1\naout1 = ain1", "aout1 ToBus ain1");
+    let body = "aX xin\nga_bluesub_Bus_0 += aX\nxout aX";
+    let exported = format!(
+        "<opcodeList><udo><opcodeName>ToBus</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes><codeBody>{body}</codeBody></udo></opcodeList>"
+    );
+    let project = calls.replace("<arrangement>", &format!("{exported}<arrangement>"));
+    let instrument = calls.replace("</instrumentText>", &format!("</instrumentText>{exported}"));
+    let global = calls.replace("<arrangement>", &format!(
+        "<globalOrcSco><globalOrc>opcode InnerBus, a, a\n{body}\nendop\nopcode ToBus, a, a\naX xin\naWet InnerBus aX\nxout aWet\nendop</globalOrc></globalOrcSco><arrangement>"));
+    for input in [&fixture, &project, &instrument, &global] {
+        assert_writer_order(input);
+    }
+
+    // A declaration by itself or a comment mentioning it is not a call.
+    let mut doc = load(&project.replace("aout1 ToBus ain1", "aout1 = ain1 ; ToBus"));
+    let target = channel(&doc, "Wet").pre[0].id.clone();
+    let master = channel(&doc, "Master");
+    apply(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target,
+            channel: master.id,
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+}
+
+fn assert_writer_order(fixture: &str) {
+    let mut doc = load(fixture);
+    let wet = channel(&doc, "Wet");
+    let source = channel(&doc, "1");
+    let bus = channel(&doc, "Bus");
+    let master = channel(&doc, "Master");
+    let place = |entry: &MixerEntry, owner: &MixerChannel| MixerEdit::MoveEntryTo {
+        target: entry.id.clone(),
+        channel: owner.id.clone(),
+        tap: MixerTap::Post,
+        index: 0,
+    };
+    // Wet precedes Bus until Bus gets a Send to Wet.
+    reject(
+        &mut doc,
+        place(&source.pre[0], &bus),
+        EditError::MixerWriterReference,
+    );
+    let writer = &wet.pre[0];
+    apply(&mut doc, place(writer, &source));
+    for destination in [&bus, &master] {
+        reject(
+            &mut doc,
+            place(writer, destination),
+            EditError::MixerWriterReference,
+        );
+    }
+}
+
+#[test]
 fn moving_between_strips_preserves_automation_and_rebinds_gate_owner_and_tap() {
     let source_send = AUTOMATED.replace(">Bus<", ">Master<");
     let fixture = with_source_send(&source_send).replace(

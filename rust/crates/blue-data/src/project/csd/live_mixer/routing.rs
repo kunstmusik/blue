@@ -310,6 +310,7 @@ impl Strips {
         let chain = doc
             .master_post_chain(project)
             .ok()
+            .filter(|_| rack.check_post_placement(doc).is_ok())
             .filter(|candidate| candidate.preserves_stateful_owners(&rack))
             .filter(|candidate| candidate.retains_writers(&rack));
         Ok(Staged {
@@ -424,7 +425,7 @@ impl LiveMixerRoutingStartup {
     }
 
     fn qualified(&self, doc: &ProjectDocument) -> Result<LiveMixerRoutingCandidate, CompileError> {
-        doc.compilable()?;
+        let project = doc.compilable()?;
         let _owner = self.owner.lock().map_err(|_| CompileError::unavailable())?;
         let mut staged = self.strips.stage(doc).map_err(|reason| match reason {
             LiveControlError::StateUnavailable => CompileError::unavailable(),
@@ -472,7 +473,24 @@ impl LiveMixerRoutingStartup {
                 resolved: false,
             })
         });
+        // A projected removal may have been refused. Preserve the distinction
+        // between deletion and relocation until the host checks actual owners.
+        let mut outside_post = Vec::new();
+        for (slot, channel) in project.mixer.channels() {
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                if slot == MixerChannelSlot::Master && tap == MixerTap::Post {
+                    continue;
+                }
+                let keys = doc.identities.mixer_entry_keys(slot, tap);
+                for (entry, key) in channel.chains[tap.slot()].iter().zip(keys) {
+                    if matches!(entry, Entry::Effect(_)) {
+                        outside_post.push(doc.mixer_entry_id(*key));
+                    }
+                }
+            }
+        }
         Ok(LiveMixerRoutingCandidate {
+            outside_post: outside_post.into_boxed_slice(),
             retained,
             mutes: staged.next.channels().map(|(_, ch)| ch.muted).collect(),
             graph: staged.publish(),
@@ -494,6 +512,7 @@ pub struct LiveMixerRoutingBinding(Arc<()>);
 /// specific qualified engine compilation.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingCandidate {
+    outside_post: Box<[String]>,
     retained: Option<Box<RetainedRoutes>>,
     mutes: Vec<bool>,
     graph: LiveMixerRoutingGraph,
@@ -521,6 +540,12 @@ enum RetainSend {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// Projection can run ahead of acknowledgement. Keep unrelated Send and
+    /// gate writes eligible even if an acknowledged effect moved off its site.
+    pub fn retain_relocated_effects<'a>(&mut self, mut confirmed: impl Iterator<Item = &'a str>) {
+        self.retain_effect |= confirmed.any(|key| self.outside_post.iter().any(|away| away == key));
+    }
+
     /// The authored mute is independent of a closed gate caused by Solo.
     /// Keep it with the accepted graph without changing the native wire.
     pub fn strip_mutes(&self) -> &[bool] {

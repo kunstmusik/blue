@@ -4,7 +4,9 @@ use super::{Effect, Entry, Mixer, MixerChannelSlot, bus_alias};
 use crate::project::{
     BlueData, EditError,
     csd::mixer_calls,
+    editing::identity::MixerEntryLocation,
     instrument::{Assignment, GenericInstrument},
+    opcode::WriterDefinitions,
 };
 use std::collections::BTreeSet;
 
@@ -58,6 +60,89 @@ pub(super) fn effect_writer_targets(
     let mut writers = Writers::default();
     writers.effect(effect);
     writers.targets(mixer)
+}
+
+/// The dependency graph cannot order raw Csound writes. Check the moved
+/// writer and any existing writers whose returns a Send move reorders.
+pub(super) fn guard_writer_order(
+    project: &BlueData,
+    from: MixerEntryLocation,
+    to: MixerEntryLocation,
+) -> Result<(), EditError> {
+    let mixer = &project.mixer;
+    let moved = &mixer.channel(from.channel).chains[from.tap.slot()][from.index];
+    match moved {
+        Entry::Effect(effect) if from.channel != to.channel => {
+            guard_writer_destination(
+                mixer,
+                &WriterDefinitions::collect(project)?,
+                &mixer.render_sub_slots(),
+                to.channel,
+                effect,
+            )?;
+        }
+        Entry::Send(_)
+            if matches!(from.channel, MixerChannelSlot::Submix(_))
+                || matches!(to.channel, MixerChannelSlot::Submix(_)) =>
+        {
+            let order = mixer.projected_sub_slots(Some((from, to)));
+            if order != mixer.render_sub_slots() {
+                let definitions = WriterDefinitions::collect(project)?;
+                for &slot in &order {
+                    for entry in mixer.subs[slot].chains.iter().flatten() {
+                        if let Entry::Effect(effect) = entry {
+                            guard_writer_destination(
+                                mixer,
+                                &definitions,
+                                &order,
+                                MixerChannelSlot::Submix(slot),
+                                effect,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn guard_writer_destination(
+    mixer: &Mixer,
+    definitions: &WriterDefinitions,
+    order: &[usize],
+    destination: MixerChannelSlot,
+    effect: &Effect,
+) -> Result<(), EditError> {
+    let mut writers = Writers::default();
+    writers.effect(effect);
+    definitions.visit_calls(effect, |body| writers.code(body))?;
+    // The general target lookup drops the terminal Master. A Master effect
+    // itself cannot safely write to that bus or to any earlier return.
+    if destination == MixerChannelSlot::Master && writers.contains(super::MASTER) {
+        return Err(EditError::MixerWriterReference);
+    }
+    let targets = writers.targets(mixer)?;
+    let processed = match destination {
+        MixerChannelSlot::Source(_) => 0,
+        MixerChannelSlot::Submix(index) => {
+            order
+                .iter()
+                .position(|&slot| slot == index)
+                .ok_or(EditError::MixerUnresolvedWriter)?
+                + 1
+        }
+        MixerChannelSlot::Master => order.len(),
+    };
+    if targets.iter().any(|name| {
+        !order[processed..]
+            .iter()
+            .any(|&slot| mixer.subs[slot].name == *name)
+    }) {
+        return Err(EditError::MixerWriterReference);
+    }
+    Ok(())
 }
 
 pub(in crate::project) fn instrument_writer_targets(

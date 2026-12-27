@@ -249,44 +249,50 @@ impl MixerPanel {
         }
     }
 
-    pub(super) fn effect_library_drag(
+    pub(super) fn entry_drag(
         &self,
         element: Stateful<Div>,
-        target: String,
-        name: String,
-        scope: Scope,
+        chain: Chain,
+        entry: &blue_data::project::MixerEntry,
+        scope: &Scope,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let view = cx.weak_entity();
-        let drag =
-            ProjectDrag::new(LibraryType::Effect, name.clone(), move |window, cx| {
-                let panel = view.upgrade()?;
-                let panel = panel.read(cx);
-                let owner = panel.owner.upgrade()?;
-                if !scope.current(panel, window, cx) || owner.read(cx).effect_dirty(cx) {
-                    return None;
-                }
-                let project = panel.project.read(cx);
-                if !project.can_set_range(cx) {
-                    return None;
-                }
-                let effect = project.history()?.document().copy_effect(&target).ok()?;
-                let stamp = panel.stamp(cx)?;
-                let editor = panel.project.downgrade();
-                Some(
-                    LibraryTransfer::detached(LibraryType::Effect, name.clone(), effect.xml())
-                        .guarded(move |cx| {
-                            editor.upgrade().is_some_and(|editor| {
-                                let editor = editor.read(cx);
-                                editor.transport().is_some_and(|transport| {
-                                    transport.patch.document == stamp.document
-                                }) && editor.history().is_some_and(|history| {
-                                    history.document().revision() == stamp.revision
-                                })
-                            })
-                        }),
-                )
-            });
+        let target = entry.id.clone();
+        let scope = scope.clone();
+        let row = super::RowMove::new(view.clone(), scope.clone(), target.clone(), chain);
+        let name = entry.name.clone();
+        let send = entry.send.is_some();
+        let mut drag = ProjectDrag::new(LibraryType::Effect, name.clone(), move |window, cx| {
+            // Only effect rows also offer a detached copy to the library.
+            if send {
+                return None;
+            }
+            let panel = view.upgrade()?;
+            let panel = panel.read(cx);
+            let owner = panel.owner.upgrade()?;
+            if !scope.current(panel, window, cx) || owner.read(cx).effect_dirty(cx) {
+                return None;
+            }
+            let project = panel.project.read(cx);
+            if !project.can_set_range(cx) {
+                return None;
+            }
+            let effect = project.history()?.document().copy_effect(&target).ok()?;
+            let host = window.window_handle();
+            let source = view.clone();
+            let captured = scope.clone();
+            Some(
+                LibraryTransfer::detached(LibraryType::Effect, name.clone(), effect.xml()).guarded(
+                    move |cx| {
+                        source
+                            .upgrade()
+                            .is_some_and(|panel| captured.live(panel.read(cx), host, cx))
+                    },
+                ),
+            )
+        });
+        drag.mixer_row = Some(row);
         element.on_drag(drag, ProjectDrag::start)
     }
 
@@ -302,11 +308,15 @@ impl MixerPanel {
         &self,
         element: Stateful<Div>,
         chain: Chain,
-        anchor: Option<String>,
+        anchor: Option<(usize, String)>,
         scope: &Scope,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let row = anchor.as_ref().map(|(index, _)| *index);
+        let anchor = anchor.map(|(_, target)| target);
         let view = cx.weak_entity();
+        let destination = view.clone();
+        let drop_scope = scope.clone();
         let validate = {
             let scope = scope.clone();
             move |value: &LibraryTransfer, window: &Window, cx: &App| {
@@ -369,7 +379,22 @@ impl MixerPanel {
             );
         });
         element
+            // GPUI delivers a drop for any mouse-up. An auxiliary click
+            // during a drag must never publish the pending move.
+            .capture_any_mouse_up(|event, window, cx| {
+                if event.button != MouseButton::Left && cx.has_active_drag() {
+                    cx.stop_active_drag(window);
+                }
+            })
             .can_drop(move |data, window, cx| {
+                // Internal rows never fall back to a paste, even if they
+                // have a valid effect copy for the library.
+                if let Some(source) = data
+                    .downcast_ref::<ProjectDrag>()
+                    .and_then(|drag| drag.mixer_row.as_ref())
+                {
+                    return source.current(&destination, &drop_scope, window, cx);
+                }
                 // A dropped file is read and checked after its release.
                 file_drop::paths(data).is_some()
                     || library_transfer::drag_value(data, cx)
@@ -391,6 +416,9 @@ impl MixerPanel {
                 }
             })
             .drag_over::<ProjectDrag>(move |style, drag, window, cx| {
+                if let Some(source) = &drag.mixer_row {
+                    return source.indicator(style, chain, row, window, cx);
+                }
                 if library_transfer::drag_value(drag, cx)
                     .is_some_and(|value| drag_hover(value, window, cx))
                 {
@@ -407,6 +435,9 @@ impl MixerPanel {
                 }),
             )
             .on_drop(cx.listener(move |panel, drag: &ProjectDrag, window, cx| {
+                if let Some(source) = &drag.mixer_row {
+                    return source.release(panel, chain, row, window, cx);
+                }
                 if let Some(value) = drag.transfer() {
                     let source = match drag.origin {
                         DragOrigin::Project => LibraryPaste::ProjectDrop(value),

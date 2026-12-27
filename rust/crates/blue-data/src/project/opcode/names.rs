@@ -29,6 +29,7 @@ pub(super) enum BindingOwner {
 
 #[derive(Default)]
 pub(super) struct AuthoredBindings {
+    pub wrappers: Vec<MixerEntryLocation>,
     pub overload_aliases: HashMap<(BindingOwner, String), Vec<String>>,
     pub exports: Vec<(String, Option<BindingOwner>)>,
     /// Every definition the orchestra declares, under its compiled name.
@@ -65,13 +66,22 @@ impl RemovedOwners<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum EffectCandidate<'a> {
+    Replace(MixerEntryLocation, &'a Effect),
+    Order {
+        movement: Option<(MixerEntryLocation, MixerEntryLocation)>,
+        playback: bool,
+    },
+}
+
 /// Replay the compiler's binding pass with one detached candidate. Mixer
 /// returns use their render order and effects follow each stored pre/post tap.
 pub(super) fn authored_bindings(
     project: &BlueData,
     project_opcodes: &OpcodeList,
     assignment_candidate: Option<AssignmentCandidate<'_>>,
-    effect_candidate: Option<(MixerEntryLocation, &Effect)>,
+    effect_candidate: Option<EffectCandidate<'_>>,
 ) -> AuthoredBindings {
     let mut master = project_opcodes.clone();
     let mut bindings = AuthoredBindings {
@@ -140,6 +150,27 @@ pub(super) fn authored_bindings(
             Some(AssignmentCandidate::Reorder(_, sources)) => Some(sources),
             _ => None,
         };
+        let (movement, playback) = match effect_candidate {
+            Some(EffectCandidate::Order { movement, playback }) => (movement, playback),
+            _ => (None, false),
+        };
+        let switches = playback.then(|| {
+            let width = crate::project::properties::channel_count(&project.properties.channels)
+                .unwrap_or_default();
+            let mut definitions = vec![project.global_orc.clone()];
+            for assignment in project.assignment.iter().filter(|a| a.enabled) {
+                definitions.push(assignment.expand_target(&assignment.instrument.global_orc));
+            }
+            for (_, instrument) in project
+                .score
+                .track_instruments()
+                .filter(|(_, i)| i.enabled())
+            {
+                definitions.push(instrument.global_orc.clone());
+            }
+            definitions.push(master.render());
+            (width as usize, definitions.join("\n"))
+        });
         let channels = (0..order.map_or(mixer.sources.len(), <[_]>::len))
             .filter_map(|slot| {
                 let original = order.map_or(Some(slot), |slots| slots[slot])?;
@@ -147,7 +178,7 @@ pub(super) fn authored_bindings(
             })
             .chain(
                 mixer
-                    .render_sub_slots()
+                    .projected_sub_slots(movement)
                     .into_iter()
                     .map(|slot| (MixerChannelSlot::Submix(slot), &mixer.subs[slot])),
             )
@@ -157,21 +188,34 @@ pub(super) fn authored_bindings(
                 continue;
             }
             for tap in MixerTap::ALL {
-                let chain = &channel.chains[tap.slot()];
-                for index in 0..=chain.len() {
-                    let location = MixerEntryLocation {
-                        channel: slot,
-                        tap,
-                        index,
-                    };
+                let end = MixerEntryLocation {
+                    channel: slot,
+                    tap,
+                    index: channel.chains[tap.slot()].len(),
+                };
+                let entries = mixer
+                    .projected_chain(slot, tap, movement)
+                    .map(|(location, entry)| (location, Some(entry)))
+                    .chain([(end, None)]);
+                for (location, entry) in entries {
                     let effect = match effect_candidate {
-                        Some((candidate, effect)) if candidate == location => effect,
-                        _ => match chain.get(index) {
+                        Some(EffectCandidate::Replace(candidate, effect))
+                            if candidate == location =>
+                        {
+                            effect
+                        }
+                        _ => match entry {
                             Some(Entry::Effect(effect)) => effect,
                             _ => continue,
                         },
                     };
-                    if effect.enabled && !effect.code.is_empty() {
+                    if !effect.code.is_empty()
+                        && (effect.enabled
+                            || switches.as_ref().is_some_and(|(width, definitions)| {
+                                effect.can_switch_on(*width, definitions)
+                            }))
+                    {
+                        bindings.wrappers.push(location);
                         bindings.merge(
                             BindingOwner::Effect(location),
                             &mut master,

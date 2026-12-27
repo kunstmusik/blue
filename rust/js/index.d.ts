@@ -862,6 +862,7 @@ export type MixerEdit =
       enabled: boolean;
     } /** Destination slot in the specified tap before removing the source entry. */
   | { type: 'moveEntry'; target: string; tap: MixerTap; index: number }
+  | { type: 'moveEntryTo'; target: string; channel: string; tap: MixerTap; index: number }
   | { type: 'removeEntry'; target: string };
 
 export interface MixerPatch {

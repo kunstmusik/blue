@@ -178,6 +178,27 @@ pub enum LiveMixerInput {
     RightMinusLeft,
 }
 
+impl LiveMixerCandidate {
+    /// A removed processor can leave the rack, but moving the same key to a
+    /// site this pass cannot install must not publish just the removal. Check
+    /// the acknowledged rack too: a cold insert need not be a startup owner.
+    pub fn check_post_placement(&self, doc: &ProjectDocument) -> Result<(), CompileError> {
+        for processor in &self.processors {
+            match doc.resolve_mixer_entry(&processor.key) {
+                Ok((_, at))
+                    if at.channel == MixerChannelSlot::Master && at.tap == MixerTap::Post => {}
+                Err(crate::project::EditError::MissingMixerEntryTarget) => {}
+                _ => {
+                    return Err(error(
+                        "Replay to move a Master Post effect to another chain.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl LiveMixerProcessor {
     /// Enablement is the gate on an owner, not part of its definition.
     pub fn matches_owner(&self, other: &Self) -> bool {
@@ -276,6 +297,7 @@ impl ProjectDocument {
                 "Project dependencies changed since live Mixer startup. Replay to apply this edit.",
             ));
         }
+        startup.initial.check_post_placement(self)?;
         let candidate = self.master_post_chain(project)?;
         if candidate
             .processors

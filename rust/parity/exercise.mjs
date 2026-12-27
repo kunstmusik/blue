@@ -1281,6 +1281,7 @@ function exerciseMixer(handle, edits) {
     [
       'addSend',
       'moveSend',
+      'moveEntryTo',
       'setSendDestination',
       'setSendAmount',
       'duplicateSend',
@@ -1480,6 +1481,7 @@ function exerciseMixer(handle, edits) {
   const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
   const op = { type: 'moveEntry', target: targets.first, tap: 'post', index: 0 };
   const patch = { document, revision, op };
+  const placed = { ...op, type: 'moveEntryTo', channel: source.id };
   const level = { type: 'setChannelLevel', target: source.id, level: -12 };
   const mode = { type: 'setPanMode', target: source.id, mode: 'dualPan' };
   const pan = { type: 'setPanValue', target: source.id, control: 'width', value: 0.7 };
@@ -1539,6 +1541,12 @@ function exerciseMixer(handle, edits) {
   for (const invalid of [
     [document, revision, op],
     { ...patch, op: ['moveEntry', targets.first, 'post', 0] },
+    { ...patch, op: ['moveEntryTo', targets.first, source.id, 'post', 0] },
+    { ...patch, op: { ...placed, channel: undefined } },
+    { ...patch, op: { ...placed, index: undefined } },
+    { ...patch, op: { ...placed, channel: targets.second } },
+    { ...patch, op: { ...placed, target: source.id } },
+    { ...patch, op: { ...placed, extra: true } },
     { ...patch, op: { ...op, index: 0.5 } },
     { ...patch, op: { ...op, tap: 'input' } },
     { ...patch, op: { ...op, tap: { post: null } } },
@@ -1620,7 +1628,7 @@ function exerciseMixer(handle, edits) {
     const patch = { document, revision: rev, op: wire };
     if (rejected) {
       const error = expectError(() => apply(patch));
-      if (['setOutput', 'moveSend', 'setSendDestination'].includes(op.type)) {
+      if (['setOutput', 'moveSend', 'moveEntryTo', 'setSendDestination'].includes(op.type)) {
         if (!/feedback|cycle/i.test(error.message)) throw error;
       } else if (op.type === 'addSend') {
         if (error.message !== 'Master cannot route to another mixer strip') throw error;

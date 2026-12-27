@@ -296,6 +296,13 @@ pub enum MixerEdit {
         /// Insertion slot in the destination chain before removal.
         index: usize,
     },
+    MoveEntryTo {
+        target: String,
+        channel: String,
+        tap: MixerTap,
+        /// Insertion slot in the destination chain before removal.
+        index: usize,
+    },
     RemoveEntry {
         target: String,
     },
@@ -403,7 +410,7 @@ impl MixerEdit {
             },
             Self::SetEntryEnabled { enabled: true, .. } => "Enable Mixer Entry",
             Self::SetEntryEnabled { enabled: false, .. } => "Bypass Mixer Entry",
-            Self::MoveEntry { .. } => "Move Mixer Chain Entry",
+            Self::MoveEntry { .. } | Self::MoveEntryTo { .. } => "Move Mixer Chain Entry",
             Self::RemoveEntry { .. } => "Remove Mixer Chain Entry",
             Self::EditEffect { .. } => "Edit Project Effect",
             Self::AddEffect { .. } => "Add Project Effect",
@@ -1370,30 +1377,21 @@ impl ProjectDocument {
                 )?
             }
             MixerAction::Edit(MixerEdit::MoveEntry { target, tap, index }) => {
-                let (key, from) = self.resolve_mixer_entry(target)?;
-                let destination_len = project.mixer.channel(from.channel).chains[tap.slot()].len();
-                if *index > destination_len {
-                    return Err(EditError::MixerEntryIndex);
-                }
-                let insert = *index - usize::from(from.tap == *tap && *index > from.index);
-                if from.tap == *tap && from.index == insert {
+                let Some(inverse) = self.place_entry(target, None, *tap, *index)? else {
                     return Ok(None);
-                }
-                let entry =
-                    &project.mixer.channel(from.channel).chains[from.tap.slot()][from.index];
-                if from.tap != *tap && matches!(entry, Entry::Send(_)) {
-                    let owner = self.identities.mixer_channel_key(from.channel);
-                    self.validate_mixer_send_move(key, owner, from)?;
-                }
-                self.move_mixer_entry(
-                    key,
-                    from,
-                    MixerEntryLocation {
-                        channel: from.channel,
-                        tap: *tap,
-                        index: insert,
-                    },
-                )
+                };
+                inverse
+            }
+            MixerAction::Edit(MixerEdit::MoveEntryTo {
+                target,
+                channel,
+                tap,
+                index,
+            }) => {
+                let Some(inverse) = self.place_entry(target, Some(channel), *tap, *index)? else {
+                    return Ok(None);
+                };
+                inverse
             }
             MixerAction::Edit(MixerEdit::RemoveEntry { target }) => {
                 let (key, location) = self.resolve_mixer_entry(target)?;
@@ -1435,7 +1433,7 @@ impl ProjectDocument {
                 if location.index > len {
                     return Err(EditError::HistoryStateMismatch);
                 }
-                self.move_mixer_entry(*key, from, *location)
+                self.relocate_mixer_entry(*key, from, *location)
             }
             MixerAction::Restore {
                 key,
@@ -1532,7 +1530,58 @@ impl ProjectDocument {
         }
     }
 
+    fn place_entry(
+        &mut self,
+        target: &str,
+        destination: Option<&str>,
+        tap: MixerTap,
+        index: usize,
+    ) -> Result<Option<MixerAction>, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (key, from) = self.resolve_mixer_entry(target)?;
+        let channel = match destination {
+            Some(id) => self.resolve_mixer_channel(id)?.1,
+            None => from.channel,
+        };
+        let same_chain = from.channel == channel && from.tap == tap;
+        if index > project.mixer.channel(channel).chains[tap.slot()].len() {
+            return Err(EditError::MixerEntryIndex);
+        }
+        let to = MixerEntryLocation {
+            channel,
+            tap,
+            index: index - usize::from(same_chain && index > from.index),
+        };
+        if from == to {
+            return Ok(None);
+        }
+        match &project.mixer.channel(from.channel).chains[from.tap.slot()][from.index] {
+            Entry::Send(_) if !same_chain => {
+                let owner = self.identities.mixer_channel_key(channel);
+                self.validate_mixer_send_move(key, owner, from)?;
+            }
+            Entry::Effect(effect) if channel != from.channel => {
+                effect.validate_destination(project, channel)?;
+                effect.verify_channel_targets(self, project)?;
+            }
+            _ => {}
+        }
+        self.move_mixer_entry(key, from, to).map(Some)
+    }
+
     pub(super) fn move_mixer_entry(
+        &mut self,
+        key: NodeId,
+        from: MixerEntryLocation,
+        to: MixerEntryLocation,
+    ) -> Result<MixerAction, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        super::routing_references::guard_writer_order(project, from, to)?;
+        crate::project::opcode::guard_moved_entry_opcodes(project, from, to)?;
+        Ok(self.relocate_mixer_entry(key, from, to))
+    }
+
+    fn relocate_mixer_entry(
         &mut self,
         key: NodeId,
         from: MixerEntryLocation,

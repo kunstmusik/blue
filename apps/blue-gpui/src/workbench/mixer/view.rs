@@ -151,7 +151,7 @@ impl Render for MixerPanel {
                     .child(self.strip(index, channel, state.mixer.enabled, window, &scope, cx))
             });
 
-        let status = self.status.clone();
+        let status = self.status.clone().or_else(|| self.move_issue.clone());
         let rename_dialog = self.group_rename_dialog(cx);
         panel
             .relative()
@@ -530,7 +530,28 @@ impl MixerPanel {
                                 entry.name
                             );
                             let row = div()
-                                .id(SharedString::from(entry.id.clone()))
+                                .id(scope.row_id(&entry.id))
+                                .capture_any_mouse_down(cx.listener(
+                                    |panel, event: &MouseDownEvent, window, cx| {
+                                        if event.button == MouseButton::Left
+                                            && panel.row_activation.is_none()
+                                        {
+                                            panel.row_activation =
+                                                Some(cx.observe_window_activation(
+                                                    window,
+                                                    |panel, window, cx| {
+                                                        if !window.is_window_active() {
+                                                            // A release outside the app may never arrive. Expire
+                                                            // GPUI's pending press before it can arm a row move.
+                                                            panel.row_epoch =
+                                                                panel.row_epoch.wrapping_add(1);
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ));
+                                        }
+                                    },
+                                ))
                                 .debug_selector(move || row_selector.clone())
                                 .role(Role::ListBoxOption)
                                 .aria_selected(selected)
@@ -631,21 +652,11 @@ impl MixerPanel {
                                     row
                                 }
                             };
-                            let row = if send {
-                                row
-                            } else {
-                                self.effect_library_drag(
-                                    row,
-                                    target.clone(),
-                                    entry.name.clone(),
-                                    scope.clone(),
-                                    cx,
-                                )
-                            };
+                            let row = self.entry_drag(row, chain, entry, scope, cx);
                             let row = self.effect_library_drop(
                                 row,
                                 chain,
-                                Some(target.clone()),
+                                Some((index, target.clone())),
                                 scope,
                                 cx,
                             );
