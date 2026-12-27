@@ -35,7 +35,7 @@ pub struct MixerGateBindings {
     #[serde(skip)]
     pub(in crate::project) last_on: GateHistory,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MixerGate {
     pub ordinal: usize,
@@ -43,7 +43,7 @@ pub struct MixerGate {
     pub initial: u8,
     pub locator: GateLocator,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GateLocator {
     pub route: &'static str,
@@ -130,6 +130,17 @@ pub(in crate::project) struct GateMemory {
 }
 
 impl MixerGateBindings {
+    // Check the ordered catalog without reading or mutating its live memory.
+    pub(in crate::project) fn same_catalog(&self, original: &Self) -> bool {
+        Arc::ptr_eq(&self.last_on, &original.last_on)
+            && Arc::ptr_eq(&self.compiled, &original.compiled)
+            && self.effects == original.effects
+            && self.signature == original.signature
+            && self.commit_channel == original.commit_channel
+            && self.applied_channel == original.applied_channel
+            && self.gates == original.gates
+    }
+
     pub(in crate::project) fn memory(
         &self,
     ) -> Result<MutexGuard<'_, GateMemory>, LiveControlError> {

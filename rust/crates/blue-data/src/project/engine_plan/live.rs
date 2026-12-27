@@ -232,6 +232,9 @@ impl EnginePlan {
         startup_sends: Option<&HashMap<String, bool>>,
         running: bool,
     ) -> Result<EngineLiveState, LiveControlError> {
+        if self.shared_mixer.is_some() && !self.matches_launcher_catalog() {
+            return Err(LiveControlError::StaleDocument);
+        }
         let project = document
             .project()
             .filter(|_| !document.load_failed)

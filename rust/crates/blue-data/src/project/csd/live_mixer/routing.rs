@@ -38,6 +38,7 @@ const SEND_OFFSET: u16 = 1024;
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
+    shared: bool,
     startup_source: super::StartupSource,
     dynamic: Option<Arc<dynamic::Startup>>,
     pub graph: LiveMixerRoutingGraph,
@@ -435,7 +436,16 @@ impl LiveMixerRoutingStartup {
     }
 
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
-        self.matches_pass(plan, false)
+        !self.shared && self.matches_pass(plan, false)
+    }
+
+    /// A shared companion belongs to this exact parked graph and writer.
+    pub fn matches_shared_plan(
+        &self,
+        score: &crate::project::PreparedClipScore,
+        plan: &EnginePlan,
+    ) -> bool {
+        self.shared && self.matches_pass(plan, false) && score.matches_launcher(plan)
     }
 
     fn matches_pass(&self, plan: &EnginePlan, controls: bool) -> bool {
@@ -1085,6 +1095,40 @@ pub struct LiveMixerRouteStrip {
     pub gate: f64,
 }
 
+// Only a direct stereo writer to its assignment strip is a dry ingress.
+// Arbitrary channel writers and additional instruments are not candidates.
+fn shared_source(text: &str) -> bool {
+    use crate::project::csd::mixer_calls;
+    let mut mask = mixer_calls::State::default();
+    let mut found = false;
+    for line in text.lines() {
+        let active = mask.active(line);
+        if let Some(call) = mixer_calls::output_text(line, &active) {
+            if found
+                || !mixer_calls::output_arguments(call).is_ok_and(|(args, _)| {
+                    args.len() == 2 && !args[0].trim_start().starts_with('"')
+                })
+            {
+                return false;
+            }
+            found = true;
+        }
+        if active
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| {
+                word.starts_with("chn")
+                    || word.starts_with("out")
+                    || word.starts_with("ga_blue")
+                    || word.starts_with("gk_blue")
+                    || matches!(word, "instr" | "endin" | "blueMixerIn")
+            })
+        {
+            return false;
+        }
+    }
+    found
+}
+
 impl ProjectDocument {
     /// Qualify one unmodified ordinary Playback compilation. The score and
     /// fixed mixer control and meter channels stay in the same performance.
@@ -1092,7 +1136,7 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, false, false)
+        self.prepare_routing(plan, false, false, false)
     }
 
     /// Opt in to a native schedule with reserved compiled slots, movable
@@ -1101,7 +1145,7 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, true, false)
+        self.prepare_routing(plan, true, false, false)
     }
 
     /// Opt in to cold processor placement on an initially empty unpanned stereo rack.
@@ -1110,7 +1154,44 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, true, true)
+        self.prepare_routing(plan, true, true, false)
+    }
+
+    /// Qualify a shared launcher without recompiling or trusting a rebound
+    /// catalog made from a caller-supplied startup.
+    pub fn prepare_shared_mixer_routing(
+        &self,
+        score: &crate::project::PreparedClipScore,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        let data = self.compilable()?;
+        let mixer = &data.mixer;
+        let [assignment] = data.assignment.iter().as_slice() else {
+            return Err(error("Shared routing needs one numeric assignment."));
+        };
+        if !score.matches_launcher(plan)
+            || !assignment.enabled
+            || assignment.number().is_none()
+            || !shared_source(&assignment.instrument.text)
+            || !assignment.instrument.always_on.trim().is_empty()
+            || !mixer.enabled
+            || mixer.panning
+            || !mixer.subs.is_empty()
+            || mixer.sources.len() != 1
+            || mixer.sources[0].name != assignment.id
+            || mixer.channels().any(|(_, strip)| {
+                strip.output != "Master" || strip.chains.iter().any(|chain| !chain.is_empty())
+            })
+            || plan
+                .controls
+                .iter()
+                .any(|control| control.manual_locked || control.automation.is_some())
+        {
+            return Err(error(
+                "Shared routing requires the original dry stereo launcher and manual controls.",
+            ));
+        }
+        self.prepare_routing(plan, true, false, true)
     }
 
     fn prepare_routing(
@@ -1118,9 +1199,10 @@ impl ProjectDocument {
         plan: &EnginePlan,
         dynamic: bool,
         cold: bool,
+        shared: bool,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let project = self.compilable()?;
-        if !plan.matches_document(self) {
+        if shared == plan.is_score_writer() || !plan.matches_document(self) {
             return Err(error("Stale Mixer playback compilation."));
         }
         validate_sample_rate(project)?;
@@ -1207,6 +1289,7 @@ impl ProjectDocument {
             .then(|| dynamic::Startup::new(self, project, &strips, &graph, cold, plan))
             .transpose()?;
         let startup = LiveMixerRoutingStartup {
+            shared,
             dynamic: profile.map(Arc::new),
             startup_source: super::startup_source(
                 project,

@@ -202,8 +202,9 @@ pub(super) fn generate(
         .chain([&m.master])
         .collect();
     let last = channels.len() - 1;
-    let live_site_count =
-        super::super::live_mixer::startup_site_count(m, count).filter(|_| !disk && !o.shared);
+    let live_site_count = super::super::live_mixer::startup_site_count(m, count).filter(|_| {
+        !disk && (!o.shared || (m.sources.len() == 1 && m.subs.is_empty() && !m.panning))
+    });
     let mut master_post = [0; 2];
     let mut routes = Vec::new();
     let mut buses = Vec::new();

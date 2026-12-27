@@ -41,6 +41,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 /// generator so that a similar comment or authored orchestra cannot match.
 #[derive(Clone, Debug)]
 pub(super) struct Layout {
+    pub(super) launcher: Option<std::sync::Arc<()>>,
     site_count: usize,
     insertions: [usize; 4],
     header: String,
@@ -57,6 +58,7 @@ impl Layout {
         routing: Option<RoutingPositions>,
     ) -> Self {
         Self {
+            launcher: None,
             site_count,
             insertions: [0, 0, output, complete],
             header: String::new(),
@@ -448,6 +450,11 @@ impl ProjectDocument {
         panned: bool,
     ) -> Result<LiveMixerStartup, CompileError> {
         let project = self.compilable()?;
+        if !plan.is_score_writer() {
+            return Err(error(
+                "A shared launcher cannot start an ordinary Mixer rack.",
+            ));
+        }
         if project.mixer.panning != panned {
             return Err(error("Mixer panning does not match this playback profile."));
         }

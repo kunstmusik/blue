@@ -123,6 +123,7 @@ mod script_needs;
 mod script_score_editing;
 mod selection;
 mod selection_objective;
+mod shared_mixer_routing;
 mod sound_object_editing;
 mod stock_score;
 mod structure;

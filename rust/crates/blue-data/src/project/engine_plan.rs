@@ -71,6 +71,19 @@ pub(super) struct GuardedGain {
     pub(super) clear: bool,
 }
 
+/// The original shared writer projection. The graph itself is only needed
+/// for startup admission, never to check a knob during playback.
+#[derive(Debug)]
+pub(super) struct SharedMixerCatalog {
+    pub(super) stamp: u64,
+    pub(super) document: String,
+    pub(super) revision: u32,
+    pub(super) render_start: f64,
+    pub(super) controls: Vec<EngineControl>,
+    pub(super) parameters: Vec<PlaybackParameter>,
+    pub(super) gates: super::MixerGateBindings,
+}
+
 /// A single compilation and the host controls qualified against that revision.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +106,9 @@ pub struct EnginePlan {
     // Keep the original stamp outside the publicly replaceable playback result.
     #[serde(skip)]
     pub(super) stock_mixer_source: Option<u64>,
+    // Only prepare_clips can certify the graph paired with a shared Mixer.
+    #[serde(skip)]
+    pub(super) shared_mixer: Option<Arc<SharedMixerCatalog>>,
     // (Admitted source, current source) after a Machine replacement.
     // Controls may continue on this pass, but startup still needs stock.
     #[serde(skip)]
@@ -535,6 +551,7 @@ impl ProjectDocument {
             )),
             machine_mixer_source: None,
             stock_mixer_source: playback.mixer_source_version(),
+            shared_mixer: None,
             playback,
             document: self.document.clone(),
             revision: self.revision,
@@ -666,6 +683,7 @@ impl ProjectDocument {
             panners: Default::default(),
             machine_mixer_source: None,
             stock_mixer_source: playback.mixer_source_version(),
+            shared_mixer: None,
             playback,
             document: self.document.clone(),
             revision: self.revision,

@@ -1,0 +1,164 @@
+use blue_data::project::{ClipHost, ProjectDocument};
+
+fn launcher(number: u32) -> String {
+    let study = include_str!("../../../fixtures/automation-gain.blue");
+    let mixer = study
+        .split_once("<mixer>")
+        .unwrap()
+        .1
+        .split_once("</mixer>")
+        .unwrap()
+        .0;
+    let xml = include_str!("../../blue-host/tests/fixtures/clips-launcher.blue")
+        .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
+        .replace(
+            "</arrangement>",
+            &format!(r#"</arrangement><mixer panningEnabled="false">{mixer}</mixer>"#),
+        )
+        .replace(
+            r#"arrangementId="1""#,
+            &format!(r#"arrangementId="{number}""#),
+        )
+        .replace("<name>1</name>", &format!("<name>{number}</name>"));
+    xml.replace("i1 0 ", &format!("i{number} 0 "))
+}
+
+fn load(xml: &str) -> ProjectDocument {
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(xml, "launcher.blue", "shared-mixer");
+    assert!(report.ok, "{report:?}");
+    doc
+}
+
+#[test]
+fn only_the_shared_mixer_changes_and_it_follows_the_writing_instrument() {
+    for (source, mixer, event) in [(1, "BlueMixer", "i\"BlueMixer\""), (7, "8", "i8")] {
+        let doc = load(&launcher(source));
+        for metering in [true, false] {
+            let (score, plan) = doc.prepare_clips(metering, ClipHost::default()).unwrap();
+            let stock = &score.startup.csd_text;
+            assert_eq!(score.startup.meter_binding_map.is_some(), metering);
+            let routed = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+            assert!(routed.matches_shared_plan(&score, &plan));
+            assert!(!routed.matches_plan(&plan));
+            assert!(routed.is_dynamic());
+            routed.live_state(&plan, &doc).unwrap();
+            let header = format!("\tinstr {mixer}\t;Blue Mixer Instrument");
+            let prefix = stock.split_once(&header).unwrap().0;
+            assert!(prefix.contains("ga_bluemix_0_0 +="));
+            assert!(routed.csd_text.starts_with(prefix));
+            let (_, body) = routed.csd_text.split_once(&header).unwrap();
+            assert!(body.contains("blueMixerRouteBegin"));
+            let (_, notes) = stock.split_once("<CsScore>").unwrap();
+            assert!(notes.contains(&format!("{event}\t0.0\t-1")));
+            assert!(routed.csd_text.ends_with(notes));
+            assert_eq!(&plan.playback.csd_text, stock);
+            assert!(doc.prepare_dynamic_mixer_routing(&plan).is_err());
+            assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+        }
+    }
+}
+
+#[test]
+fn shared_routing_rejects_rebound_graphs_and_changed_writers() {
+    let doc = load(&launcher(1));
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let mut routed = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let (_, foreign) = doc.prepare_clips(true, Default::default()).unwrap();
+    assert!(!routed.matches_shared_plan(&score, &foreign));
+    let mut changed = score.clone();
+    changed.clips[0].events[0].pfields[0] = 3.;
+    assert!(!routed.matches_shared_plan(&changed, &plan));
+    assert!(doc.prepare_shared_mixer_routing(&changed, &plan).is_err());
+    let mut changed = score.clone();
+    changed.startup.csd_text.push_str("\n; different graph");
+    let rebound = doc.bind_launcher_plan(&changed.startup).unwrap();
+    assert!(
+        doc.prepare_shared_mixer_routing(&changed, &rebound)
+            .is_err()
+    );
+    let mut altered = plan.clone();
+    altered
+        .playback
+        .csd_text
+        .clone_from(&changed.startup.csd_text);
+    assert!(
+        doc.prepare_shared_mixer_routing(&changed, &altered)
+            .is_err()
+    );
+    altered = plan.clone();
+    altered.controls[0].channel.push_str("Changed");
+    assert!(!routed.matches_shared_plan(&score, &altered));
+    routed.csd_text.push_str("\n; stale companion");
+    assert!(!routed.matches_shared_plan(&score, &plan));
+}
+
+#[test]
+fn unsupported_launcher_remains_playable_without_dynamic_routing() {
+    for xml in [
+        launcher(1).replace("blueMixerOut", "outs"),
+        launcher(1).replace("blueMixerOut", "chnset 0, \"gain\"\nblueMixerOut"),
+        launcher(1).replace("automationEnabled=\"false\"", "automationEnabled=\"true\""),
+    ] {
+        let doc = load(&xml);
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
+        assert_eq!(plan.playback.csd_text, score.startup.csd_text);
+    }
+}
+
+#[test]
+fn shared_projections_reject_another_layout_gate_history_or_writer_before_preview() {
+    let doc = load(&launcher(1));
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let (other_score, other) = doc.prepare_clips(true, Default::default()).unwrap();
+    let routed = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    assert!(!routed.matches_shared_plan(&other_score, &plan));
+    assert!(
+        doc.prepare_shared_mixer_routing(&other_score, &plan)
+            .is_err()
+    );
+    assert!(doc.prepare_shared_mixer_routing(&score, &other).is_err());
+    let mut foreign = other_score;
+    foreign.startup.mixer_gate_bindings = score.startup.mixer_gate_bindings.clone();
+    assert!(!routed.matches_shared_plan(&foreign, &plan));
+    let mut changed = score.clone();
+    changed.startup.mixer_gate_bindings = other.playback.mixer_gate_bindings.clone();
+    assert!(!routed.matches_shared_plan(&changed, &plan));
+
+    let refuse = |changed: &blue_data::project::EnginePlan| {
+        assert!(!routed.matches_shared_plan(&score, changed));
+        assert!(routed.live_state(changed, &doc).is_err());
+        assert!(routed.installed_controls(changed, &doc).is_err());
+        let first = &plan.controls[0];
+        assert!(
+            changed
+                .manual_preview(&doc, &first.owner, &first.parameter_id, first.value)
+                .is_err()
+        );
+    };
+    let mut changed = plan.clone();
+    changed.controls[0].channel = plan.controls[1].channel.clone();
+    refuse(&changed);
+    let mut changed = plan.clone();
+    changed.playback = other.playback.clone();
+    refuse(&changed);
+    changed.playback.mixer_gate_bindings = plan.playback.mixer_gate_bindings.clone();
+    refuse(&changed);
+    let mut changed = plan.clone();
+    changed.playback.mixer_gate_bindings = other.playback.mixer_gate_bindings.clone();
+    refuse(&changed);
+    let mut changed = plan.clone();
+    changed.playback.mixer_gate_bindings.as_mut().unwrap().gates[0].initial ^= 1;
+    refuse(&changed);
+    assert!(routed.matches_shared_plan(&score.clone(), &plan.clone()));
+    let current = routed.installed_controls(&plan, &doc).unwrap();
+    let first = &plan.controls[0];
+    assert_eq!(
+        current
+            .manual_preview(&first.owner, &first.parameter_id, first.value)
+            .unwrap()
+            .channel,
+        first.channel
+    );
+}

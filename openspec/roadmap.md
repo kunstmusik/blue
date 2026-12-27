@@ -566,6 +566,8 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
   - **272c.** [Use, Remove and Undo](specs/desktop-workbench/evidence.md#phase-272c-scheduled-orchestra-edits-in-the-workbench) change future attacks on an eligible running Score. Test the original owner and the linked strip through an intervening incompatible edit.
 - **273. Shared Project Audio.** Exercise these gestures in powered and on-demand sessions across Score, Clips, Blue Live, audition, managed MIDI and Render on Play choices. Test handoff, pending work, fault recovery, stop, retirement and re-entry. Keep device timing, platform checks and remaining processor families visible.
 
+  - **273a.** [Compiler admission](specs/csd-generation/evidence.md#phase-273a-shared-mixer-startup-identity) ties a shared routing plan to the final Clips startup, its control catalog and its original meter and gate layouts.
+
 - **273.5. Mixer and launcher test organization.** Immediately after the live Mixer work, extract substantial inline suites into `engine/live/mixer/tests.rs` and `engine/server/launcher/tests.rs`. Preserve existing child suites, shared fixtures, visibility and production behavior. Group by behavior where useful. Compare discovered tests, ignored audio cases, include paths and CI filters before and after. Isolate concurrent Clips capture folders after a test collision in Phase 270t. Record the convention in root AGENTS.md, run desktop verification and independently review the separate maintenance commit. See the [Phase 217 engineering audit](specs/rust-development/evidence.md).
 
 ### Parallel platform work

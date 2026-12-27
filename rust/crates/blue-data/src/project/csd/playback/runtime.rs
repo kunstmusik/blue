@@ -369,10 +369,14 @@ impl BlueData {
             csd_global.push('\n');
         }
         let tables = if live_only { "" } else { &self.tables };
-        let sections = format!(
-            "\n\n{}\n\n{opcodes}\n\n{}\n\n</CsInstruments>\n\n<CsScore>\n\n{}\n\n{score}\n\n</CsScore>",
-            instruments.global_orc, instruments.body, tables
-        );
+        let mut sections = format!("\n\n{}\n\n{opcodes}\n\n", instruments.global_orc);
+        let body_offset = sections.len();
+        write!(
+            sections,
+            "{}\n\n</CsInstruments>\n\n<CsScore>\n\n{tables}\n\n{score}\n\n</CsScore>",
+            instruments.body
+        )
+        .unwrap();
         let mut startup_dependency_signature = format!(
             "<StartupDependencies>\n<ParameterBindings>\n{}\n</ParameterBindings>\n<CsInstruments>\n{header}\n\n{dependency_global}{structural}{sections}\n</StartupDependencies>",
             bindings.join("\n")
@@ -397,10 +401,20 @@ impl BlueData {
             .unwrap();
         }
         startup.csd_text = format!(
-            "{}<CsoundSynthesizer>\n\n<CsInstruments>\n{header}{markers}\n\n{csd_global}{}{sections}\n\n</CsoundSynthesizer>",
+            "{}<CsoundSynthesizer>\n\n<CsInstruments>\n{header}{markers}\n\n{csd_global}{}",
             project_info(&self.properties),
             instruments.prelude
         );
+        // The body follows the shared markers, channel seeds, globals and UDOs.
+        if clips && arrangement.iter().len() == 1 {
+            let body = startup.csd_text.len() + body_offset;
+            startup.live_mixer = instruments
+                .live_mixer
+                .take()
+                .map(|layout| layout.offset(body));
+        }
+        startup.csd_text.push_str(&sections);
+        startup.csd_text.push_str("\n\n</CsoundSynthesizer>");
         Ok(RuntimeScoreCsd {
             startup,
             events,

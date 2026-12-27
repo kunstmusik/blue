@@ -15,7 +15,7 @@ use crate::project::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, atomic::AtomicBool};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompiledInstrument {
     /// Authored arrangement instrument matched by its stable identity (`NodeId`).
     Arrangement(u64),
@@ -27,7 +27,7 @@ pub enum CompiledInstrument {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CompiledTrackInstrument {
     pub number: u32,
     pub kind: String,
@@ -252,7 +252,77 @@ pub struct PreparedClipScore {
     pub compiled_graph: Option<CompiledClipGraph>,
 }
 
+impl EnginePlan {
+    // A second compile of identical text still has a separate private layout
+    // and mutable last-on gate history. Neither may be exchanged between runs.
+    pub(in crate::project) fn matches_launcher_catalog(&self) -> bool {
+        self.shared_mixer.as_ref().is_some_and(|original| {
+            self.document == original.document
+                && self.revision == original.revision
+                && self.render_start == original.render_start
+                && self.controls == original.controls
+                && self.playback.parameters == original.parameters
+                && self.playback.panner_bindings.is_none()
+                && self
+                    .playback
+                    .live_mixer
+                    .as_ref()
+                    .and_then(|layout| layout.launcher.as_ref())
+                    .is_some_and(|tag| Arc::ptr_eq(tag, &self.binding_generation))
+                && self
+                    .playback
+                    .mixer_gate_bindings
+                    .as_ref()
+                    .is_some_and(|gates| gates.same_catalog(&original.gates))
+        })
+    }
+}
+
 impl PreparedClipScore {
+    pub(in crate::project) fn matches_launcher(&self, plan: &EnginePlan) -> bool {
+        plan.matches_launcher_catalog()
+            && plan.shared_mixer.as_ref().is_some_and(|original| {
+                self.startup
+                    .live_mixer
+                    .as_ref()
+                    .and_then(|layout| layout.launcher.as_ref())
+                    .is_some_and(|tag| Arc::ptr_eq(tag, &plan.binding_generation))
+                    && self
+                        .startup
+                        .mixer_gate_bindings
+                        .as_ref()
+                        .is_some_and(|gates| gates.same_catalog(&original.gates))
+                    && self.mixer_stamp(plan) == Some(original.stamp)
+            })
+    }
+
+    // The public wire image excludes the clip-refresh dependencies. Include
+    // them too, without changing their serialized representation.
+    fn mixer_stamp(&self, plan: &EnginePlan) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let graph = self.compiled_graph.as_ref()?;
+        if graph.scripted
+            || graph.mixed.is_some()
+            || plan.playback.csd_text != self.startup.csd_text
+        {
+            return None;
+        }
+        let mut hash = DefaultHasher::new();
+        hash.write(&serde_json::to_vec(&(self, plan)).ok()?);
+        graph.document.hash(&mut hash);
+        graph.tempo_bpm.to_bits().hash(&mut hash);
+        graph.sample_rate.to_bits().hash(&mut hash);
+        graph.ksmps.hash(&mut hash);
+        graph.tracks.hash(&mut hash);
+        graph.instruments.hash(&mut hash);
+        graph.track_instruments.hash(&mut hash);
+        graph.emitted_targets.hash(&mut hash);
+        graph.score_event_count.hash(&mut hash);
+        graph.clip_fingerprints.hash(&mut hash);
+        graph.clip_used_targets.hash(&mut hash);
+        Some(hash.finish())
+    }
+
     /// Project the saved loop onto the playable bounds of this exact Score.
     pub fn saved_loop(
         &self,
@@ -1760,26 +1830,42 @@ impl ProjectDocument {
             &bins,
             scripted,
         )?;
-        let plan = self.bind_live_input_plan(runtime.startup.clone())?;
-        Ok((
-            PreparedClipScore {
-                document: self.document.clone(),
-                revision: self.revision,
-                startup: runtime.startup,
-                tempo,
-                tracks,
-                clips: bins,
-                events,
-                score_track_keys,
-                start_beat,
-                end_beat,
-                bounded,
-                tail_seconds: 0.,
-                grid,
-                compiled_graph: Some(compiled_graph),
-            },
-            plan,
-        ))
+        let mut plan = self.bind_live_input_plan(runtime.startup.clone())?;
+        let mut score = PreparedClipScore {
+            document: self.document.clone(),
+            revision: self.revision,
+            startup: runtime.startup,
+            tempo,
+            tracks,
+            clips: bins,
+            events,
+            score_track_keys,
+            start_beat,
+            end_beat,
+            bounded,
+            tail_seconds: 0.,
+            grid,
+            compiled_graph: Some(compiled_graph),
+        };
+        if plan.stock_mixer_source.is_some()
+            && let Some(stamp) = score.mixer_stamp(&plan)
+            && let Some(gates) = &plan.playback.mixer_gate_bindings
+            && let Some(layout) = &mut plan.playback.live_mixer
+            && let Some(startup) = &mut score.startup.live_mixer
+        {
+            layout.launcher = Some(plan.binding_generation.clone());
+            startup.launcher = layout.launcher.clone();
+            plan.shared_mixer = Some(Arc::new(crate::project::engine_plan::SharedMixerCatalog {
+                stamp,
+                document: plan.document.clone(),
+                revision: plan.revision,
+                render_start: plan.render_start,
+                controls: plan.controls.clone(),
+                parameters: plan.playback.parameters.clone(),
+                gates: gates.clone(),
+            }));
+        }
+        Ok((score, plan))
     }
 
     /// Prepare chosen clips for an already-compiled launcher graph without
