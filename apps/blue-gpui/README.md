@@ -327,6 +327,8 @@ always-on instruments and processed layers. **Unfreeze SoundObject** restores
 the original even if the WAV is missing. Undo and Unfreeze leave the
 recording on disk for other references and saved versions.
 
+With recording access, a Frozen SoundObject shows the WAV waveform in its Score bar. Right-click it and choose **Refresh Waveform** after replacing a file. The preview stops at the end of the shorter of the placement and the recording.
+
 Shift-click several supported objects, right-click the selection and choose
 **Freeze/Unfreeze ScoreObjects**. Each frozen object returns to its source
 and each unfrozen object gets a new WAV. Blue renders them one at a time.

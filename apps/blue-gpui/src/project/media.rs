@@ -18,7 +18,10 @@ pub(super) struct MediaLayout {
     pending: Option<Arc<AtomicBool>>,
     channels: HashMap<String, u32>,
     paths: Vec<String>,
+    // Overview only. Never include wrappers in Track channel observations.
+    frozen_paths: Vec<String>,
     media_folder: String,
+    invalidated: bool,
     mono: HashSet<String>,
     revision: u64,
     wave_request: Option<Arc<AtomicBool>>,
@@ -50,6 +53,24 @@ impl MediaLayout {
         if let Some(token) = self.wave_request.take() {
             token.store(true, Ordering::Release);
         }
+    }
+
+    fn accept_waveforms(
+        &mut self,
+        token: &Arc<AtomicBool>,
+        waveforms: Vec<(String, WaveformPreview)>,
+    ) -> bool {
+        if !self
+            .wave_request
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, token))
+            || token.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        self.wave_request = None;
+        self.waveforms.extend(waveforms);
+        true
     }
 
     fn cancel(&mut self) {
@@ -107,6 +128,7 @@ impl ProjectEditor {
     }
 
     pub(crate) fn grant_audio_folder(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.invalidate_repaired_media();
         self.session.grant_audio_folder(root);
         self.media_edited(None, cx);
         cx.notify();
@@ -135,6 +157,13 @@ impl ProjectEditor {
 
     pub(crate) fn track_audio_root(&self) -> Option<&Path> {
         self.session.audio_root.as_deref()
+    }
+
+    pub(crate) fn set_frozen_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if self.media.frozen_paths != paths {
+            self.media.frozen_paths = paths;
+            self.refresh_waveforms(None, cx);
+        }
     }
 
     pub(crate) fn waveform(&self, path: &str) -> Option<&WaveformPreview> {
@@ -232,7 +261,15 @@ impl ProjectEditor {
             self.media.waveforms.clear();
             return;
         };
-        let mut paths = self.media.paths.clone();
+        let mut seen = HashSet::new();
+        let mut paths: Vec<_> = self
+            .media
+            .paths
+            .iter()
+            .chain(&self.media.frozen_paths)
+            .filter(|path| !path.trim().is_empty() && seen.insert(path.as_str()))
+            .cloned()
+            .collect();
         if let Some(path) = priority
             && let Some(index) = paths.iter().position(|p| p == path)
         {
@@ -242,7 +279,7 @@ impl ProjectEditor {
         }
         paths.truncate(MAX_SOURCES);
         self.media.waveforms.retain(|path, _| paths.contains(path));
-        paths.retain(|path| !path.is_empty() && !self.media.waveforms.contains_key(path));
+        paths.retain(|path| !self.media.waveforms.contains_key(path));
         if paths.is_empty() {
             return;
         }
@@ -267,15 +304,7 @@ impl ProjectEditor {
             let _ = window.update(cx, |_, window, cx| {
                 if crate::window_content_id(window, cx) == Some(owner) {
                     let _ = editor.update(cx, |editor, cx| {
-                        if editor
-                            .media
-                            .wave_request
-                            .as_ref()
-                            .is_some_and(|pending| Arc::ptr_eq(pending, &token))
-                            && !token.load(Ordering::Acquire)
-                        {
-                            editor.media.wave_request = None;
-                            editor.media.waveforms.extend(waveforms);
+                        if editor.media.accept_waveforms(&token, waveforms) {
                             cx.notify();
                         }
                     });
@@ -338,6 +367,7 @@ impl ProjectEditor {
         self.media.detail = None;
         self.media.channels.clear();
         self.media.paths.clear();
+        self.media.invalidated = true;
     }
 
     pub(super) fn media_edited(&mut self, relink: Option<[&str; 2]>, cx: &mut Context<Self>) {
@@ -361,7 +391,7 @@ impl ProjectEditor {
         // Re-evaluate enabled effects against the current graph immediately.
         // Do not reopen every WAV for an ordinary fader step.
         let paths = doc.track_audio_paths();
-        let folder_changed = !paths.is_empty()
+        let folder_changed = (!paths.is_empty() || !self.media.frozen_paths.is_empty())
             && self
                 .project_properties()
                 .is_some_and(|p| p.media_folder != self.media.media_folder);
@@ -369,7 +399,9 @@ impl ProjectEditor {
             self.media.waveforms.clear();
             self.media.detail = None;
         }
-        let inputs_changed = folder_changed || paths != self.media.paths;
+        let inputs_changed = std::mem::take(&mut self.media.invalidated)
+            || folder_changed
+            || paths != self.media.paths;
         if inputs_changed {
             self.media.channels.clear();
         }
@@ -436,4 +468,22 @@ fn waveform_result(result: std::io::Result<blue_host::AudioWaveform>) -> Wavefor
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => WaveformPreview::Missing,
         Err(_) => WaveformPreview::Unavailable,
     }
+}
+
+#[test]
+fn frozen_waveform_rejects_superseded_results_at_the_same_path() {
+    let mut media = MediaLayout::default();
+    let old = media
+        .wave_request
+        .insert(Arc::new(AtomicBool::new(false)))
+        .clone();
+    media.cancel_waveforms();
+    assert!(old.load(Ordering::Acquire));
+    let new = Arc::new(AtomicBool::new(false));
+    media.wave_request = Some(new.clone());
+    let reply = || vec![("freeze.wav".to_owned(), WaveformPreview::Missing)];
+    assert!(!media.accept_waveforms(&old, reply()));
+    assert!(media.waveforms.is_empty());
+    assert!(media.accept_waveforms(&new, reply()));
+    assert!(!media.accept_waveforms(&new, reply()));
 }

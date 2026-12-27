@@ -119,7 +119,105 @@ pub(super) fn clip_media_items(
     )
 }
 
+/// Publish only placement sources. The keyed projection deliberately omits
+/// private originals and unplaced library entries.
+pub(super) fn sync_frozen_sources(
+    groups: &[TimelineGroup],
+    editor: &Entity<ProjectEditor>,
+    cx: &mut App,
+) {
+    fn collect<'a>(
+        layers: &'a [TimelineLayer],
+        seen: &mut HashSet<&'a str>,
+        paths: &mut Vec<String>,
+    ) {
+        for object in layers.iter().flat_map(|layer| &layer.objects) {
+            if let Some((path, _)) = &object.frozen_wave
+                && !path.trim().is_empty()
+                && seen.insert(path)
+            {
+                paths.push(path.clone());
+            }
+            collect(&object.layers, seen, paths);
+        }
+    }
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    for group in groups {
+        collect(&group.layers, &mut seen, &mut paths);
+    }
+    editor.update(cx, |editor, cx| editor.set_frozen_paths(paths, cx));
+}
+
 impl Timeline {
+    pub(super) fn frozen_source(&self, target: &str, cx: &App) -> Option<String> {
+        self.project.read(cx).audio_grant()?;
+        self.sections()
+            .into_iter()
+            .flat_map(|section| section.layers)
+            .flat_map(|layer| &layer.objects)
+            .find(|object| object.key.to_opaque_id() == target)?
+            .frozen_wave
+            .as_ref()
+            .map(|(path, _)| path.clone())
+            .filter(|path| !path.trim().is_empty())
+    }
+
+    pub(super) fn object_bar(
+        &self,
+        item: &TimelineObject,
+        selected: bool,
+        mut label: String,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let body = item.frozen_wave.as_ref().and_then(|(path, channels)| {
+            let project = self.project.read(cx);
+            let data = match project.waveform(path)? {
+                WaveformPreview::Ready(data)
+                    if matches!(data.channels.len(), 1 | 2)
+                        && Some(data.channels.len() as i64) == *channels =>
+                {
+                    data
+                }
+                WaveformPreview::Missing => {
+                    label.push_str(" (missing audio)");
+                    return None;
+                }
+                WaveformPreview::Ready(_) | WaveformPreview::Unavailable => {
+                    label.push_str(" (audio unavailable)");
+                    return None;
+                }
+            };
+            if data.sampled {
+                label.push_str(" (sampled waveform)");
+            }
+            let transport = project.transport()?;
+            let clock = transport.project_time_context();
+            let bounds = self.placement_bounds(item);
+            let bounds = if self.multi.active() {
+                self.multi.bounds(&item.key.to_opaque_id(), bounds)
+            } else {
+                bounds
+            };
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .debug_selector(|| "score-frozen-waveform".into())
+                    .child(waveform(
+                        data.clone(),
+                        None,
+                        bounds,
+                        move |beat| clock.seconds_at_beat(beat),
+                        frozen_span(transport, bounds, data.duration_seconds),
+                        bar::frozen_wave_color(item.color, selected),
+                    ))
+                    .into_any_element(),
+            )
+        });
+        bar::with_body(item.color, selected, label, body)
+    }
+
     pub(super) fn track_clip(&self, target: &str) -> Option<&TimelineClip> {
         self.groups
             .iter()
@@ -423,9 +521,10 @@ impl Timeline {
             (Some(WaveformPreview::Ready(data)), Some(clock)) => Some(
                 waveform(
                     data.clone(),
-                    media.clone(),
+                    Some(media.clone()),
                     bounds,
-                    clock,
+                    move |beat| clock.beats_to_seconds(beat),
+                    1.,
                     bar::wave_color(clip.color, selected),
                 )
                 .into_any_element(),
@@ -438,9 +537,10 @@ impl Timeline {
 
 fn waveform(
     data: Arc<blue_host::AudioWaveform>,
-    media: AudioClipMediaView,
+    media: Option<AudioClipMediaView>,
     (start, duration): (f64, f64),
-    clock: Arc<blue_data::time::TempoMap>,
+    seconds: impl Fn(f64) -> f64 + 'static,
+    span: f64,
     color: Hsla,
 ) -> impl IntoElement {
     div().absolute().inset_0().overflow_hidden().child(
@@ -455,18 +555,23 @@ fn waveform(
                 let steps = width.ceil().clamp(1., 256.) as usize;
                 let line_width = bounds.size.width / steps as f32;
                 let height = bounds.size.height / data.channels.len() as f32;
-                let first_second = clock.beats_to_seconds(start);
+                let first_second = seconds(start);
                 let mut previous_second = 0.;
                 for step in 0..steps {
+                    let fraction = column_fraction(span, step, steps);
+                    if fraction <= 0. {
+                        break;
+                    }
                     let from = step as f64 / steps as f64;
                     let through = (step + 1) as f64 / steps as f64;
-                    let end_second =
-                        clock.beats_to_seconds(start + through * duration) - first_second;
-                    let source = media.source_ranges(
-                        from..through,
-                        previous_second..end_second,
-                        data.duration_seconds,
-                    );
+                    let end_second = seconds(start + through * duration) - first_second;
+                    let elapsed = previous_second..end_second;
+                    let source = match &media {
+                        Some(media) => {
+                            media.source_ranges(from..through, elapsed, data.duration_seconds)
+                        }
+                        None => [frozen_interval(elapsed, data.duration_seconds), None],
+                    };
                     previous_second = end_second;
                     for channel in 0..data.channels.len() {
                         let Some((low, high)) = data.peaks(channel, &source) else {
@@ -477,7 +582,7 @@ fn waveform(
                         window.paint_quad(fill(
                             Bounds::new(
                                 bounds.origin + point(line_width * step as f32, top),
-                                size(line_width, amplitude.max(px(1.))),
+                                size(line_width * fraction, amplitude.max(px(1.))),
                             ),
                             color,
                         ));
@@ -488,4 +593,51 @@ fn waveform(
         .absolute()
         .inset_0(),
     )
+}
+
+/// Frozen playback starts at source zero and never loops a short recording.
+fn frozen_interval(elapsed: std::ops::Range<f64>, length: f64) -> Option<std::ops::Range<f64>> {
+    let range = elapsed.start.max(0.)..elapsed.end.min(length);
+    (!range.is_empty()).then_some(range)
+}
+
+#[core::prelude::v1::test]
+fn frozen_waveform_uses_elapsed_time_without_stretch_or_wrap() {
+    assert_eq!(frozen_interval(0.5..0.75, 5.), Some(0.5..0.75));
+    assert_eq!(frozen_interval(4.9..5.1, 5.), Some(4.9..5.));
+    assert_eq!(frozen_interval(5.0..5.1, 5.), None);
+}
+
+/// The last column may straddle a tempo change. Invert the same project
+/// clock instead of treating that column's elapsed seconds as linear.
+fn frozen_span(transport: &Transport, (start, duration): (f64, f64), length: f64) -> f64 {
+    if duration <= 0. {
+        return 0.;
+    }
+    let end = transport.project_beat_at(transport.project_seconds_at(start) + length);
+    ((end - start) / duration).clamp(0., 1.)
+}
+
+fn column_fraction(span: f64, step: usize, steps: usize) -> f32 {
+    (span * steps as f64 - step as f64).clamp(0., 1.) as f32
+}
+
+#[core::prelude::v1::test]
+fn frozen_waveform_clips_a_wide_final_column_across_a_tempo_change() {
+    let xml = crate::test_support::TARGETS.replacen(
+        "<score>",
+        r#"<score><timeContext><tempoMap><enabled>true</enabled>
+            <tempoPoint beat="0" tempo="60" curve="CONSTANT"/>
+            <tempoPoint beat="3.5" tempo="120"/>
+        </tempoMap></timeContext>"#,
+        1,
+    );
+    let mut doc = blue_data::project::ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "wave.blue", "wave").ok);
+    // Starting at beat 2, 1.625 seconds finish at beat 3.75. With a
+    // 25,600 pixel bar and 256 bins this lands 75 pixels into bin two.
+    let span = frozen_span(&doc.transport().unwrap(), (2., 256.), 1.625);
+    assert_eq!(column_fraction(span, 0, 256), 1.);
+    assert_eq!(column_fraction(span, 1, 256) * 100., 75.);
+    assert_eq!(column_fraction(span, 2, 256), 0.);
 }

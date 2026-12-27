@@ -96,6 +96,9 @@ pub struct KeyedTimelineObject {
     pub duration_beats: f64,
     pub color: i32,
     pub target: Option<String>,
+    /// Active Frozen wrapper only. The private original is never a timeline source.
+    #[serde(skip)]
+    pub frozen_wave: Option<(String, Option<i64>)>,
     /// A non-GenericScore placement eligible for the structural Remove command.
     #[serde(skip)]
     pub can_remove_object: bool,
@@ -470,6 +473,10 @@ impl ProjectDocument {
             duration_beats: object.basic.duration.beats,
             color: object.basic.background_color,
             target: node.node.phrase().map(|_| self.target_id(node.key)),
+            frozen_wave: match &object.content {
+                Content::Frozen { file, channels, .. } => Some((file.clone(), *channels)),
+                _ => None,
+            },
             can_remove_object: direct_placement && object.can_remove_structure(),
             layers: node
                 .children()

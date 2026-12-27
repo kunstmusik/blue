@@ -83,10 +83,6 @@ pub(super) fn wave_color(argb: i32, selected: bool) -> super::Hsla {
     }
 }
 
-pub(super) fn paint(argb: i32, selected: bool, label: String) -> impl IntoElement {
-    with_body(argb, selected, label, None)
-}
-
 pub(super) fn with_body(
     argb: i32,
     selected: bool,
@@ -158,4 +154,25 @@ fn compact_bars_use_authored_colors_and_electron_selection_contrast() {
     assert_eq!((active.fill, active.header), (0x828282, Some(0x1e1e1e)));
     assert_eq!(Palette::new(0, true).fill, 0x040404);
     assert_eq!(Palette::new(0xff4400, true).fill, 0xff8a00);
+}
+
+/// Scale light fills as in the Electron preview. Tint dark fills toward
+/// white instead of multiplying channels that may already be zero or full.
+pub(super) fn frozen_wave_color(argb: i32, selected: bool) -> super::Hsla {
+    let fill = Palette::new(argb, selected).fill;
+    let luma = 299 * (fill >> 16) + 587 * ((fill >> 8) & 255) + 114 * (fill & 255);
+    let ink = if luma >= 128_000 {
+        scale(fill, 0.5)
+    } else {
+        channels(fill, |channel| (channel + 255).div_ceil(2))
+    };
+    rgb(ink).into()
+}
+
+#[test]
+fn frozen_waveform_contrasts_with_black_and_saturated_red_without_changing_fill() {
+    for (color, ink) in [(0, 0x808080), (0xff0000, 0xff8080)] {
+        assert_eq!(Palette::new(color, false).fill, color as u32);
+        assert_eq!(frozen_wave_color(color, false), super::Hsla::from(rgb(ink)));
+    }
 }

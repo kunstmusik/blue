@@ -1106,6 +1106,29 @@ impl Timeline {
                             ));
                         }
                         menu = processors(freeze(menu, &targets), target);
+                        if let Some(score) = timeline.upgrade()
+                            && let Some(path) = score.read(cx).frozen_source(target, cx)
+                        {
+                            let guard = menu_scope.clone();
+                            let timeline = timeline.clone();
+                            let target = target.clone();
+                            menu = menu.item(
+                                popup::identified("Refresh Waveform", "score-refresh-frozen")
+                                    .on_click(move |_, window, cx| {
+                                        let _ = timeline.update(cx, |score, cx| {
+                                            if score.structure_generation == generation
+                                                && score.structure_current(&guard, window, cx)
+                                                && score.frozen_source(&target, cx).as_ref()
+                                                    == Some(&path)
+                                            {
+                                                score.project.update(cx, |editor, cx| {
+                                                    editor.reload_waveform(&path, cx)
+                                                });
+                                            }
+                                        });
+                                    }),
+                            );
+                        }
                     } else {
                         menu = freeze(menu, &targets);
                         if removable {

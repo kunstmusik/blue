@@ -583,6 +583,7 @@ impl Timeline {
         owner: WeakEntity<super::Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
+        audio::sync_frozen_sources(&groups, &project, cx);
         cx.subscribe(
             &project,
             |this, project, change: &crate::project::ScoreChanged, cx| {
@@ -604,6 +605,7 @@ impl Timeline {
                     this.reconcile_layer_selection();
                 }
                 let revision = history.document().revision();
+                audio::sync_frozen_sources(&this.groups, &project, cx);
                 this.cancel_placement(cx);
                 this.track_copy_target = change
                     .added_clip
@@ -1017,10 +1019,11 @@ impl Timeline {
             .w(bounds.size.width)
             .h(bounds.size.height)
             .overflow_hidden()
-            .child(bar::paint(
-                item.color,
+            .child(self.object_bar(
+                item,
                 selected,
                 format!("{}{name}", if nested { "›  " } else { "" }),
+                cx,
             ))
             .when(
                 self.placement_mode()
