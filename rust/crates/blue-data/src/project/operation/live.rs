@@ -6,6 +6,7 @@ use crate::project::{
     editing::target_key,
     instrument::{BSB, GENERIC, editing::ArrangementAction},
     mixer::{Entry, MixerAction, MixerChannelSlot},
+    opcode::OpcodeOwner,
     score::layers::LayerAction,
     score::{
         machine::editing::{MachineEdit, MachineTextField},
@@ -31,7 +32,7 @@ pub enum LiveEdit {
     Stored,
     MixerEffects,
     MixerRouting,
-    /// Subchannel, Send or processor placement outside the fixed companion's move policy.
+    /// Dynamic routing intent, including insert placement and private gain code changes.
     MixerStructure,
     MixerSendAmount,
     MixerSendEnabled,
@@ -172,22 +173,15 @@ impl UndoOperation {
                 MixerEdit::EditEffect { target, edits }
                     if master_post_effect(document, target)
                         && edits.iter().all(|edit| {
-                            matches!(
-                                edit,
-                                EffectEdit::Definition { .. }
-                                    | EffectEdit::Opcode {
-                                        edit: ProjectOpcodeEdit::Edit {
-                                            code: Some(_),
-                                            name: None,
-                                            inputs: None,
-                                            out_types: None,
-                                            ..
-                                        }
-                                    }
-                            )
+                            matches!(edit, EffectEdit::Definition { .. }) || opcode_body(edit)
                         }) =>
                 {
                     Some(LiveEdit::MixerEffects)
+                }
+                MixerEdit::EditEffect { target, edits }
+                    if private_body_edit(document, target, edits) =>
+                {
+                    Some(LiveEdit::MixerStructure)
                 }
                 // Only widget changes can use the separate continuous control path.
                 MixerEdit::EditEffect { target, edits } => Some(
@@ -502,6 +496,57 @@ fn widget_edit(interface: Option<&BsbInterface>, edit: &BsbEdit) -> Option<LiveE
         | BsbEdit::DropdownItem { .. }
         | BsbEdit::LineDefinition { .. } => None,
     }
+}
+
+fn opcode_body(edit: &EffectEdit) -> bool {
+    matches!(
+        edit,
+        EffectEdit::Opcode {
+            edit: ProjectOpcodeEdit::Edit {
+                code: Some(_),
+                name: None,
+                inputs: None,
+                out_types: None,
+                ..
+            }
+        }
+    )
+}
+
+// The effect dialog appends its current Definition on OK. Only an unchanged
+// definition can accompany the opcode edits. This is an intent, not proof
+// of a gain: the running layout still checks identity, callers and code.
+fn private_body_edit(document: &ProjectDocument, target: &str, edits: &[EffectEdit]) -> bool {
+    let (bodies, definition) = match edits {
+        [bodies @ .., definition @ EffectEdit::Definition { .. }] => (bodies, Some(definition)),
+        _ => (edits, None),
+    };
+    if bodies.is_empty() || !bodies.iter().all(opcode_body) {
+        return false;
+    }
+    let Ok((_, OpcodeOwner::Effect { effect, .. })) = document.effect_opcode_owner(target) else {
+        return false;
+    };
+    effect.opcodes.len() == 1
+        && match definition {
+            None => true,
+            Some(EffectEdit::Definition {
+                name,
+                inputs,
+                outputs,
+                modern,
+                code,
+                comments,
+            }) => {
+                *name == effect.name
+                    && *inputs == effect.inputs
+                    && *outputs == effect.outputs
+                    && *modern == effect.modern
+                    && *code == effect.code
+                    && comments == effect.comments()
+            }
+            _ => false,
+        }
 }
 
 fn master_post_effect(document: &ProjectDocument, target: &str) -> bool {

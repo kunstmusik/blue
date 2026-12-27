@@ -6495,7 +6495,7 @@ The desktop Mixer SHALL move an existing effect or Send by stable entry identity
 
 ### Requirement: Confirm a private gain body during playback
 
-The desktop MUST treat a confirmed qualified Master Post gain UDO edit as one reversible Mixer change while retaining the healthy running pass.
+The desktop MUST treat a confirmed qualified private gain UDO edit on Master Post or on a supported dynamically installed tap as one reversible Mixer change while retaining the healthy running pass.
 
 #### Scenario: Stage, cancel and confirm
 

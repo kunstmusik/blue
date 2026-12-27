@@ -12,6 +12,33 @@ pub(super) fn independent_sources(project: &BlueData) -> bool {
     independent_with(project, None)
 }
 
+// StockColdMixer::declarePorts remaps the logical gain port to a physical
+// numeric rack channel before compiling its initializer. An existing channel
+// would share that initializer, even when it was only read by the project.
+pub(super) fn uses_private_gain_port(code: &str) -> bool {
+    code.contains("gk_BlueMixerRack") || code.contains("gk_blueRustMixerGain_")
+}
+
+// A channel name can be assembled at performance time. Restrict only
+// the numeric cold profile, checking authored sources rather than Blue's
+// own generated channel exports. The sole effect is separately parsed.
+pub(super) fn private_gain_ports_clear(project: &BlueData) -> bool {
+    let clear = |code: &str| {
+        !uses_private_gain_port(code)
+            && !["chn", "invalue", "outvalue"]
+                .iter()
+                .any(|op| code.contains(op))
+    };
+    project.audio_post_code().into_iter().all(clear)
+        && project
+            .assignment
+            .iter()
+            .map(|item| &item.instrument)
+            .chain(project.score.track_instruments().map(|(_, voice)| voice))
+            .chain(project.machine_instruments())
+            .all(|voice| clear(&voice.text) && clear(&voice.always_on))
+}
+
 /// A private local gain may carry one UDO. Its name must not occur in
 /// any other owner, and it cannot coexist with a delay or other insert.
 pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &str)>) -> bool {

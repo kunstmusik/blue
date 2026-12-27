@@ -2,13 +2,14 @@
 //! Disabled new inserts have a position even before they have a token.
 use super::*;
 use crate::project::csd::live_mixer::{
-    LiveMixerDelay, LiveMixerGain, LiveMixerProcessor, MAX_LIVE_MIXER_PROCESSORS, delay,
-    stereo_lanes,
+    LiveMixerDelay, LiveMixerGain, LiveMixerPrivateGainOwner, LiveMixerProcessor,
+    MAX_LIVE_MIXER_PROCESSORS, delay, private_gain, stereo_lanes,
 };
 
 #[derive(Clone, Debug, PartialEq)]
 struct Insert {
     processor: LiveMixerProcessor,
+    private: Option<private_gain::Owner>,
     strip: NodeId,
     tap: MixerTap,
     before: usize,
@@ -21,6 +22,21 @@ pub(super) struct Image(Vec<Insert>);
 type Site = (String, usize, usize);
 
 impl Image {
+    // lanes() proves that the private UDO is the sole effect. Sends may
+    // share its chain, so the count preceding it is part of the site.
+    fn private_owner(&self) -> Option<&private_gain::Owner> {
+        match self.0.as_slice() {
+            [only] => only.private.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn same_private_site(&self, next: &Self) -> bool {
+        matches!((self.0.as_slice(), next.0.as_slice()), ([old], [new])
+            if old.private.is_some() && old.private == new.private
+                && old.strip == new.strip && old.tap == new.tap && old.before == new.before)
+    }
+
     pub(super) fn rack(&self) -> LiveMixerCandidate {
         LiveMixerCandidate::from(
             self.0
@@ -40,19 +56,30 @@ impl Image {
             .cold
             .as_ref()
             .ok_or_else(|| error("Missing cold Mixer startup."))?;
+        // Never infer identity from identical lowered lanes. A different
+        // owner needs a confirmed removal before it can be installed.
+        if !previous.0.is_empty()
+            && !self.0.is_empty()
+            && previous.private_owner() != self.private_owner()
+        {
+            return Err(error(
+                "The private gain owner changed. Replay to hear this effect.",
+            ));
+        }
         // The ordinary Master rack permits replacing only stateless lane
         // programs in place. The host installs a fresh token for each edit.
         let master = owners.confirmed.graph.strips.last().map(|s| s.slot);
-        let replace_lanes = previous.0.len() == self.0.len()
-            && previous.0.iter().zip(&self.0).all(|(old, new)| {
-                old.processor.key == new.processor.key
-                    && old.processor.stateful.is_none()
-                    && new.processor.stateful.is_none()
-                    && old.strip == new.strip
-                    && old.tap == MixerTap::Post
-                    && new.tap == MixerTap::Post
-                    && strips.get(&new.strip).map(|o| o.slot) == master
-            });
+        let replace_lanes = previous.same_private_site(self)
+            || previous.0.len() == self.0.len()
+                && previous.0.iter().zip(&self.0).all(|(old, new)| {
+                    old.processor.key == new.processor.key
+                        && old.processor.stateful.is_none()
+                        && new.processor.stateful.is_none()
+                        && old.strip == new.strip
+                        && old.tap == MixerTap::Post
+                        && new.tap == MixerTap::Post
+                        && strips.get(&new.strip).map(|o| o.slot) == master
+                });
         let mut sites = Vec::with_capacity(self.0.len());
         for insert in &self.0 {
             if !replace_lanes
@@ -91,8 +118,11 @@ pub(super) fn project<'a>(
     project: &'a BlueData,
     strips: &Strips,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
-    let refusal =
-        || error("Cold Mixer inserts require independent unbound stereo lanes or a private delay.");
+    let refusal = || {
+        error(
+            "Cold Mixer inserts require independent unbound stereo lanes, a private gain or a private delay.",
+        )
+    };
     let mut image = Image::default();
     let mut entries = Vec::new();
     for (slot, channel) in project.mixer.channels() {
@@ -111,12 +141,18 @@ pub(super) fn project<'a>(
                         "Cold routing supports up to {MAX_LIVE_MIXER_PROCESSORS} inserts across the Mixer."
                     )));
                 }
+                let entry_id = key;
                 let key = doc.mixer_entry_id(key);
                 if image.0.iter().any(|insert| insert.processor.key == key) {
                     return Err(refusal());
                 }
                 let stateful = LiveMixerDelay::qualify(project, fx);
-                let lanes = if stateful.is_some() {
+                let mut private = None;
+                let lanes = if fx.opcodes.len() != 0 {
+                    let lanes = private_gain::lanes(project, fx).ok_or_else(refusal)?;
+                    private = Some(private_gain::entry_owner(doc, entry_id, fx)?);
+                    lanes
+                } else if stateful.is_some() {
                     LiveMixerGain::lanes()
                 } else {
                     let Some((lanes, None)) = stereo_lanes(fx) else {
@@ -126,6 +162,7 @@ pub(super) fn project<'a>(
                 };
                 entries.push(entry);
                 image.0.push(Insert {
+                    private,
                     processor: LiveMixerProcessor {
                         key,
                         enabled: fx.enabled,
@@ -144,7 +181,16 @@ pub(super) fn project<'a>(
             }
         }
     }
-    if !entries.is_empty()
+    // Private lanes already verified all current writers against their
+    // opcode. Also require independent sources at the original startup.
+    if image.private_owner().is_some() {
+        if strips.delay_layout.is_none()
+            || !strips.private_gain_ports_clear
+            || !delay::private_gain_ports_clear(project)
+        {
+            return Err(refusal());
+        }
+    } else if !entries.is_empty()
         && (!delay::independent_sources(project)
             || !image.rack().matches_delay_layout(strips.delay_layout))
     {
@@ -154,6 +200,19 @@ pub(super) fn project<'a>(
 }
 
 impl LiveMixerRoutingOwners {
+    /// Both receipts identify one isolated gain UDO at the same physical
+    /// and authored position. Numeric factors may change without a move.
+    pub fn same_private_gain_site(&self, next: &Self) -> bool {
+        Arc::ptr_eq(&self.binding.0, &next.binding.0)
+            && self.cold_sites == next.cold_sites
+            && self
+                .confirmed
+                .cold
+                .as_ref()
+                .zip(next.confirmed.cold.as_ref())
+                .is_some_and(|(a, b)| a.same_private_site(b))
+    }
+
     /// True only for the opt-in, initially empty processor bank.
     pub fn supports_cold_placements(&self) -> bool {
         self.confirmed.cold.is_some()
@@ -178,6 +237,17 @@ impl LiveMixerRoutingOwners {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// Compare alongside cold placements and lanes when coalescing proposals.
+    pub fn cold_private_gain_owner(&self) -> Option<LiveMixerPrivateGainOwner> {
+        let projection = self.dynamic.as_ref().filter(|_| !self.gates_only())?;
+        projection
+            .cold
+            .as_ref()?
+            .private_owner()
+            .cloned()
+            .map(LiveMixerPrivateGainOwner)
+    }
+
     /// Compare authored positions before allocation. The site uses the strip
     /// ordinal, not a physical slot. Gate-only candidates offer no inserts.
     pub fn cold_placements(&self) -> Vec<(String, usize, usize)> {

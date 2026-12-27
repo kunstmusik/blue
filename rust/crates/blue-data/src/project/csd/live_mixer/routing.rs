@@ -69,6 +69,7 @@ pub(in crate::project) struct Strips {
     // startup definitions are known here. Delivery checks later owners.
     startup_rack: LiveMixerCandidate,
     private_gain: Option<super::private_gain::Owner>,
+    private_gain_ports_clear: bool,
     delay_layout: Option<(u32, u32)>,
     // An assignment can be replaced under its old number. Keep the key
     // alongside the number without copying any instrument source.
@@ -1157,7 +1158,11 @@ impl ProjectDocument {
                 "Live routing exceeds the engine PCM scratch capacity.",
             ));
         }
-        if uses_reserved_names(&playback.csd_text) {
+        // Editing a writer out of the document cannot remove its channel
+        // from the running orchestra. Only the cold pass creates these ports.
+        if uses_reserved_names(&playback.csd_text)
+            || cold && super::delay::uses_private_gain_port(&playback.csd_text)
+        {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
         let post_site = layout.site_count - 1;
@@ -1184,6 +1189,7 @@ impl ProjectDocument {
             rack: Mutex::new(initial.clone()),
             startup_rack: initial.clone(),
             private_gain: super::private_gain::owner(self, project)?,
+            private_gain_ports_clear: cold && super::delay::private_gain_ports_clear(project),
             delay_layout,
             assignments: project
                 .assignment

@@ -94,7 +94,7 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-cold-transfer" {
+            if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
                 assert_eq!(proposed_graph, graph_bytes(warm_graph()));
             } else if mode == "routing-warm" {
                 let mut image = warm_graph();
@@ -150,7 +150,11 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode == "routing-cold-transfer" {
+            if mode.starts_with("routing-gain-") {
+                let (rows, definitions) = fence[34..].split_at(1026);
+                assert_eq!(rows, warm_rows(0));
+                assert_eq!(definitions.is_empty(), request != 1);
+            } else if mode == "routing-cold-transfer" {
                 // The declined move and its retry use the acknowledged
                 // processor. Restoration needs a new private definition.
                 let (site, token, cold) = match request {
@@ -211,10 +215,20 @@ impl Script {
             } else {
                 assert_eq!(&fence[34..], &[0; 1024]);
             }
+        } else if kind == 0x46 {
+            assert_eq!((base, self.audible), (1, 1));
+            let port = b"gk_blueRustMixerGain_0";
+            assert_eq!(&fence[32..36], &[0, 0, port.len() as u8, 0]);
+            assert_eq!(&fence[36..36 + port.len()], port);
+            assert_eq!(&fence[36 + port.len()..], &0.25_f64.to_le_bytes());
         } else {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
+            0x46 if mode == "routing-gain-echo" => 1,
+            0x46 if mode == "routing-gain-decline" && request == 2 => 6,
+            0x46 if mode == "routing-gain-decline" && request == 3 => 1,
+            0x4a if mode == "routing-gain-decline" && request == 2 => 4,
             0x48 if mode == "routing-cold-transfer" && request == 2 => 7,
             0x48 if mode == "routing-warm" && matches!(request, 1 | 5 | 10) => 7,
             0x48 if mode == "routing-dynamic-gates" && request == 2 => 7,
@@ -258,6 +272,10 @@ impl Script {
             _ => panic!("unexpected routing request {kind:#x} in {mode}"),
         };
         let mut body = receipt(outcome, self.audible, request, revision);
+        if mode == "routing-gain-echo" && request == 2 && matches!(kind, 0x48 | 0x46) {
+            // Same generation, request, revision and Prepared outcome.
+            body[33..41].copy_from_slice(&64_u64.to_le_bytes());
+        }
         if mode == "routing-zero-frame" && kind == 0x49 {
             body[33..41].fill(0);
         }
@@ -269,6 +287,13 @@ impl Script {
 
     fn status(&self, mode: &str) -> Vec<u8> {
         let mut mixer = vec![111]; // Configured + ready + cold + resources + snapshot.
+        if mode.starts_with("routing-gain-") {
+            mixer[0] |= match mode {
+                "routing-gain-no-numeric" => 128,
+                "routing-gain-no-scoping" => 16,
+                _ => 16 | 128,
+            };
+        }
         if self.audible != 0 && mode == "routing-snapshot-not-ready" {
             mixer[0] &= !2;
         }
@@ -362,7 +387,9 @@ impl Script {
         {
             report.strips[0].incarnation += 1;
         }
-        if matches!(mode, "routing-warm" | "routing-cold-transfer") {
+        if matches!(mode, "routing-warm" | "routing-cold-transfer")
+            || mode.starts_with("routing-gain-")
+        {
             report = warm_graph();
         }
         bytes.extend_from_slice(&graph_bytes(report));
@@ -1319,12 +1346,14 @@ fn a_declined_warm_move_cannot_ride_a_gate_and_restoration_permits_a_retry() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
-#[test]
-#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
-fn cold_transfer_needs_restoration_after_refusal_and_retirement_never_reuses_the_slot() {
-    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectDocument, ProjectOperation};
-    let private = Private::new().unwrap();
-    let (config, trace) = scripted(&private, "routing-cold-transfer");
+fn cold_session(
+    config: EngineConfig,
+) -> (
+    blue_data::project::ProjectDocument,
+    blue_data::project::LiveMixerRoutingStartup,
+    EngineSession,
+) {
+    use blue_data::project::ProjectDocument;
     let mut doc = ProjectDocument::default();
     let fixture = include_str!("../../../../../../fixtures/live-delay.blue");
     let (start, tail) = fixture.split_once("<effect>").unwrap();
@@ -1343,6 +1372,16 @@ fn cold_transfer_needs_restoration_after_refusal_and_retirement_never_reuses_the
     )
     .unwrap();
     run.routing_binding = Some(startup.binding());
+    (doc, startup, run)
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn cold_transfer_needs_restoration_after_refusal_and_retirement_never_reuses_the_slot() {
+    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectDocument, ProjectOperation};
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-cold-transfer");
+    let (mut doc, startup, mut run) = cold_session(config);
     let edit = |doc: &mut ProjectDocument, change| {
         doc.submit(ProjectOperation::Mixer(doc.mixer_patch(change)))
             .unwrap()
@@ -1422,4 +1461,101 @@ fn cold_transfer_needs_restoration_after_refusal_and_retirement_never_reuses_the
             .count(),
         6
     );
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn scoped_gain_needs_both_flags_and_a_distinct_staging_receipt() {
+    use blue_data::project::{
+        EffectEdit, MixerEdit, MixerTap, ProjectDocument, ProjectOpcodeEdit, ProjectOperation,
+    };
+    let mut study = ProjectDocument::default();
+    let fixture = include_str!("../../../../../../fixtures/live-private-gain.blue");
+    assert!(study.load_xml(fixture, "gain.blue", "gain-source").ok);
+    let key = study.mixer_snapshot().channels.last().unwrap().post[0]
+        .id
+        .clone();
+    let effect = study.copy_effect(&key).unwrap().xml();
+    for mode in [
+        "routing-gain-echo",
+        "routing-gain-decline",
+        "routing-gain-no-numeric",
+        "routing-gain-no-scoping",
+    ] {
+        let private = Private::new().unwrap();
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup, mut run) = cold_session(config);
+        let mut publish = |doc: &ProjectDocument| {
+            run.publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+        };
+        let paste = MixerEdit::PasteEffect {
+            channel: doc.mixer_snapshot().channels[0].id.clone(),
+            tap: MixerTap::Pre,
+            after: None,
+            effect: doc.detached_effect_transfer(&effect).unwrap(),
+        };
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(paste)))
+            .unwrap()
+            .unwrap();
+        let first = publish(&doc);
+        if mode.starts_with("routing-gain-no-") {
+            assert!(matches!(first, Err(DeliveryError::Unsupported)));
+            run.stop().unwrap();
+            assert!(
+                !fs::read(trace)
+                    .unwrap()
+                    .iter()
+                    .any(|code| matches!(code, 0x46 | 0x48 | 0x49))
+            );
+            continue;
+        }
+        assert_eq!(first.unwrap().unwrap().audible_revision, 1);
+        let target = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+        let id = doc.effect_opcode_state(&target).unwrap().opcodes[0]
+            .id
+            .clone();
+        let edit = MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Opcode {
+                edit: ProjectOpcodeEdit::Edit {
+                    id,
+                    code: Some("aValue xin\nxout aValue * 0.25".into()),
+                    name: None,
+                    inputs: None,
+                    out_types: None,
+                    comments: None,
+                },
+            }],
+        };
+        let change = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+        let mut expected = vec![0x48, 0x49, 0x48, 0x46];
+        let result = publish(&doc);
+        if mode == "routing-gain-echo" {
+            assert!(matches!(
+                result,
+                Err(DeliveryError::Unresolved(EngineError::Protocol(_)))
+            ));
+        } else {
+            assert!(matches!(result, Err(DeliveryError::Rejected(_))));
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert!(publish(&doc).unwrap().is_none());
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 2);
+            expected.extend([0x4a, 0x48, 0x46, 0x49]);
+            run.stop().unwrap();
+        }
+        assert_reaped(&trace);
+        let writes: Vec<_> = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|code| matches!(code, 0x46 | 0x48..=0x4a))
+            .collect();
+        assert_eq!(writes, expected, "{mode}");
+    }
 }

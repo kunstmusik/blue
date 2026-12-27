@@ -21,23 +21,36 @@ pub(super) fn owner(
     let [Entry::Effect(fx)] = project.mixer.master.chains[tap.slot()].as_slice() else {
         return Ok(None);
     };
-    let Some(op) = fx.opcodes.definitions().next() else {
+    if fx.opcodes.len() == 0 {
         return Ok(None);
-    };
+    }
     let [entry] = doc
         .identities
         .mixer_entry_keys(MixerChannelSlot::Master, tap)
     else {
         return Err(error("Missing private gain effect identity."));
     };
-    let [opcode] = doc.identities.effect_opcodes(*entry) else {
+    entry_owner(doc, *entry, fx).map(Some)
+}
+
+pub(super) fn entry_owner(
+    doc: &ProjectDocument,
+    entry: NodeId,
+    fx: &Effect,
+) -> Result<Owner, CompileError> {
+    let op = fx
+        .opcodes
+        .definitions()
+        .next()
+        .ok_or_else(|| error("Missing private gain opcode."))?;
+    let [opcode] = doc.identities.effect_opcodes(entry) else {
         return Err(error("Missing private gain opcode identity."));
     };
-    Ok(Some(Owner {
-        entry: *entry,
+    Ok(Owner {
+        entry,
         opcode: *opcode,
         name: op.name.clone(),
-    }))
+    })
 }
 
 pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2]> {

@@ -5,8 +5,8 @@ use super::{DeliveryError, EngineSession, Live, Pending, ProjectDocument, Queue}
 use crate::engine::Log;
 use blue_data::project::{
     CompileError, EngineLiveState, LiveControlError, LiveEdit, LiveMixerCandidate,
-    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
-    MixerChannelKind,
+    LiveMixerPrivateGainOwner, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
+    LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind,
 };
 use blue_host::engine::{EngineError, MixerApplied};
 use std::sync::{
@@ -23,6 +23,7 @@ pub(super) struct Routes {
     // the graph, processor list and all switches unchanged.
     transfer: Option<(usize, usize)>,
     cold: Vec<(String, usize, usize)>,
+    private_gain: Option<LiveMixerPrivateGainOwner>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -62,6 +63,7 @@ pub(super) fn routes(
     Some(Routes {
         transfer: candidate.warm_transfer(),
         cold: candidate.cold_placements(),
+        private_gain: candidate.cold_private_gain_owner(),
         dynamic_keys: candidate.is_dynamic().then(|| {
             let mut keys = Vec::new();
             for strip in doc.mixer_snapshot().channels {
@@ -129,6 +131,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
     a.dynamic_keys == b.dynamic_keys
         && a.transfer == b.transfer
         && a.cold == b.cold
+        && a.private_gain == b.private_gain
         && a.parked == b.parked
         && a.return_decision.is_some() == b.return_decision.is_some()
         && a.pinned_taps == b.pinned_taps
@@ -795,6 +798,7 @@ impl Queue {
                 dynamic_keys: route.is_dynamic().then(Vec::new),
                 transfer: None,
                 cold: Vec::new(),
+                private_gain: None,
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -5466,6 +5470,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                                     dynamic_keys: None,
                                     transfer: None,
                                     cold: Vec::new(),
+                                    private_gain: None,
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],
@@ -5477,6 +5482,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                                     dynamic_keys: None,
                                     transfer: None,
                                     cold: Vec::new(),
+                                    private_gain: None,
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],

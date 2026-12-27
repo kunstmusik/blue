@@ -274,3 +274,5 @@ fn a_stateless_master_program_can_change_in_place_but_cannot_move_in_that_same_p
     assert!(moved.resolve_dynamic(&installed, 256, 1024).is_err());
     assert!(moved.resolve_dynamic(&replaced, 256, 1024).is_ok());
 }
+
+mod private;

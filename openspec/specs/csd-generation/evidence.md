@@ -620,3 +620,9 @@ Compared the prior and new portable builds on all 77 originals. No XML change. O
 - SecondSleep changes the same pair to 21, preserving duration 157.80952.
 
 [Silent engine checks](../../../rust/crates/blue-host/tests/scheduled_score/mixer_order.rs) compare both lanes of assignment 2 with assignment 1, including onset, phase and release for scheduled Score and realtime and disk output. Ran on macOS arm64 with Csound 7.1, file capture only. Also ran focused routing checks, `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test` and `pnpm lint`. No new dependency, license, UI or device change.
+
+## Phase 271f Portable gain qualification
+
+One private scalar gain can be installed on the eligible dynamic routing profile using its existing strict UDO shape. Only the validated coefficient is passed into the generated stereo processor. A move keeps the same opcode and effect identity. A coefficient update must use the confirmed placement. Literal private port names are reserved and unsafe authored channel access prevents eligibility even if a later edit removes the text. Ordinary compilation retains the authored opcode. Unknown, changed or competing writers, unqualified expressions and combined moves with changed coefficients remain subject to refusal. See the [host measurements](../host-execution/evidence.md#phase-271f-private-gain-edits-in-motion) and [desktop cases](../desktop-workbench/evidence.md#phase-271f-private-gain-history).
+
+Ran native private gain, scripted receipt, desktop queue and file capture tests, `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test` and `pnpm lint`. No new library, executable, notice or serialized format.

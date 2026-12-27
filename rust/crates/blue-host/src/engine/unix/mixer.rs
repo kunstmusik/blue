@@ -124,6 +124,8 @@ struct EffectChain {
 }
 
 struct EffectProposal {
+    initial_gain: Option<f64>,
+    gain_write: Option<(u16, f64)>,
     next: Vec<Owner>,
     tokens: Vec<u16>,
     definitions: Vec<(u16, String, String)>,
@@ -134,6 +136,7 @@ impl EffectProposal {
         self.definitions
             .iter()
             .map(|(slot, opcode, source)| wire::Cold {
+                initial_gain: self.initial_gain,
                 opcode,
                 source,
                 slot: *slot,
@@ -163,10 +166,12 @@ impl EffectChain {
     }
 
     fn unchanged(&self, proposal: &EffectProposal) -> bool {
-        self.owners
-            .iter()
-            .map(Owner::token)
-            .eq(proposal.tokens.iter().copied())
+        proposal.gain_write.is_none()
+            && self
+                .owners
+                .iter()
+                .map(Owner::token)
+                .eq(proposal.tokens.iter().copied())
     }
 
     fn propose_routed(
@@ -178,6 +183,8 @@ impl EffectChain {
             // A previously projected chain may have been coalesced, fenced
             // or refused. Only an acknowledged proposal changes these owners.
             None => Ok(EffectProposal {
+                initial_gain: None,
+                gain_write: None,
                 next: self.owners.clone(),
                 tokens: self.owners.iter().map(Owner::token).collect(),
                 definitions: Vec::new(),
@@ -259,6 +266,8 @@ impl EffectChain {
         }
         let tokens = next.iter().map(Owner::token).collect();
         Ok(EffectProposal {
+            initial_gain: None,
+            gain_write: None,
             next,
             tokens,
             definitions,
@@ -383,6 +392,7 @@ impl Peer<'_> {
         &mut self,
         commands: RevisionRequests,
         candidate: &[u8],
+        numeric: Option<(u16, f64)>,
         desired: &AtomicU32,
         fence: &Fence<'_>,
         deadline: Instant,
@@ -402,6 +412,36 @@ impl Peer<'_> {
             }
             if prepared.audible != fence.base {
                 return Err(inconsistent());
+            }
+            // A matching *prepared* fence stages a scoped value for atomic
+            // adoption. A missing reply cannot safely race standby cancellation:
+            // a late numeric message would otherwise address the running plan.
+            if let Some((slot, gain)) = numeric
+                && desired.load(Ordering::Acquire) == fence.desired
+            {
+                let value = wire::gain_write(&bytes, slot, gain);
+                let staged = self
+                    .mixer_request(Request::MixerNumeric, &value, fence, confirm_by)
+                    .map_err(|_| inconsistent())?;
+                // Route preparation shares this fence but may report its
+                // preparation frame. A staged numeric value always has frame 0.
+                if staged.audible != fence.base || staged.applied.frame != 0 {
+                    return Err(inconsistent());
+                }
+                if staged.outcome != Outcome::Prepared {
+                    if !matches!(
+                        staged.outcome,
+                        Outcome::Unsupported | Outcome::Capacity | Outcome::Failed
+                    ) {
+                        return Err(inconsistent());
+                    }
+                    let cancelled =
+                        self.mixer_request(commands.cancel, &bytes, fence, confirm_by)?;
+                    if cancelled.outcome != Outcome::Cancelled || cancelled.audible != fence.base {
+                        return Err(inconsistent());
+                    }
+                    return Ok(staged);
+                }
             }
             let action = if desired.load(Ordering::Acquire) == fence.desired {
                 commands.publish
@@ -504,7 +544,7 @@ impl Session {
         self.startup.revision = revision;
 
         let reply = peer
-            .mixer_transaction(FIXED, &candidate, desired, &fence, deadline)
+            .mixer_transaction(FIXED, &candidate, None, desired, &fence, deadline)
             .map_err(DeliveryError::Unresolved)?;
         match reply.outcome {
             Outcome::Applied => {

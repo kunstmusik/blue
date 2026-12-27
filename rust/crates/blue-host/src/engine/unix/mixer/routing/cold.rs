@@ -14,20 +14,22 @@ pub(super) fn materialize(
     graph: &LiveMixerRoutingGraph,
     current: &[Placement],
     next: &[Placement],
+    private_gain: bool,
     rack: Option<&LiveMixerCandidate>,
     chain: &EffectChain,
     effect: &EffectProposal,
 ) -> Result<(Vec<Vec<u16>>, bool), DeliveryError> {
     if let Some(rack) = rack {
-        // Match ordinary Master Post replacement without granting a
-        // simultaneous transfer or changing any delay's private memory.
+        // Only an authenticated private gain can replace its numeric
+        // factors outside Master Post. A simultaneous move cannot qualify.
         let replace_lanes = current == next
-            && graph.strips.last().is_some_and(|master| {
-                master.role == 2
-                    && next.iter().all(|(_, site, before)| {
-                        *site == usize::from(master.slot) * 2 + 1 && *before == 0
-                    })
-            })
+            && (private_gain
+                || graph.strips.last().is_some_and(|master| {
+                    master.role == 2
+                        && next.iter().all(|(_, site, before)| {
+                            *site == usize::from(master.slot) * 2 + 1 && *before == 0
+                        })
+                }))
             && chain
                 .owners
                 .iter()

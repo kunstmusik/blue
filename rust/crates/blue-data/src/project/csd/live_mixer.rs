@@ -21,6 +21,11 @@ pub use routing::{
 };
 use std::{fmt::Write, sync::Arc};
 
+/// Opaque identity for comparing private gain projections on one pass.
+/// Equal numeric lanes can originate from different authored opcodes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveMixerPrivateGainOwner(private_gain::Owner);
+
 const PATH: &str = "/blueData/mixer";
 const COLD_SLOTS: usize = 16;
 const MAX_SITES: usize = 512;

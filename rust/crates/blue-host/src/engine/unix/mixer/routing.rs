@@ -20,6 +20,7 @@ use std::{
 };
 
 mod cold;
+mod private_gain;
 
 const VERSION: u8 = 1;
 const ROUTING: RevisionRequests = RevisionRequests {
@@ -167,6 +168,7 @@ pub(in crate::engine::unix) struct Session {
     refusal: Refusal,
     return_transferred: bool,
     effect: EffectChain,
+    scoped_numeric: bool,
     capacity: RackCapacity,
 }
 
@@ -201,6 +203,7 @@ impl Peer<'_> {
                 effect.delay_layout = startup
                     .delay_layout
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
+                let scoped_numeric = observed.mixer.scoped_numeric;
                 let (limits, generation, rate) =
                     (observed.limits, observed.mixer.generation, snapshot.rate);
                 if startup
@@ -231,6 +234,7 @@ impl Peer<'_> {
                     self.meters.bind_returns(owners.fresh_returns());
                 }
                 self.routing = Some(Session {
+                    scoped_numeric,
                     audible: startup.graph.clone(),
                     refusal: Refusal::None,
                     return_transferred: false,
@@ -395,11 +399,13 @@ impl Session {
         // leave the worker's last confirmed owners intact.
         let mut next_owners = None;
         let mut gates_only = false;
+        let private;
         let (mut graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
                 candidate.retain_unavailable_effects(
                     self.effect.owners.iter().map(|owner| &owner.processor),
                 );
+                private = candidate.cold_private_gain_owner().is_some();
                 if candidate.is_dynamic() != self.startup.owners.is_some() {
                     return Err(DeliveryError::Unsupported);
                 }
@@ -434,6 +440,7 @@ impl Session {
             }
             #[cfg(test)]
             RoutedMixerEdit::Fixture { graph, effect } => {
+                private = false;
                 (graph, effect, self.startup.mutes.clone(), false)
             }
         };
@@ -507,12 +514,32 @@ impl Session {
         if previous.is_some() != proposed.is_some() || (gates_only && previous != proposed) {
             return Err(DeliveryError::Unsupported);
         }
-        let (effect, retained_rack) = self.capacity.prepare(
-            &self.effect,
-            rack.as_ref(),
-            graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
-            revision,
-        )?;
+        let private_gain = self
+            .startup
+            .owners
+            .as_deref()
+            .zip(next_owners.as_deref())
+            .is_some_and(|(current, next)| current.same_private_gain_site(next));
+        let (effect, retained_rack) = if private {
+            if !self.scoped_numeric {
+                return Err(DeliveryError::Unsupported);
+            }
+            (
+                private_gain::propose(
+                    &self.effect,
+                    rack.as_ref().ok_or(DeliveryError::Unsupported)?,
+                    private_gain,
+                )?,
+                false,
+            )
+        } else {
+            self.capacity.prepare(
+                &self.effect,
+                rack.as_ref(),
+                graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
+                revision,
+            )?
+        };
         let mut cold_rows = None;
         let mut moved = false;
         if let Some((old, new)) = previous.zip(proposed) {
@@ -526,8 +553,15 @@ impl Session {
                     "Restore the confirmed Mixer inserts before applying further changes.".into(),
                 ));
             }
-            let (rows, changed) =
-                cold::materialize(&graph, old, new, rack.as_ref(), &self.effect, &effect)?;
+            let (rows, changed) = cold::materialize(
+                &graph,
+                old,
+                new,
+                private_gain,
+                rack.as_ref(),
+                &self.effect,
+                &effect,
+            )?;
             cold_rows = Some(rows);
             moved = changed;
         }
@@ -638,7 +672,14 @@ impl Session {
         self.startup.revision = revision;
         self.effect.reserve(&effect);
         let receipt = peer
-            .mixer_transaction(ROUTING, &candidate, desired, &fence, deadline)
+            .mixer_transaction(
+                ROUTING,
+                &candidate,
+                effect.gain_write,
+                desired,
+                &fence,
+                deadline,
+            )
             .map_err(DeliveryError::Unresolved)?;
         let applied = match receipt.outcome {
             wire::Outcome::Applied => receipt.applied,

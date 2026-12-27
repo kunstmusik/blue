@@ -1013,8 +1013,14 @@ The portable live Mixer MUST recognize a single isolated Master Post gain define
 #### Scenario: Require the original private gain owner
 
 - **WHEN** a gain is pasted after startup, replaces a removed owner, or uses a new opcode identity or different signature
-- **THEN** the fixed and routed paths decline replacement until a new playback compilation qualifies it, even if a conflicting definition has since disappeared
+- **THEN** the fixed and startup-bound routed paths decline replacement until a new playback compilation qualifies it, even if a conflicting definition has since disappeared
 - **AND** restoring the original qualified identities through Undo restores eligibility
+
+#### Scenario: Install after confirmed retirement
+
+- **WHEN** playback starts with an empty Mixer on the profile that accepts newly installed effects and the confirmed insert list is empty
+- **THEN** a new or independently pasted private gain may qualify, including after confirmed removal of an earlier owner
+- **AND** a single proposal that substitutes the current private owner or its opcode identity is refused
 
 #### Scenario: Change an unsupported body again
 
@@ -1164,3 +1170,13 @@ For an enabled Mixer the generator SHALL run it after every Blue-managed source 
 
 - **WHEN** the generator can establish that the named Mixer already runs after all generated producers without depending on optional preprocessor declarations
 - **THEN** previously compatible generation stays byte-identical and no silent instruments are added merely to fill numbering holes
+
+### Requirement: Recognize the installed private gain on any qualified tap
+
+A running Mixer accepting new inserts SHALL recognize one isolated private stereo gain using its existing strict opcode shape. It SHALL retain the opcode identity on moves and refuse unrelated bindings, replacement identities or dependencies.
+
+#### Scenario: Edit an inserted private gain
+
+- **WHEN** the existing private opcode changes only its supported scalar at the confirmed position
+- **THEN** the same owner's two gain lanes reflect the new value without compiling arbitrary opcode text
+- **AND** a move or Undo preserves the effect and opcode identity

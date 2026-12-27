@@ -54,7 +54,22 @@ fn name(bytes: &mut Vec<u8>, value: &str) {
     bytes.extend_from_slice(value.as_bytes());
 }
 
+// Draining owners reserve their aliases until the end of the fade.
+// Undo therefore needs the logical token even for a single gain.
+pub(super) fn gain_port(slot: u16) -> String {
+    format!("gk_blueRustMixerGain_{slot}")
+}
+
+pub(super) fn gain_write(fence: &[u8], slot: u16, gain: f64) -> Vec<u8> {
+    let mut bytes = fence.to_vec();
+    bytes.extend_from_slice(&slot.to_le_bytes());
+    name(&mut bytes, &gain_port(slot));
+    bytes.extend_from_slice(&gain.to_le_bytes());
+    bytes
+}
+
 pub(super) struct Cold<'a> {
+    pub initial_gain: Option<f64>,
     pub opcode: &'a str,
     pub source: &'a str,
     pub slot: u16,
@@ -110,7 +125,12 @@ pub(super) fn candidate_chains<'a, 'b>(
         name(&mut bytes, cold.opcode);
         bytes.extend_from_slice(&(cold.source.len() as u32).to_le_bytes());
         bytes.extend_from_slice(cold.source.as_bytes());
-        bytes.extend_from_slice(&[0; 4]); // No numeric or string ports.
+        bytes.extend_from_slice(&u16::from(cold.initial_gain.is_some()).to_le_bytes());
+        if let Some(value) = cold.initial_gain {
+            name(&mut bytes, &gain_port(cold.slot));
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // No string ports.
     }
     Ok(bytes)
 }
@@ -301,6 +321,7 @@ pub(super) struct Status<'a> {
     pub max_entries: usize,
     pub ready: bool,
     pub cold: bool,
+    pub scoped_numeric: bool,
     pub generation: u64,
     pub audible: u64,
     pub snapshot: Option<Snapshot<'a>>,
@@ -432,6 +453,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         max_entries,
         ready,
         cold,
+        scoped_numeric: flags & (16 | 128) == (16 | 128),
         generation,
         audible,
         snapshot,

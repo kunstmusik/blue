@@ -116,8 +116,13 @@ impl Capture {
     }
 
     fn verify(self) {
+        self.verify_with(|_| {});
+    }
+
+    fn verify_with(self, audit: impl FnOnce(&[u8])) {
         self.run.stop().unwrap();
         let pcm = fs::read(self.path).unwrap();
+        audit(&pcm);
         assert_eq!(&pcm[..8], b"BLUEMAST");
         assert_eq!(
             u32::from_le_bytes(pcm[8..12].try_into().unwrap()),
@@ -397,6 +402,7 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
 
 mod cold;
 mod controls;
+mod private_gain;
 
 mod meters;
 mod warm;
