@@ -1,5 +1,7 @@
 mod controls;
 mod exchange;
+#[cfg(unix)]
+mod existing_projects;
 mod library_instrument;
 
 use super::stereo_pcm16;

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "path": "packages/blue-app/assets/examples/features/mixer.blue",
+      "sha256": "23c69812998a56980badba939078ad1cd9c234f5372ff8b0608fea6fef63fd9e",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      }
+    },
+    {
+      "path": "packages/blue-app/assets/examples/features/blueLiveMidi.blue",
+      "sha256": "cddcbf3ef832c5705f98f02a425908a2650929780bde4a39cb5d7a2d8c2f405d",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      }
+    }
+  ]
+}

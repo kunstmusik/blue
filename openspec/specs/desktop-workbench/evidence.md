@@ -3110,3 +3110,22 @@ The [shared Pattern view](../../../apps/blue-gpui/src/workbench/pattern_editor.r
 Compared rendered dark macOS views at 2× with the same Electron baseline as Phase 259a, and GPUI `34eeffcf7` plus this change. At 1200 × 768 and 100% both show the name and score immediately. At 900 × 650 and 120% the initial split and extra Live row in GPUI are unchanged. In the instrumented GPUI window, Tab reached Name on the second press from the grid, then Score on the next press. The focused score moved to y = 581.5 through 607, completely within the dock. Its text, cell and clean revision stayed unchanged. No transport or grant prompt started. A separate wheel and click run exposed and focused the same line. The 39 focused desktop checks include the detached 200-pixel case. Native window placement, physical input and other platforms were not checked.
 
 The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,473 ordinary tests and 139 opt-in tests skipped.
+
+## Phase 260b Desktop example audio
+
+[Desktop cases](../../../apps/blue-gpui/src/workbench/offline/tests/authoring/existing_projects.rs) run on macOS arm64 in GPUI test windows with the native release engine, paced null captures and temporary stereo PCM16 WAVs. They require the [original package paths and SHA-256 values](../rust-development/desktop-examples.json). The ordinary rejection test prevents a changed path, bytes, ambiguous entry or unsuccessful generation record from entering the exercise. Use the desktop test filter `workbench::offline::tests::authoring::existing_projects::reviewed_` with the local Blue Engine and libzmq paths configured, `--ignored --test-threads=1 --nocapture`.
+
+Welcome Open and Save As use simulated picker responses. A typed Mixer command sets Master to −6 dB. Undo restores the saved state. Redo, Save As, close and fresh reopen retain the change and leave the original bytes alone. Each version plays, stops, replays and renders separately. Both captured channels must exceed a peak of 0.001 and contain at least half a second of finite stereo data on every run. The comparison below measures the change in whole-file RMS on disk, with a 0.25 dB tolerance and exact frame counts across the edit.
+
+This checks Score playback. It does not operate MIDI, the Live grid, a sound device or the Electron desktop. The [portable exchange](../csd-generation/evidence.md#phase-260a-exchange-reviewed-examples) edits different fields. No identical audio between applications is claimed.
+
+At `fc23d862b` plus the test changes, the local release engine had SHA-256 `8d2e4aa62d944d83916aa92d5011a8eb4c3c7b6313be90302a55361e0a0b43db`. Both named desktop cases passed in one serial run. The table records four partial paced-null captures per example. Each pair gives original Play and replay frame counts, followed by the same counts for the saved copy. Only the full 44.1 kHz disk renders are compared for duration and relative level.
+
+| Package example              | Realtime rate | Original frames | Saved copy frames | Disk frames, both versions | Disk RMS change, L and R |
+| ---------------------------- | ------------: | --------------: | ----------------: | -------------------------: | -----------------------: |
+| `features/blueLiveMidi.blue` |     44,100 Hz | 35,328 / 35,200 |   37,376 / 36,096 |                    298,364 |       −6.001 / −6.001 dB |
+| `features/mixer.blue`        |     48,000 Hz | 39,040 / 40,448 |   39,296 / 38,400 |                    176,400 |       −6.000 / −6.000 dB |
+
+The Mixer example loops and uses a configured disk filename in its temporary directory. The other example uses a simulated output picker. Neither case enables a legacy Live command line. The checked-in [observations](../rust-development/desktop-examples.json) apply only to the two named paths. Joining them to the compatibility report with Chromium enabled verifies two compile, two playback and two offline observations. Each stage stays unrun for the other 132 paths, including same-byte aliases.
+
+The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,474 ordinary tests and 141 opt-in tests skipped.
