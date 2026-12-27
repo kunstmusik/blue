@@ -79,7 +79,9 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-pre-retry" {
+            if mode.starts_with("routing-control-moved-") {
+                assert_eq!(proposed_graph, graph_bytes(pre_graph()));
+            } else if mode == "routing-pre-retry" {
                 let mut expected = pre_graph();
                 expected.sends[0].amount = 0.75;
                 assert_eq!(proposed_graph, graph_bytes(expected));
@@ -101,7 +103,7 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode == "routing-pre-retry" {
+            if mode == "routing-pre-retry" || mode.starts_with("routing-control-moved-") {
                 assert_eq!(&fence[34..38], &[1, 0, 0, 4]);
                 assert_eq!(&fence[38..], &[0; 1022]);
             } else if mode.starts_with("routing-snapshot")
@@ -212,7 +214,10 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode == "routing-pre-retry" || (self.audible != 0 && mode == "routing-control-site") {
+        if mode == "routing-pre-retry"
+            || (self.audible != 0
+                && matches!(mode, "routing-control-site" | "routing-control-moved-pre"))
+        {
             mixer.extend_from_slice(&[1, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
         } else if mode.starts_with("routing-control-") {
             // Site 0 empty, site 1 carries Send token 1024 (0x0400), sites 2..5 empty.
@@ -233,7 +238,10 @@ impl Script {
         bytes.extend_from_slice(&1024_u16.to_le_bytes());
         bytes.extend_from_slice(&(mixer.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&mixer);
-        let output = if self.audible == 0 || mode == "routing-snapshot-mismatch" {
+        let output = if self.audible == 0
+            || mode == "routing-snapshot-mismatch"
+            || mode.starts_with("routing-control-moved-")
+        {
             2
         } else {
             1
@@ -268,7 +276,14 @@ impl Script {
         let request = u64_at(8);
         let base = u64_at(16);
         let desired = u64_at(24);
-        assert_eq!(desired, 1);
+        // The tap move has already committed revision 2. Its preview
+        // must use that revision even when refreshing a stale base.
+        let expected_revision = if mode.starts_with("routing-control-moved-") {
+            2
+        } else {
+            1
+        };
+        assert_eq!(desired, expected_revision);
         let fields = &rest[32..];
         assert_eq!(fields.len(), 27);
         assert_eq!(u16::from_le_bytes(fields[..2].try_into().unwrap()), 1024);
@@ -283,6 +298,15 @@ impl Script {
             0.75
         );
         match mode {
+            m if m.starts_with("routing-control-moved-") && self.controls == 1 => {
+                assert_eq!((base, self.audible), (1, 1));
+                self.audible = 2;
+                control_receipt(5, self.audible, request, desired)
+            }
+            "routing-control-moved-pre" => {
+                assert_eq!((base, self.controls), (2, 2));
+                control_receipt(2, self.audible, request, desired)
+            }
             "routing-control-pending" => control_receipt(2, self.audible, request, desired),
             "routing-control-applied" => control_receipt(3, self.audible, request, desired),
             "routing-control-stale-once"
@@ -751,5 +775,45 @@ fn refused_pre_amount_keeps_the_base_for_an_explicit_retry() {
         .filter(|code| matches!(code, 0x48 | 0x49))
         .collect();
     assert_eq!(ops, [0x48, 0x48, 0x49]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn stale_send_preview_checks_the_acknowledged_tap_after_a_move() {
+    let private = Private::new().unwrap();
+    for mode in ["routing-control-moved-pre", "routing-control-moved-former"] {
+        let (config, trace) = scripted(&private, mode);
+        let mut run = start_with_send(config).unwrap();
+        let applied = run
+            .deliver_routing(
+                2,
+                RoutedMixerEdit::Fixture {
+                    graph: pre_graph(),
+                    effect: Some(LiveMixerCandidate::default()),
+                },
+                Arc::new(AtomicU32::new(2)),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied.audible_revision, 1);
+        let outcome = run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75);
+        let mut expected = vec![0x48, 0x49, 0x4c, 0x47];
+        if mode.ends_with("-pre") {
+            outcome.unwrap();
+            expected.push(0x4c);
+        } else {
+            assert!(matches!(outcome, Err(DeliveryError::Fenced)));
+        }
+        assert!(run.state().unwrap().running);
+        run.stop().unwrap();
+        let ops: Vec<_> = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .skip_while(|code| *code != 0x48)
+            .filter(|code| matches!(code, 0x47..=0x49 | 0x4c))
+            .collect();
+        assert_eq!(ops, expected, "{mode}");
+    }
     fs::remove_dir_all(&private.dir).unwrap();
 }

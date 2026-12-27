@@ -1345,7 +1345,9 @@ gesture. Closing keeps accepted changes. Automation locks manual adjustment.
 and taps. Duplicate or Copy and Paste within the project keeps the authored
 amount and curve on a new manual parameter. Cut is unavailable. A copied send
 follows a renamed return. Copy again if that return was removed and replaced.
-Replay to hear the new routing.
+If a source strip started routed stereo Score playback with just one eligible Send,
+move it between Pre and Post on that strip to hear the change as you play.
+Replay to hear a new Send or a transfer to another strip.
 
 Click the output under a strip to choose a
 subchannel or Master. A warning marks an unresolved or ambiguous destination.
@@ -1464,7 +1466,7 @@ gain or bypass it during ordinary Play. Moving it to another position
 or routing the mix through a live graph requires replay.
 
 The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
-and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. A routed source can start with up to two manual Pre Sends. Adjust either Send independently. Moving a Send between taps or adding its destination after Play requires replay. Until then the last confirmed path keeps sounding.
+and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. A routed source can start with up to two manual Pre Sends. Adjust either Send independently. With both taps occupied, moving a Send between taps requires replay. Adding a destination after Play also requires replay. Until then the last confirmed path keeps sounding.
 See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)
 for the supported routing and scheduled BlueSynthBuilder profiles.
 

@@ -458,7 +458,7 @@ fn a_switch_of_a_send_that_moved_away_says_it_waits() {
             pass.submit(ProjectOperation::Arrangement(patch));
             pass.doc.mixer_snapshot().channels[3].id.clone()
         } else {
-            pass.channel("1")
+            pass.channel("2")
         };
         let (target, tap) = (pass.entry(), MixerTap::Pre);
         pass.mix(MixerEdit::MoveSend {
@@ -476,5 +476,143 @@ fn a_switch_of_a_send_that_moved_away_says_it_waits() {
         pass.mix(MixerEdit::SetEntryEnabled { target, enabled });
         let update = before.update_to(&state(&pass)).unwrap();
         assert!(update.deferred.is_some(), "new channel {new_channel}");
+    }
+}
+
+#[test]
+fn a_single_source_send_keeps_its_token_and_parameter_across_taps() {
+    for command in 0..3 {
+        let mut pass = pass("Master");
+        let initial = pass.graph();
+        let target = pass.entry();
+        let channel = pass.channel("1");
+        let tap = MixerTap::Pre;
+        let parameter = pass.doc.mixer_snapshot().channels[0].post[0]
+            .send
+            .as_ref()
+            .unwrap()
+            .parameter_id
+            .clone();
+        pass.mix(match command {
+            0 => MixerEdit::MoveSend {
+                target: target.clone(),
+                channel,
+                tap,
+            },
+            1 => MixerEdit::MoveEntryTo {
+                target: target.clone(),
+                channel,
+                tap,
+                index: 0,
+            },
+            _ => MixerEdit::MoveEntry {
+                target: target.clone(),
+                tap,
+                index: 0,
+            },
+        });
+        assert_eq!(
+            pass.applied[0].inverse.live_edit(),
+            Some(LiveEdit::MixerRouting)
+        );
+        let before = pass.graph();
+        assert_eq!(before.sends, initial.sends);
+        assert_eq!(before.chains[0], initial.chains[1]);
+        assert!(before.chains[1].is_empty());
+        assert!(before.compatible_send_sites(&initial));
+        let mut foreign = before.clone();
+        foreign.chains.swap(0, 2);
+        assert!(foreign.valid_fixed_layout());
+        assert!(!foreign.compatible_send_sites(&initial));
+        assert_eq!(pass.routed.send_token(&target), Some(before.sends[0].token));
+        let state = pass
+            .routed
+            .installed_controls(&pass.plan, &pass.doc)
+            .unwrap();
+        assert_eq!(state.send_preview(&target, &parameter, 0.25).unwrap(), 0.25);
+        pass.mix(MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        });
+        let after = pass
+            .routed
+            .installed_controls(&pass.plan, &pass.doc)
+            .unwrap();
+        assert!(state.update_to(&after).unwrap().deferred.is_none());
+        assert!(!pass.graph().sends[0].enabled);
+        pass.undo_to(0);
+        assert_eq!(pass.graph(), initial);
+        assert_eq!(pass.entry(), target);
+    }
+}
+
+#[test]
+fn absent_send_recovers_the_confirmed_tap_even_after_a_refused_move() {
+    let mut pass = pass("Master");
+    let post = pass.graph();
+    let target = pass.entry();
+    pass.mix(MixerEdit::MoveSend {
+        target: target.clone(),
+        channel: pass.channel("1"),
+        tap: MixerTap::Pre,
+    });
+    let pre = pass.graph();
+    pass.mix(MixerEdit::RemoveEntry { target });
+    let candidate = || pass.doc.live_mixer_routing_update(&pass.routed).unwrap();
+    let mutes = pass.routed.strip_mutes();
+    let mut refused = candidate();
+    refused.resolve_retained_routes(&post, mutes).unwrap();
+    assert_eq!(refused.graph(), &post);
+    assert!(refused.resolve_retained_routes(&pre, mutes).is_err());
+    let mut accepted = candidate();
+    accepted.resolve_retained_routes(&pre, mutes).unwrap();
+    assert_eq!(accepted.graph(), &pre);
+}
+
+#[test]
+fn a_new_sibling_pins_the_confirmed_tap_regardless_of_intermediate_projections() {
+    for projected in [false, true] {
+        let mut pass = pass("Master");
+        let post = pass.graph();
+        let mut pre = post.clone();
+        pre.chains.swap(0, 1);
+        let patch = pass.doc.mixer_patch(MixerEdit::MoveSend {
+            target: pass.entry(),
+            channel: pass.channel("1"),
+            tap: MixerTap::Pre,
+        });
+        let change = pass
+            .doc
+            .submit(ProjectOperation::Mixer(patch))
+            .unwrap()
+            .unwrap();
+        pass.applied.push(change);
+        if projected {
+            pass.follow();
+            assert_eq!(pass.graph(), pre);
+        }
+        pass.mix(MixerEdit::AddSend {
+            channel: pass.channel("1"),
+            tap: MixerTap::Post,
+            destination: pass.channel("Room"),
+        });
+        pass.gate("2", Some(true), None);
+        for confirmed in [&post, &pre] {
+            let mut candidate = pass.doc.live_mixer_routing_update(&pass.routed).unwrap();
+            assert_eq!(candidate.pinned_send_taps(), &[0]);
+            candidate
+                .resolve_retained_routes(confirmed, pass.routed.strip_mutes())
+                .unwrap();
+            assert_eq!(candidate.graph().chains, confirmed.chains);
+            assert_eq!(candidate.graph().sends, confirmed.sends);
+            assert_eq!(candidate.graph().strips[1].gate, 0.0);
+        }
+        pass.undo_to(1);
+        let mut candidate = pass.doc.live_mixer_routing_update(&pass.routed).unwrap();
+        assert!(candidate.pinned_send_taps().is_empty());
+        candidate
+            .resolve_retained_routes(&post, pass.routed.strip_mutes())
+            .unwrap();
+        assert_eq!(candidate.graph(), &pre);
     }
 }

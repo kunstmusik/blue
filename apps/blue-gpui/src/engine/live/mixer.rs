@@ -15,6 +15,7 @@ use std::sync::{
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {
+    pinned_taps: Vec<usize>,
     graph: LiveMixerRoutingGraph,
     rack: Option<LiveMixerCandidate>,
     mutes: Vec<bool>,
@@ -33,6 +34,7 @@ pub(super) fn routes(
     // Retain is a request to leave the installed rack alone, even when
     // the model last projected a different rack before rejection.
     Some(Routes {
+        pinned_taps: candidate.pinned_send_taps().to_vec(),
         graph: candidate.graph().clone(),
         rack: (!candidate.retain_effect()).then(|| candidate.effect().clone()),
         mutes: candidate.strip_mutes().to_vec(),
@@ -62,7 +64,10 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         graph.strips.iter_mut().for_each(|s| s.level_db = 0.0);
         graph
     };
-    a.mutes == b.mutes && a.rack == b.rack && unlevelled(&a.graph) == unlevelled(&b.graph)
+    a.pinned_taps == b.pinned_taps
+        && a.mutes == b.mutes
+        && a.rack == b.rack
+        && unlevelled(&a.graph) == unlevelled(&b.graph)
 }
 
 /// Whether the two graphs open and close the same routes.
@@ -489,6 +494,7 @@ impl Queue {
         state.routed_queued = match &unadmitted {
             Some(document) => routes(self, route, document),
             None => Some(Routes {
+                pinned_taps: vec![],
                 graph: route.graph.clone(),
                 rack: Some(route.initial().clone()),
                 mutes: route.strip_mutes().to_vec(),
@@ -1402,6 +1408,98 @@ mod tests {
         assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         assert!(live.bindings_current);
     }
+    #[test]
+    fn refused_tap_move_cannot_reappear_after_removal_on_a_return_edit() {
+        refused_tap_followup(false);
+    }
+
+    #[test]
+    fn undo_removal_republishes_the_refused_tap_when_its_owner_returns() {
+        refused_tap_followup(true);
+    }
+
+    fn refused_tap_followup(undo_removal: bool) {
+        use crate::engine::live::{Delivery, Write};
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue");
+        assert!(doc.load_xml(xml, "taps.blue", "tap-refusal").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(layout, ..) = &startup else {
+            panic!("expected native routing")
+        };
+        let mut live = Live::new(plan.clone(), layout.live_state(&plan, &doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let channels = doc.mixer_snapshot().channels;
+        let target = channels[0].post[0].id.clone();
+        let mut commit = |edit| {
+            let change = doc
+                .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+                .unwrap()
+                .unwrap();
+            (
+                live.commit(&doc, change.inverse.live_edit().unwrap()),
+                change,
+            )
+        };
+        let mut delivery = Delivery::default();
+        let mut tick = |reject| {
+            let mut graphs = Vec::new();
+            delivery
+                .drain(&plan, &queue, |write| {
+                    let Write::Routing(update) = write else {
+                        panic!("expected route publication")
+                    };
+                    queue.deliver_routing_with(update, &Log::default(), |candidate, _| {
+                        graphs.push(candidate.graph().clone());
+                        if reject {
+                            Err(DeliveryError::Rejected("refused tap".into()))
+                        } else if candidate.graph() == &layout.graph {
+                            Ok(None)
+                        } else {
+                            gain_receipt(candidate.revision(), 1)
+                        }
+                    })
+                })
+                .unwrap();
+            graphs
+        };
+        assert!(
+            !commit(MixerEdit::MoveEntryTo {
+                target: target.clone(),
+                channel: channels[0].id.clone(),
+                tap: MixerTap::Pre,
+                index: 0
+            })
+            .0
+        );
+        let refused = tick(true);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].chains[0], layout.graph.chains[1]);
+        assert!(queue.take_notice().unwrap().contains("refused tap"));
+        let (waiting, removed) = commit(MixerEdit::RemoveEntry { target });
+        assert!(waiting);
+        if undo_removal {
+            let retained = tick(false);
+            assert_eq!(retained.as_slice(), std::slice::from_ref(&layout.graph));
+            let undone = doc.replay(&removed.inverse).unwrap();
+            live.commit(&doc, undone.inverse.live_edit().unwrap());
+            let restored = tick(false);
+            assert_eq!(restored, refused);
+            assert_eq!(queue.lock().audible_graph.as_ref(), restored.first());
+            return;
+        }
+        commit(MixerEdit::SetEntryEnabled {
+            target: channels[1].post[0].id.clone(),
+            enabled: true,
+        });
+        let applied = tick(false);
+        assert_eq!(applied.last().unwrap().chains, layout.graph.chains);
+        assert_eq!(applied.last().unwrap().sends[0], layout.graph.sends[0]);
+        assert!(applied.last().unwrap().sends[1].enabled);
+    }
+
     #[test]
     fn ordered_send_bypass_and_fader_share_one_route_owner() {
         use crate::engine::live::{Delivery, Write};
@@ -4612,8 +4710,9 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                         }
                         _ => {
                             let amount = send.map(|s| s.amount);
+                            let site = (routed && send.is_some()).then_some(tap);
                             waiting.insert(format!(
-                                "extra:{}:{}:{target}:{}:{amount:?}",
+                                "extra:{}:{}:{site:?}:{target}:{}:{amount:?}",
                                 channel.id, entry.id, entry.enabled
                             ));
                         }
@@ -4739,11 +4838,13 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                         (Some(graph), rack) => {
                             if kind == LiveEdit::Compiled {
                                 let before = Routes {
+                                    pinned_taps: vec![],
                                     graph: last.clone(),
                                     rack: last_rack,
                                     mutes: prior_mutes,
                                 };
                                 let after = Routes {
+                                    pinned_taps: vec![],
                                     graph: graph.clone(),
                                     rack: rack.clone(),
                                     mutes: model.iter().map(|strip| strip.muted).collect(),

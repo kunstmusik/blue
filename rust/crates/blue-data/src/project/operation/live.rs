@@ -117,6 +117,24 @@ impl UndoOperation {
                 MixerEdit::SetOutput { .. } | MixerEdit::SetSendDestination { .. } => {
                     Some(LiveEdit::MixerRouting)
                 }
+                MixerEdit::MoveEntry { target, tap, .. }
+                    if single_send_move(document, target, None, *tap) =>
+                {
+                    Some(LiveEdit::MixerRouting)
+                }
+                MixerEdit::MoveEntryTo {
+                    target,
+                    channel,
+                    tap,
+                    ..
+                }
+                | MixerEdit::MoveSend {
+                    target,
+                    channel,
+                    tap,
+                } if single_send_move(document, target, Some(channel), *tap) => {
+                    Some(LiveEdit::MixerRouting)
+                }
                 MixerEdit::AddEffect { channel, tap, .. }
                 | MixerEdit::PasteEffect { channel, tap, .. }
                     if *tap == MixerTap::Post
@@ -495,6 +513,33 @@ fn master_post_effect(document: &ProjectDocument, target: &str) -> bool {
                 project.mixer.master.chains[MixerTap::Post.slot()].get(location.index),
                 Some(Entry::Effect(_))
             )
+        })
+}
+
+// This identifies an authored routing gesture. The running layout still
+// decides whether this key actually owns both taps of its source.
+fn single_send_move(
+    document: &ProjectDocument,
+    target: &str,
+    channel: Option<&str>,
+    tap: MixerTap,
+) -> bool {
+    let Ok((_, location)) = document.resolve_mixer_entry(target) else {
+        return false;
+    };
+    let MixerChannelSlot::Source(index) = location.channel else {
+        return false;
+    };
+    location.tap != tap
+        && channel.is_none_or(|id| {
+            document
+                .resolve_mixer_channel(id)
+                .is_ok_and(|(_, slot)| slot == location.channel)
+        })
+        && document.project().is_some_and(|project| {
+            let chains = &project.mixer.sources[index].chains;
+            chains[0].len() + chains[1].len() == 1
+                && matches!(chains[location.tap.slot()].first(), Some(Entry::Send(_)))
         })
 }
 

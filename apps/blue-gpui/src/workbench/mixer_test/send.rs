@@ -407,3 +407,113 @@ fn a_project_prompt_retires_the_add_send_chooser(cx: &mut TestAppContext) {
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);
 }
+
+#[gpui::test]
+fn source_send_changes_tap_through_chooser_and_history(cx: &mut TestAppContext) {
+    move_source_send(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7 for paced silent capture"]
+fn source_send_changes_tap_during_score_playback(cx: &mut TestAppContext) {
+    move_source_send(cx, true);
+}
+
+fn move_source_send(cx: &mut TestAppContext, play: bool) {
+    use crate::workbench::docking_test::{
+        click_transport,
+        server_playback::{capture, drive, finish},
+    };
+    use std::time::{Duration, Instant};
+    const POST: &str = "mixer-entry-0-post-0";
+    let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue").replacen(
+        "<level>0</level>",
+        "<level>-12</level>",
+        1,
+    );
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, POST);
+    let before = mixer(cx, &project);
+    let playing = play.then(|| {
+        let player = capture(&shell, &mut view, &dir.path().join("tap.pcm"));
+        click_transport(&mut view, "blue-play");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            drive(&mut view);
+            let token = cx.read(|cx| {
+                let p = player.read(cx);
+                assert!(p.active() && Instant::now() < deadline, "{}", p.messages());
+                p.elapsed()
+                    .is_some_and(|t| t >= 0.4)
+                    .then(|| p.score_token().unwrap())
+            });
+            if let Some(token) = token {
+                break (player, token);
+            }
+        }
+    });
+    menu(&mut view, POST);
+    click(&mut view, "mixer-move-send");
+    key(&mut view, "escape");
+    assert_history(cx, &project, false, None);
+    assert_eq!(mixer(cx, &project), before);
+    for step in 1..=3 {
+        match step {
+            1 => {
+                menu(&mut view, POST);
+                click(&mut view, "mixer-move-send");
+                click(&mut view, "mixer-send-choice-0");
+            }
+            2 => project_key(&mut view, "z"),
+            _ => project_key(&mut view, "shift-z"),
+        }
+        let pre = step != 2;
+        assert_history(cx, &project, pre, pre.then_some("Move Send"));
+        let mut expected = before.clone();
+        if pre {
+            let source = &mut expected.channels[0];
+            source.pre = std::mem::take(&mut source.post);
+        }
+        assert_eq!(mixer(cx, &project), expected);
+        if let Some((player, token)) = &playing {
+            let revision = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+            let receipt =
+                format!("Live mixer revision {revision} · audible revision {step} at frame ");
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                drive(&mut view);
+                if cx.read(|cx| {
+                    let p = player.read(cx);
+                    assert!(
+                        p.active() && p.runs_score(token) && Instant::now() < deadline,
+                        "waiting for {receipt}: {}",
+                        p.messages()
+                    );
+                    p.messages().contains(&receipt)
+                }) {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some((player, _)) = playing {
+        let (status, log, _) = finish(&player, &mut view, 6.1);
+        assert_eq!(status, "Finished", "{log}");
+    }
+    project_key(&mut view, "s");
+    assert_history(cx, &project, false, Some("Move Send"));
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let saved = reopened.history().unwrap().document();
+    let channels = saved.mixer_snapshot().channels;
+    assert_eq!(channels[0].pre.len(), 1);
+    assert!(channels[0].post.is_empty());
+    let disk = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .to_disk_csd()
+            .unwrap()
+    });
+    assert_eq!(saved.to_disk_csd().unwrap(), disk);
+}

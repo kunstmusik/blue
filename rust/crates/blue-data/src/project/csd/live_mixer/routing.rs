@@ -66,10 +66,10 @@ pub(in crate::project) struct Strips {
 }
 
 /// What a Send without a place in the graph says, by identity.
-fn waits(mixer: &Mixer, key: &NodeId, send: &MixerSend) -> String {
+fn waits(mixer: &Mixer, key: &NodeId, tap: MixerTap, send: &MixerSend) -> String {
     let target = destination(mixer, &send.target);
     let (level, enabled) = (send.level, send.enabled);
-    format!("send:{key:?}:{target}:{level}:{enabled}")
+    format!("send:{key:?}:{tap:?}:{target}:{level}:{enabled}")
 }
 
 /// Every strip's output and Send targets, in strip order.
@@ -116,6 +116,7 @@ pub(in crate::project) struct Staged<'a> {
 
 #[derive(Default)]
 struct ProjectedRoutes {
+    pinned_taps: Vec<usize>,
     previewable: HashSet<String>,
     deferred_destinations: HashSet<NodeId>,
     deferred_outputs: Vec<usize>,
@@ -184,7 +185,7 @@ impl Strips {
             .chain(&mut next.subs)
             .chain([&mut next.master]);
         for (index, (key, strip)) in self.strip_keys.iter().zip(strips).enumerate() {
-            let sends = [MixerTap::Pre, MixerTap::Post].map(|tap| {
+            let mut sends = [MixerTap::Pre, MixerTap::Post].map(|tap| {
                 let count = strip.chains[tap.slot()]
                     .iter()
                     .filter(|e| matches!(e, Entry::Send(_)))
@@ -193,7 +194,11 @@ impl Strips {
                 send_keys = rest;
                 keys
             });
+            let movable = index < sources && sends[0].len() + sends[1].len() == 1;
             let Some(&slot) = slot_of.get(key) else {
+                if movable {
+                    projected.pinned_taps.push(index);
+                }
                 projected.absent.push(index);
                 if index + 1 < self.strip_keys.len() {
                     projected.deferred_outputs.push(index);
@@ -202,8 +207,24 @@ impl Strips {
                 strip.solo = false;
                 continue;
             };
-            // A Send that arrived on this channel, or left its compiled tap, has
-            // no place in its strip.
+            // Both tap positions of a single source Send use the same native
+            // token. Never transfer that token to a replacement or another strip.
+            if movable {
+                let (owner, other) = if sends[0].is_empty() {
+                    (sends[1][0], MixerTap::Pre)
+                } else {
+                    (sends[0][0], MixerTap::Post)
+                };
+                if doc
+                    .identities
+                    .mixer_entry_keys(slot, other)
+                    .contains(&owner)
+                {
+                    strip.chains.swap(0, 1);
+                    sends.swap(0, 1);
+                }
+            }
+            // All remaining sites are fixed for this pass.
             for (tap, chain) in [MixerTap::Pre, MixerTap::Post]
                 .into_iter()
                 .zip(&channels[&slot].chains)
@@ -213,7 +234,7 @@ impl Strips {
                     if let Entry::Send(send) = entry
                         && !sends[tap.slot()].contains(key)
                     {
-                        waiting.push(waits(mixer, key, send));
+                        waiting.push(waits(mixer, key, tap, send));
                     }
                 }
             }
@@ -228,6 +249,12 @@ impl Strips {
                 });
                 for (send, sent) in strip_sends.zip(sends) {
                     let found = keys.iter().position(|key| key == sent);
+                    // Pin missing owners as well as owners with new siblings.
+                    // Removal can preserve a refused speculative graph exactly.
+                    // Releasing the pin on Undo retries the authored tap.
+                    if movable && (found.is_none() || now[0].len() + now[1].len() != 1) {
+                        projected.pinned_taps.push(index);
+                    }
                     if let Some(Entry::Send(now)) = found.map(|at| &now[tap.slot()][at]) {
                         projected.previewable.insert(doc.mixer_entry_id(*sent));
                         let kept = std::mem::replace(send, now.clone());
@@ -270,7 +297,7 @@ impl Strips {
                     if let Entry::Send(send) = entry
                         && self.send_keys.contains(key)
                     {
-                        waiting.push(waits(mixer, key, send));
+                        waiting.push(waits(mixer, key, tap, send));
                     }
                 }
             }
@@ -458,10 +485,11 @@ impl LiveMixerRoutingStartup {
         let retain_effect = staged.chain.is_none();
         let effect = staged.chain.as_ref().unwrap_or(&staged.rack).clone();
         // Projection also runs for comparison and can outpace the engine.
-        // Only an owner still on its compiled strip and tap can supply a new
+        // Only an owner still at a supported tap on its strip can supply a new
         // value. Keep enough information to recompute solo paths on delivery.
         let retained = (staged.projected.previewable.len() < self.send_tokens.len()
             || !staged.projected.deferred_destinations.is_empty()
+            || !staged.projected.pinned_taps.is_empty()
             || !staged.projected.deferred_outputs.is_empty())
         .then(|| {
             let owners = self
@@ -491,6 +519,7 @@ impl LiveMixerRoutingStartup {
             })
         });
         Ok(LiveMixerRoutingCandidate {
+            pinned_taps: staged.projected.pinned_taps.clone(),
             outside_post: doc.effects_outside_post(project),
             retained,
             mutes: staged.next.channels().map(|(_, ch)| ch.muted).collect(),
@@ -513,6 +542,7 @@ pub struct LiveMixerRoutingBinding(Arc<()>);
 /// specific qualified engine compilation.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingCandidate {
+    pinned_taps: Vec<usize>,
     outside_post: Box<[String]>,
     retained: Option<Box<RetainedRoutes>>,
     mutes: Vec<bool>,
@@ -541,6 +571,11 @@ enum RetainSend {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// Source slots whose compiled Send must remain at its acknowledged tap.
+    pub fn pinned_send_taps(&self) -> &[usize] {
+        &self.pinned_taps
+    }
+
     /// Only confirmed owners can prevent a new definition from entering.
     /// Keep unrelated routes and gates eligible. Return true if a definition
     /// is waiting so the desktop can distinguish that from a successful edit.
@@ -586,7 +621,7 @@ impl LiveMixerRoutingCandidate {
             resolved,
         } = retained;
         if mutes.len() != confirmed.strips.len()
-            || confirmed.chains != self.graph.chains
+            || !self.graph.compatible_send_sites(confirmed)
             || confirmed.sends.len() != owners.len()
             || confirmed.strips.len() != self.graph.strips.len()
             || !confirmed.valid_fixed_layout()
@@ -612,6 +647,17 @@ impl LiveMixerRoutingCandidate {
             channel.output.clone_from(&names[usize::from(strip.output)]);
             if absent.contains(&index) {
                 channel.muted = mutes[index];
+            }
+        }
+        // Removal or a new sibling can follow a superseded or refused tap move.
+        // Recover its confirmed site before projecting the retained gates.
+        for (slot, channel) in mixer.sources.iter_mut().enumerate() {
+            if let Some(token) = confirmed.movable_send(slot)
+                && (self.pinned_taps.contains(&slot)
+                    || matches!(owners[usize::from(token - SEND_OFFSET)], RetainSend::Entire))
+                && channel.chains[0].is_empty() != confirmed.chains[slot * 2].is_empty()
+            {
+                channel.chains.swap(0, 1);
             }
         }
         let slots = mixer
@@ -687,6 +733,36 @@ pub struct LiveMixerRoutingGraph {
 }
 
 impl LiveMixerRoutingGraph {
+    fn movable_send(&self, slot: usize) -> Option<u16> {
+        if self.strips.get(slot)?.role != 0 {
+            return None;
+        }
+        let pre = self.chains.get(slot * 2)?;
+        let post = self.chains.get(slot * 2 + 1)?;
+        match (pre.as_slice(), post.as_slice()) {
+            ([token], []) | ([], [token]) => Some(*token),
+            _ => None,
+        }
+    }
+
+    /// Compare two validated layouts. Only the tap of a source with
+    /// exactly one compiled Send may differ, never its token or strip.
+    pub fn compatible_send_sites(&self, next: &Self) -> bool {
+        self.chains.len() == MAX_SITES
+            && next.chains.len() == MAX_SITES
+            && self
+                .chains
+                .chunks_exact(2)
+                .zip(next.chains.chunks_exact(2))
+                .enumerate()
+                .all(|(slot, (a, b))| {
+                    a == b
+                        || self
+                            .movable_send(slot)
+                            .is_some_and(|token| next.movable_send(slot) == Some(token))
+                })
+    }
+
     /// Validate the fixed profile before the native host accepts a graph.
     /// Every non-Master output must reach the terminal Master.
     pub fn valid_fixed_layout(&self) -> bool {
@@ -1087,7 +1163,32 @@ fn emit_sends(
     tap: MixerTap,
     bus: &str,
 ) -> Option<()> {
-    for &token in &graph.chains[slot * 2 + tap.slot()] {
+    let movable = graph.movable_send(slot);
+    if movable.is_some() && tap == MixerTap::Pre {
+        // Save the signal before the stock fader. Select the audible tap
+        // after it so both positions share one gate ramp and a single add.
+        for lane in 0..STEREO {
+            writeln!(output, "aBlueTap_{lane} = {bus}_{lane}").unwrap();
+        }
+        return Some(());
+    }
+    let (tokens, bus) = if let Some(token) = &movable {
+        writeln!(
+            output,
+            "kBluePreCount blueMixerRouteChainCount {}",
+            slot * 2
+        )
+        .unwrap();
+        output.push_str("if kBluePreCount == 0 then\n");
+        for lane in 0..STEREO {
+            writeln!(output, "aBlueTap_{lane} = {bus}_{lane}").unwrap();
+        }
+        output.push_str("endif\n");
+        (std::slice::from_ref(token), "aBlueTap")
+    } else {
+        (graph.chains[slot * 2 + tap.slot()].as_slice(), bus)
+    };
+    for &token in tokens {
         let send = graph.sends.get(usize::from(token - SEND_OFFSET))?;
         writeln!(
             output,

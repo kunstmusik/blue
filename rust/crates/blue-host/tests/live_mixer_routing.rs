@@ -2,6 +2,9 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod live_mixer;
+mod live_mixer_routing {
+    mod returns;
+}
 
 use blue_data::project::{
     CsdOptions, EffectEdit, MixerChannelKind, MixerEdit, MixerTap, ProjectDocument,
@@ -988,5 +991,142 @@ fn paired_pre_sends_remain_independent_through_refusal_and_retarget() {
                 f64::from_le_bytes(pair[lane..lane + 8].try_into().unwrap()).abs() > 0.001
             }));
         }
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn one_send_changes_taps_without_restarting_or_doubling_the_return() {
+    use blue_host::engine::MixerRouteControlKind;
+    let (_dir, config) = two_tap_config();
+    let capture = config.capture_path.clone().unwrap();
+    let fixture = include_str!("../../../fixtures/live-send-study.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(fixture, "tap.blue", "tap").ok);
+    let [source, _, delay, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let target = source.post[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.id.clone(),
+            level: -9.,
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let token = startup.send_token(&target).unwrap();
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        let receipt = run
+            .publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+            .unwrap()
+            .unwrap();
+        let window = master_windows(run, receipt.sample_frame);
+        (receipt, window)
+    };
+    let first = master_windows(&mut run, 0);
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveSend {
+            target: target.clone(),
+            channel: source.id,
+            tap: MixerTap::Pre,
+        },
+    );
+    let (a, pre) = publish(&mut run, &doc);
+    // The compiled preview writer still addresses this Send at its new tap.
+    let preview = |run: &mut EngineSession, amount| {
+        run.write_mixer_routing_control(token, MixerRouteControlKind::Send, amount)
+            .unwrap();
+        let start = run.state().unwrap().sample_frames;
+        master_windows(run, start)
+    };
+    let louder = preview(&mut run, 0.75);
+    let restored = preview(&mut run, 0.25);
+    let redo = doc.replay(&moved.inverse).unwrap();
+    let (b, post) = publish(&mut run, &doc);
+    doc.replay(&redo.inverse).unwrap();
+    let (c, again) = publish(&mut run, &doc);
+    edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: target.clone(),
+            destination: delay.id,
+        },
+    );
+    let (d, nested) = publish(&mut run, &doc);
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target,
+            enabled: false,
+        },
+    );
+    let (e, dry) = publish(&mut run, &doc);
+    assert_eq!(run.state().unwrap().pass_id, Some(pass));
+    run.stop().unwrap();
+    let pcm = fs::read(capture).unwrap();
+    assert_eq!(&pcm[..8], b"BLUEMAST");
+    // Distinguish Pre into Delay from the original Post into Room.
+    let gain = 10_f64.powf(-9. / 20.);
+    let delay_gain = 10_f64.powf(-12. / 20.);
+    let master = 10_f64.powf(-6. / 20.);
+    for (window, scale) in [
+        (first, gain * 1.25),
+        (pre, gain + 0.25),
+        (louder, gain + 0.75),
+        (restored, gain + 0.25),
+        (post, gain * 1.25),
+        (again, gain + 0.25),
+        (nested, gain + 0.25 * delay_gain),
+        (dry, gain),
+    ] {
+        let measured = stereo_rms(&pcm, window);
+        for (lane, amplitude) in [0.16, 0.08].into_iter().enumerate() {
+            let expected = amplitude * scale * master / std::f64::consts::SQRT_2;
+            assert!(
+                (measured[lane] - expected).abs() < 0.0001,
+                "frame {window}, lane {lane}: {measured:?}, expected {expected}"
+            );
+        }
+    }
+    let sample = |frame: u64, lane: usize| {
+        let i = 16 + frame as usize * 16 + lane * 8;
+        f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
+    };
+    // Compare all 441 samples of each correction to the same phase 22
+    // periods earlier. Neither a retrigger nor a second ramp will fit.
+    let mut previous = 0;
+    let mut prior_scale = gain * 1.25;
+    let scales = [
+        gain + 0.25,
+        gain * 1.25,
+        gain + 0.25,
+        gain + 0.25 * delay_gain,
+        gain,
+    ];
+    for (index, (receipt, scale)) in [a, b, c, d, e].into_iter().zip(scales).enumerate() {
+        assert_eq!(receipt.audible_revision, index as u64 + 1);
+        let frame = receipt.sample_frame;
+        assert!(frame > previous + RATE as u64 / 20);
+        assert_eq!(frame % QUANTUM, 0);
+        for lane in 0..2 {
+            let raw = |n| sample(frame + n - RATE as u64 / 20, lane) * scale / prior_scale;
+            let correction = sample(frame - 1, lane) - raw(0);
+            let last = RATE as u64 / 100 - 1;
+            for n in 0..=last + QUANTUM {
+                let expected = raw(n) + correction * last.saturating_sub(n) as f64 / last as f64;
+                assert!(
+                    (sample(frame + n, lane) - expected).abs() < 0.00001,
+                    "{receipt:?}, lane {lane}, offset {n}"
+                );
+            }
+        }
+        previous = frame;
+        prior_scale = scale;
     }
 }

@@ -253,6 +253,7 @@ impl Session {
             .iter()
             .zip(&self.audible.strips)
             .all(|(next, current)| next.output == current.output && next.gate == current.gate)
+            && graph.chains == self.audible.chains
             && graph.sends == self.audible.sends
             && self.effect.unchanged(&effect)
         {
@@ -423,7 +424,7 @@ impl Session {
                         || snapshot.rate != self.rate
                         || !matches_chains(
                             &snapshot.chains,
-                            &self.startup.graph,
+                            &self.audible,
                             self.startup.post_site,
                             &tokens,
                         )
@@ -434,7 +435,7 @@ impl Session {
                         ingress_epoch: observed.epoch,
                         strips: observed.strips,
                         sends: observed.sends,
-                        chains: self.startup.graph.chains.clone(),
+                        chains: self.audible.chains.clone(),
                     };
                     if !self.accepts(&refreshed)
                         || !refreshed.valid_fixed_layout()
@@ -469,7 +470,7 @@ impl Session {
         let reference = &self.startup.graph;
         reference.ingress_epoch == graph.ingress_epoch
             && reference.strips.len() == graph.strips.len()
-            && reference.chains == graph.chains
+            && reference.compatible_send_sites(graph)
             && reference
                 .sends
                 .iter()
