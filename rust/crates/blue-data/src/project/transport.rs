@@ -68,6 +68,34 @@ fn piano_roll_rate(property: &str) -> f64 {
 }
 
 impl Transport {
+    /// Standalone SoundObjects use the default clock from Object::read_live_cell.
+    /// Only for display and local time conversion. No project owns the patch.
+    pub fn standalone() -> Self {
+        let context = TimeContext::new(Default::default()).expect("valid default time context");
+        Self {
+            patch: TransportPatch {
+                document: String::new(),
+                revision: 0,
+                range: RenderRange {
+                    start: 0.,
+                    end: -1.,
+                    looping: false,
+                },
+            },
+            markers: Vec::new(),
+            score_end: 0.,
+            render_clock: None,
+            track_audio: None,
+            relative_tempo: false,
+            display_sample_rate: context.sample_rate,
+            piano_roll_sample_rate: context.sample_rate,
+            context: Arc::new(context),
+            state: TimeState::default(),
+            initial_tempo: 60.,
+            minimum_tempo: 60.,
+        }
+    }
+
     /// Primary and secondary ruler units in display order.
     pub fn ruler_formats(&self) -> [&'static str; 2] {
         self.state.displays()
@@ -421,6 +449,18 @@ mod tests {
         <meter><numBeats>7</numBeats><beatLength>16</beatLength></meter>
     </measureMeterPair>
 </meterMap></timeContext>"#;
+
+    #[test]
+    fn standalone_sound_object_clock_uses_default_time_settings() {
+        let clock = Transport::standalone();
+        assert_eq!(clock.initial_tempo(), 60.);
+        assert_eq!(clock.piano_roll_sample_rate(), 44100.);
+        assert_eq!(clock.score_sample_rate(), clock.piano_roll_sample_rate());
+        assert_eq!(clock.ruler_meters().len(), 1);
+        let meter = clock.ruler_meters()[0].0;
+        assert_eq!((meter.numerator, meter.denominator), (4, 4));
+        assert_eq!(clock.context.seconds_at_beat(4.), 4.);
+    }
 
     #[test]
     fn piano_roll_sample_labels_accept_a_positive_integer_prefix() {

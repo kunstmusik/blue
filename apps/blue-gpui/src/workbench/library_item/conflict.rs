@@ -13,8 +13,17 @@ use gpui_kit::{
     *,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::workbench::library_item) enum ConflictKind {
+    /// A peer wrote the item. Undoing all local edits can still return to clean.
+    StaleRevision,
+    /// Our write succeeded, so the old baseline can no longer prove a clean draft.
+    ChangedDuringSave,
+}
+
 pub(in crate::workbench::library_item) struct Conflict {
     origin: Origin,
+    kind: ConflictKind,
     prompt: Option<Prompt>,
 }
 
@@ -35,16 +44,18 @@ impl Prompt {
 }
 
 impl Item {
+    pub(in crate::workbench::library_item) fn conflict_kind(&self) -> Option<ConflictKind> {
+        let conflict = self.conflict.as_ref()?;
+        (self.content.as_ref()?.origin == conflict.origin).then_some(conflict.kind)
+    }
+
     pub(in crate::workbench::library_item) fn has_library_conflict(&self) -> bool {
-        self.conflict.as_ref().is_some_and(|conflict| {
-            self.content
-                .as_ref()
-                .is_some_and(|content| content.origin == conflict.origin)
-        })
+        self.conflict_kind().is_some()
     }
 
     pub(in crate::workbench::library_item) fn note_library_conflict(
         &mut self,
+        kind: ConflictKind,
         window: &mut Window,
         cx: &mut Context<Self>,
         visible: bool,
@@ -58,6 +69,7 @@ impl Item {
         }
         self.retire_library_conflict(cx);
         self.conflict = Some(Conflict {
+            kind,
             origin,
             prompt: None,
         });
@@ -101,6 +113,7 @@ impl Item {
         }
 
         let ticket = self.invalidate();
+        self.sync_roll_ui(window, cx);
         let close = cx.weak_entity();
         let cancel = close.clone();
         let reload = close.clone();

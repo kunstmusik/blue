@@ -82,6 +82,8 @@ pub(super) struct Item {
     parked: Vec<draft::Parked>,
     notice: Option<String>,
     busy: bool,
+    #[cfg(test)]
+    save_gate: Option<super::libraries::ReplyGate>,
     reload_failed: bool,
     conflict: Option<publish::Conflict>,
     focus: FocusHandle,
@@ -114,6 +116,8 @@ impl Item {
             parked: Vec::new(),
             notice: None,
             busy: false,
+            #[cfg(test)]
+            save_gate: None,
             reload_failed: false,
             conflict: None,
             focus: cx.focus_handle(),
@@ -535,6 +539,19 @@ impl LibraryPanels {
         }
     }
 
+    fn restore_user_selection(&self, cx: &mut App) {
+        self.user.update(cx, |user, cx| {
+            let id = self
+                .item
+                .read(cx)
+                .content
+                .as_ref()
+                .and_then(Content::user_id)
+                .map(str::to_owned);
+            user.restore_preview_selection(id.as_deref(), cx);
+        });
+    }
+
     pub(super) fn focus(&self, key: PanelKey, window: &mut Window, cx: &mut App) -> FocusHandle {
         match key {
             PanelKey::Libraries => {
@@ -616,19 +633,13 @@ impl Workbench {
         else {
             return;
         };
-        // The preview receipt already orders competing reads. Do not retire
-        // a mounted roll until a new item actually replaces it.
-        let request = panels.item.update(cx, |item, _| {
-            if item
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.roll.is_some())
-            {
-                item.request
-            } else {
-                item.invalidate()
-            }
-        });
+        // The receipt orders reads. A cancelled read must not retire any
+        // mounted editor's callbacks before the item actually changes.
+        if panels.item.read(cx).busy {
+            panels.restore_user_selection(cx);
+            return;
+        }
+        let request = panels.item.read(cx).request;
         let next = cx.background_executor().spawn(user_content(event));
         let main = self.main_window;
         cx.spawn(async move |owner, cx| {
@@ -638,12 +649,19 @@ impl Workbench {
                     let Some(panels) = owner.library_panels() else {
                         return;
                     };
-                    if request == panels.item.read(cx).request
-                        && owner.active_panel(panels.user_id, cx)
+                    if owner.active_panel(panels.user_id, cx)
                         && let Origin::User { id, revision } = &content.origin
                         && panels.user.read(cx).preview_receipt(id, *revision) == Some(receipt)
                     {
-                        owner.present_item(content, window, cx);
+                        if request == panels.item.read(cx).request
+                            && owner.present_item(content, window, cx)
+                        {
+                            panels
+                                .user
+                                .update(cx, |user, _| user.accept_preview(receipt));
+                        } else {
+                            panels.restore_user_selection(cx);
+                        }
                     }
                 });
             });

@@ -1,6 +1,6 @@
 //! A library draft owns only detached buffers. A hidden dirty item keeps its
 //! baseline and typed values, never a GPUI input tied to an obsolete window.
-use super::{Content, Item, Origin};
+use super::{Content, Item, Origin, publish::ConflictKind};
 use crate::csound::{self, completion};
 use blue_data::project::{
     EditError, PianoRollEdit, ProjectOpcodeStyle, Resource, ResourceFieldKey as Key,
@@ -28,6 +28,7 @@ pub(super) struct Parked {
     index: usize,
     roll: Option<ResourcePianoRoll>,
     roll_view: Option<super::roll_ui::RollView>,
+    conflict: Option<ConflictKind>,
 }
 
 pub(super) type Values = Vec<(Key, String)>;
@@ -350,7 +351,10 @@ impl Item {
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {
-        self.draft.as_ref().is_some_and(|d| d.dirty(cx))
+        // A late edit can restore the old baseline after a different value
+        // was submitted. Only explicit resolution makes that revision safe.
+        self.conflict_kind() == Some(ConflictKind::ChangedDuringSave)
+            || self.draft.as_ref().is_some_and(|d| d.dirty(cx))
     }
 
     pub(in crate::workbench) fn holds(&self, id: &str, cx: &App) -> bool {
@@ -469,8 +473,9 @@ impl Item {
 
     fn park(&mut self, cx: &mut Context<Self>) {
         self.cancel_roll_ui(cx);
-        if let Some(draft) = self.draft.take()
-            && draft.dirty(cx)
+        let conflict = self.conflict_kind();
+        if self.dirty(cx)
+            && let Some(draft) = self.draft.take()
             && let Some(content) = self.content.take()
         {
             self.parked.push(Parked {
@@ -479,6 +484,7 @@ impl Item {
                 index: draft.index,
                 roll: draft.roll,
                 roll_view: draft.roll_view,
+                conflict,
             });
         }
     }
@@ -531,6 +537,11 @@ impl Item {
         {
             let tree = panels.project.clone();
             tree.update(cx, |tree, cx| tree.select_definition(id, cx));
+        } else if let Some(Origin::User { id, .. }) =
+            self.content.as_ref().map(|content| &content.origin)
+        {
+            self.user
+                .update(cx, |tree, cx| tree.restore_preview_selection(Some(id), cx));
         }
         if let Some(focus) = self.roll_focus(window, cx) {
             window.focus(&focus, cx);
@@ -577,20 +588,25 @@ impl Item {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let roll = content
-            .model
-            .as_ref()
-            .filter(|model| model.node.is_none())
-            .and_then(|model| {
-                model
-                    .resource
-                    .piano_roll_draft(format!(
-                        "definition:{}:{}",
-                        cx.entity_id().as_u64(),
-                        self.request
-                    ))
-                    .ok()
-            });
+        let roll = content.model.as_ref().and_then(|model| {
+            // A Libraries entity owns one store for its lifetime. Never
+            // derive item identity from a display name or project key.
+            let owner = cx.entity_id().as_u64();
+            let request = self.request;
+            let target = match (&content.origin, &model.node) {
+                (Origin::Project { .. }, None) => format!("definition:{owner}:{request}"),
+                (Origin::User { id, revision }, Some(node))
+                    if node.library_type == LibraryType::SoundObject
+                        && node.id == *id
+                        && node.revision == *revision =>
+                {
+                    let store = self.user.entity_id().as_u64();
+                    format!("user:{store}:{owner}:{request}:{revision}:{id}")
+                }
+                _ => return None,
+            };
+            model.resource.piano_roll_draft(target).ok()
+        });
         self.restore(
             Parked {
                 content,
@@ -598,6 +614,7 @@ impl Item {
                 index,
                 roll,
                 roll_view: None,
+                conflict: None,
             },
             window,
             cx,
@@ -611,6 +628,7 @@ impl Item {
             index,
             roll,
             roll_view,
+            conflict,
         } = parked;
         let focused = self
             .roll_editor()
@@ -627,26 +645,41 @@ impl Item {
         if focused && let Some(focus) = self.roll_focus(window, cx) {
             window.focus(&focus, cx);
         }
+        if let Some(kind) = conflict {
+            self.note_library_conflict(kind, window, cx, false);
+        }
     }
 
     pub(super) fn remount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .draft
-            .as_ref()
-            .is_none_or(|draft| draft.host == window.window_handle())
+        if let Some(draft) = &self.draft
+            && draft.host != window.window_handle()
         {
-            return;
+            self.rebind_fields(draft.values(cx), window, cx);
         }
-        self.cancel_roll_ui(cx);
-        if let Some(draft) = &mut self.draft
+    }
+
+    // Rebuild frame-local inputs while preserving local note history and
+    // selection. Pass no overrides for equivalent scalar spellings on Save.
+    pub(super) fn rebind_fields(
+        &mut self,
+        values: Values,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self
+            .roll_editor()
+            .and_then(|editor| editor.read(cx).resource_view());
+        let conflict = self.conflict_kind();
+        if let Some(draft) = self.draft.take()
             && let Some(content) = self.content.take()
         {
             let state = Parked {
                 content,
-                values: draft.values(cx),
+                values,
                 index: draft.index,
-                roll: draft.roll.take(),
-                roll_view: draft.roll_view.take(),
+                roll: draft.roll,
+                roll_view: view.or(draft.roll_view),
+                conflict,
             };
             self.restore(state, window, cx);
         }

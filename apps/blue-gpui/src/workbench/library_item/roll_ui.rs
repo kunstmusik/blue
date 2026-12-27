@@ -51,14 +51,17 @@ impl Item {
         let Some(draft) = &mut self.draft else { return };
         let Some(roll) = &mut draft.roll else { return };
         let Some(content) = &self.content else { return };
-        let Origin::Project { document, .. } = &content.origin else {
-            return;
+        let document = match &content.origin {
+            Origin::Project { document, .. } => {
+                // Also update parked definitions restored behind another tab.
+                if let Some(model) = &content.model {
+                    roll.refresh_project_ruler(&model.resource);
+                }
+                document.as_str()
+            }
+            // Standalone rolls use the resource clock and their own namespace.
+            Origin::User { .. } => roll.target(),
         };
-        // Active and restored drafts both arrive here after the same-definition
-        // check. Update even when the canvas is hidden behind another tab.
-        if let Some(model) = &content.model {
-            roll.refresh_project_ruler(&model.resource);
-        }
         let Some((source, panel)) = &self.roll_host else {
             return;
         };
@@ -73,6 +76,7 @@ impl Item {
                 item,
                 projection(document, roll),
                 previous,
+                matches!(content.origin, Origin::User { .. }),
                 window,
                 cx,
             )
@@ -99,7 +103,12 @@ impl Item {
     }
 
     pub(in crate::workbench) fn holds_roll_history(&self, cx: &App) -> bool {
-        self.dirty(cx)
+        // Only a clean project definition may delegate to ProjectHistory.
+        self.content
+            .as_ref()
+            .and_then(super::Content::user_id)
+            .is_some()
+            || self.dirty(cx)
             || self
                 .draft
                 .as_ref()
@@ -115,20 +124,21 @@ impl Item {
         needs_edit: bool,
         cx: &App,
     ) -> Option<&ResourcePianoRoll> {
-        let Origin::Project {
-            document, revision, ..
-        } = &self.content.as_ref()?.origin
-        else {
-            return None;
-        };
-        let doc = self.project.read(cx).history()?.document();
-        // A competing replacement freezes writes, but the mounted draft
-        // still owns the authored notes the user may want to copy out.
-        if doc.document_id() != document
-            || (needs_edit && doc.revision() != *revision)
-            || document != &binding.document
-        {
-            return None;
+        match &self.content.as_ref()?.origin {
+            Origin::Project {
+                document, revision, ..
+            } => {
+                let doc = self.project.read(cx).history()?.document();
+                // A competing replacement freezes writes, but not copy.
+                if doc.document_id() != document
+                    || (needs_edit && doc.revision() != *revision)
+                    || document != &binding.document
+                {
+                    return None;
+                }
+            }
+            Origin::User { .. } if binding.document != binding.roll.id => return None,
+            Origin::User { .. } => {}
         }
         let ui = self.roll_ui.as_ref()?;
         let draft = self.draft.as_ref()?;

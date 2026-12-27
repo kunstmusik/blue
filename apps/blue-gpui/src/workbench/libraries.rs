@@ -13,11 +13,11 @@ mod tests;
 // block a dispatcher thread or keep a database mutex across the barrier.
 #[cfg(test)]
 #[derive(Clone, Default)]
-struct ReplyGate(std::rc::Rc<std::cell::RefCell<Option<std::task::Waker>>>);
+pub(super) struct ReplyGate(std::rc::Rc<std::cell::RefCell<Option<std::task::Waker>>>);
 
 #[cfg(test)]
 impl ReplyGate {
-    async fn wait(self) {
+    pub(super) async fn wait(self) {
         let mut parked = false;
         std::future::poll_fn(|cx| {
             if parked && self.0.borrow().is_none() {
@@ -30,7 +30,7 @@ impl ReplyGate {
         .await
     }
 
-    fn verify_ui_progress(&self, cx: &mut gpui_kit::TestAppContext) {
+    pub(super) fn verify_ui_progress(&self, cx: &mut gpui_kit::TestAppContext) {
         let completed = std::rc::Rc::new(std::cell::Cell::new(false));
         let flag = completed.clone();
         cx.update(|cx| cx.defer(move |_| flag.set(true)));
@@ -38,7 +38,7 @@ impl ReplyGate {
         assert!(completed.get() && self.0.borrow().is_some());
     }
 
-    fn release(&self) {
+    pub(super) fn release(&self) {
         let waker = self
             .0
             .borrow_mut()
@@ -182,6 +182,7 @@ pub(super) struct Libraries {
     rows: Vec<Row>,
     selected: Option<String>,
     selection_revision: u64,
+    provisional_selection: Option<String>,
     pending_preview: Option<Job>,
     published_preview: Option<(String, u64)>,
     more: Option<More>,
@@ -220,6 +221,7 @@ impl Libraries {
             rows: Vec::new(),
             selected: None,
             selection_revision: 0,
+            provisional_selection: None,
             pending_preview: None,
             published_preview: None,
             more: None,
@@ -342,6 +344,7 @@ impl Libraries {
     pub(super) fn prime_preview_for_test(&mut self, node: &Node, published: bool) -> u64 {
         self.cancel_preview();
         self.selected = Some(node.id.clone());
+        self.provisional_selection = self.selected.clone();
         let target = self.selection_revision;
         if published {
             self.published_preview = Some((node.id.clone(), node.revision));
@@ -356,7 +359,57 @@ impl Libraries {
         target
     }
 
+    #[cfg(test)]
+    pub(super) fn search_rows_for_test(
+        &mut self,
+        query: &str,
+        nodes: &[Node],
+        cx: &mut Context<Self>,
+    ) {
+        self.set_query(query.into(), cx);
+        self.results = Some(Page {
+            entries: nodes
+                .iter()
+                .map(|node| Row::Node {
+                    node: node.clone(),
+                    depth: 0,
+                    breadcrumb: vec![node.display_name.clone()],
+                })
+                .collect(),
+            has_more: false,
+        });
+        self.rebuild_rows();
+    }
+
+    #[cfg(test)]
+    pub(super) fn pick_row_for_test(&mut self, node: &Node, cx: &mut Context<Self>) {
+        self.open_row(&node.id, cx);
+        let Some(Job::Preview { target, .. }) = self.pending_preview.take() else {
+            panic!("expected a preview read");
+        };
+        assert_eq!(target, self.selection_revision);
+        self.published_preview = Some((node.id.clone(), node.revision));
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_for_test(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    pub(super) fn accept_preview(&mut self, receipt: u64) {
+        if self.selection_revision == receipt {
+            self.provisional_selection = None;
+        }
+    }
+
     fn cancel_preview(&mut self) {
+        // The highlight is provisional across both the storage read and
+        // editor preparation. Retire it here, never from a stale reply.
+        if let Some(id) = self.provisional_selection.take()
+            && self.selected.as_ref() == Some(&id)
+        {
+            self.selected = None;
+        }
         self.selection_revision += 1;
         self.pending_preview = None;
         self.published_preview = None;
@@ -617,12 +670,28 @@ impl Libraries {
     }
 
     fn select(&mut self, index: usize) {
-        if let Some(row) = self.rows.get(index) {
-            self.selected = Some(row.id());
+        if let Some(id) = self.rows.get(index).map(Row::id) {
             self.cancel_preview();
+            self.selected = Some(id);
             let heading = usize::from(self.query.is_empty() && !self.roots.is_empty());
             self.scroll.scroll_to_item(index + heading);
         }
+    }
+
+    // A rejected navigation keeps the mounted editor. Don't leave the
+    // tree highlighting another (possibly identically named) item.
+    pub(super) fn restore_preview_selection(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| Some(row.id().as_str()) == id)
+        {
+            self.select(index);
+        } else {
+            self.selected = None;
+            self.cancel_preview();
+        }
+        cx.notify();
     }
 
     fn toggle(&mut self, id: &str) {
@@ -642,6 +711,9 @@ impl Libraries {
             Row::Node {
                 node, breadcrumb, ..
             } if node.node_kind == NodeKind::Item => {
+                if self.item.is_some() {
+                    self.provisional_selection = Some(node.id.clone());
+                }
                 self.pending_preview = Some(Job::Preview {
                     node_id: node.id.clone(),
                     node_revision: node.revision,

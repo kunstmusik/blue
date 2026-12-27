@@ -87,6 +87,7 @@ try {
   await legacy(electron);
   await nestedSoundObjects(electron);
   await historicalResources(electron);
+  await libraryPianoRoll(electron);
   await migration(electron);
   await unknown(electron);
   console.log('Live Electron ↔ Rust SQLite comparison passed');
@@ -437,6 +438,70 @@ async function historicalResources(electron) {
     await client.close();
   }
   run(paths, 'reopen_historical_items');
+}
+
+async function libraryPianoRoll(electron) {
+  const paths = profile();
+  const xml = readFileSync(join(root, 'rust/fixtures/resource-piano-roll.blue'), 'utf8');
+  const project = electron.readProjectXml(xml, { kind: 'project', label: 'Phrases' });
+  assert.ok(project.ok, JSON.stringify(project.diagnostics));
+  const definitions = project.value.getSoundObjectLibrary();
+  const client = await open(electron, paths);
+  const items = [];
+  try {
+    const parent = await client.getRoot('soundObject');
+    for (const id of ['one', 'two']) {
+      const phrase = definitions.getObjectById(id);
+      const item = await client.createItem({
+        libraryType: 'soundObject',
+        parentId: parent.id,
+        displayName: 'Phrase',
+        payload: payload(electron, 'soundObject', phrase.saveAsXML().toXml()),
+      });
+      items.push(item);
+    }
+    writeFileSync(join(paths.home, 'phrase-id'), items[1].id);
+    run(paths, 'edit_electron_piano_roll');
+  } finally {
+    await client.close();
+  }
+
+  const reopened = await open(electron, paths);
+  try {
+    assert.equal((await reopened.getSnapshot()).contentRevision, 3);
+    for (const [index, item] of items.entries()) {
+      const node = await reopened.getNode(item.id);
+      assert.equal(node.revision, item.revision + index);
+      assert.equal(node.displayName, 'Phrase');
+      const stored = await reopened.getItemPayload(item.id);
+      const classified = payload(electron, 'soundObject', stored.payloadXml);
+      // The native editor hashes the full canonical writer output (including
+      // its final newline). Electron's classifier hashes only the raw root.
+      checkClassification(stored, {
+        ...classified,
+        rawHash: index === 1 ? classified.canonicalContentHash : classified.rawHash,
+      });
+      const loaded = electron.readResourceXml('soundObject', stored.payloadXml, {
+        kind: 'library',
+        label: node.displayName,
+      });
+      assert.ok(loaded.ok, JSON.stringify(loaded.diagnostics));
+      const roll = loaded.value;
+      const expected = definitions.getObject(index);
+      if (index === 1) {
+        expected.setName('Variation');
+        const [note] = expected.getNotes();
+        note.setStart(1.5);
+        note.setScaleDegree(2);
+      }
+      // Compare the entire authored phrase, including tuning, fields and template overrides.
+      const expectedXml = expected.saveAsXML().toXml();
+      assert.equal(stored.payloadXml, expectedXml);
+      assert.equal(roll.saveAsXML().toXml(), expectedXml);
+    }
+  } finally {
+    await reopened.close();
+  }
 }
 
 async function migration(electron) {

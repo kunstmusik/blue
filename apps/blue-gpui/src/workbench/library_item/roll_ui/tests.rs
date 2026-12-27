@@ -764,3 +764,333 @@ fn library_roll_can_reveal_and_edit_notes_at_maximum_zoom(cx: &mut TestAppContex
     shortcut(&mut view, "z");
     assert!(!cx.read(|cx| item.read(cx).dirty(cx)));
 }
+
+fn preview_phrase(view: &mut VisualTestContext, item: &Entity<Item>, id: &str) {
+    use super::super::Preview;
+    use blue_host::libraries::{ItemPayload, LibraryType, SupportStatus};
+
+    view.update(|_, cx| {
+        let owner = item.read(cx);
+        let user = owner.user.clone();
+        let xml = owner
+            .project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .project_sound_object_resource(id)
+            .unwrap()
+            .save_xml();
+        let mut node = super::super::tests::user_node();
+        node.id = id.to_owned();
+        node.library_type = LibraryType::SoundObject;
+        node.display_name = "Phrase".into();
+        user.update(cx, |user, cx| {
+            user.prime_preview_for_test(&node, true);
+            cx.emit(Preview {
+                payload: ItemPayload {
+                    node_id: node.id.clone(),
+                    embedded_name: Some("Phrase".into()),
+                    object_type: "blue.soundObject.PianoRoll".into(),
+                    support_status: SupportStatus::Supported,
+                    support_reason_code: None,
+                    support_message: None,
+                    payload_xml: xml,
+                    raw_hash: String::new(),
+                    canonical_content_hash: String::new(),
+                    serializer_revision: None,
+                    preview: Default::default(),
+                    dependencies: Default::default(),
+                    metadata_revision: 1,
+                },
+                node,
+                breadcrumb: vec!["SoundObjects".into(), "Phrase".into()],
+            });
+        });
+    });
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn user_roll_parks_beside_same_id_definition_and_rejects_retired_cut(cx: &mut TestAppContext) {
+    let (_dir, _shell, item, mut view) = open(cx);
+    shortcut(&mut view, "=");
+    let shared = cx.read(|cx| draft(&item, cx));
+    assert!(cx.read(|cx| item.read(cx).dirty(cx)));
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    preview_phrase(&mut view, &item, "two");
+    let before = cx.read(|cx| draft(&item, cx));
+    assert_ne!(before.id, shared.id);
+    assert_eq!(before.notes, shared.notes);
+    let editor = cx.read(|cx| item.read(cx).roll_editor().unwrap());
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let at = cx.read(|cx| editor.read(cx).grid_point(1.5, 8, 3).unwrap());
+    view.simulate_click(at, shift);
+    view.run_until_parked();
+    let added = cx.read(|cx| draft(&item, cx));
+    assert_eq!(added.notes.len(), 2);
+    let from = cx.read(|cx| editor.read(cx).note_hit_bounds(0).unwrap().center());
+    view.simulate_click(from, Modifiers::default());
+    view.run_until_parked();
+    let cut =
+        view.update(|window, cx| editor.update(cx, |e, cx| e.cut_request(window, cx).unwrap()));
+
+    preview_phrase(&mut view, &item, "one");
+    assert_eq!(cx.read(|cx| draft(&item, cx).notes[0].start), 0.);
+    preview_phrase(&mut view, &item, "two");
+    let next = cx.read(|cx| item.read(cx).roll_editor().unwrap());
+    assert_ne!(next.entity_id(), editor.entity_id());
+    view.update(|window, cx| {
+        assert_eq!(next.read(cx).selected_notes(), &[0]);
+        editor.update(cx, |e, cx| {
+            assert!(!e.request_is_current(&cut, window, cx));
+            assert!(e.take_request(&cut, true, window, cx).is_none());
+        });
+    });
+    assert_eq!(cx.read(|cx| draft(&item, cx)), added);
+    shortcut(&mut view, "z");
+    assert_eq!(cx.read(|cx| draft(&item, cx)), before);
+    shortcut(&mut view, "shift-z");
+    assert_eq!(cx.read(|cx| draft(&item, cx)), added);
+    click(&mut view, "library-next-draft");
+    assert_eq!(cx.read(|cx| draft(&item, cx)), shared);
+    click(&mut view, "library-next-draft");
+    assert_eq!(cx.read(|cx| draft(&item, cx)), added);
+    cx.read(|cx| {
+        let owner = item.read(cx);
+        let project = owner.project.read(cx);
+        assert!(!project.history().unwrap().dirty());
+        assert!(project.piano_note_clipboard().is_none());
+        assert_eq!(owner.content.as_ref().unwrap().user_id(), Some("two"));
+    });
+}
+
+#[gpui::test]
+fn user_roll_keeps_invalid_and_marked_input_until_navigation_is_safe(cx: &mut TestAppContext) {
+    use blue_data::project::ResourceFieldKey as Key;
+    let (_dir, _shell, item, mut view) = open(cx);
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    preview_phrase(&mut view, &item, "one");
+    let start = cx.read(|cx| {
+        let current = item.read(cx);
+        assert_eq!(current.content.as_ref().unwrap().user_id(), Some("one"));
+        current
+            .draft
+            .as_ref()
+            .unwrap()
+            .short
+            .iter()
+            .find(|(k, _)| *k == Key::SoundStart)
+            .unwrap()
+            .1
+            .clone()
+    });
+    let editor = cx.read(|cx| item.read(cx).roll_editor().unwrap());
+    view.update(|window, cx| {
+        start.update(cx, |input, cx| input.set_value("invalid", window, cx));
+    });
+    preview_phrase(&mut view, &item, "two");
+    view.update(|window, cx| {
+        assert_eq!(item.read(cx).roll_editor().unwrap(), editor);
+        assert!(start.focus_handle(cx).is_focused(window));
+        assert_eq!(start.read(cx).value().as_ref(), "invalid");
+        start.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.replace_and_mark_text_in_range(None, "1", None, window, cx);
+        });
+    });
+    preview_phrase(&mut view, &item, "two");
+    view.update(|window, cx| {
+        assert_eq!(item.read(cx).roll_editor().unwrap(), editor);
+        assert!(start.read(cx).is_composing());
+        start.update(cx, |input, cx| {
+            input.unmark_text(window, cx);
+            input.set_value("1", window, cx);
+        });
+    });
+    preview_phrase(&mut view, &item, "two");
+    cx.read(|cx| {
+        let current = item.read(cx);
+        assert_eq!(current.content.as_ref().unwrap().user_id(), Some("two"));
+        assert_eq!(current.parked.len(), 1);
+        assert!(!current.project.read(cx).history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn clean_user_roll_consumes_menu_and_keyboard_history_in_both_frames(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    use blue_data::project::ProjectOperation;
+    let (_dir, shell, item, mut view) = open(cx);
+    let project = cx.read(|cx| item.read(cx).project.clone());
+    view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            for start in [1., 2.] {
+                let mut patch = project.transport().unwrap().patch.clone();
+                patch.range.start = start;
+                patch.range.end = -1.;
+                assert!(project.command(
+                    ProjectOperation::Transport(patch).into(),
+                    |_| {},
+                    window,
+                    cx
+                ));
+            }
+            assert!(project.command(Command::Undo, |_| {}, window, cx));
+        });
+    });
+    view.run_until_parked();
+    let revision = cx.read(|cx| {
+        let h = project.read(cx).history().unwrap();
+        assert!(h.undo_label().is_some() && h.redo_label().is_some());
+        h.document().revision()
+    });
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    preview_phrase(&mut view, &item, "two");
+
+    let check = |view: &mut VisualTestContext, stage| {
+        view.update(|window, cx| {
+            let current = item.read(cx);
+            assert!(
+                current.roll_focus(window, cx).unwrap().is_focused(window),
+                "lost focus at {stage}"
+            );
+            assert!(!current.dirty(cx));
+        });
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        shortcut(view, "z");
+        shortcut(view, "shift-z");
+        view.read(|cx| {
+            assert_eq!(
+                project.read(cx).history().unwrap().document().revision(),
+                revision
+            )
+        });
+    };
+    check(&mut view, "preview");
+    shortcut(&mut view, "=");
+    view.update(|window, cx| item.update(cx, |item, cx| item.revert(window, cx)));
+    view.run_until_parked();
+    check(&mut view, "revert");
+    view.update(|window, cx| {
+        item.update(cx, |item, cx| item.rebind_fields(Vec::new(), window, cx))
+    });
+    view.run_until_parked();
+    check(&mut view, "rebind");
+    let panel = cx.read(|cx| shell.read(cx).library_panels().unwrap().item_id);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
+    });
+    view.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+    let mut detached = VisualTestContext::from_window(host, cx);
+    detached.update(|window, _| window.activate_window());
+    detached.run_until_parked();
+    // This case has no note selection. Focus the grid itself, including
+    // when the smaller frame has scrolled past the previous note.
+    click(&mut detached, "piano-roll-grid");
+    check(&mut detached, "detached");
+}
+
+#[gpui::test]
+fn user_roll_discard_rejects_newer_notes_after_a_failed_reload(cx: &mut TestAppContext) {
+    let (_dir, _shell, item, mut view) = open(cx);
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    preview_phrase(&mut view, &item, "two");
+    shortcut(&mut view, "=");
+    let (request, generation) = view.update(|_, cx| {
+        item.update(cx, |item, cx| {
+            item.reload_failed = true;
+            cx.notify();
+            (
+                item.request,
+                item.draft
+                    .as_ref()
+                    .unwrap()
+                    .roll
+                    .as_ref()
+                    .unwrap()
+                    .generation(),
+            )
+        })
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("library-discard").is_some());
+    shortcut(&mut view, "a");
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert!(cx.read(|cx| draft(&item, cx).notes.is_empty()));
+    view.update(|window, cx| {
+        item.update(cx, |item, cx| {
+            item.discard_failed_reload(request, Some(generation), window, cx)
+        })
+    });
+    assert!(cx.read(|cx| draft(&item, cx).notes.is_empty()));
+    shortcut(&mut view, "z");
+    assert_eq!(cx.read(|cx| draft(&item, cx).notes.len()), 1);
+}
+
+#[gpui::test]
+fn standalone_roll_ticks_and_edits_use_the_default_clock(cx: &mut TestAppContext) {
+    use crate::workbench::timeline::marks::piano_marks;
+    let xml = PROJECT.replacen(
+        "  <score>\n",
+        r#"  <score><timeContext>
+        <tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap>
+        <meterMap><measureMeterPair><measureNumber>1</measureNumber>
+        <meter><numBeats>3</numBeats><beatLength>4</beatLength></meter>
+        </measureMeterPair></meterMap></timeContext>"#,
+        1,
+    );
+    let (_dir, shell, mut view) = test_support::open_score(cx, &xml, true);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_keystrokes("f4");
+    view.run_until_parked();
+    click(&mut view, "project-sound-object-1");
+    let item = cx.read(|cx| shell.read(cx).library_panels().unwrap().item.clone());
+    let marks = |cx: &App| {
+        let editor = item.read(cx).roll_editor().unwrap();
+        let transport = editor.read(cx).ruler_transport(cx).unwrap();
+        let beat = |unit, label: &str| {
+            piano_marks(transport, unit, 0.0..=8.0, 8., 80.)
+                .into_iter()
+                .find(|m| m.label.as_deref() == Some(label))
+                .unwrap()
+                .beat
+        };
+        (beat("TIME", "0:02"), beat("BBT", "2"))
+    };
+    assert_eq!(cx.read(marks), (4., 3.));
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    preview_phrase(&mut view, &item, "two");
+    assert_eq!(cx.read(marks), (2., 4.));
+    let at = view.read(|cx| {
+        item.read(cx)
+            .roll_editor()
+            .unwrap()
+            .read(cx)
+            .grid_point(2., 8, 1)
+            .unwrap()
+    });
+    view.simulate_click(
+        at,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    view.run_until_parked();
+    assert!(cx.read(|cx| draft(&item, cx).notes.iter().any(|note| note.start == 2.)));
+}

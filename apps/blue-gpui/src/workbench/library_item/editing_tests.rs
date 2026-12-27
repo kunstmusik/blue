@@ -221,7 +221,12 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
     comments(&item, &mut view, "keep this unsaved conflict draft");
     let ticket = view.update(|window, cx| {
         item.update(cx, |editor, cx| {
-            editor.note_library_conflict(window, cx, true);
+            editor.note_library_conflict(
+                super::publish::ConflictKind::StaleRevision,
+                window,
+                cx,
+                true,
+            );
             editor.request
         })
     });
@@ -769,17 +774,35 @@ fn blue_x7_library_item_restores_draft_by_identity(cx: &mut TestAppContext) {
     assert_eq!(doc.copy_library_instrument(&voice.id).unwrap().xml(), xml);
 }
 
+mod sqlite_roll;
+
+fn sqlite_content(client: &mut blue_host::libraries::Client, id: &str) -> Content {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    let event = super::Preview {
+        node: client.get_node(id).unwrap(),
+        payload: client.get_item_payload(id).unwrap(),
+        breadcrumb: vec![],
+    };
+    let mut future = std::pin::pin!(super::user_content(&event));
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(content) => content,
+        Poll::Pending => panic!("library content unexpectedly yielded"),
+    }
+}
+
 #[gpui::test]
 fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestAppContext) {
     use blue_data::project::{
         ArrangementEdit, ProjectDocument, ProjectOperation, ResourceFieldKey,
     };
     use blue_host::libraries::{Client, Profile};
-    use std::{
-        future::Future,
-        task::{Context, Poll, Waker},
-    };
-
     let mut project = ProjectDocument::default();
     assert!(project.load_xml(test_support::SINE, "source", "source").ok);
     let edit =
@@ -807,22 +830,7 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
         .create_item(LibraryType::Instrument, &root.id, "Same", &xml)
         .unwrap();
     let other_before = client.get_item_payload(&other.id).unwrap().payload_xml;
-    let load = |node: Node, payload| {
-        let event = super::Preview {
-            node,
-            payload,
-            breadcrumb: vec![],
-        };
-        let mut future = std::pin::pin!(super::user_content(&event));
-        match future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(content) => content,
-            Poll::Pending => panic!("library content unexpectedly yielded"),
-        }
-    };
-    let original = load(first.clone(), client.get_item_payload(&first.id).unwrap());
+    let original = sqlite_content(&mut client, &first.id);
     assert!(original.model.is_some(), "{:?}", original.warning);
     let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
     let item = view.update(|window, cx| {
@@ -842,7 +850,7 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
     cx.read(|cx| assert!(!item.read(cx).dirty(cx), "{:?}", item.read(cx).notice));
     let fresh = client.get_node(&first.id).unwrap();
     assert_eq!(fresh.revision, first.revision + 1);
-    let reopened = load(fresh, client.get_item_payload(&first.id).unwrap());
+    let reopened = sqlite_content(&mut client, &first.id);
     let fields = reopened.model.unwrap().resource.editor_fields();
     assert!(
         fields

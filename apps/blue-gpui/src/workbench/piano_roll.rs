@@ -1219,7 +1219,7 @@ impl Render for PianoRollEditor {
             height.map(|height| height - tab_height - controls),
             domain.row_height + f64::from(SCROLLBAR_WIDTH),
         );
-        let transport = self.project.read(cx).transport();
+        let transport = self.ruler_transport(cx);
         let primary_row = show_ruler.then(|| drawing::ruler(space, transport, primary, false));
         let secondary_row = secondary.map(|format| drawing::ruler(space, transport, format, true));
         panel

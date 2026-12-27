@@ -2,6 +2,7 @@
 //! A stale grid cannot consume a command on behalf of a newer mount.
 use super::*;
 use crate::workbench::library_item::Item;
+use blue_data::project::Transport;
 use gpui_kit::component::dock::PanelId;
 
 #[derive(Clone, Debug)]
@@ -21,9 +22,20 @@ pub(in crate::workbench) enum ResourceChange {
 pub(super) struct ResourceMount {
     item: WeakEntity<Item>,
     editor: EntityId,
+    standalone: Option<Box<Transport>>,
 }
 
 impl PianoRollEditor {
+    pub(in crate::workbench) fn ruler_transport<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> Option<&'a Transport> {
+        self.resource
+            .as_ref()
+            .and_then(|mount| mount.standalone.as_deref())
+            .or_else(|| self.project.read(cx).transport())
+    }
+
     pub(in crate::workbench) fn resource_view(&self) -> Option<ResourceView> {
         let binding = self.binding.as_ref()?;
         Some(ResourceView {
@@ -45,6 +57,7 @@ impl PianoRollEditor {
         item: WeakEntity<Item>,
         binding: Rc<PianoRollBinding>,
         previous: Option<ResourceView>,
+        standalone: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -59,6 +72,7 @@ impl PianoRollEditor {
         editor.resource = Some(ResourceMount {
             item,
             editor: cx.entity_id(),
+            standalone: standalone.then(|| Box::new(Transport::standalone())),
         });
         editor.refresh(Some(binding.clone()), window, cx);
         if let Some(old) = previous

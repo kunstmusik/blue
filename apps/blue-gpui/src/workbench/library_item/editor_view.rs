@@ -36,6 +36,21 @@ impl Item {
             })
     }
 
+    pub(super) fn discard_failed_reload(
+        &mut self,
+        request: u64,
+        generation: Option<u32>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_action_current(request, generation, window)
+            && self.reload_failed
+            && self.draft.as_ref().is_some_and(|d| !d.composing(cx))
+        {
+            self.clear(cx);
+        }
+    }
+
     pub(super) fn editor_view(
         &self,
         content: &Content,
@@ -227,7 +242,7 @@ impl Item {
                     .text_color(rgb(palette::MUTED))
                     .child(div().truncate().child(content.breadcrumb.clone())),
             )
-            .child(self.editor_toolbar(draft.dirty(cx), lock_actions, cx))
+            .child(self.editor_toolbar(self.dirty(cx), lock_actions, cx))
             .children(
                 self.notice
                     .iter()
@@ -257,7 +272,12 @@ impl Item {
                             }
                             if item.dirty(cx) {
                                 item.save(window, cx);
-                            } else {
+                            } else if item
+                                .content
+                                .as_ref()
+                                .and_then(super::Content::user_id)
+                                .is_none()
+                            {
                                 cx.propagate();
                             }
                         }
@@ -337,14 +357,8 @@ impl Item {
             .when(self.reload_failed && dirty, |bar| {
                 bar.child(
                     toolbar_button("library-discard", "Discard Draft", locked).on_click(
-                        cx.listener(move |item, _, _, cx| {
-                            if item.request == request
-                                && !item.busy
-                                && item.reload_failed
-                                && item.draft.as_ref().is_some_and(|d| !d.composing(cx))
-                            {
-                                item.clear(cx);
-                            }
+                        cx.listener(move |item, _, window, cx| {
+                            item.discard_failed_reload(request, generation, window, cx);
                         }),
                     ),
                 )

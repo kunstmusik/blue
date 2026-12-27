@@ -218,3 +218,45 @@ fn reopen_historical_items() {
     }
     client.close().unwrap();
 }
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn edit_electron_piano_roll() {
+    use blue_data::project::{
+        PianoRollEdit, ResourceFieldKey, ResourceOrigin, ResourceSource, read_resource_xml,
+    };
+
+    let id = fs::read_to_string(home().join("phrase-id")).unwrap();
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.item_counts.sound_object, 2);
+    let node = client.get_node(&id).unwrap();
+    let original = client.get_item_payload(&id).unwrap();
+    let source = ResourceSource {
+        kind: ResourceKind::SoundObject,
+        origin: ResourceOrigin::Library,
+        label: node.display_name.clone(),
+        id_prefix: "library".into(),
+    };
+    let resource = read_resource_xml(&original.payload_xml, &source)
+        .value
+        .unwrap();
+    let mut roll = resource.piano_roll_draft(id.clone()).unwrap();
+    assert_eq!(roll.projection().notes[0].start, 0.5);
+    let edit = PianoRollEdit::MoveNote {
+        index: 0,
+        start: 1.5,
+        octave: 8,
+        scale_degree: 2,
+    };
+    assert!(roll.apply(&id, 0, edit).unwrap());
+    let xml = roll
+        .edited_xml(&[(ResourceFieldKey::Name, "Variation".into())])
+        .unwrap();
+    let reloaded = read_resource_xml(&xml, &source).value.unwrap();
+    assert_eq!(reloaded.save_xml(), xml);
+    let saved = client
+        .update_item(&id, node.revision, &node.display_name, &xml)
+        .unwrap();
+    assert_eq!(saved.revision, node.revision + 1);
+    client.close().unwrap();
+}

@@ -61,6 +61,8 @@ Select a direct PianoRoll in Project SoundObjects to edit its notes in Library I
 
 Use the user tree’s context menu to create a folder, rename, duplicate, move, reorder or delete an entry. Cut waits for Paste. Use **Save** in Library Item to write an edited resource to SQLite. **Revert** reloads its saved revision. Selecting another item keeps a dirty draft in this window. Use **Next Draft** to return to it.
 
+Select a PianoRoll in the user library to edit notes in the **Notes** tab. It uses its own beat grid. Undo and Redo stay local while you work in that grid, even with no more edits to undo. Save updates the library entry only. Earlier copies in projects stay independent. If another window saved first, you can keep your draft open or reload the saved revision. A conflict never triggers an automatic retry.
+
 Before closing, reverting or quitting, Blue counts the current editor and
 any drafts parked in that project window. **Save All** saves them one at a
 time. A conflict stops the operation. Changes already saved stay saved.

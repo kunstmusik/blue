@@ -2,7 +2,7 @@
 //! navigation tab may retire a read, but must not cancel a save in progress.
 #[path = "conflict.rs"]
 mod conflict;
-pub(super) use conflict::Conflict;
+pub(super) use conflict::{Conflict, ConflictKind};
 
 use super::{Content, Item, Libraries, Origin, Workbench, draft::Model};
 use crate::workbench::{frames, libraries::organization::MutationRequest};
@@ -60,11 +60,34 @@ impl Item {
             cx.notify();
             return None;
         };
-        let submitted = draft.values(cx);
-        let edits = submitted.clone();
-        let resource = model.resource.clone();
+        if !matches!(&content.origin, Origin::User { id, revision }
+            if id == &node.id && *revision == node.revision)
+        {
+            return None;
+        }
+        let submitted = draft.submission(cx);
+        let edits = submitted.fields.clone();
+        let baseline = model.resource.clone();
+        let submitted_model = Arc::clone(&baseline);
+        // Capture the exact note + scalar candidate, never a clone of the
+        // editor, history stacks or a later selection. Reload ignores fields.
+        let roll_xml = if !reload && let Some(roll) = &draft.roll {
+            match roll.edited_xml(&edits) {
+                Ok(xml) => Some((xml, content.xml.clone())),
+                Err(error) => {
+                    self.notice = Some(error);
+                    cx.notify();
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
         let breadcrumb = content.breadcrumb.clone();
         let origin = content.origin.clone();
+        if let Some(editor) = self.roll_editor() {
+            editor.update(cx, |editor, cx| editor.cancel(cx));
+        }
         self.busy = true;
         self.notice = None;
         let request = self.invalidate();
@@ -109,7 +132,10 @@ impl Item {
                 }
                 return Ok(latest);
             }
-            let xml = resource.edited_xml(&edits).map_err(Error::Rejected)?;
+            let (xml, original) = match roll_xml {
+                Some((xml, original)) => (xml, Some(original)),
+                None => (baseline.edited_xml(&edits).map_err(Error::Rejected)?, None),
+            };
             let load = read_resource_xml(
                 &xml,
                 &ResourceSource {
@@ -122,8 +148,33 @@ impl Item {
             let resource = load
                 .value
                 .ok_or_else(|| Error::Rejected("Invalid library resource.".into()))?;
+            if original.is_some() && resource.save_xml() != xml {
+                return Err(Error::Rejected(
+                    "The Piano Roll changed on XML reload.".into(),
+                ));
+            }
             let mut client = source.open(Arc::default())?;
-            let saved = client.update_item(&node.id, node.revision, &node.display_name, &xml)?;
+            let mut equivalent = false;
+            if let Some(original) = original {
+                // Reconcile even an earlier unacknowledged write before a
+                // retry. The transactional expected-revision check still
+                // arbitrates a competing writer after these reads.
+                let current = client.get_node(&node.id)?;
+                if current.revision != node.revision
+                    || current.library_type != node.library_type
+                    || client.get_item_payload(&node.id)?.payload_xml != original
+                {
+                    return Err(Error::Rejected("Stale revision".into()));
+                }
+                equivalent = xml == baseline.save_xml();
+            }
+            let saved = if equivalent {
+                // Equivalent scalar text (e.g. 4.0) is a local reset.
+                // Do not canonicalize legacy bytes or advance revision.
+                node
+            } else {
+                client.update_item(&node.id, node.revision, &node.display_name, &xml)?
+            };
             Ok::<_, Error>(Content {
                 origin: Origin::User {
                     id: saved.id.clone(),
@@ -139,8 +190,14 @@ impl Item {
                 warning: None,
             })
         });
+        #[cfg(test)]
+        let gate = self.save_gate.take();
         Some(cx.spawn(async move |this, cx| {
             let result = task.await;
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             cx.update(move |cx| {
                 let this = this.upgrade()?;
                 let owner = this.read(cx).owner.upgrade()?;
@@ -154,6 +211,14 @@ impl Item {
                 host.update(cx, |_, window, cx| {
                     this.update(cx, |item, cx| {
                         item.busy = false;
+                        // A committed write or proved stale revision retires transfer
+                        // previews even if we cannot replace the mounted draft.
+                        if match &result {
+                            Ok(saved) => reload || saved.origin != origin,
+                            Err(error) => !reload && is_stale_item_save(error),
+                        } {
+                            item.user.update(cx, |u, cx| u.refresh_after_save(cx));
+                        }
                         if item.content.as_ref().is_none_or(|content| content.origin != origin) {
                             cx.notify();
                             return None;
@@ -161,36 +226,54 @@ impl Item {
                         let mut acknowledged = None;
                         match result {
                             Ok(saved) => {
-                                let current = item
-                                    .draft
-                                    .as_ref()
-                                    .map(|d| d.values(cx))
-                                    .unwrap_or_default();
-                                let index = item.draft.as_ref().map_or(0, |d| d.index);
-                                if reload && (item.request != request || current != submitted) {
+                                let draft = item.draft.as_ref()?;
+                                let current = draft.submission(cx);
+                                let index = draft.index;
+                                // Moving a tab rebuilds its inputs while keeping the same
+                                // model and submission. Accept that save in its new frame,
+                                // but only the original request can continue a close.
+                                let same_request = item.request == request;
+                                let same_model = item.content.as_ref().and_then(|c| c.model.as_ref())
+                                    .is_some_and(|m| Arc::ptr_eq(&submitted_model, &m.resource));
+                                let unchanged = current == submitted && !draft.composing(cx);
+                                let acknowledged_mount = unchanged && same_request;
+                                if !reload && saved.origin == origin && draft.roll.is_some() {
+                                    if unchanged && same_model {
+                                        item.rebind_fields(Vec::new(), window, cx);
+                                    } else {
+                                        item.sync_roll_ui(window, cx);
+                                        cx.notify();
+                                    }
+                                    return acknowledged_mount.then_some(item.request);
+                                }
+                                if (reload && !acknowledged_mount)
+                                    || (draft.roll.is_some() && (!unchanged || !same_model)) {
                                     item.notice = Some(
-                                        "The editor changed during reload. Your draft is still open."
+                                        "The editor changed during the library request. Your draft is still open."
                                             .into(),
                                     );
+                                    item.sync_roll_ui(window, cx);
+                                    if !reload {
+                                        item.note_library_conflict(ConflictKind::ChangedDuringSave,window, cx, false);
+                                    }
                                     cx.notify();
                                     return None;
                                 }
-                                let unchanged = item.request == request && current == submitted;
                                 let remaining = if current == submitted {
                                     Vec::new()
                                 } else {
-                                    current
+                                    current.fields
                                 };
                                 item.notice = None;
                                 item.mount(saved, remaining, index, window, cx);
-                                if unchanged { acknowledged = Some(item.request); }
-                                item.user.update(cx, |u, cx| u.refresh_after_save(cx));
+                                if acknowledged_mount { acknowledged = Some(item.request); }
                             }
                             Err(error) => {
                                 item.reload_failed = reload;
                                 item.notice = Some(error.to_string());
+                                item.sync_roll_ui(window, cx);
                                 if !reload && is_stale_item_save(&error) {
-                                    item.note_library_conflict(window, cx, visible);
+                                    item.note_library_conflict(ConflictKind::StaleRevision,window, cx, visible);
                                 }
                             }
                         }
