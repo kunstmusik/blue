@@ -93,6 +93,15 @@ pub(super) struct Run {
 }
 
 impl Run {
+    /// Cancellation and worker exit can both precede the next UI poll.
+    pub(super) fn accepts_publication(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+            && !self
+                .worker
+                .as_ref()
+                .is_some_and(thread::JoinHandle::is_finished)
+    }
+
     /// Identifies this run, and is set when it is stopped.
     pub(super) fn token(&self) -> Arc<AtomicBool> {
         self.cancelled.clone()

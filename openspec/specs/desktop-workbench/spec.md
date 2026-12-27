@@ -3790,6 +3790,25 @@ The Machine editor SHALL offer Apply to Audio for Audio and Both Machines and sh
 - **WHEN** playback is stopped or the pass does not contain the Machine
 - **THEN** the button is disabled and its title says why
 
+#### Scenario: Compare a visible draft to the running Machine
+
+- **WHEN** the composer edits Instrument, Always On, Global Orc or Global Sco during an eligible pass
+- **THEN** the editor SHALL show Modified for source different from the confirmed instrument, independent of the project savepoint, and clear the indication on returning to that source
+- **AND** observing a draft MUST NOT execute code, request permissions, submit a replacement or change history
+- **AND** comments, Score generation text and immediate channel values alone do not mark the instrument modified
+
+#### Scenario: Continue editing while an earlier replacement is pending
+
+- **WHEN** a source shows Applying and the composer types another version
+- **THEN** the new version shows Modified and another submission is blocked until the earlier request resolves or the pass ends
+- **AND** the earlier receipt cannot confirm, reject or submit the new version
+
+#### Scenario: Identify the affected version
+
+- **WHEN** the submitted version fails or requires restarting playback
+- **THEN** the matching visible source shows Failed or Next Play with its reason and dismissing the reason preserves the indication
+- **AND** a stale compilation result cannot label another revision, placement or playback pass
+
 ### Requirement: Live controls during Clips playback
 
 Compatible instrument and mixer controls SHALL act on a healthy Clips performance without ending it. Loss of trusted state MUST retire that performance without discarding the edit.

@@ -2095,12 +2095,36 @@ impl Workbench {
             return;
         };
         let project = project.clone();
+        // Permission replies resume later. Bind this continuation to the
+        // settled version and pass, not just the placement's stable key.
         let retry = target.clone();
+        let owner = project.clone();
+        let Some(document) = owner.read(cx).document() else {
+            return;
+        };
+        let id = document.document_id().to_owned();
+        let revision = document.revision();
+        let run = self.player.read(cx).machine_apply_run();
         if !self.permit_scripts(
             |document| document.render_script_needs(false),
             window,
             cx,
-            |shell, window, cx| shell.apply_machine_audio(retry, window, cx),
+            move |shell, window, cx| {
+                if matches!(&shell.playback, Playback::Project(current) if current == &owner)
+                    && owner
+                        .read(cx)
+                        .document()
+                        .is_some_and(|doc| doc.document_id() == id && doc.revision() == revision)
+                    && let Some(run) = run
+                    && shell
+                        .player
+                        .read(cx)
+                        .machine_apply_run()
+                        .is_some_and(|now| Arc::ptr_eq(&now, &run))
+                {
+                    shell.apply_machine_audio(retry, window, cx);
+                }
+            },
         ) {
             return;
         }

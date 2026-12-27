@@ -109,6 +109,9 @@ fn audio_status(status: &MachineApplyStatus) -> Option<&'static str> {
     match status {
         MachineApplyStatus::Applying => Some("Applying instrument"),
         MachineApplyStatus::Pending => Some("Instrument changes pending"),
+        MachineApplyStatus::PendingBusy => Some("Modified. Wait for the previous Apply to finish."),
+        MachineApplyStatus::Failed(_) => Some("Instrument failed to apply"),
+        MachineApplyStatus::NeedsPlay(_) => Some("Instrument changes need the next Play"),
         MachineApplyStatus::Applied => Some("Instrument applied"),
         _ => None,
     }
@@ -395,22 +398,32 @@ impl SoundObjectEditor {
         cx: &Context<Self>,
     ) -> Div {
         let text = audio_status(status);
-        let available = !matches!(
-            status,
-            MachineApplyStatus::Unavailable
-                | MachineApplyStatus::Applying
-                | MachineApplyStatus::Delayed(_)
-        );
+        let available = can_apply(status);
         let title = if *status == MachineApplyStatus::Unavailable {
-            Some("Start playback to apply instrument changes.")
+            Some("Start a compatible playback pass that includes this Machine.")
         } else {
             text
+        };
+        let badge = match status {
+            MachineApplyStatus::Pending | MachineApplyStatus::PendingBusy => {
+                Some(("Modified", "machine-audio-modified", palette::PRIMARY))
+            }
+            MachineApplyStatus::Applying | MachineApplyStatus::Delayed(_) => {
+                Some(("Applying", "machine-audio-applying", palette::PRIMARY))
+            }
+            MachineApplyStatus::Failed(_) => {
+                Some(("Failed", "machine-audio-failed", palette::DANGER))
+            }
+            MachineApplyStatus::NeedsPlay(_) => {
+                Some(("Next Play", "machine-audio-next-play", palette::MUTED))
+            }
+            _ => None,
         };
         let mark = match status {
             MachineApplyStatus::Applying => {
                 Some(Spinner::new().with_size(Size::XSmall).into_any_element())
             }
-            MachineApplyStatus::Pending => Some(
+            MachineApplyStatus::Pending | MachineApplyStatus::PendingBusy => Some(
                 div()
                     .size(unit(6.))
                     .rounded_full()
@@ -428,36 +441,84 @@ impl SoundObjectEditor {
         div()
             .flex()
             .items_center()
+            .gap(unit(4.))
+            .when_some(badge, |row, (label, selector, color)| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .blue_text(TextRole::Callout)
+                        .text_color(rgb(color))
+                        .debug_selector(move || selector.into())
+                        .child(label),
+                )
+            })
             .child(
-                Button::new("machine-apply-audio")
-                    .outline()
-                    .compact()
-                    .h(unit(22.))
-                    .px(unit(6.))
-                    .py_0()
-                    .debug_selector(|| "machine-apply-audio".into())
-                    .track_focus(&self.apply_audio_focus)
-                    .accessibility_label("Apply to Audio")
-                    .when_some(title, |button, title| button.tooltip(title))
-                    .disabled(scope.is_none() || !available)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(unit(6.))
-                            .children(mark)
-                            .child(crate::style::control_text("Apply to Audio")),
-                    )
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        if let Some(scope) = &scope
-                            && editor.machine_scope_current(scope, window, cx)
-                        {
-                            if let Some(state) = &mut editor.machine {
-                                state.dismissed_audio = None;
-                            }
-                            cx.emit(Request::Machine(scope.clone(), Action::ApplyAudio));
+                div()
+                    .capture_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+                        if event.is_held {
+                            return;
                         }
-                    })),
+                        match event.keystroke.key.as_str() {
+                            "enter" => editor.capture_machine_apply(
+                                Some(KeyboardButton::Enter),
+                                window,
+                                cx,
+                            ),
+                            "space" => editor.capture_machine_apply(
+                                Some(KeyboardButton::Space),
+                                window,
+                                cx,
+                            ),
+                            _ => {}
+                        }
+                    }))
+                    .capture_any_mouse_down(cx.listener(
+                        |editor, event: &MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Left {
+                                editor.capture_machine_apply(None, window, cx);
+                            }
+                        },
+                    ))
+                    .child(
+                        Button::new("machine-apply-audio")
+                            .outline()
+                            .compact()
+                            .h(unit(22.))
+                            .px(unit(6.))
+                            .py_0()
+                            .debug_selector(|| "machine-apply-audio".into())
+                            .track_focus(&self.apply_audio_focus)
+                            .accessibility_label("Apply to Audio")
+                            .when_some(title, |button, title| button.tooltip(title))
+                            .disabled(scope.is_none() || !available)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(unit(6.))
+                                    .children(mark)
+                                    .child(crate::style::control_text("Apply to Audio")),
+                            )
+                            .on_click(cx.listener(|editor, event: &ClickEvent, window, cx| {
+                                let key = match event {
+                                    ClickEvent::Keyboard(event) => Some(event.button),
+                                    ClickEvent::Mouse(_) => None,
+                                    ClickEvent::Touch(_) => return,
+                                };
+                                if let Some((pressed, scope, request)) =
+                                    editor.machine.as_mut().and_then(|state| state.press.take())
+                                    && key == pressed
+                                    && editor.machine_scope_current(&scope, window, cx)
+                                    && editor.machine_apply_current(&request, cx)
+                                    && !window.has_active_dialog(cx)
+                                {
+                                    if let Some(state) = &mut editor.machine {
+                                        state.dismissed_audio = None;
+                                    }
+                                    cx.emit(Request::Machine(scope, Action::ApplyAudio(request)));
+                                }
+                            })),
+                    ),
             )
             .children(text.map(|text| {
                 LiveRegion::new("machine-audio-status", text)

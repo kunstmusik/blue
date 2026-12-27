@@ -321,7 +321,7 @@ impl Orchestra {
                 "Project audio status is unavailable.",
             ),
             Status::Current => ("", "", palette::MUTED, "Current"),
-            Status::Pending => (
+            Status::Pending | Status::PendingBusy => (
                 "Modified",
                 "track-apply-modified",
                 palette::PRIMARY,

@@ -4,7 +4,9 @@
 //! playback worker talks to the engine. A reply belongs to the run, document
 //! and request that asked for it. Nothing here stops a performance.
 use super::Player;
-use blue_data::project::{EnginePlan, MachineApplyReport, MachineReplacement, ProjectDocument};
+use blue_data::project::{
+    EnginePlan, MachineApplyReport, MachineAudioSource, MachineReplacement, ProjectDocument,
+};
 use blue_host::engine::EngineSession;
 use std::{
     collections::{HashMap, VecDeque},
@@ -31,6 +33,8 @@ pub(crate) enum MachineApplyStatus {
     /// The pass has the committed code.
     Current,
     Pending,
+    /// Another version is compiling or awaiting its receipt.
+    PendingBusy,
     Applying,
     /// Sent, and not yet answered in the usual time.
     Delayed(String),
@@ -42,20 +46,22 @@ pub(crate) enum MachineApplyStatus {
 /// What a message is about, so that it goes away when that changes.
 enum Mark {
     Plan(Arc<EnginePlan>),
-    Revision(u32),
+    Revision(u32, Arc<MachineAudioSource>),
 }
 
 impl Mark {
-    fn holds(&self, document: &ProjectDocument, target: &str) -> bool {
+    fn holds(&self, document: &ProjectDocument, source: &MachineAudioSource) -> bool {
         match self {
-            Self::Plan(plan) => plan.machine_pending(document, target) != Some(true),
-            Self::Revision(revision) => *revision == document.revision(),
+            Self::Plan(plan) => source.matches(plan),
+            Self::Revision(revision, submitted) => {
+                *revision == document.revision() && submitted.as_ref() == source
+            }
         }
     }
 }
 
 enum Phase {
-    Compiling,
+    Compiling(Arc<MachineAudioSource>),
     Sending(Arc<EnginePlan>),
     Delayed(Arc<EnginePlan>),
     Applied,
@@ -91,6 +97,7 @@ pub(crate) struct MachineTicket {
     run: Arc<AtomicBool>,
     document: String,
     target: String,
+    revision: u32,
     request: u64,
 }
 
@@ -106,15 +113,37 @@ impl MachineTicket {
 }
 
 impl Player {
+    pub(crate) fn machine_apply_run(&self) -> Option<Arc<AtomicBool>> {
+        self.server
+            .as_ref()
+            .filter(|run| run.accepts_publication())
+            .map(super::server::Run::token)
+    }
+
     pub(crate) fn machine_apply_status(
         &self,
         document: &ProjectDocument,
         target: &str,
     ) -> MachineApplyStatus {
+        let Some(source) = document.machine_audio_source(target, &[]) else {
+            return MachineApplyStatus::Unavailable;
+        };
+        self.machine_source_status(document, target, &source)
+    }
+
+    pub(crate) fn machine_source_status(
+        &self,
+        document: &ProjectDocument,
+        target: &str,
+        source: &MachineAudioSource,
+    ) -> MachineApplyStatus {
         use MachineApplyStatus as Status;
         let Some(live) = self.live.as_ref().filter(|live| {
             !live.live_input
-                && self.server.is_some()
+                && self
+                    .server
+                    .as_ref()
+                    .is_some_and(super::server::Run::accepts_publication)
                 && live.plan.document == document.document_id()
                 && live.plan.has_machine(target)
                 && live.queue().serves_machines()
@@ -122,17 +151,23 @@ impl Player {
             return Status::Unavailable;
         };
         match live.applies.0.get(target).map(|(_, phase)| phase) {
-            Some(Phase::Compiling | Phase::Sending(_)) => return Status::Applying,
+            Some(Phase::Compiling(submitted)) if submitted.as_ref() != source => {
+                return Status::PendingBusy;
+            }
+            Some(Phase::Sending(plan) | Phase::Delayed(plan)) if !source.matches(plan) => {
+                return Status::PendingBusy;
+            }
+            Some(Phase::Compiling(_) | Phase::Sending(_)) => return Status::Applying,
             Some(Phase::Delayed(_)) => return Status::Delayed(DELAYED.into()),
-            Some(Phase::Failed(reason, mark)) if mark.holds(document, target) => {
+            Some(Phase::Failed(reason, mark)) if mark.holds(document, source) => {
                 return Status::Failed(reason.clone());
             }
-            Some(Phase::NeedsPlay(reason, mark)) if mark.holds(document, target) => {
+            Some(Phase::NeedsPlay(reason, mark)) if mark.holds(document, source) => {
                 return Status::NeedsPlay(reason.clone());
             }
             _ => {}
         }
-        if live.plan.machine_pending(document, target) == Some(true) {
+        if !source.matches(&live.plan) {
             Status::Pending
         } else if matches!(live.applies.0.get(target), Some((_, Phase::Applied))) {
             Status::Applied
@@ -151,22 +186,25 @@ impl Player {
         if matches!(
             self.machine_apply_status(document, target),
             MachineApplyStatus::Unavailable
+                | MachineApplyStatus::PendingBusy
                 | MachineApplyStatus::Applying
                 | MachineApplyStatus::Delayed(_)
         ) {
             return None;
         }
-        let run = self.server.as_ref()?.token();
+        let run = self.machine_apply_run()?;
+        let source = Arc::new(document.machine_audio_source(target, &[])?);
         let request = super::next_run();
         self.live
             .as_mut()?
             .applies
             .0
-            .insert(target.to_owned(), (request, Phase::Compiling));
+            .insert(target.to_owned(), (request, Phase::Compiling(source)));
         Some(MachineTicket {
             run,
             document: document.document_id().to_owned(),
             target: target.to_owned(),
+            revision: document.revision(),
             request,
         })
     }
@@ -192,34 +230,53 @@ impl Player {
         self.machine_apply_cancels
             .retain(|(request, _, _)| *request != ticket.request);
         let same_run = self
-            .server
-            .as_ref()
-            .is_some_and(|run| Arc::ptr_eq(&run.token(), &ticket.run));
+            .machine_apply_run()
+            .is_some_and(|run| Arc::ptr_eq(&run, &ticket.run));
         let Some(live) = self.live.as_mut().filter(|_| same_run) else {
             return;
         };
         let target = ticket.target.as_str();
-        if !matches!(live.applies.0.get(target), Some((request, Phase::Compiling))
-            if *request == ticket.request)
-        {
+        let Some((request, Phase::Compiling(source))) = live.applies.0.get(target) else {
+            return;
+        };
+        if *request != ticket.request {
             return;
         }
         let Some(document) = document.filter(|d| d.document_id() == ticket.document) else {
             live.applies.0.remove(target);
             return;
         };
+        // Compilation also depends on project global code, UDOs and routing.
+        // Discard stale work before sending. Once sent, the engine's receipt
+        // determines the sounding version even across further edits.
+        if document.machine_audio_source(target, &[]).as_ref() != Some(source.as_ref())
+            || ticket.revision != document.revision()
+        {
+            live.applies.0.remove(target);
+            return;
+        }
         let phase = match candidate {
             Err(reason) => Phase::Failed(
                 format!("{reason} {CORRECT}"),
-                Mark::Revision(document.revision()),
+                Mark::Revision(ticket.revision, source.clone()),
             ),
-            // The Machine changed while this compiled.
-            Ok(plan) if plan.machine_pending(document, target) == Some(true) => {
+            // A muted or out-of-range placement has no candidate voice.
+            // Let machine_replacement explain that refusal below.
+            Ok(plan) if plan.has_machine(target) && !source.matches(&plan) => {
                 live.applies.0.remove(target);
                 return;
             }
             Ok(plan) => match live.plan.machine_replacement(&plan, target, ticket.request) {
-                Err(reason) => Phase::NeedsPlay(format!("{reason} {PLAY_AGAIN}"), Mark::Plan(plan)),
+                Err(reason) => Phase::NeedsPlay(
+                    format!("{reason} {PLAY_AGAIN}"),
+                    Mark::Revision(ticket.revision, source.clone()),
+                ),
+                // An unused private opcode may differ without changing any
+                // emitted voice. No receipt can confirm that source.
+                Ok(None) if !source.matches(&live.plan) => Phase::NeedsPlay(
+                    format!("The edit changes no running instrument. {PLAY_AGAIN}"),
+                    Mark::Revision(ticket.revision, source.clone()),
+                ),
                 Ok(None) => Phase::Applied,
                 Ok(Some(replacement)) => {
                     if let Err(reason) = live.queue().post_machine(replacement) {
@@ -623,6 +680,26 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_machine_run_accepts_no_work_while_waiting_for_the_next_poll() {
+        let mut pass = Pass::new();
+        pass.code(&BODY.replace("440", "660"));
+        let request = pass.begin().unwrap();
+        request.0.run.store(true, Ordering::Release);
+        pass.finish(request);
+        assert_eq!(pass.status(), Status::Unavailable);
+        assert!(pass.begin().is_none());
+        assert!(
+            pass.player
+                .live
+                .as_ref()
+                .unwrap()
+                .queue()
+                .next_machine()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn an_applied_edit_is_pending_again_once_it_is_taken_back() {
         let mut pass = Pass::new();
         assert_eq!(pass.status(), Status::Current);
@@ -649,6 +726,112 @@ mod tests {
         let sent = pass.player.reply_test_machine("RESULT 0").unwrap();
         assert!(sent.contains("440"), "{sent}");
         assert_eq!(pass.status(), Status::Applied);
+    }
+
+    #[test]
+    fn machine_apply_never_attributes_an_old_compile_error_to_new_code() {
+        let mut pass = Pass::new();
+        pass.code(&BODY.replace("440", "660"));
+        let (ticket, _) = pass.begin().unwrap();
+        pass.code(&BODY.replace("440", "880"));
+        assert_eq!(pass.status(), Status::PendingBusy);
+        assert!(pass.begin().is_none());
+        pass.player
+            .finish_machine_apply(ticket, Some(&pass.document), Err("old error".into()));
+        assert_eq!(pass.status(), Status::Pending);
+        assert!(pass.player.reply_test_machine("RESULT 0").is_none());
+        assert!(pass.begin().is_some());
+    }
+
+    #[test]
+    fn machine_apply_checks_global_dependencies_until_sent() {
+        let mut pass = Pass::new();
+        pass.code(&BODY.replace("440", "660"));
+        let request = pass.begin().unwrap();
+        let patch = pass.document.project_code_patch(
+            blue_data::project::ProjectCodeField::GlobalOrchestra,
+            "giExtra = 1".into(),
+        );
+        let change = pass
+            .document
+            .submit(ProjectOperation::ProjectCode(patch))
+            .unwrap()
+            .unwrap();
+        pass.finish(request);
+        assert_eq!(pass.status(), Status::Pending);
+        assert!(pass.player.reply_test_machine("RESULT 0").is_none());
+
+        let request = pass.begin().unwrap();
+        pass.finish(request);
+        assert!(
+            matches!(pass.status(), Status::NeedsPlay(reason) if reason.contains("Project global"))
+        );
+        assert!(pass.player.reply_test_machine("RESULT 0").is_none());
+        pass.document.replay(&change.inverse).unwrap();
+        assert_eq!(pass.status(), Status::Pending);
+        let request = pass.begin().unwrap();
+        pass.finish(request);
+        pass.code(&BODY.replace("440", "880"));
+        assert!(
+            pass.player
+                .reply_test_machine("RESULT 0")
+                .unwrap()
+                .contains("660")
+        );
+        assert_eq!(pass.status(), Status::Pending);
+        pass.code(&BODY.replace("440", "660"));
+        assert_eq!(pass.status(), Status::Applied);
+    }
+
+    #[test]
+    fn machine_apply_explains_a_muted_placement_without_sending() {
+        let mut pass = Pass::new();
+        pass.code(&BODY.replace("440", "660"));
+        let key = pass.document.keyed_score_timeline()[0].layers[0]
+            .key
+            .to_opaque_id();
+        let patch = pass
+            .document
+            .layer_patch(key, blue_data::project::LayerEdit::SetMuted { muted: true });
+        let change = pass
+            .document
+            .submit(ProjectOperation::Layer(patch))
+            .unwrap()
+            .unwrap();
+        let request = pass.begin().unwrap();
+        pass.finish(request);
+        assert!(
+            matches!(pass.status(), Status::NeedsPlay(reason) if reason.contains("no longer sounds"))
+        );
+        assert!(pass.player.reply_test_machine("RESULT 0").is_none());
+        pass.document.replay(&change.inverse).unwrap();
+        assert_eq!(pass.status(), Status::Pending);
+    }
+
+    #[test]
+    fn machine_apply_does_not_claim_an_unused_opcode_was_sent() {
+        use blue_data::project::{OpcodeDefinition, ProjectOpcodeEdit, ProjectOpcodeStyle};
+        let mut pass = Pass::new();
+        pass.commit(MachineEdit::Opcode {
+            edit: ProjectOpcodeEdit::Insert {
+                after: None,
+                definitions: vec![OpcodeDefinition {
+                    name: "LocalGain".into(),
+                    style: ProjectOpcodeStyle::Classic,
+                    inputs: "k".into(),
+                    out_types: "k".into(),
+                    code: "kIn xin\nxout kIn".into(),
+                    comments: String::new(),
+                }],
+            },
+        });
+        assert_eq!(pass.status(), Status::Pending);
+        let request = pass.begin().unwrap();
+        pass.finish(request);
+        assert!(
+            matches!(pass.status(), Status::NeedsPlay(reason) if reason.contains("no running instrument"))
+        );
+        assert!(pass.player.reply_test_machine("RESULT 0").is_none());
     }
 
     #[test]

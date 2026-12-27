@@ -1,8 +1,9 @@
 //! Which Machine edits a running pass can take as replacement instruments.
 use blue_data::project::{
-    BsbEdit, BsbWidgetType, EnginePlan, LiveEdit, MachineEdit, MachineOutput, MachineTextField,
-    MixerEdit, ObjectPropertiesKind, ProjectChange, ProjectCodeField, ProjectDocument,
-    ProjectOpcodeEdit, ProjectOperation, SelectionEdit, SelectionMove, SoundObjectEdit,
+    BsbEdit, BsbWidgetType, EnginePlan, LiveEdit, MachineEdit, MachineOutput, MachineTextChange,
+    MachineTextField, MixerEdit, ObjectPropertiesKind, ProjectChange, ProjectCodeField,
+    ProjectDocument, ProjectOpcodeEdit, ProjectOperation, SelectionEdit, SelectionMove,
+    SoundObjectEdit,
 };
 
 const SINE: &str = include_str!("../../../fixtures/sine.blue");
@@ -761,6 +762,82 @@ fn a_udo_spelled_like_a_global_can_be_edited_and_added() {
     assert!(
         adopted
             .machine_replacement(&plan(&doc), &target, 2)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn machine_audio_source_compares_local_instrument_fields_without_mutation() {
+    use MachineTextField::*;
+    let (mut doc, target, given) = one();
+    let original = doc.machine_audio_source(&target, &[]).unwrap();
+    let revision = doc.revision();
+    let xml = doc.project().unwrap().save_xml();
+    assert!(original.matches(&given));
+    for field in [
+        InstrumentText,
+        AlwaysOn,
+        GlobalOrc,
+        GlobalSco,
+        Comment,
+        CommandLine,
+        Code,
+        NoteText,
+    ] {
+        let value = "invalid, still editing".to_string();
+        let visible = doc
+            .machine_audio_source(&target, &[MachineTextChange { field, value }])
+            .unwrap();
+        assert_eq!(
+            visible.matches(&given),
+            matches!(field, Comment | CommandLine | Code | NoteText)
+        );
+    }
+    assert!(doc.machine_audio_source("absent", &[]).is_none());
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+    let initial = doc.machine_sound(&target).unwrap().instrument_text;
+    body(&mut doc, &target, &BODY.replace("440", "660"));
+    assert!(
+        !doc.machine_audio_source(&target, &[])
+            .unwrap()
+            .matches(&given)
+    );
+    let restored = doc
+        .machine_audio_source(
+            &target,
+            &[MachineTextChange {
+                field: InstrumentText,
+                value: initial,
+            }],
+        )
+        .unwrap();
+    assert!(restored == original);
+    assert!(!restored.matches(&plan(&doc)));
+}
+
+#[test]
+fn authored_control_tokens_do_not_alias_literal_channel_names() {
+    let mut doc = load(&(machine("AUDIO", 0., BODY, "") + &machine("AUDIO", 2., BODY, "")));
+    let second = targets(&doc).remove(1);
+    let sounding = plan(&doc);
+    let literal = BODY.replace("&lt;level&gt;", "gk_blue_auto0");
+    let draft = doc
+        .machine_audio_source(
+            &second,
+            &[MachineTextChange {
+                field: MachineTextField::InstrumentText,
+                value: literal.clone(),
+            }],
+        )
+        .unwrap();
+    assert!(!draft.matches(&sounding));
+    body(&mut doc, &second, &literal);
+    assert_eq!(sounding.machine_pending(&doc, &second), Some(true));
+    assert!(
+        sounding
+            .machine_replacement(&plan(&doc), &second, 1)
             .unwrap()
             .is_some()
     );

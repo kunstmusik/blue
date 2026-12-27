@@ -108,6 +108,40 @@ impl Editor {
         self.view.run_until_parked();
     }
 
+    fn field_text(&mut self, key: MachineTextField, value: &str) {
+        let editor = self.object_editor();
+        self.view.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .machine
+                .as_ref()
+                .unwrap()
+                .field(key)
+                .input
+                .clone();
+            input.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx)
+            });
+        });
+        self.view.run_until_parked();
+    }
+
+    fn body(&mut self) -> String {
+        let editor = self.object_editor();
+        self.view.update(|_, cx| {
+            editor
+                .read(cx)
+                .machine
+                .as_ref()
+                .unwrap()
+                .field(MachineTextField::InstrumentText)
+                .input
+                .read(cx)
+                .text()
+                .to_string()
+        })
+    }
+
     fn dirty(&mut self) -> bool {
         let editor = self.object_editor();
         self.view.update(|_, cx| editor.read(cx).machine_dirty(cx))
@@ -195,4 +229,181 @@ fn a_score_only_machine_has_no_apply_to_audio(cx: &mut TestAppContext) {
     let mut editor = Editor::open(cx, &xml);
     assert!(editor.shows("machine-editor"));
     assert!(!editor.shows("machine-apply-audio"));
+}
+
+#[gpui::test]
+fn machine_apply_separates_a_new_draft_from_the_previous_request(cx: &mut TestAppContext) {
+    let mut editor = Editor::open(cx, &machine_project());
+    editor.start_pass();
+    let original = editor.body();
+    editor.draft("660");
+    let submitted = editor.body();
+    assert!(editor.shows("machine-audio-modified"));
+    assert!(editor.reply("RESULT 0").is_none());
+    editor.click("machine-apply-audio");
+    assert!(editor.shows("machine-audio-applying"));
+    let latest = original.replace("440", "880");
+    editor.field_text(MachineTextField::InstrumentText, &latest);
+    assert_eq!(editor.status(), Some(Status::PendingBusy));
+    assert!(editor.shows("machine-audio-modified"));
+    editor.click("machine-apply-audio");
+    assert!(editor.dirty());
+    let sent = editor.reply("RESULT 0").unwrap();
+    assert!(sent.contains("660"));
+    assert_eq!(editor.status(), Some(Status::Pending));
+    assert_eq!(editor.body(), latest);
+    assert!(editor.reply("RESULT 0").is_none());
+    editor.field_text(MachineTextField::InstrumentText, &submitted);
+    assert_eq!(editor.status(), Some(Status::Applied));
+    editor.undo();
+    assert!(editor.shows("machine-audio-modified"));
+    editor.field_text(MachineTextField::InstrumentText, &submitted);
+    assert_eq!(editor.status(), Some(Status::Applied));
+    assert!(!editor.shows("machine-audio-modified"));
+    assert!(editor.dirty());
+}
+
+#[gpui::test]
+fn machine_apply_failure_applies_only_to_the_rejected_text(cx: &mut TestAppContext) {
+    let mut editor = Editor::open(cx, &machine_project());
+    editor.start_pass();
+    let original = editor.body();
+    editor.draft("660");
+    let submitted = editor.body();
+    editor.click("machine-apply-audio");
+    editor.field_text(MachineTextField::InstrumentText, "invalid draft");
+    editor.reply("REJECTED").unwrap();
+    assert_eq!(editor.status(), Some(Status::Pending));
+    assert!(!editor.shows("machine-audio-message"));
+    editor.field_text(MachineTextField::InstrumentText, &submitted);
+    assert!(editor.shows("machine-audio-failed"));
+    editor.click("machine-audio-dismiss");
+    assert!(editor.shows("machine-audio-failed"));
+    editor.field_text(MachineTextField::InstrumentText, &original);
+    assert_eq!(editor.status(), Some(Status::Current));
+    assert!(!editor.shows("machine-audio-failed"));
+    assert!(editor.reply("RESULT 0").is_none());
+}
+
+#[gpui::test]
+fn machine_apply_both_tracks_shared_code_but_not_notes_or_comments(cx: &mut TestAppContext) {
+    let mut editor = Editor::open(cx, &machine_project().replace(">AUDIO<", ">BOTH<"));
+    editor.start_pass();
+    editor.field_text(MachineTextField::Comment, "remember");
+    editor.field_text(MachineTextField::NoteText, "i<MACHINE_ID> 0 1");
+    assert_eq!(editor.status(), Some(Status::Current));
+    editor.click("machine-cancel");
+    editor.field_text(MachineTextField::GlobalOrc, "giExtra = 1");
+    assert_eq!(editor.status(), Some(Status::Pending));
+    editor.click("machine-apply-audio");
+    assert!(editor.shows("machine-audio-next-play"));
+    assert!(editor.reply("RESULT 0").is_none());
+}
+
+#[gpui::test]
+fn machine_apply_mouse_press_cannot_follow_a_draft_or_run(cx: &mut TestAppContext) {
+    let mut editor = Editor::open(cx, &machine_project());
+    editor.start_pass();
+    editor.draft("660");
+    for replay in [false, true] {
+        let point = editor
+            .view
+            .debug_bounds("machine-apply-audio")
+            .unwrap()
+            .center();
+        editor
+            .view
+            .simulate_mouse_move(point, None, Modifiers::default());
+        editor
+            .view
+            .simulate_mouse_down(point, gpui::MouseButton::Left, Modifiers::default());
+        if replay {
+            editor
+                .view
+                .update(|_, cx| editor.player.update(cx, |player, _| player.stop()));
+            editor.start_pass();
+        } else {
+            editor.draft("880");
+        }
+        editor
+            .view
+            .simulate_mouse_up(point, gpui::MouseButton::Left, Modifiers::default());
+        editor.view.run_until_parked();
+        assert!(editor.dirty());
+        assert_eq!(editor.status(), Some(Status::Pending));
+        assert!(editor.reply("RESULT 0").is_none());
+    }
+    editor.click("machine-apply-audio");
+    assert!(editor.reply("RESULT 0").unwrap().contains("880"));
+}
+
+#[gpui::test]
+fn machine_apply_held_keys_cannot_retarget_another_placement(cx: &mut TestAppContext) {
+    let xml = machine_project();
+    let start = xml.find("<soundObject type=\"Machine\">").unwrap();
+    let second = xml[start..]
+        .split_once("</soundObject>")
+        .unwrap()
+        .0
+        .replace("<startTime>0", "<startTime>4")
+        .replace("440", "550");
+    let xml = xml.replacen(
+        "</soundLayer>",
+        &format!("{second}</soundObject></soundLayer>"),
+        1,
+    );
+    for key in ["enter", "space"] {
+        let mut editor = Editor::open(cx, &xml);
+        editor.start_pass();
+        let view = editor.object_editor();
+        let focus = editor
+            .view
+            .update(|_, cx| view.read(cx).apply_audio_focus.clone());
+        editor.view.update(|window, cx| focus.focus(window, cx));
+        editor.view.run_until_parked();
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let down = |is_held| gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        editor.draft("660");
+        for replay in [false, true] {
+            editor.view.simulate_event(down(false));
+            if replay {
+                editor
+                    .view
+                    .update(|_, cx| editor.player.update(cx, |player, _| player.stop()));
+                editor.start_pass();
+            } else {
+                editor.draft("880");
+            }
+            editor.view.simulate_event(down(true));
+            editor.view.simulate_event(gpui::KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            editor.view.run_until_parked();
+            assert!(editor.dirty());
+            assert_eq!(editor.status(), Some(Status::Pending));
+            assert!(editor.reply("RESULT 0").is_none());
+        }
+        editor.click("machine-cancel");
+        editor.view.update(|window, cx| focus.focus(window, cx));
+        editor.view.run_until_parked();
+        editor.view.simulate_event(down(false));
+        editor.click("timeline-block-0-0-1");
+        let modified = editor.body().replace("550", "880");
+        assert!(modified.contains("880"));
+        editor.field_text(MachineTextField::InstrumentText, &modified);
+        editor.view.update(|window, cx| focus.focus(window, cx));
+        editor.view.run_until_parked();
+        editor.view.simulate_event(down(true));
+        editor.view.simulate_event(gpui::KeyUpEvent {
+            keystroke: keystroke.clone(),
+        });
+        editor.view.run_until_parked();
+        assert!(editor.dirty());
+        assert_eq!(editor.status(), Some(Status::Pending));
+        assert!(editor.reply("RESULT 0").is_none());
+    }
 }

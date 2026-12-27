@@ -9,8 +9,8 @@ use super::*;
 use crate::project::MachineBinding;
 use crate::workbench::bsb::{BsbSurface, MachineMount};
 use blue_data::project::{
-    MachineEdit, MachineLanguage, MachineOutput, MachineScoreMode, MachineTextChange,
-    MachineTextField,
+    MachineAudioSource, MachineEdit, MachineLanguage, MachineOutput, MachineScoreMode,
+    MachineTextChange, MachineTextField,
 };
 use gpui_kit::component::input::InputState;
 
@@ -26,7 +26,7 @@ pub(in crate::workbench) struct Scope {
 pub(in crate::workbench) enum Action {
     Apply,
     /// Send the committed Machine, with any open draft, to the running pass.
-    ApplyAudio,
+    ApplyAudio(Box<AudioPress>),
     Commit(MachineEdit),
     OpcodeList {
         edit: blue_data::project::ProjectOpcodeEdit,
@@ -81,10 +81,33 @@ impl CodeField {
     }
 }
 
+/// The actual draft to be settled, including non-audio fields. A release
+/// must never settle another edit just because the button kept its ID.
+pub(in crate::workbench) struct AudioPress {
+    pass: Arc<AtomicBool>,
+    inputs: Vec<EntityId>,
+    draft: Result<Option<SoundObjectPatch>, String>,
+}
+
+fn can_apply(status: &crate::engine::MachineApplyStatus) -> bool {
+    use crate::engine::MachineApplyStatus as Status;
+    matches!(
+        status,
+        Status::Current
+            | Status::Applied
+            | Status::Pending
+            | Status::Failed(_)
+            | Status::NeedsPlay(_)
+    )
+}
+
 pub(super) struct State {
+    press: Option<(Option<KeyboardButton>, Scope, Box<AudioPress>)>,
     binding: Rc<MachineBinding>,
     tab: Tab,
     code: Vec<CodeField>,
+    audio_source: Option<MachineAudioSource>,
+    audio_text: Vec<MachineTextChange>,
     instrument_field: MachineTextField,
     automation: Option<automation::Draft>,
     opcodes: Option<opcodes::Mount>,
@@ -151,16 +174,78 @@ impl SoundObjectEditor {
         &self,
         cx: &App,
     ) -> Option<crate::engine::MachineApplyStatus> {
-        let binding = &self.machine.as_ref()?.binding;
+        use crate::engine::MachineApplyStatus as Status;
+        let state = self.machine.as_ref()?;
+        let binding = &state.binding;
         if binding.sound.output == MachineOutput::Score {
             return None;
         }
-        let document = self.project.read(cx).history()?.document();
-        Some(
-            self.player
-                .read(cx)
-                .machine_apply_status(document, &binding.target),
-        )
+        let project = self.project.read(cx);
+        let document = project.history()?.document();
+        if project
+            .inspected_machine()
+            .is_none_or(|current| !Rc::ptr_eq(&current, binding))
+            || document.document_id() != binding.document
+            || document.revision() != binding.revision
+        {
+            return Some(Status::Unavailable);
+        }
+        let source = state.audio_source.as_ref()?;
+        let status = self
+            .player
+            .read(cx)
+            .machine_source_status(document, &binding.target, source);
+        // A private opcode draft has not passed the opcode editor's own
+        // validation. Do not claim its code is already sounding.
+        if state
+            .opcodes
+            .as_ref()
+            .is_some_and(|m| m.panel.read(cx).dirty(cx))
+        {
+            return Some(match status {
+                Status::Unavailable => Status::Unavailable,
+                Status::Applying | Status::Delayed(_) | Status::PendingBusy => Status::PendingBusy,
+                _ => Status::Pending,
+            });
+        }
+        Some(status)
+    }
+
+    // Cache the pure comparison on field changes. A playback tick, cursor
+    // motion or IME preedit must not prepare an instrument.
+    fn observe_machine_audio_text(&mut self, key: MachineTextField, id: EntityId, cx: &App) {
+        use MachineTextField::*;
+        if !matches!(key, InstrumentText | AlwaysOn | GlobalOrc | GlobalSco) {
+            return;
+        }
+        let Some(state) = self.machine.as_mut() else {
+            return;
+        };
+        let field = state.field(key);
+        if field.input.entity_id() != id || state.binding.sound.output == MachineOutput::Score {
+            return;
+        }
+        let previous = state
+            .audio_text
+            .iter()
+            .find(|change| change.field == key)
+            .map_or(field.clean.as_str(), |change| change.value.as_str());
+        let input = field.input.read(cx);
+        if input.is_composing() || input.text() == previous {
+            return;
+        }
+        let value = (input.text() != field.clean.as_str()).then(|| input.text().to_string());
+        state.audio_text.retain(|change| change.field != key);
+        if let Some(value) = value {
+            state
+                .audio_text
+                .push(MachineTextChange { field: key, value });
+        }
+        state.audio_source = self
+            .project
+            .read(cx)
+            .document()
+            .and_then(|doc| doc.machine_audio_source(&state.binding.target, &state.audio_text));
     }
 
     pub(in crate::workbench) fn machine_surface(&self) -> &Entity<BsbSurface> {
@@ -312,7 +397,8 @@ impl SoundObjectEditor {
                         editor.cancel_object_test(cx);
                     }
                 });
-                let observe = cx.observe(&input, |editor, input, cx| {
+                let observe = cx.observe(&input, move |editor, input, cx| {
+                    editor.observe_machine_audio_text(key, id, cx);
                     if input.read(cx).is_composing() {
                         editor.cancel_object_test(cx);
                     }
@@ -335,7 +421,16 @@ impl SoundObjectEditor {
             .and_then(|last| last.opcodes.as_ref())
             .map(|mount| mount.panel.read(cx).selected_rows().clone());
         self.presentation += 1;
+        let audio_source = self
+            .project
+            .read(cx)
+            .document()
+            .filter(|_| binding.sound.output != MachineOutput::Score)
+            .and_then(|doc| doc.machine_audio_source(&binding.target, &[]));
         self.machine = Some(State {
+            press: None,
+            audio_source,
+            audio_text: Vec::new(),
             binding,
             tab,
             code,
@@ -381,6 +476,55 @@ impl SoundObjectEditor {
                 && !self.inspector_pending
                 && self.project.read(cx).can_set_range(cx)
         })
+    }
+
+    fn capture_machine_apply(
+        &mut self,
+        key: Option<KeyboardButton>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let press = self.machine_scope(window, cx).and_then(|scope| {
+            if !self.machine_scope_current(&scope, window, cx)
+                || window.has_active_dialog(cx)
+                || !can_apply(&self.machine_apply_status(cx)?)
+            {
+                return None;
+            }
+            let state = self.machine.as_ref()?;
+            let request = AudioPress {
+                pass: self.player.read(cx).machine_apply_run()?,
+                inputs: state
+                    .code
+                    .iter()
+                    .map(|field| field.input.entity_id())
+                    .collect(),
+                draft: self.prepare_machine(state, cx),
+            };
+            Some((key, scope, Box::new(request)))
+        });
+        if let Some(state) = &mut self.machine {
+            state.press = press;
+        }
+    }
+
+    pub(in crate::workbench) fn machine_apply_current(&self, press: &AudioPress, cx: &App) -> bool {
+        self.player
+            .read(cx)
+            .machine_apply_run()
+            .is_some_and(|pass| Arc::ptr_eq(&pass, &press.pass))
+            && self
+                .machine_apply_status(cx)
+                .as_ref()
+                .is_some_and(can_apply)
+            && self.machine.as_ref().is_some_and(|state| {
+                state
+                    .code
+                    .iter()
+                    .map(|field| field.input.entity_id())
+                    .eq(press.inputs.iter().copied())
+                    && self.prepare_machine(state, cx) == press.draft
+            })
     }
 
     pub(super) fn prepare_machine(

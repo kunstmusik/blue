@@ -8,7 +8,7 @@
 //! a project or an exported CSD.
 use super::{EnginePlan, ProjectDocument};
 use crate::project::{
-    BlueData,
+    BlueData, MachineTextChange, MachineTextField,
     csd::{CompiledVoice, runs_once},
     instrument::GenericInstrument,
     opcode::{InactiveSpan, Opcode, active_code, active_code_with_spans, apply_private_renames},
@@ -52,22 +52,25 @@ endin
 
 /// The authored form of everything a Machine compiles into a pass. Values
 /// that a running pass takes through channels are not part of it.
-#[derive(Clone, Debug, PartialEq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Source {
-    body: String,
-    shared: [String; 3],
+    body: (String, String, String),
+    shared: [(String, String); 3],
     controls: Vec<String>,
     output: String,
 }
 
 impl Source {
     fn of(template: &GenericInstrument, output: &str) -> Self {
-        let expand = |text: &str| template.expand_controls(text, 0);
+        // Base zero is a comparison convention. The actual channel offset
+        // depends on preceding instruments, so retain authored text too.
+        let expand = |text: &str| (text.to_owned(), template.expand_controls(text, 0));
         // A BlueX7 body is generated from its voice, whose edits are controls.
         let body = if template.blue_x7.is_some() {
-            String::new()
+            Default::default()
         } else {
-            format!("{}\n{}", expand(&template.text), template.opcodes.render())
+            let (raw, expanded) = expand(&template.text);
+            (raw, expanded, template.opcodes.render())
         };
         Self {
             body,
@@ -83,6 +86,60 @@ impl Source {
                 .collect(),
             output: output.to_owned(),
         }
+    }
+}
+
+/// Read-only comparison for a Machine editor. This is neither a compiled
+/// instrument nor permission to publish one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MachineAudioSource {
+    document: String,
+    target: String,
+    source: Source,
+}
+
+impl MachineAudioSource {
+    pub fn matches(&self, plan: &EnginePlan) -> bool {
+        self.document == plan.document
+            && plan
+                .machine_code
+                .machines
+                .get(&self.target)
+                .is_some_and(|voice| voice.source == self.source)
+    }
+}
+
+impl ProjectDocument {
+    /// Compare private instrument text before committing it. Keep the same
+    /// control expansion, private opcodes and output mode as the live plan.
+    /// Score generation and comments do not define the instrument.
+    pub fn machine_audio_source(
+        &self,
+        target: &str,
+        drafts: &[MachineTextChange],
+    ) -> Option<MachineAudioSource> {
+        let (template, output) = self.machine_source(target)?;
+        let source = if drafts.is_empty() {
+            Source::of(template, output)
+        } else {
+            let mut edited = template.clone();
+            for draft in drafts {
+                let field = match draft.field {
+                    MachineTextField::InstrumentText => &mut edited.text,
+                    MachineTextField::AlwaysOn => &mut edited.always_on,
+                    MachineTextField::GlobalOrc => &mut edited.global_orc,
+                    MachineTextField::GlobalSco => &mut edited.global_sco,
+                    _ => continue,
+                };
+                field.clone_from(&draft.value);
+            }
+            Source::of(&edited, output)
+        };
+        Some(MachineAudioSource {
+            document: self.document_id().to_owned(),
+            target: target.to_owned(),
+            source,
+        })
     }
 }
 

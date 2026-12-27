@@ -24,7 +24,7 @@ pub use live::{
 };
 pub(in crate::project) use live::{add_initializer, replace_initializers};
 use machine::MachineCode;
-pub use machine::{MachineApplyReport, MachineReplacement};
+pub use machine::{MachineApplyReport, MachineAudioSource, MachineReplacement};
 pub use stock::StockScore;
 
 const CLOCK_PATH: &str = "/blueData/score";

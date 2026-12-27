@@ -56,16 +56,7 @@ impl crate::engine::Player {
         if self.clips_active() {
             return None;
         }
-        let run = self.server.as_ref()?;
-        if run.cancelled.load(Ordering::Acquire)
-            || run
-                .worker
-                .as_ref()
-                .is_some_and(thread::JoinHandle::is_finished)
-        {
-            return None;
-        }
-        Some(run)
+        self.server.as_ref().filter(|run| run.accepts_publication())
     }
 }
 

@@ -8,7 +8,7 @@ use super::super::{
 };
 use crate::workbench::timeline::audio::import::PreparedCopy;
 use blue_data::project::{SoundObjectContent, SoundObjectEdit};
-use gpui_kit::*;
+use gpui_kit::{component::WindowExt, *};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -204,7 +204,12 @@ impl Workbench {
                 Action::Apply => {
                     self.settle_sound_object(window, cx);
                 }
-                Action::ApplyAudio => {
+                Action::ApplyAudio(press) => {
+                    if window.has_active_dialog(cx)
+                        || !view.read(cx).machine_apply_current(press, cx)
+                    {
+                        return;
+                    }
                     let target = scope.binding.target.clone();
                     if self.settle_sound_object(window, cx) {
                         self.apply_machine_audio(target, window, cx);
