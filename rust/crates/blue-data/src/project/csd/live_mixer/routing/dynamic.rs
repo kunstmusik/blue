@@ -95,7 +95,7 @@ impl Startup {
             switches: switches(mixer),
             revision: doc.revision,
             pinned,
-            bindings: bindings(doc, mixer, strips),
+            bindings: bindings(doc, mixer, strips, graph)?,
         })
     }
 
@@ -190,15 +190,15 @@ impl Startup {
         self.project(startup, doc, project, &[], &[])
     }
 
-    /// Qualify all active lanes together, only for installed controls.
-    /// Discard the graph here: neither publication nor gates take this path.
-    pub(super) fn automated_controls(
+    /// Installed controls may preview on this graph. Only a separately
+    /// verified automation receipt permits a routing owner to publish it.
+    pub(super) fn automated_candidate(
         &self,
         startup: &LiveMixerRoutingStartup,
         doc: &ProjectDocument,
         project: &BlueData,
         state: &EngineLiveState,
-    ) -> Option<bool> {
+    ) -> Option<LiveMixerRoutingCandidate> {
         let mut strips = Vec::new();
         let mut sends = Vec::new();
         for (slot, channel) in project.mixer.channels() {
@@ -226,12 +226,14 @@ impl Startup {
                         BALANCE_INDEX if self.panning => DynamicMixerKind::Pan,
                         _ => return None,
                     };
-                    if !state.can_automate_route(
-                        kind,
-                        &owner,
-                        &channel.ids[index],
-                        channel.values[index],
-                    ) {
+                    if !kind.range().contains(&channel.values[index])
+                        || !state.can_automate_route(
+                            kind,
+                            &owner,
+                            &channel.ids[index],
+                            channel.values[index],
+                        )
+                    {
                         return None;
                     }
                 }
@@ -262,8 +264,7 @@ impl Startup {
         if strips.is_empty() && sends.is_empty() {
             return None;
         }
-        let check = self.project(startup, doc, project, &sends, &strips).ok()?;
-        Some(!check.retain_effect() && !check.effect().processors.is_empty())
+        self.project(startup, doc, project, &sends, &strips).ok()
     }
 
     fn project<'a>(
@@ -352,7 +353,7 @@ impl Startup {
                 warm: processor.map(|(placement, _)| placement).or(self.warm),
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
-                bindings: bindings(doc, mixer, strips),
+                bindings: bindings(doc, mixer, strips, &graph)?,
                 fresh_returns: mixer
                     .channels()
                     .filter(|(slot, _)| matches!(slot, MixerChannelSlot::Submix(_)))
@@ -422,7 +423,7 @@ pub(super) struct Projection {
     resolved: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Owner {
     slot: u16,
     incarnation: u64,
@@ -487,31 +488,54 @@ impl DynamicMixerKind {
 
 #[derive(Debug, Clone)]
 struct Binding {
-    key: NodeId,
+    site: Site,
+    automated: bool,
     owner: String,
     parameter_id: String,
     amount: f64,
     kind: DynamicMixerKind,
 }
 
-fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Binding> {
+// Preserve the authored chain index as well as the native attachment.
+// Processor positions do not appear in the graph's Send-only rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Site {
+    key: NodeId,
+    send: Option<(NodeId, MixerTap, usize, bool)>,
+    destination: NodeId,
+    // Ordered processor identities at the input of this control. Pre inserts
+    // also feed the fader and every Post Send.
+    preceding: Vec<(MixerTap, NodeId)>,
+    mode: String,
+}
+
+fn bindings(
+    doc: &ProjectDocument,
+    mixer: &Mixer,
+    startup: &Strips,
+    graph: &LiveMixerRoutingGraph,
+) -> Result<Vec<Binding>, CompileError> {
     // Inventory also excludes ambiguous parameter identities, even if their
     // physical slots are distinct. Disabled Sends retain their amount.
     let eligible = std::cell::LazyCell::new(|| {
         doc.automation_parameters()
             .into_iter()
-            .filter(|p| p.kind == "mixer" && p.eligible && !p.enabled && !p.id.is_empty())
-            .map(|p| (p.id, p.owner))
+            .filter(|p| p.kind == "mixer" && p.eligible && !p.id.is_empty())
+            .map(|p| (p.id, (p.owner, p.enabled)))
             .collect::<HashMap<_, _>>()
     });
     let mut bindings = Vec::new();
-    let mut add = |key, owner: String, id: &str, amount, kind: DynamicMixerKind| {
+    let mut add = |site, owner: String, id: &str, amount, kind: DynamicMixerKind| {
         // Old XML can carry a wider level range than the live fader.
         // Never start a preview whose original value cannot be restored.
         let restorable = kind.range().contains(&amount);
-        if restorable && eligible.get(id) == Some(&owner) {
+        if restorable
+            && let Some((authored, automated)) = eligible.get(id)
+            && authored == &owner
+        {
             bindings.push(Binding {
-                key,
+                site,
+                automated: *automated,
                 owner,
                 parameter_id: id.to_owned(),
                 amount,
@@ -519,11 +543,31 @@ fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Bindi
             });
         }
     };
-    for (slot, ch) in mixer.channels() {
-        let key = doc.identities.mixer_channel_key(slot);
+    let keys: Vec<_> = mixer
+        .channels()
+        .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
+        .collect();
+    let mut sends = graph.sends.iter();
+    for (index, (slot, ch)) in mixer.channels().enumerate() {
+        let key = keys[index];
         if matches!(slot, MixerChannelSlot::Submix(_)) && !startup.strip_keys.contains(&key) {
-            add(
+            let site = Site {
                 key,
+                send: None,
+                destination: keys[usize::from(graph.strips[index].output)],
+                preceding: doc
+                    .identities
+                    .mixer_entry_keys(slot, MixerTap::Pre)
+                    .iter()
+                    .zip(&ch.chains[MixerTap::Pre.slot()])
+                    .filter_map(|(&key, entry)| {
+                        matches!(entry, Entry::Effect(_)).then_some((MixerTap::Pre, key))
+                    })
+                    .collect(),
+                mode: ch.mode.clone(),
+            };
+            add(
+                site.clone(),
                 doc.mixer_channel_id(key),
                 &ch.ids[LEVEL_INDEX],
                 ch.values[LEVEL_INDEX],
@@ -531,7 +575,7 @@ fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Bindi
             );
             if mixer.panning {
                 add(
-                    key,
+                    site,
                     doc.mixer_channel_id(key),
                     &ch.ids[BALANCE_INDEX],
                     ch.values[BALANCE_INDEX],
@@ -539,22 +583,36 @@ fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Bindi
                 );
             }
         }
+        let mut preceding = Vec::new();
         for tap in [MixerTap::Pre, MixerTap::Post] {
-            let keys = doc.identities.mixer_entry_keys(slot, tap);
-            for (&key, entry) in keys.iter().zip(&ch.chains[tap.slot()]) {
+            let entries = doc.identities.mixer_entry_keys(slot, tap);
+            for (position, (&entry_key, entry)) in
+                entries.iter().zip(&ch.chains[tap.slot()]).enumerate()
+            {
                 if let Entry::Send(send) = entry {
+                    let routed = sends
+                        .next()
+                        .ok_or_else(|| error("Missing Mixer Send in the routing graph."))?;
                     add(
-                        key,
-                        doc.mixer_entry_id(key),
+                        Site {
+                            key: entry_key,
+                            send: Some((key, tap, position, send.enabled)),
+                            destination: keys[usize::from(routed.destination)],
+                            preceding: preceding.clone(),
+                            mode: ch.mode.clone(),
+                        },
+                        doc.mixer_entry_id(entry_key),
                         &send.id,
                         send.level,
                         DynamicMixerKind::Send,
                     );
+                } else {
+                    preceding.push((tap, entry_key));
                 }
             }
         }
     }
-    bindings
+    Ok(bindings)
 }
 
 fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMixerTarget]> {
@@ -562,9 +620,9 @@ fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMi
         .iter()
         .map(|b| {
             let owner = if b.kind == DynamicMixerKind::Send {
-                sends[&b.key]
+                sends[&b.site.key]
             } else {
-                strips[&b.key]
+                strips[&b.site.key]
             };
             DynamicMixerTarget {
                 owner: b.owner.clone(),
@@ -589,6 +647,8 @@ pub struct LiveMixerRoutingOwners {
     sends: Bank,
     confirmed: Arc<Confirmed>,
     controls: Arc<[DynamicMixerTarget]>,
+    required: Arc<[DynamicMixerTarget]>,
+    sites: Arc<HashMap<String, Site>>,
     fresh_returns: Arc<[(NodeId, String)]>,
     revision: u32,
     last_incarnation: u64,
@@ -637,6 +697,9 @@ impl LiveMixerRoutingStartup {
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
             controls: controls(&profile.bindings, &strips, &sends),
+            required: Arc::default(),
+            // No startup control may acquire a dynamic automation writer.
+            sites: Arc::default(),
             fresh_returns: Arc::default(),
             strips,
             sends,
@@ -690,10 +753,42 @@ impl LiveMixerRoutingOwners {
             && self.confirmed.warm == other.confirmed.warm
     }
 
-    /// The manual controls backed by this ownership receipt. A gate-only
+    /// Controls backed by this receipt, including automated lanes. A gate-only
     /// update keeps the same targets and committed amounts.
     pub fn controls(&self) -> &[DynamicMixerTarget] {
         &self.controls
+    }
+
+    /// Required at graph publication, never proof of current automation.
+    /// Gate-only revisions preserve the prior image and do not install lanes.
+    pub fn required_automation(&self) -> &[DynamicMixerTarget] {
+        &self.required
+    }
+
+    /// Compare the whole physical target, including its committed fallback,
+    /// then prove that its authored attachment retained the same lifetimes.
+    pub fn retains_automation_site(&self, previous: &Self, target: &DynamicMixerTarget) -> bool {
+        if !Arc::ptr_eq(&self.binding.0, &previous.binding.0)
+            || self.revision < previous.revision
+            || !target.is_new_control(self.startup.0.len(), self.startup.1.len())
+            || !self.controls.contains(target)
+            || !previous.controls.contains(target)
+        {
+            return false;
+        }
+        let Some(site) = self.sites.get(&target.parameter_id) else {
+            return false;
+        };
+        let same_strip = |key: NodeId| {
+            self.strips
+                .get(&key)
+                .is_some_and(|owner| previous.strips.get(&key) == Some(owner))
+        };
+        previous.sites.get(&target.parameter_id) == Some(site)
+            && same_strip(site.destination)
+            && site
+                .send
+                .is_none_or(|(source, _, _, enabled)| enabled && same_strip(source))
     }
 
     fn check_removal(
@@ -1034,6 +1129,18 @@ impl LiveMixerRoutingCandidate {
             Arc::default()
         };
         let controls = controls(&projection.bindings, &strips, &sends);
+        let required = projection
+            .bindings
+            .iter()
+            .zip(controls.iter())
+            .filter(|(binding, _)| binding.automated)
+            .map(|(_, target)| target.clone())
+            .collect();
+        let sites = projection
+            .bindings
+            .iter()
+            .map(|b| (b.parameter_id.clone(), b.site.clone()))
+            .collect();
         let confirmed = Arc::new(Confirmed {
             cold: projection.cold.clone(),
             warm: projection.warm,
@@ -1048,6 +1155,8 @@ impl LiveMixerRoutingCandidate {
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),
             controls,
+            required,
+            sites: Arc::new(sites),
             fresh_returns,
             strips,
             sends,

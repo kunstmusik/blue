@@ -268,6 +268,57 @@ impl EngineLiveState {
         self.project_route_automation(after, target, true)
     }
 
+    fn supports_route(&self, target: &DynamicMixerTarget) -> bool {
+        let DynamicRoutes::Ordinary {
+            startup_strips,
+            startup_sends,
+            ..
+        } = self.dynamic_routes
+        else {
+            return false;
+        };
+        if self.automation.live_only
+            || !target.is_new_control(startup_strips, startup_sends)
+            || !target.accepts(target.amount)
+        {
+            return false;
+        }
+        match target.kind {
+            DynamicMixerKind::Level => {
+                self.routed_levels.get(&target.owner) == Some(&target.parameter_id)
+            }
+            DynamicMixerKind::Pan => self
+                .routed_pans
+                .get(&target.owner)
+                .is_some_and(|[position, ..]| position == &target.parameter_id),
+            DynamicMixerKind::Send => self
+                .routed_sends
+                .as_ref()
+                .is_some_and(|sends| sends.contains(&target.owner)),
+        }
+    }
+
+    /// Project the current authored definition even when this revision edits
+    /// only routing. A rejected edit can differ from the sounding curve.
+    pub fn enabled_dynamic_automation(
+        &self,
+        target: &DynamicMixerTarget,
+    ) -> Result<EngineAutomation, LiveControlError> {
+        if !self.supports_route(target) {
+            return Err(LiveControlError::UnqualifiedAutomation);
+        }
+        let current = self
+            .route_parameter(
+                target.kind,
+                &target.owner,
+                &target.parameter_id,
+                target.amount,
+            )
+            .filter(|p| p.enabled)
+            .ok_or(LiveControlError::BindingChanged)?;
+        self.route_definition(current)
+    }
+
     fn project_route_automation(
         &self,
         after: &Self,
@@ -275,36 +326,7 @@ impl EngineLiveState {
         retained: bool,
     ) -> Result<Option<EngineAutomation>, LiveControlError> {
         self.check_successor(after)?;
-        let lane = |state: &Self| {
-            let DynamicRoutes::Ordinary {
-                startup_strips,
-                startup_sends,
-                ..
-            } = state.dynamic_routes
-            else {
-                return false;
-            };
-            if state.automation.live_only
-                || !target.is_new_control(startup_strips, startup_sends)
-                || !target.accepts(target.amount)
-            {
-                return false;
-            }
-            match target.kind {
-                DynamicMixerKind::Level => {
-                    state.routed_levels.get(&target.owner) == Some(&target.parameter_id)
-                }
-                DynamicMixerKind::Pan => state
-                    .routed_pans
-                    .get(&target.owner)
-                    .is_some_and(|[position, ..]| position == &target.parameter_id),
-                DynamicMixerKind::Send => state
-                    .routed_sends
-                    .as_ref()
-                    .is_some_and(|sends| sends.contains(&target.owner)),
-            }
-        };
-        if !lane(after) || (!retained && !lane(self)) {
+        if !after.supports_route(target) || (!retained && !self.supports_route(target)) {
             return Err(LiveControlError::UnqualifiedAutomation);
         }
         let current = after
@@ -345,13 +367,20 @@ impl EngineLiveState {
         if !current.enabled {
             return Ok(None);
         }
-        let next = after.automation.project(current)?;
+        after.route_definition(current).map(Some)
+    }
+
+    fn route_definition(
+        &self,
+        current: &AutomationParameter,
+    ) -> Result<EngineAutomation, LiveControlError> {
+        let next = self.automation.project(current)?;
         // A single point or a curve ending before the pass is still owned.
         // The route protocol needs a definition even for a constant hold.
-        Ok(Some(next.definition.unwrap_or_else(|| EngineAutomation {
+        Ok(next.definition.unwrap_or_else(|| EngineAutomation {
             curve: EngineCurve::Linear,
             points: vec![(0., next.value), (1., next.value)],
-        })))
+        }))
     }
 
     /// Produce the wanted owners after a committed automation-only edit. The

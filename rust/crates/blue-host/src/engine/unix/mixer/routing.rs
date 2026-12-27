@@ -435,6 +435,12 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    // Automated publications require both site and engine
+                    // receipts. Until both are checked, keep them out of
+                    // ordinary admission, including wire-identical updates.
+                    if !gates_only && !proposed.required_automation().is_empty() {
+                        return Err(DeliveryError::Unsupported);
+                    }
                     self.automation.require_retained(proposed.controls())?;
                     next_owners = Some(Box::new(proposed));
                 } else {

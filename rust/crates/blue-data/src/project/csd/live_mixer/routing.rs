@@ -416,6 +416,13 @@ impl Strips {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlPolicy {
+    Strict,
+    Installed,
+    RetainAutomation,
+}
+
 impl LiveMixerRoutingStartup {
     /// A continuing Score still dispatches even its later notes using the
     /// assignment table compiled at startup. Names and editor text are not
@@ -477,7 +484,8 @@ impl LiveMixerRoutingStartup {
         plan: &EnginePlan,
         doc: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        self.controls(plan, doc, true)
+        self.controls(plan, doc, ControlPolicy::Strict)
+            .map(|(state, _)| state)
     }
 
     /// Retain previously installed control owners after a rejected Master Post
@@ -487,15 +495,37 @@ impl LiveMixerRoutingStartup {
         plan: &EnginePlan,
         doc: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        self.controls(plan, doc, false)
+        self.controls(plan, doc, ControlPolicy::Installed)
+            .map(|(state, _)| state)
+    }
+
+    /// Only use with route publication that verifies all required automation
+    /// against the preceding receipt before installing the graph.
+    pub fn state_with_automation(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        self.controls(plan, doc, ControlPolicy::RetainAutomation)
+            .map(|(state, _)| state)
     }
 
     fn controls(
         &self,
         plan: &EnginePlan,
         doc: &ProjectDocument,
-        strict: bool,
-    ) -> Result<EngineLiveState, LiveControlError> {
+        policy: ControlPolicy,
+    ) -> Result<(EngineLiveState, Option<LiveMixerRoutingCandidate>), LiveControlError> {
+        let strict = policy == ControlPolicy::Strict;
+        let retain = policy == ControlPolicy::RetainAutomation;
+        if retain
+            && (self.shared
+                || !plan.is_score_writer()
+                || plan.shared_mixer.is_some()
+                || self.dynamic.is_none())
+        {
+            return Err(LiveControlError::Unsupported);
+        }
         if !self.matches_pass(plan, true)
             || doc.load_failed
             || doc.document != self.strips.document
@@ -522,19 +552,26 @@ impl LiveMixerRoutingStartup {
             if profile.panning {
                 plan.bind_ordinary_panners(&mut state);
             }
-            let publishable = candidate.is_ok();
-            let inserts = match candidate {
-                Ok(c) => Some(!c.retain_effect() && !c.effect().processors.is_empty()),
+            let publishable = candidate.is_ok() || retain;
+            let candidate = match candidate {
+                Ok(c) => Some(c),
                 Err(_) if plan.shared_mixer.is_none() => {
-                    profile.automated_controls(self, doc, project, &state)
+                    profile.automated_candidate(self, doc, project, &state)
                 }
                 Err(_) => None,
             };
-            let Some(inserts) = inserts else {
+            let Some(candidate) = candidate else {
+                if retain {
+                    return Err(LiveControlError::BindingChanged);
+                }
                 // Unsupported topology cannot take ownership, but a rejected
                 // candidate must not stop the installed control writers.
-                return Ok(state.with_native_routes(self.send_owners.clone(), HashSet::new()));
+                return Ok((
+                    state.with_native_routes(self.send_owners.clone(), HashSet::new()),
+                    None,
+                ));
             };
+            let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();
             let mixer = &project.mixer;
             let sends = fixed_send_keys(doc, mixer)
                 .map(|key| doc.mixer_entry_id(key))
@@ -565,13 +602,9 @@ impl LiveMixerRoutingStartup {
                 .shared_mixer
                 .is_none()
                 .then_some((self.strips.strip_keys.len(), self.send_owners.len()));
-            return Ok(state.with_dynamic_routes(
-                sends,
-                levels,
-                pans,
-                inserts,
-                publishable,
-                ordinary,
+            return Ok((
+                state.with_dynamic_routes(sends, levels, pans, inserts, publishable, ordinary),
+                Some(candidate),
             ));
         }
         let mut staged = self.strips.stage(doc)?;
@@ -605,7 +638,7 @@ impl LiveMixerRoutingStartup {
                 std::mem::take(&mut staged.projected.previewable),
             );
         staged.publish();
-        Ok(state)
+        Ok((state, None))
     }
 
     pub fn owns_send(&self, owner: &str) -> bool {
@@ -1407,6 +1440,23 @@ impl ProjectDocument {
         startup: &LiveMixerRoutingStartup,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         startup.qualified(self)
+    }
+
+    /// Ordinary Score only. This projection requires independent confirmation
+    /// of every automation owner and site after dynamic slot resolution.
+    pub fn live_mixer_routing_with_automation(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        startup
+            .controls(plan, self, ControlPolicy::RetainAutomation)
+            .map_err(|reason| match reason {
+                LiveControlError::StateUnavailable => CompileError::unavailable(),
+                _ => error("The Mixer automation no longer matches the running Score."),
+            })?
+            .1
+            .ok_or_else(|| error("Dynamic Score routing is required."))
     }
 
     /// The last qualified projection, which can differ from the audible
