@@ -313,11 +313,16 @@ fn a_saved_subchannel_delay_keeps_both_tails_at_master_post_and_on_undo() {
     doc.replay(&moved.inverse).unwrap();
     let back = change(&mut session, &doc, 2);
     session.stop().unwrap();
-    let bytes = fs::read(root.0.join(path)).unwrap();
+    check_movement(&root.0.join(path), start, at_master, back);
+}
+
+fn check_movement(path: &Path, start: u64, at_master: usize, back: usize) {
+    let bytes = fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
     assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
     let frames = bytes[16..].as_chunks::<16>().0;
+    assert!(at_master + 3200 <= back && back + 3200 <= frames.len());
     let sub = 10f64.powf(-6. / 20.);
     let master = 10f64.powf(-6. / 20.);
     let source = 0.12 * 10f64.powf(-3. / 20.);
@@ -457,7 +462,7 @@ fn removing_and_undoing_a_saved_delay_twice_starts_fresh_stereo_echoes() {
         publish(&mut session, &doc, doc.revision() + 1),
         Err(DeliveryError::Fenced)
     ));
-    let mut redo = doc.replay(&removal.inverse).unwrap();
+    let redo = doc.replay(&removal.inverse).unwrap();
     assert!(
         publish(&mut session, &doc, doc.revision())
             .unwrap()
@@ -470,6 +475,7 @@ fn removing_and_undoing_a_saved_delay_twice_starts_fresh_stereo_echoes() {
             doc.live_mixer_routing_update(&startup).unwrap(),
             revision,
         );
+        assert_eq!(at % BLOCK, 0);
         let state = state_after(session, at + 6400);
         check_held(&state, &initial, &low);
         let current = session.confirmed_dynamic_routes().unwrap();
@@ -477,30 +483,92 @@ fn removing_and_undoing_a_saved_delay_twice_starts_fresh_stereo_echoes() {
         assert_eq!(current[0].target(), controls[0].target());
         at as usize
     };
-    let mut cycles = [(0, 0); 2];
-    for (i, times) in cycles.iter_mut().enumerate() {
-        let removed = doc.replay(&redo.inverse).unwrap();
-        let off = change(&mut session, &doc, 2 * i as u64 + 1);
-        redo = doc.replay(&removed.inverse).unwrap();
-        assert_eq!(doc.mixer_snapshot().channels[1].pre[0].id, target);
-        let on = change(&mut session, &doc, 2 * i as u64 + 2);
-        *times = (off, on);
-    }
-    // Restoring the author's key does not grant permission to transfer
-    // a new processor as the original warm token.
-    let moved = to_master(&mut doc);
+    let removed = doc.replay(&redo.inverse).unwrap();
+    let off = change(&mut session, &doc, 1);
+    doc.replay(&removed.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot().channels[1].pre[0].id, target);
+    let on = change(&mut session, &doc, 2);
+
+    let bypass = apply_edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
     assert!(matches!(
         publish(&mut session, &doc, doc.revision()),
         Err(DeliveryError::InvalidInput(_))
     ));
-    doc.replay(&moved.inverse).unwrap();
+    doc.replay(&bypass.inverse).unwrap();
     assert!(
         publish(&mut session, &doc, doc.revision())
             .unwrap()
             .is_none()
     );
+
+    let [source, _, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    for edit in [
+        MixerEdit::SetChannelGates {
+            target: master.id,
+            muted: Some(true),
+            solo: None,
+        },
+        MixerEdit::SetSendAmount {
+            target: source.post[0].id.clone(),
+            amount: 0.75,
+        },
+    ] {
+        let moved = to_master(&mut doc);
+        let held = doc.live_mixer_routing_update(&startup).unwrap();
+        let revision = doc.revision();
+        let concurrent = apply_edit(&mut doc, edit);
+        assert!(matches!(
+            publish(&mut session, &doc, doc.revision()),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        // No stale move or partial Undo may retry the declined placement.
+        assert!(matches!(
+            session.publish_current_routing_and_effect(held, Arc::new(AtomicU32::new(revision))),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        doc.replay(&concurrent.inverse).unwrap();
+        assert!(matches!(
+            publish(&mut session, &doc, doc.revision()),
+            Err(DeliveryError::Rejected(_))
+        ));
+        doc.replay(&moved.inverse).unwrap();
+        assert!(
+            publish(&mut session, &doc, doc.revision())
+                .unwrap()
+                .is_none()
+        );
+    }
+    let moved = to_master(&mut doc);
+    assert_eq!(doc.mixer_snapshot().channels[2].post[0].id, target);
+    assert!(matches!(
+        publish(&mut session, &doc, doc.revision() + 1),
+        Err(DeliveryError::Fenced)
+    ));
+    let at_master = change(&mut session, &doc, 3);
+    doc.replay(&moved.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot().channels[1].pre[0].id, target);
+    let back = change(&mut session, &doc, 4);
+
+    let removed = apply_edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: target.clone(),
+        },
+    );
+    let off_again = change(&mut session, &doc, 5);
+    doc.replay(&removed.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot().channels[1].pre[0].id, target);
+    let on_again = change(&mut session, &doc, 6);
     session.stop().unwrap();
-    check_retirement(&root.0.join(path), start as usize, cycles);
+    let capture = root.0.join(path);
+    check_movement(&capture, start, at_master, back);
+    check_retirement(&capture, start as usize, [(off, on), (off_again, on_again)]);
 }
 
 fn check_retirement(path: &Path, start: usize, cycles: [(usize, usize); 2]) {

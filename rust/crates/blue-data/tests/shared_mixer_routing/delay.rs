@@ -607,6 +607,13 @@ fn saved_delay_retirement_changes_presence_only_on_a_full_receipt() {
     assert!(tap.contains("perf blueWarm0,"));
     assert_eq!(source.matches("kBlueColdOk blueMixerColdApply").count(), 1);
 
+    let (_, post) = source
+        .split_once(&format!("kMixCount blueMixerCount {}\n", layout.post_site))
+        .unwrap();
+    assert!(post.contains("kMixEntry <= -18 && kMixEntry >= -33"));
+    assert!(post.contains("gaBlueMixerColdIn1_15 = ga_bluesub_Master_0"));
+    assert!(post.contains("kMixColdStatus perf blueMixerColdInstr15"));
+
     let mut confirmed = original.clone();
     for _ in 0..2 {
         let removal = mix(
@@ -642,15 +649,58 @@ fn saved_delay_retirement_changes_presence_only_on_a_full_receipt() {
         assert!(confirmed.saved_delay_restored());
         assert_eq!(confirmed.controls(), original.controls());
         assert!(stale.resolve_dynamic(&confirmed, 8, 8).is_err());
+
+        let mut stale_home = doc.live_mixer_routing_update(&layout).unwrap();
+        let moved = move_to_master(&mut doc);
+        let [source, _, master_strip] = doc.mixer_snapshot().channels.try_into().unwrap();
+        for edit in [
+            MixerEdit::SetChannelGates {
+                target: master_strip.id,
+                muted: Some(true),
+                solo: None,
+            },
+            MixerEdit::SetSendAmount {
+                target: source.post[0].id.clone(),
+                amount: 0.75,
+            },
+        ] {
+            let edit = mix(&mut doc, edit);
+            let mut combined = doc.live_mixer_routing_update(&layout).unwrap();
+            assert!(combined.resolve_dynamic(&confirmed, 8, 8).is_err());
+            doc.replay(&edit.inverse).unwrap();
+        }
+        let mut transfer = doc.live_mixer_routing_update(&layout).unwrap();
+        assert_eq!(transfer.effect().processors, layout.initial().processors);
+        assert!(!confirmed.matches_warm_placement(&transfer));
+        assert!(transfer.clone().resolve_dynamic(&absent, 8, 8).is_err());
+        let master = transfer.resolve_dynamic(&confirmed, 8, 8).unwrap();
+        assert!(master.saved_delay_restored());
+        assert_eq!(master.warm_placement(), Some((layout.post_site, 0)));
+        assert_eq!(master.controls(), original.controls());
+        assert_eq!(transfer.graph(), &layout.graph);
+        assert!(stale_home.resolve_dynamic(&master, 8, 8).is_err());
+
+        let remove_away = mix(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: target.clone(),
+            },
+        );
+        assert!(
+            doc.live_mixer_routing_update(&layout)
+                .unwrap()
+                .resolve_dynamic(&master, 8, 8)
+                .is_err()
+        );
+        doc.replay(&remove_away.inverse).unwrap();
+        doc.replay(&moved.inverse).unwrap();
+        let mut returning = doc.live_mixer_routing_update(&layout).unwrap();
+        assert_eq!(returning.effect().processors, layout.initial().processors);
+        confirmed = returning.resolve_dynamic(&master, 8, 8).unwrap();
+        assert!(confirmed.saved_delay_restored());
+        assert_eq!(confirmed.warm_placement(), original.warm_placement());
+        assert_eq!(confirmed.controls(), original.controls());
     }
-    let moved = move_to_master(&mut doc);
-    assert!(
-        doc.live_mixer_routing_update(&layout)
-            .unwrap()
-            .resolve_dynamic(&confirmed, 8, 8)
-            .is_err()
-    );
-    doc.replay(&moved.inverse).unwrap();
     mix(
         &mut doc,
         MixerEdit::SetEntryEnabled {

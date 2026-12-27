@@ -1,4 +1,5 @@
 //! The scripted peer refuses a real routing prepare. No hardware or slot exhaustion.
+pub(super) mod status;
 use super::*;
 use blue_data::project::{
     EffectEdit, LiveMixerRoutingStartup, MixerEdit, MixerTap, ProjectChange, ProjectDocument,
@@ -117,7 +118,15 @@ fn launch(
     private: &Private,
     doc: &ProjectDocument,
 ) -> (EngineSession, LiveMixerRoutingStartup, PathBuf) {
-    let (config, trace) = scripted(private, "routing-rack-capacity");
+    launch_for(private, doc, "routing-rack-capacity")
+}
+
+fn launch_for(
+    private: &Private,
+    doc: &ProjectDocument,
+    mode: &str,
+) -> (EngineSession, LiveMixerRoutingStartup, PathBuf) {
+    let (config, trace) = scripted(private, mode);
     let startup = layout(doc);
     let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
     let controls = preparation.controls.clone();

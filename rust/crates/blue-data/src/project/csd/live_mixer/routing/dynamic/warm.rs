@@ -331,12 +331,14 @@ impl LiveMixerRoutingOwners {
             current
         };
         if next != SavedDelay::Original {
-            // No removal from Master, no additional send or retarget, and
-            // no move of a freshly installed processor in this profile.
+            // Removal and installation must happen at home. Once the host
+            // confirms the fresh instance, placement may change without a
+            // second installation. The host verifies its physical token.
+            let moving_restored = current == SavedDelay::Restored && next == SavedDelay::Restored;
             let [send] = projection.bindings.as_slice() else {
                 return Err(refusal());
             };
-            if self.confirmed.warm != projection.warm
+            if (!moving_restored && self.confirmed.warm != projection.warm)
                 || graph.strips.len() != self.startup.0.len()
                 || self.startup_sites.get(&send.parameter_id) != Some(&send.site)
                 || candidate.retain_effect

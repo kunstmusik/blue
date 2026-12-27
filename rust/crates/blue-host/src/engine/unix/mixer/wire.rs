@@ -328,10 +328,16 @@ pub(super) struct Status<'a> {
 }
 
 pub(super) struct Snapshot<'a> {
+    pub single_cold: bool,
     pub rate: u32,
     pub document: &'a str,
     pub chains: Vec<Vec<u16>>,
     pub applied: Applied,
+}
+
+// A draining startup processor is not counted among cold owners.
+fn single_cold_owner(owned: u16, reserved: u16, draining: u16) -> bool {
+    owned == 1 && reserved == 0 && draining == 0
 }
 
 pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
@@ -365,12 +371,12 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         if rate == 0 || u32::from(owned) + u32::from(reserved) > 16 || draining > MAX_SLOTS {
             return Err(invalid());
         }
-        Some((frame, rate))
+        Some((frame, rate, single_cold_owner(owned, reserved, draining)))
     } else {
         None
     };
     let snapshot = if flags & 64 != 0 {
-        let (frame, rate) = frame_and_rate.ok_or_else(invalid)?;
+        let (frame, rate, single_cold) = frame_and_rate.ok_or_else(invalid)?;
         let active = r.u16()?;
         let high_water = r.u16()?;
         let resident = r.u16()?;
@@ -440,6 +446,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
             }
         }
         Some(Snapshot {
+            single_cold,
             rate,
             document,
             chains,
@@ -517,6 +524,14 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn moving_a_restored_delay_requires_both_warm_and_cold_tails_to_expire() {
+        assert!(super::single_cold_owner(1, 0, 0));
+        for (owned, reserved, draining) in [(1, 0, 1), (2, 0, 1), (0, 0, 0), (1, 1, 0), (2, 0, 0)] {
+            assert!(!super::single_cold_owner(owned, reserved, draining));
+        }
+    }
+
     use super::*;
 
     fn test_fence() -> Fence<'static> {

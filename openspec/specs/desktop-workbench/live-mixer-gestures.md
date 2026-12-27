@@ -65,6 +65,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Refused delay installation](../desktop-workbench/evidence.md#phase-302a-recover-from-a-refused-delay-restoration) leaves the acknowledged signal dry and the authored delay present. The Master fader and a closing gate stay available. No silent retry occurs. A new user edit returning to confirmed absence and Undo can install a fresh processor.
 
+[Move after Undo](../desktop-workbench/evidence.md#phase-303-moving-a-restored-delay) transfers the same restored instance in both directions. A simulated drag, Undo, Redo, second retirement and fresh playback exercise the supported single path. The host checks the live row before movement and rejects a remaining drain.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

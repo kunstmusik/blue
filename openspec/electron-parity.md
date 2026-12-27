@@ -256,6 +256,8 @@ The [Electron Add SoundObject menu](../packages/blue-app/src/renderer/components
 
 [Capacity recovery](specs/desktop-workbench/evidence.md#phase-302a-recover-from-a-refused-delay-restoration) now includes a simulated desktop queue, the host’s real message path with a scripted peer, stale replies and a second run. No physical rack limit is inferred from these checks.
 
+[Restored delay movement](specs/desktop-workbench/evidence.md#phase-303-moving-a-restored-delay) uses the confirmed nonzero token, preserving both echoes on a simulated drag to Master Post, Undo and Redo during real shared playback. Movement during an earlier drain remains a deliberate refusal.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

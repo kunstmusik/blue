@@ -293,7 +293,7 @@ pub(in crate::engine::unix) struct Session {
     request: u64,
     quantum: u32,
     rate: u32,
-    last_frame: Option<u64>,
+    last_applied: Option<wire::Applied>,
     audible: LiveMixerRoutingGraph,
     refusal: Refusal,
     return_transferred: bool,
@@ -397,7 +397,7 @@ impl Peer<'_> {
                     request: 0,
                     quantum: state.ksmps,
                     rate,
-                    last_frame: None,
+                    last_applied: None,
                     capacity: RackCapacity::default(),
                     automation: automation::Lanes::new(route_automation),
                     effect,
@@ -527,9 +527,10 @@ impl Session {
                     return false;
                 }
                 let processors = &candidate.effect().processors;
-                owners
-                    .saved_delay_present()
-                    .is_some_and(|present| present == processors.is_empty())
+                (owners.saved_delay_restored() && !owners.matches_warm_placement(candidate))
+                    || owners
+                        .saved_delay_present()
+                        .is_some_and(|present| present == processors.is_empty())
                     || self.effect.owners.iter().any(|owner| {
                         owner.slot == 0
                             && processors.iter().any(|next| {
@@ -670,8 +671,8 @@ impl Session {
             let old = DelayOwner::confirmed(self.startup.owners.as_deref())?;
             let new = DelayOwner::confirmed(next_owners.as_deref())?;
             if old != DelayOwner::Original || new != DelayOwner::Original {
-                if confirmed != saved
-                    || placement != saved
+                if ((confirmed != saved || placement != saved)
+                    && (old != DelayOwner::Restored || new != DelayOwner::Restored))
                     || !old.permits(new)
                     || !old.matches(&self.effect.owners, &self.startup.initial)
                     || (old != new && (gates_only || self.refusal != Refusal::None))
@@ -806,7 +807,48 @@ impl Session {
         if transfer && (retained_rack || !warm_token(&effect.tokens)) {
             return Err(DeliveryError::Unsupported);
         }
-        if saved_delay && placement == master && effect.tokens.as_slice() != [0] {
+        if retirement == Some((DelayOwner::Restored, DelayOwner::Restored)) {
+            // Moving an installed delay must be a pure reorder, never a
+            // second installation or a transfer of the retired warm slot.
+            if !self.effect.unchanged(&effect) || !effect.definitions.is_empty() {
+                return Err(DeliveryError::Unsupported);
+            }
+            if placement != confirmed {
+                let (site, _) = confirmed.ok_or(DeliveryError::Unsupported)?;
+                let observed = peer
+                    .send(Request::RouteStatus, &[], deadline)
+                    .and_then(status)
+                    .map_err(DeliveryError::Unresolved)?;
+                let snapshot = observed
+                    .mixer
+                    .snapshot
+                    .as_ref()
+                    .ok_or(DeliveryError::Unresolved(malformed()))?;
+                if observed.limits != self.limits
+                    || !observed.mixer.ready
+                    || !observed.mixer.cold
+                    || observed.epoch != self.audible.ingress_epoch
+                    || observed.mixer.generation != self.generation
+                    || observed.mixer.audible != self.base
+                    || observed.strips != self.audible.strips
+                    || observed.sends != self.audible.sends
+                    || snapshot.document != self.startup.document
+                    || snapshot.rate != self.rate
+                    || Some(snapshot.applied) != self.last_applied
+                    || !matches_chains(&snapshot.chains, &self.audible, site, &effect.tokens)
+                {
+                    return Err(DeliveryError::Unresolved(malformed()));
+                }
+                if !snapshot.single_cold {
+                    return Err(DeliveryError::Rejected(
+                        "Undo the move and wait for the previous delay to finish fading before trying again.".into(),
+                    ));
+                }
+                if desired.load(Ordering::Acquire) != revision {
+                    return Err(DeliveryError::Fenced);
+                }
+            }
+        } else if saved_delay && placement == master && effect.tokens.as_slice() != [0] {
             return Err(DeliveryError::Unsupported);
         }
         // Only a full restoration to the confirmed rack can clear a refused
@@ -902,9 +944,13 @@ impl Session {
         } else {
             let mut rows = graph.chains.clone();
             if retirement.is_some() {
-                // The saved site stays reserved even while silent. The
-                // proposal owns either no token or one fresh cold slot.
-                rows[self.startup.initial_site].clone_from(&effect.tokens);
+                // The absent delay reserves its home site. A restored
+                // delay follows its confirmed nonzero token to either site.
+                let (site, _) = placement.ok_or(DeliveryError::Unsupported)?;
+                if !rows[site].is_empty() {
+                    return Err(DeliveryError::Unsupported);
+                }
+                rows[site].clone_from(&effect.tokens);
             } else if let Some((site, offset)) = placement.filter(|&position| away(position)) {
                 rows[site] = warm_row(&graph, site, offset, &effect.tokens)?;
             } else {
@@ -983,8 +1029,8 @@ impl Session {
             _ => return Err(DeliveryError::Unresolved(malformed())),
         };
         if self
-            .last_frame
-            .is_some_and(|previous| applied.frame <= previous)
+            .last_applied
+            .is_some_and(|previous| applied.frame <= previous.frame)
             || applied.frame == 0
             || applied.frame % u64::from(self.quantum) != 0
             || applied.order != 0
@@ -995,7 +1041,7 @@ impl Session {
             .base
             .checked_add(1)
             .ok_or(DeliveryError::Unresolved(malformed()))?;
-        self.last_frame = Some(applied.frame);
+        self.last_applied = Some(applied);
         self.startup.mutes = mutes;
         self.return_transferred = transferred;
         // The native revision supersedes all outstanding transient writes.
@@ -1233,7 +1279,7 @@ impl Session {
 }
 
 /// The authored key survives Undo. Only an uninterrupted receipt chain
-/// may still use the startup processor or move it to Master.
+/// may still use the startup processor. Restored delays have their own token.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DelayOwner {
     Original,
@@ -1556,6 +1602,18 @@ mod tests {
         assert!(Restored.matches(&retry.next, &initial));
         assert!(!Original.matches(&retry.next, &initial));
         assert!(!Restored.permits(Original));
+        chain.reserve(&retry);
+        chain.adopt(retry);
+        let moved = chain.propose(initial.clone()).unwrap();
+        assert!(chain.unchanged(&moved));
+        assert_eq!(moved.tokens, [2]);
+        assert!(moved.definitions.is_empty());
+        chain.adopt(moved);
+        let off = chain.propose(LiveMixerCandidate::default()).unwrap();
+        chain.adopt(off);
+        let fresh = chain.propose(initial).unwrap();
+        assert_eq!(fresh.tokens, [3]);
+        assert_eq!(fresh.definitions.len(), 1);
     }
 
     #[test]
@@ -1733,6 +1791,7 @@ mod tests {
                     generation: 7,
                     audible: 1,
                     snapshot: Some(wire::Snapshot {
+                        single_cold: false,
                         rate: 48000,
                         document: "delay",
                         chains,

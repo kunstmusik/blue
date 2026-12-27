@@ -1422,6 +1422,9 @@ You can remove the enabled delay at its original Subchannel Pre
 position. Once that removal has reached the engine, Undo restores the
 effect with an empty delay line. To keep the queued audio, bypass the
 effect instead. Keep the original Send and Subchannel in place.
+Once the previous delay has faded out, you can move the restored
+delay to Master Post and back without losing its new echoes. If you
+move it too soon, undo the move, wait for the fade and try again.
 
 A delay outside that format can still run in the compiled Mixer, with route changes
 waiting for the next Play.

@@ -244,3 +244,68 @@ fn capacity_refusal_leaves_the_authored_delay_pending_and_the_compiled_fader_liv
     );
     assert!(queue.lock().pending.is_empty());
 }
+
+#[test]
+fn restored_delay_moves_only_after_confirmation_and_retires_again_at_home() {
+    let mut score = start();
+    let queue = score.live.queue();
+    let initial = score.history.document().mixer_snapshot().channels;
+    let controls = queue
+        .lock()
+        .gate_owners
+        .as_ref()
+        .unwrap()
+        .controls()
+        .to_vec();
+    assert_eq!(controls.len(), 1);
+    let target = initial[1].pre[0].id.clone();
+    let verify = |site| {
+        let state = queue.lock();
+        let owners = state.gate_owners.as_ref().unwrap();
+        assert_eq!(owners.warm_placement(), Some((site, 0)));
+        assert_eq!(owners.saved_delay_present(), Some(true));
+        assert!(owners.saved_delay_restored());
+        assert_eq!(owners.controls(), controls);
+        let [delay] = state.audible_rack.as_ref().unwrap().processors.as_slice() else {
+            panic!("one confirmed delay")
+        };
+        assert_eq!(delay.key, target);
+        assert!(delay.enabled);
+    };
+    remove(&mut score);
+    score.route(false);
+    check(&queue, false, false);
+    travel(&mut score, false);
+    score.route(false);
+    verify(2);
+    compiled_edit(
+        &mut score,
+        MixerEdit::MoveEntryTo {
+            target: target.clone(),
+            channel: initial[2].id.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    assert_eq!(
+        score.history.document().mixer_snapshot().channels[2].post[0].id,
+        target
+    );
+    verify(2);
+    score.route(false);
+    verify(5);
+    travel(&mut score, false);
+    assert_eq!(score.history.document().mixer_snapshot().channels, initial);
+    assert!(!score.history.dirty());
+    verify(5);
+    score.route(false);
+    verify(2);
+    remove(&mut score);
+    score.route(false);
+    check(&queue, false, false);
+    travel(&mut score, false);
+    score.route(false);
+    verify(2);
+    assert_eq!(score.history.document().mixer_snapshot().channels, initial);
+    assert!(queue.lock().pending.is_empty());
+}

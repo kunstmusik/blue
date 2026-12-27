@@ -88,12 +88,16 @@ pub(super) struct Script {
     audible: u64,
     effect: bool,
     controls: usize,
+    restored: capacity::status::Restored,
 }
 
 impl Script {
     pub(super) fn reply(&mut self, mode: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
         if kind == 0x47 {
             assert!(payload.is_empty());
+            if mode.starts_with("routing-rack-move-") && self.audible != 0 {
+                return self.restored.snapshot(mode, self.audible);
+            }
             return self.status(mode);
         }
         if kind == 0x4c {
@@ -105,7 +109,7 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-rack-capacity" {
+            if mode.starts_with("routing-rack-") {
                 assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
             } else if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
                 assert_eq!(proposed_graph, graph_bytes(warm_graph()));
@@ -170,7 +174,9 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode == "routing-rack-capacity" {
+            if mode.starts_with("routing-rack-move-") {
+                capacity::status::check_move(mode, request, &fence[34..]);
+            } else if mode == "routing-rack-capacity" {
                 capacity::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-gain-") {
                 let (rows, definitions) = fence[34..].split_at(1026);
@@ -296,6 +302,10 @@ impl Script {
                 0
             }
             0x49 => {
+                if mode.starts_with("routing-rack-move-") {
+                    assert_eq!(request, self.audible + 1);
+                    self.restored.revision = revision;
+                }
                 self.audible += 1;
                 3
             }
@@ -342,7 +352,8 @@ impl Script {
         };
         mixer.extend_from_slice(&rate.to_le_bytes());
         mixer.extend_from_slice(&[0; 6]); // Owned, reserved, draining.
-        let installed = matches!(mode, "routing-warm" | "routing-rack-capacity")
+        let installed = mode == "routing-warm"
+            || mode.starts_with("routing-rack-")
             || self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
         let owners = u16::from(installed);
         for _ in 0..3 {
@@ -364,7 +375,7 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode == "routing-rack-capacity" {
+        if mode.starts_with("routing-rack-") {
             mixer.extend_from_slice(&capacity::rows(Some(0)));
         } else if mode == "routing-warm" {
             mixer.extend_from_slice(&warm_rows(3));
@@ -426,7 +437,7 @@ impl Script {
         {
             report = warm_graph();
         }
-        if mode == "routing-rack-capacity" {
+        if mode.starts_with("routing-rack-") {
             report = capacity::startup_graph();
         }
         bytes.extend_from_slice(&graph_bytes(report));
