@@ -134,7 +134,11 @@ impl Script {
                 let added = &proposed_graph[2 + 2 * 37..][..37];
                 assert_eq!(&added[..5], &[3, 0, 1, 2, 0]);
                 assert!(u64::from_le_bytes(added[5..13].try_into().unwrap()) > 1);
-                if self.audible == 1 {
+                if mode == "routing-dynamic-automation" {
+                    let gate = [1.0_f64, 0., 1.][self.audible as usize];
+                    assert_eq!(&added[13..21], &0.0_f64.to_le_bytes());
+                    assert_eq!(&added[29..37], &gate.to_le_bytes());
+                } else if self.audible == 1 {
                     assert_eq!(&added[13..21], &(-7.0_f64).to_le_bytes());
                 }
                 assert_eq!(&proposed_graph[2 + 3 * 37..][..5], &[2, 0, 2, 255, 255]);
@@ -424,7 +428,16 @@ impl Script {
             "routing-dynamic-preview" | "routing-dynamic-automation"
         ) {
             let fields = &rest[32..];
-            assert_eq!((base, self.audible, desired), (1, 1, 1));
+            // Only the automation retry follows a successful safety mute.
+            let expected = if mode == "routing-dynamic-automation" && self.controls == 2 {
+                2
+            } else {
+                1
+            };
+            assert_eq!(
+                (base, self.audible, desired),
+                (expected, expected, expected)
+            );
             assert_eq!(fields.len(), 27);
             assert_eq!(u16::from_le_bytes(fields[..2].try_into().unwrap()), 3);
             assert!(u64::from_le_bytes(fields[2..10].try_into().unwrap()) > 1);
@@ -436,7 +449,7 @@ impl Script {
             let amount = f64::from_le_bytes(fields[19..27].try_into().unwrap());
             if mode == "routing-dynamic-automation" {
                 assert_eq!(amount, 0.);
-                return control_receipt([8, 3][self.controls - 1], 1, request, desired);
+                return control_receipt([8, 3][self.controls - 1], base, request, desired);
             }
             assert_eq!(amount, [-3., -9., 0., -6.][self.controls - 1]);
             let outcome = [3, 8, 3, 5][self.controls - 1];
@@ -1659,13 +1672,67 @@ fn refused_restore_keeps_automation_locked_and_retries_only_the_scoped_write() {
         run.write_dynamic_mixer_control(level, -9.),
         Err(DeliveryError::Rejected(_))
     ));
-    run.set_dynamic_mixer_automation(level, None).unwrap();
+    // Deletion succeeded, but handback is incomplete. The original
+    // Subchannel may still be muted. Reopening must stop before prepare.
+    let mut publish_gates = |run: &mut EngineSession, muted| {
+        if let Some(muted) = muted {
+            doc.submit(ProjectOperation::Mixer(doc.mixer_patch(
+                MixerEdit::SetChannelGates {
+                    target: level.target().owner.clone(),
+                    muted: Some(muted),
+                    solo: None,
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        }
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_gates(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+    };
+    assert_eq!(
+        publish_gates(&mut run, Some(true))
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        2
+    );
+    assert!(matches!(
+        publish_gates(&mut run, Some(false)),
+        Err(DeliveryError::InvalidInput(message)) if message.contains("prevents opening this gate")
+    ));
+    assert!(matches!(
+        run.set_dynamic_mixer_automation(level, None),
+        Err(DeliveryError::Fenced)
+    ));
+    let refreshed = run.confirmed_dynamic_routes().unwrap();
+    assert_eq!(refreshed[0].target(), level.target());
+    assert!(matches!(
+        run.write_dynamic_mixer_control(&refreshed[0], -9.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    run.set_dynamic_mixer_automation(&refreshed[0], None)
+        .unwrap();
+    // Re-submit the very same unmute now that restoration succeeded.
+    assert_eq!(
+        publish_gates(&mut run, None)
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        3
+    );
     run.stop().unwrap();
     let ops: Vec<_> = fs::read(trace)
         .unwrap()
         .into_iter()
-        .filter(|c| matches!(c, 0x27 | 0x21 | 0x22 | 0x4c))
+        .filter(|c| matches!(c, 0x27 | 0x21 | 0x22 | 0x48 | 0x49 | 0x4c))
         .collect();
-    assert_eq!(ops, [0x27, 0x21, 0x22, 0x4c, 0x4c]);
+    assert_eq!(
+        ops,
+        [
+            0x48, 0x49, 0x27, 0x21, 0x22, 0x4c, 0x48, 0x49, 0x4c, 0x48, 0x49
+        ]
+    );
     fs::remove_dir_all(&private.dir).unwrap();
 }

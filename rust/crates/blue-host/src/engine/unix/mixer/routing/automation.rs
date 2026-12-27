@@ -1,6 +1,7 @@
 //! One worker owns both the route locks and the ordinary automation budget.
 //! Channel names stay private even after a successful install.
 use super::{DynamicMixerKind, Peer, Session};
+use crate::engine::unix::automation::InstalledAutomations;
 use crate::engine::{AutomationUpdate, Curve, DeliveryError, DeliveryResult, DynamicMixerControl};
 use blue_data::project::DynamicMixerTarget;
 use std::time::Instant;
@@ -34,6 +35,36 @@ impl Lanes {
         {
             return Err(DeliveryError::Rejected(
                 "Release Mixer automation before changing its routing owner.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    // A completed curve still owns its final value. Conversely, if deletion
+    // succeeded but restoring the fixed value failed, only the lock remains.
+    pub(super) fn installed(
+        &self,
+        startup: &super::LiveMixerRoutingGraph,
+        catalog: &InstalledAutomations,
+    ) -> bool {
+        self.locked.iter().all(|held| {
+            self.channel(startup, held)
+                .is_ok_and(|name| catalog.contains(&name))
+        })
+    }
+
+    pub(super) fn require_matching(
+        &self,
+        required: &[DynamicMixerTarget],
+        startup: &super::LiveMixerRoutingGraph,
+        catalog: &InstalledAutomations,
+    ) -> DeliveryResult {
+        // confirm() keeps the locked targets unique. Exact membership in
+        // both directions also rules out a strict proposal omitting a lock.
+        self.require_retained(required)?;
+        if self.locked.len() != required.len() || !self.installed(startup, catalog) {
+            return Err(DeliveryError::Rejected(
+                "Confirm Mixer automation before changing its routing.".into(),
             ));
         }
         Ok(())
@@ -243,6 +274,71 @@ mod tests {
             lanes.channel(&graph, &send),
             Err(DeliveryError::Unsupported)
         ));
+    }
+
+    #[test]
+    fn a_route_requires_the_exact_locks_and_their_installed_definitions() {
+        let startup = LiveMixerRoutingGraph {
+            ingress_epoch: 1,
+            strips: vec![],
+            sends: vec![],
+            chains: vec![],
+        };
+        let mut catalog = InstalledAutomations::default();
+        let mut lanes = Lanes::new(true);
+        let send = lane(DynamicMixerKind::Send);
+        let pan = lane(DynamicMixerKind::Pan);
+        let required = [send.target().clone(), pan.target().clone()];
+        let curve = Curve {
+            kind: crate::engine::CurveKind::Linear,
+            resolution: "-1".into(),
+            points: vec![(0., 0.), (1., 1.)],
+        };
+        catalog.register(&[("blue_route_send_1024_42", &curve)], vec![1]);
+        assert!(
+            lanes
+                .require_matching(&required[..1], &startup, &catalog)
+                .is_err()
+        );
+        lanes.confirm(send, true, Ok(())).unwrap();
+        lanes
+            .require_matching(&required[..1], &startup, &catalog)
+            .unwrap();
+        assert!(
+            lanes
+                .require_matching(&required, &startup, &catalog)
+                .is_err()
+        );
+        lanes.confirm(pan.clone(), true, Ok(())).unwrap();
+        // The pan definition was deleted but the fixed value was refused.
+        assert!(
+            lanes
+                .confirm(pan, false, Err(DeliveryError::Fenced))
+                .is_err()
+        );
+        catalog.register(&[("blue_route_pan_3_41", &curve)], vec![2]);
+        assert!(!lanes.installed(&startup, &catalog));
+        assert!(
+            lanes
+                .require_matching(&required, &startup, &catalog)
+                .is_err()
+        );
+        catalog.register(&[("blue_route_pan_3_42", &curve)], vec![3]);
+        lanes
+            .require_matching(&required, &startup, &catalog)
+            .unwrap();
+        assert!(
+            lanes
+                .require_matching(&required[..1], &startup, &catalog)
+                .is_err()
+        );
+        assert!(lanes.require_matching(&[], &startup, &catalog).is_err());
+        lanes.supported = false;
+        assert!(
+            lanes
+                .require_matching(&required, &startup, &catalog)
+                .is_err()
+        );
     }
 
     #[test]

@@ -338,3 +338,120 @@ fn held_send_uses_the_running_clock_and_resumes_its_stored_amount() {
     sample(&mut audio, "manual", dry);
     audio.verify();
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn parallel_route_requires_a_confirmed_send_and_preserves_its_completed_curve() {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+    use blue_host::engine::{Curve, CurveKind};
+
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start(&doc, dry, false);
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let tap = add_send(&mut doc, &source.id, MixerTap::Pre, &room.id, 0.25);
+    audio.adopt(&doc, "manual Send", dry + 0.25);
+    let send = binding(&audio, &tap);
+    let id = send.target().parameter_id.clone();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let assignment = doc.automation_patch(
+        layer.clone(),
+        AutomationEdit::Assign {
+            owner: tap.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    doc.submit(ProjectOperation::Automation(assignment))
+        .unwrap()
+        .unwrap();
+    let publish = |audio: &mut Capture, doc: &ProjectDocument| {
+        let proposal = doc
+            .live_mixer_routing_with_automation(&audio.startup, &audio.plan)
+            .unwrap();
+        audio
+            .run
+            .publish_current_routing_and_effect(proposal, Arc::new(AtomicU32::new(doc.revision())))
+    };
+
+    // Identical wire graph, but no installation. Refusal must preserve the handle.
+    assert!(matches!(
+        publish(&mut audio, &doc),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let completed = |amount| Curve {
+        kind: CurveKind::Step,
+        resolution: "-1".into(),
+        points: vec![(0., 0.), (0.01, amount)],
+    };
+    audio
+        .run
+        .set_dynamic_mixer_automation(&send, Some(completed(0.5)))
+        .unwrap();
+    sample(&mut audio, "completed curve", dry + 0.5);
+    assert!(publish(&mut audio, &doc).unwrap().is_none());
+
+    // The token is unchanged but the destination is different.
+    let moved = edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: tap.clone(),
+            destination: master.id,
+        },
+    );
+    assert!(matches!(
+        publish(&mut audio, &doc),
+        Err(DeliveryError::Rejected(_))
+    ));
+    doc.replay(&moved.inverse).unwrap();
+    sample(&mut audio, "refused destination", dry + 0.5);
+
+    let parallel = add_send(&mut doc, &source.id, MixerTap::Post, &room.id, 0.125);
+    let applied = publish(&mut audio, &doc).unwrap().unwrap();
+    assert_eq!(applied.audible_revision, 2);
+    let both = dry * 1.125;
+    sample(&mut audio, "parallel Send", both + 0.5);
+    assert!(matches!(
+        audio.run.set_dynamic_mixer_automation(&send, None),
+        Err(DeliveryError::Fenced)
+    ));
+    let current = binding(&audio, &tap);
+    assert_eq!(send.target(), current.target());
+    assert!(matches!(
+        audio.run.write_dynamic_mixer_control(&current, 0.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    audio
+        .run
+        .set_dynamic_mixer_automation(&current, Some(completed(0.75)))
+        .unwrap();
+    sample(&mut audio, "updated curve", both + 0.75);
+    let sibling = binding(&audio, &parallel);
+    audio.run.write_dynamic_mixer_control(&sibling, 0.).unwrap();
+    sample(&mut audio, "manual sibling", dry + 0.75);
+    audio
+        .run
+        .write_dynamic_mixer_control(&sibling, 0.125)
+        .unwrap();
+
+    let removal = doc.automation_patch(layer, AutomationEdit::Remove { owner: tap, id });
+    doc.submit(ProjectOperation::Automation(removal))
+        .unwrap()
+        .unwrap();
+    // A strict candidate cannot omit a still-held control, even as a no-op.
+    let strict = doc.live_mixer_routing_update(&audio.startup).unwrap();
+    assert!(matches!(
+        audio
+            .run
+            .publish_current_routing_and_effect(strict, Arc::new(AtomicU32::new(doc.revision()))),
+        Err(DeliveryError::Rejected(_))
+    ));
+    sample(&mut audio, "still held", both + 0.75);
+    audio
+        .run
+        .set_dynamic_mixer_automation(&current, None)
+        .unwrap();
+    sample(&mut audio, "manual handback", both + 0.25);
+    audio.verify();
+}

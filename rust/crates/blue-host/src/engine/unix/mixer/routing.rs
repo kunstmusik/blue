@@ -425,7 +425,12 @@ impl Session {
                 }
                 if let Some(owners) = &self.startup.owners {
                     gates_only = candidate.gates_only();
-                    if gates_only && self.refusal != Refusal::None {
+                    if gates_only
+                        && (self.refusal != Refusal::None
+                            || !self
+                                .automation
+                                .installed(&self.startup.graph, &peer.automations))
+                    {
                         candidate.restrict_gate_openings();
                     }
                     let proposed = candidate
@@ -435,13 +440,27 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-                    // Automated publications require both site and engine
-                    // receipts. Until both are checked, keep them out of
-                    // ordinary admission, including wire-identical updates.
-                    if !gates_only && !proposed.required_automation().is_empty() {
-                        return Err(DeliveryError::Unsupported);
+                    // Gates reuse the confirmed graph. Its requirement list
+                    // can predate later assignments or releases. Only a full
+                    // proposal attests the current set of automated sites.
+                    if gates_only {
+                        self.automation.require_retained(proposed.controls())?;
+                    } else {
+                        let required = proposed.required_automation();
+                        self.automation.require_matching(
+                            required,
+                            &self.startup.graph,
+                            &peer.automations,
+                        )?;
+                        if required
+                            .iter()
+                            .any(|target| !proposed.retains_automation_site(owners, target))
+                        {
+                            return Err(DeliveryError::Rejected(
+                                "Release Mixer automation before moving its routing site.".into(),
+                            ));
+                        }
                     }
-                    self.automation.require_retained(proposed.controls())?;
                     next_owners = Some(Box::new(proposed));
                 } else {
                     candidate
