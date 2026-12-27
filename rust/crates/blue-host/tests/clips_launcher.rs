@@ -1268,6 +1268,7 @@ fn audio_bins_require_an_authorized_reader() {
     );
 }
 
+// This separate test crate shares the WAV fixture with the host unit tests.
 #[path = "fixtures/audio_bin.rs"]
 mod audio_bin;
 use audio_bin::stereo_take;

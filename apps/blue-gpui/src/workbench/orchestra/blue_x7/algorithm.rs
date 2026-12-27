@@ -8,7 +8,6 @@ use gpui_kit::{
     *,
 };
 
-#[path = "algorithm_data.rs"]
 mod data;
 
 const BOX: f32 = 11.;

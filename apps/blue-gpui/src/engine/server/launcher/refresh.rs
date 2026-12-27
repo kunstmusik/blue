@@ -860,5 +860,4 @@ fn check_limits(
 }
 
 #[cfg(test)]
-#[path = "refresh_tests.rs"]
 mod tests;

@@ -624,3 +624,11 @@ All six table entries also passed on the Ubuntu x86_64 host using its clean chec
 [GitHub Actions on e32039b50](https://github.com/kunstmusik/blue/actions/runs/52154085712) used ordinary CI, without these two additional lint flags. The three host MIDI jobs, Linux headless checks, portable parity and the macOS and Windows installers passed. The macOS GPUI job was cancelled. The configuration still includes the macOS desktop suite and simulated MIDI coverage. Windows runs full headless tests in addition to its focused checks. It had 46 headless failures, including differences in short and long Windows temp paths, and Clippy failures in `recents/storage.rs`, `recovery/cleanup.rs` and `project/playback.rs`. The Linux installer failed its isolated profile check after the AppImage probe. Linux compatibility did not run.
 
 Keep those CI failures separate from the lint trial. A local Linux trial and ordinary `-D warnings` builds cannot qualify the extra lints on CI. Run both additional flags on Linux and Windows CI, including the platform-specific code, and resolve diagnostics before adopting a permanent policy. Hardware MIDI and native audio qualification remain separate. No product, workflow, licensing or runtime changes.
+
+## Phase 299 Module paths and test fixtures
+
+The library publication conflict helper, BlueX7 algorithm diagram data and launcher refresh tests follow their module owners. The corresponding module names, visibility, existing source attribution and generated content are preserved. `blue-host` uses an explicit path for its shared audio fixture so library unit tests and separately compiled integration tests reference one source. No new production API or dependency.
+
+The diagram is now in `apps/blue-gpui/src/workbench/orchestra/blue_x7/algorithm/data.rs`. The earlier BlueX7 delivery records refer to its path at the time. The diagram and conflict helper moved byte for byte. The refresh suite adjusts one relative fixture path to reach the same file.
+
+All 2,856 desktop tests, including the same 190 ignored cases, matched by name before and after the moves. The focused host checks passed 7 unit and 11 enabled launcher integration tests. On macOS, `pnpm rust:ui:verify` passed 2,666 enabled tests, the build and Clippy. Lint, OpenSpec and whitespace checks passed. No hardware or cross-platform execution for this change.

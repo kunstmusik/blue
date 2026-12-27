@@ -1,6 +1,5 @@
 //! All user store writes go through a separate bounded host request. Removing a
 //! navigation tab may retire a read, but must not cancel a save in progress.
-#[path = "conflict.rs"]
 mod conflict;
 pub(super) use conflict::{Conflict, ConflictKind};
 

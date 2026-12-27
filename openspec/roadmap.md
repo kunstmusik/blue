@@ -630,7 +630,7 @@ Follow the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engine
 - **296.** [Routing gates](specs/csd-generation/evidence.md#phase-296-exact-routing-gate-consumption) require the exact enabled Send and strip count for the new graph and updates to a confirmed graph.
 - **297.** [BlueX7 generation checks](specs/csd-generation/evidence.md#phase-297-embedded-bluex7-voice-checks) cover the embedded voice, signature and actual generated adaptations alongside the TypeScript comparison.
 - **298.** [The Clippy trial](specs/rust-development/evidence.md#phase-298-platform-lint-trial) records Apple silicon and Linux scope. Run the extra flags in Linux and Windows CI before enforcement. Resolve the separate Windows desktop and Linux AppImage failures on `e32039b50`.
-- **299. Rust module paths.** Review the conflict helper, BlueX7 diagram data, launcher refresh tests and shared host audio fixture. Prefer normal paths. Explain real layout constraints and preserve generated references and integration coverage.
+- **299.** [Module locations](specs/rust-development/evidence.md#phase-299-module-paths-and-test-fixtures) follow Rust module lookup with one documented shared fixture exception.
 - **300. Test boundaries and lock recovery.** Review the remaining live engine tests by behavior. Preserve discovery, ignored cases and filters. [Phase 273.5](specs/rust-development/evidence.md#phase-2735-mixer-and-launcher-test-organization) already separated the Mixer and launcher suites. Document any justified recovery of a stateless media-folder lock and verify file revalidation and cleanup after interruption. Keep mutable state fail-closed.
 
 ### Dynamic Mixer parity after Phase 300

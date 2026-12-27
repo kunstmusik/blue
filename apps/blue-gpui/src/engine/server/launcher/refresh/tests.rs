@@ -1112,7 +1112,7 @@ fn piano_roll_edit_and_undo_refresh_only_the_sounding_bin() {
     use blue_data::project::PianoRollEdit;
 
     let mut doc = doc_with_clips(include_str!(
-        "../../../../../../rust/fixtures/clip-source-piano-roll.blue"
+        "../../../../../../../rust/fixtures/clip-source-piano-roll.blue"
     ));
     let check = |doc: &ProjectDocument| {
         let diagnostics = doc.check_clip_playback("second", Some("two")).unwrap();

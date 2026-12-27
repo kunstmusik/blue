@@ -1,5 +1,6 @@
 //! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
+// Unit tests use the same WAV bytes as the Clips launcher integration test.
 #[cfg(test)]
 #[path = "../tests/fixtures/audio_bin.rs"]
 mod audio_bin;
