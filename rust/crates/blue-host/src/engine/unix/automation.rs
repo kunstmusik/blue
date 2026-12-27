@@ -1,4 +1,4 @@
-//! Installed automation updates using the ordinary engine's MIT v2 contract.
+//! Installed automation updates using the engine's MIT v2 contract.
 //! Startup validates the complete ID reply before installing channel bindings.
 //! One worker owns the catalog, the REQ connection and its pass.
 use super::{EngineError, Peer, Request, protocol};
@@ -7,6 +7,16 @@ use std::{
     collections::{HashMap, HashSet},
     time::Instant,
 };
+
+// Protocol admission already requires exact decimals and batch automation.
+// Older peers can drain a queued preview after installing a constant curve.
+// They retain manual routing. Require explicit automation support on shared
+// playback while preserving the existing ordinary Score capability contract.
+pub(super) fn supports_route_automation(has: impl Fn(&str) -> bool, shared: bool) -> bool {
+    has("live-mixer-route-automation-v1")
+        && has("live-mixer-route-automation-handoff-v1")
+        && (!shared || has("automation-v1"))
+}
 
 struct Definition {
     id: u32,
@@ -141,12 +151,29 @@ impl Peer<'_> {
         entries: &[AutomationUpdate],
         deadline: Instant,
     ) -> DeliveryResult {
-        // A shared schedule installs its definitions with its Score.
-        if self.scheduled.is_some()
-            || self.stock.is_some()
-            || self.clips.is_some()
-            || self.track_media.is_some()
-        {
+        // Compiled channels of a shared launcher are never installable here.
+        if self.clips.is_some() {
+            return Err(DeliveryError::Unsupported);
+        }
+        self.install_automations(entries, deadline)
+    }
+
+    // Called only after the routing session has checked the current handle
+    // and constructed a private name from its slot and incarnation.
+    pub(super) fn create_route_automation(
+        &mut self,
+        entry: AutomationUpdate,
+        deadline: Instant,
+    ) -> DeliveryResult {
+        self.install_automations(&[entry], deadline)
+    }
+
+    fn install_automations(
+        &mut self,
+        entries: &[AutomationUpdate],
+        deadline: Instant,
+    ) -> DeliveryResult {
+        if self.scheduled.is_some() || self.stock.is_some() || self.track_media.is_some() {
             return Err(DeliveryError::Unsupported);
         }
         self.automations.validate_new(entries)?;
@@ -245,6 +272,27 @@ fn automation_failure(error: EngineError) -> DeliveryError {
 mod tests {
     use super::*;
     use crate::engine::CurveKind;
+
+    #[test]
+    fn shared_route_automation_requires_each_feature_without_changing_ordinary_admission() {
+        let required = [
+            "automation-v1",
+            "live-mixer-route-automation-v1",
+            "live-mixer-route-automation-handoff-v1",
+        ];
+        assert!(supports_route_automation(
+            |name| required.contains(&name),
+            true
+        ));
+        for missing in required {
+            let has = |name: &str| required.contains(&name) && name != missing;
+            assert!(!supports_route_automation(has, true));
+            assert_eq!(
+                supports_route_automation(has, false),
+                missing == "automation-v1"
+            );
+        }
+    }
 
     fn curve(points: usize) -> Curve {
         Curve {

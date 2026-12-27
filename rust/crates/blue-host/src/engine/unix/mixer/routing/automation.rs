@@ -2,7 +2,9 @@
 //! Channel names stay private even after a successful install.
 use super::{DynamicMixerKind, Peer, Session};
 use crate::engine::unix::automation::InstalledAutomations;
-use crate::engine::{AutomationUpdate, Curve, DeliveryError, DeliveryResult, DynamicMixerControl};
+use crate::engine::{
+    AutomationUpdate, Curve, CurveKind, DeliveryError, DeliveryResult, DynamicMixerControl,
+};
 use blue_data::project::DynamicMixerTarget;
 use std::time::Instant;
 
@@ -149,6 +151,36 @@ fn validate_route_curve(target: &DynamicMixerTarget, curve: &Curve) -> DeliveryR
     Ok(())
 }
 
+// A parked shared transport evaluates exactly beat zero, where Blue uses
+// the first point. If the last point is also at zero the engine caches that
+// first value as complete. Give the final value its own positive hold so
+// every positive beat takes the last value, including after a rewind.
+fn prepare_route_curve(
+    target: &DynamicMixerTarget,
+    mut curve: Curve,
+    shared: bool,
+) -> Result<Curve, DeliveryError> {
+    validate_route_curve(target, &curve)?;
+    if shared
+        && let [(_, first), .., (_, last)] = curve.points.as_slice()
+        && first.to_bits() != last.to_bits()
+        && curve.points.iter().all(|&(time, _)| time == 0.)
+    {
+        // Reuse an interior duplicate if possible. Never reduce the point
+        // count or evade the catalog's aggregate budget and shape checks.
+        let value = *last;
+        curve.kind = CurveKind::Step;
+        let count = curve.points.len();
+        if count == 2 {
+            curve.points.push((1., value));
+        } else {
+            curve.points[count - 2] = (0., value);
+            curve.points[count - 1] = (1., value);
+        }
+    }
+    Ok(curve)
+}
+
 impl Session {
     fn automate(
         &mut self,
@@ -160,15 +192,18 @@ impl Session {
         let kind = self.confirmed_kind(&control)?;
         let channel = self.automation.channel(&self.startup.graph, &control)?;
         let target = control.target();
+        if peer.clips.is_some() && target.kind == DynamicMixerKind::Pan {
+            return Err(DeliveryError::Unsupported);
+        }
         let assigned = curve.is_some();
         let result = if let Some(curve) = curve {
-            validate_route_curve(target, &curve)?;
+            let curve = prepare_route_curve(target, curve, peer.clips.is_some())?;
             let installed = peer.automations.contains(&channel);
             let entry = AutomationUpdate { channel, curve };
             if installed {
                 peer.update_automations(&[entry], deadline)
             } else {
-                peer.create_automations(&[entry], deadline)
+                peer.create_route_automation(entry, deadline)
             }
         } else {
             if !self.automation.owns(&control) {
@@ -231,6 +266,47 @@ mod tests {
             curve.points[0].0 = 0.;
             curve.resolution = "0.6".into();
             assert!(validate_route_curve(control.target(), &curve).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_zero_beat_duplicates_hold_the_last_value_only_after_transport_advances() {
+        let send = lane(DynamicMixerKind::Send);
+        let prepare = |kind, points, shared| {
+            prepare_route_curve(
+                send.target(),
+                Curve {
+                    kind,
+                    resolution: "-1".into(),
+                    points,
+                },
+                shared,
+            )
+        };
+        for kind in [CurveKind::Step, CurveKind::Linear, CurveKind::Exponential] {
+            let points = vec![(0., 0.125), (-0., 0.75)];
+            let ordinary = prepare(kind, points.clone(), false).unwrap();
+            assert_eq!(ordinary.points, points);
+            assert_eq!(ordinary.kind, kind);
+            let shared = prepare(kind, points, true).unwrap();
+            assert_eq!(shared.kind, CurveKind::Step);
+            assert_eq!(shared.points, [(0., 0.125), (0., 0.75), (1., 0.75)]);
+            let later = vec![(0., 0.125), (0., 0.75), (0.5, 0.25)];
+            let unchanged = prepare(kind, later.clone(), true).unwrap();
+            assert_eq!(unchanged.points, later);
+            assert_eq!(unchanged.kind, kind);
+        }
+        let max = crate::engine::protocol::MAX_POINTS;
+        let mut full = vec![(0., 0.5); max];
+        full[max - 1].1 = 0.75;
+        let hold = prepare(CurveKind::Linear, full, true).unwrap();
+        assert_eq!(hold.points.len(), max);
+        assert_eq!(&hold.points[max - 2..], &[(0., 0.75), (1., 0.75)]);
+        let invalid = vec![(0., 0.1), (0., 1.1), (0., 0.2)];
+        assert!(prepare(CurveKind::Linear, invalid, true).is_err());
+        for malformed in [vec![(0., 0.1)], vec![(0., 0.1), (1., 0.5), (0., 0.2)]] {
+            let wire = prepare(CurveKind::Linear, malformed, true).unwrap();
+            assert!(crate::engine::protocol::validate_curve("test", &wire).is_err());
         }
     }
 

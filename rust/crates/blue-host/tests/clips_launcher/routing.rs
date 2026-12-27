@@ -4,7 +4,7 @@ use blue_data::project::{MixerEdit, MixerTap, ProjectOperation};
 use blue_host::engine::EngineError;
 use std::sync::{Arc, atomic::AtomicU32};
 
-fn study() -> ProjectDocument {
+fn study_xml() -> String {
     let mixer = include_str!("../../../../fixtures/automation-gain.blue")
         .split_once("<mixer>")
         .unwrap()
@@ -12,14 +12,18 @@ fn study() -> ProjectDocument {
         .split_once("</mixer>")
         .unwrap()
         .0;
-    let xml = include_str!("../fixtures/clips-launcher.blue")
+    include_str!("../fixtures/clips-launcher.blue")
         .replace("outs aTone, aTone", "blueMixerOut aTone, aTone * 0.5")
         .replace(
             "</arrangement>",
             &format!("</arrangement><mixer panningEnabled=\"false\">{mixer}</mixer>"),
         )
         .replace("3.9 220 0.12", "15.9 220 0.12")
-        .replacen("<subjectiveDuration>4", "<subjectiveDuration>16", 1);
+        .replacen("<subjectiveDuration>4", "<subjectiveDuration>16", 1)
+}
+
+fn study() -> ProjectDocument {
+    let xml = study_xml();
     let mut doc = ProjectDocument::default();
     let loaded = doc.load_xml(&xml, "launcher.blue", "routing");
     assert!(loaded.ok, "{loaded:?}");
@@ -573,4 +577,212 @@ fn held_clip_stereo_insert_follows_send_order_bypass_and_removal_history() {
             from = settled + width;
         }
     }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn shared_send_follows_project_beats_through_score_join_park_relaunch_and_handback() {
+    use blue_data::project::DynamicMixerKind;
+    use blue_host::engine::{Curve, CurveKind};
+
+    // A later Score event permits a real join without adding a second
+    // oscillator inside the measurement windows.
+    let xml = study_xml().replace("t 0 240", "t 0 120").replace(
+        r#"<track name="Second" uniqueId="second"/>"#,
+        r#"<track name="Second" uniqueId="second">
+        <soundObject type="blue.soundObject.GenericScore">
+            <startTime>0</startTime><subjectiveDuration>16</subjectiveDuration>
+            <timeBehavior>2</timeBehavior><score>i1 8 2 550 0.12</score>
+        </soundObject></track>"#,
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "clock.blue", "clock").ok);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    assert_eq!(score.tempo[0].bpm, 120.);
+    let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let root = Capture::new();
+    let mut session = EngineSession::prepare_clips_with_routing(
+        root.config("clock.pcm"),
+        &score,
+        &plan,
+        &startup,
+        1,
+        None,
+    )
+    .unwrap();
+    let owner = session.launch_name().to_owned();
+    let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let launch = |session: &mut EngineSession| {
+        let ticket = session
+            .reserve_clips(
+                &[ClipLaunch {
+                    track_key: low.track_key,
+                    instance_id: low.instance_id,
+                    entry: ClipEntry::FromStart,
+                }],
+                ClipGrid::Immediate,
+                true,
+            )
+            .unwrap();
+        let effect = applied(session, ticket);
+        assert_eq!(effect.receipt.crossing.unwrap().beat, 0.);
+        frame(&effect)
+    };
+
+    apply_edit(&mut doc, MixerEdit::AddSubchannel {});
+    adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        1,
+    );
+    let original = session.confirmed_dynamic_routes().unwrap();
+    let [old_level] = &*original else {
+        panic!("expected a single Subchannel level")
+    };
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    apply_edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap: MixerTap::Post,
+            destination: room.id,
+        },
+    );
+    adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        2,
+    );
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    let control = |kind| controls.iter().find(|c| c.target().kind == kind).unwrap();
+    let send = control(DynamicMixerKind::Send);
+    let level = control(DynamicMixerKind::Level);
+    let curve = |points| Curve {
+        kind: CurveKind::Step,
+        resolution: "-1".into(),
+        points,
+    };
+    assert_eq!(old_level.target(), level.target());
+    assert!(matches!(
+        session.set_dynamic_mixer_automation(old_level, Some(curve(vec![(0., -6.), (1., -6.)]))),
+        Err(DeliveryError::Fenced)
+    ));
+    session
+        .set_dynamic_mixer_automation(
+            send,
+            Some(curve(vec![
+                (0., 0.125),
+                (0.5, 0.75),
+                (1.25, 0.375),
+                (2., 0.625),
+            ])),
+        )
+        .unwrap();
+    // Beat zero lasts many blocks while parked. Playback must advance
+    // from the first point to the last duplicate on its first positive beat.
+    session
+        .set_dynamic_mixer_automation(level, Some(curve(vec![(0., -18.), (0., -6.)])))
+        .unwrap();
+    let parked = session.clips_state().unwrap();
+    assert_eq!(parked.beat, 0.);
+    assert_eq!(parked.transport, ScheduledTransport::Parked);
+    // Let elapsed engine time diverge from the transport before launching.
+    let still = state_after(&mut session, parked.frame + 16_000);
+    assert_eq!(still.beat, parked.beat);
+    let start = launch(&mut session);
+    let before = state_after(&mut session, start + 18_000);
+    assert!(!before.score_participating);
+    let ticket = session.play_shared_score().unwrap();
+    let join = applied(&mut session, ticket);
+    assert_eq!(join.releases, 0);
+    assert_eq!(join.receipt.run_token, before.run_token);
+    let joined = state_after(&mut session, start + 58_000);
+    assert!(joined.score_participating);
+    let track = joined
+        .tracks
+        .iter()
+        .find(|t| t.track_key == low.track_key)
+        .unwrap();
+    assert_eq!(track.source, ClipSource::Clip(low.instance_id));
+    let (phase, _) = track.phase_frames.unwrap();
+    assert!((phase - (joined.frame - start) as f64).abs() <= BLOCK as f64);
+
+    let pause = session.pause_shared_score(joined.run_token).unwrap();
+    let paused = applied(&mut session, pause);
+    let quiet = frame(&paused);
+    let frozen = state_after(&mut session, quiet + 8_000);
+    assert_eq!(frozen.transport, ScheduledTransport::Paused);
+    assert_eq!(frozen.beat, paused.receipt.crossing.unwrap().beat);
+    let park = session.park_shared_score(frozen.run_token).unwrap();
+    let parked = frame(&applied(&mut session, park));
+    assert_eq!(
+        state_after(&mut session, parked + 8_000).transport,
+        ScheduledTransport::Parked
+    );
+
+    // Parking retains the stopped position. Relaunch rewinds through
+    // zero, then holds the new final value on positive beats.
+    session
+        .set_dynamic_mixer_automation(
+            level,
+            Some(Curve {
+                kind: CurveKind::Exponential,
+                resolution: "-1".into(),
+                points: vec![(0., -18.), (0., -3.)],
+            }),
+        )
+        .unwrap();
+    let installed = session.clips_state().unwrap();
+    assert_eq!(
+        state_after(&mut session, installed.frame + 8_000).beat,
+        installed.beat
+    );
+    let again = launch(&mut session);
+    state_after(&mut session, again + 18_000);
+    session
+        .set_dynamic_mixer_automation(send, Some(curve(vec![(0., 0.25), (1., 0.25)])))
+        .unwrap();
+    let edited = session.clips_state().unwrap().frame;
+    state_after(&mut session, edited + 8_000);
+    session.set_dynamic_mixer_automation(send, None).unwrap();
+    let released = session.clips_state().unwrap().frame;
+    state_after(&mut session, released + 8_000);
+    session.set_dynamic_mixer_automation(level, None).unwrap();
+    let manual = session.clips_state().unwrap().frame;
+    state_after(&mut session, manual + 8_000);
+    assert_eq!(session.launch_name(), owner);
+    session.stop().unwrap();
+
+    let pcm = mono(&root.0.join("clock.pcm"));
+    let db = |d: f64| 10_f64.powf(d / 20.);
+    let check = |frame, expected: f64| {
+        let actual = gain(&pcm, frame, 220.) / (0.12 * db(-6.));
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "frame {frame}: {actual} expected {expected}"
+        );
+    };
+    // At 120 BPM the boundaries are 12000, 30000 and 48000 frames.
+    for (offset, amount) in [
+        (4_800, 0.125),
+        (14_400, 0.75),
+        (24_000, 0.75),
+        (36_000, 0.375),
+        (52_800, 0.625),
+    ] {
+        check(start + offset, 1. + amount * db(-6.));
+        if offset < 18_000 {
+            check(again + offset, 1. + amount * db(-3.));
+        }
+    }
+    check(quiet + 4_800, 0.);
+    check(parked + 4_800, 0.);
+    check(edited + 4_800, 1. + 0.25 * db(-3.));
+    check(released + 4_800, 1. + send.target().amount * db(-3.));
+    check(
+        manual + 4_800,
+        1. + send.target().amount * db(level.target().amount),
+    );
 }

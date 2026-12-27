@@ -1938,8 +1938,9 @@ impl EngineSession {
     }
 
     /// Install or replace an elapsed-time curve on a confirmed, noncompiled
-    /// route of an ordinary Score. Curves must start at zero elapsed seconds
-    /// and use continuous resolution ("-1"). None releases the curve and restores the
+    /// route. Times are elapsed seconds for ordinary Score and project beats
+    /// for shared Score and Clips (Send and Subchannel level only). Curves
+    /// start at zero and use continuous resolution ("-1"). None restores the
     /// stored amount. A refused restore keeps the lane locked for retry.
     /// Submit in document order. A handle identifies an endpoint, not an
     /// edit revision. Refresh handles after a routing publication.

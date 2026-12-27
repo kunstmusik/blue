@@ -1192,7 +1192,14 @@ impl<'a> Peer<'a> {
         let live_mixer = matches!(preparation, Some(Preparation::LiveMixer(_)));
         let live_routing = matches!(preparation, Some(Preparation::LiveRouting(_)));
         let shared = preparation.is_some() && !live_mixer && !live_routing;
-        if live_routing
+        let routed_clips = matches!(
+            preparation,
+            Some(Preparation::Clips {
+                routing: Some(_),
+                ..
+            })
+        );
+        if (live_routing || routed_clips)
             && program
                 .channels
                 .iter()
@@ -1202,13 +1209,6 @@ impl<'a> Peer<'a> {
                 "Compiled controls cannot claim private Mixer routing names.".into(),
             ));
         }
-        let routed_clips = matches!(
-            preparation,
-            Some(Preparation::Clips {
-                routing: Some(_),
-                ..
-            })
-        );
         if (live_routing || routed_clips)
             && (!has("qualified-live-mixer-start-v1")
                 || !has("live-mixer-v2")
@@ -1284,6 +1284,7 @@ impl<'a> Peer<'a> {
                 deadline,
             )?;
         }
+        let route_automation = automation::supports_route_automation(has, routed_clips);
         let writer = self.private.writer;
         let mut create = writer.to_vec();
         create.extend_from_slice(self.private.name.as_bytes());
@@ -1359,7 +1360,9 @@ impl<'a> Peer<'a> {
                     self.publish_initial_clips(session, payload, deadline)?;
                     let state = self.state(deadline)?;
                     match routing {
-                        Some(startup) => self.admit_routing(*startup, state, false, deadline),
+                        Some(startup) => {
+                            self.admit_routing(*startup, state, route_automation, deadline)
+                        }
                         None => Ok(state),
                     }
                 });
@@ -1413,15 +1416,9 @@ impl<'a> Peer<'a> {
         }
         match layout {
             Some(Preparation::LiveMixer(startup)) => self.admit_mixer(startup, state, deadline),
-            Some(Preparation::LiveRouting(startup)) => self.admit_routing(
-                startup,
-                state,
-                // Older peers can drain a queued preview after installing a
-                // constant curve, silently discarding its only write.
-                has("live-mixer-route-automation-v1")
-                    && has("live-mixer-route-automation-handoff-v1"),
-                deadline,
-            ),
+            Some(Preparation::LiveRouting(startup)) => {
+                self.admit_routing(startup, state, route_automation, deadline)
+            }
             _ => Ok(state),
         }
     }
