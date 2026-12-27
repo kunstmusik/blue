@@ -1,0 +1,481 @@
+//! A Send created after Play has no compiled channel. Only the worker's
+//! receipt can lend its pass-local control to one Score automation edit.
+use super::{
+    Arc, BTreeMap, Delivery, DeliveryError, DynamicMixerControl, EngineLiveState, Live, Queue,
+    Write, automation::Group, mixer::Mailbox,
+};
+use blue_data::project::{DynamicMixerKind, DynamicMixerTarget, EngineAutomation};
+use blue_host::engine::Curve;
+
+use blue_data::project::{MixerTap, ProjectDocument};
+
+#[derive(Clone, Debug, PartialEq)]
+struct Site {
+    channel: String,
+    tap: MixerTap,
+    index: usize,
+    destination: String,
+}
+
+impl Site {
+    fn resolve(doc: &ProjectDocument, target: &DynamicMixerTarget) -> Option<Self> {
+        for channel in doc.mixer_snapshot().channels {
+            for (tap, entries) in [(MixerTap::Pre, channel.pre), (MixerTap::Post, channel.post)] {
+                for (index, entry) in entries.into_iter().enumerate() {
+                    if entry.id == target.owner {
+                        let send = entry.send?;
+                        return Some(Self {
+                            channel: channel.id,
+                            tap,
+                            index,
+                            destination: send.destination?,
+                        });
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+pub(super) struct Change {
+    pub(super) epoch: u64,
+    revision: u32,
+    target: DynamicMixerTarget,
+    site: Site,
+    topology: Arc<()>,
+    definition: Option<EngineAutomation>,
+    needs_owner: bool,
+}
+
+// Keep the most recent queued or in-flight author until its receipt. A
+// sibling refusal can suspend previews before the first assignment lands.
+struct Reservation {
+    revision: u32,
+    topology: Arc<()>,
+    target: DynamicMixerTarget,
+    site: Site,
+    assigning: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Lanes {
+    // A gate refreshes the host handles but cannot grant a new endpoint.
+    // Keep active automation authority independent of manual preview eligibility.
+    topology: Arc<()>,
+    pub(super) topology_pending: bool,
+    handles: Option<Arc<[DynamicMixerControl]>>,
+    known: Vec<DynamicMixerTarget>,
+    restricted: bool,
+    awaiting_gate: bool,
+    released: Group,
+    pending: BTreeMap<String, Reservation>,
+    active: BTreeMap<String, (DynamicMixerTarget, Site)>,
+}
+
+impl Lanes {
+    pub(super) fn restrict(&mut self) {
+        self.restricted = true;
+        self.released.clear();
+    }
+
+    pub(super) fn receipt(
+        &mut self,
+        gate: bool,
+        fresh: bool,
+        handles: Option<Arc<[DynamicMixerControl]>>,
+    ) {
+        if handles.is_none() {
+            // A refusal gives no preview authority. Keep an existing lane
+            // identifiable for a later successful gate-only confirmation.
+            self.restrict();
+            self.known
+                .retain(|t| self.active.contains_key(&t.parameter_id));
+            self.awaiting_gate = gate;
+            if !gate {
+                self.topology = Arc::new(());
+            }
+            return;
+        }
+        let targets = handles
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.target().clone())
+            .collect();
+        self.refresh(gate, fresh, targets);
+        self.handles = handles;
+    }
+
+    pub(super) fn refresh(&mut self, gate: bool, fresh: bool, targets: Vec<DynamicMixerTarget>) {
+        self.awaiting_gate = false;
+        if gate {
+            self.known.retain(|t| targets.contains(t));
+        } else {
+            self.topology = Arc::new(());
+            self.known = targets
+                .into_iter()
+                .filter(|t| t.kind == DynamicMixerKind::Send)
+                .collect();
+            self.released.clear();
+            self.restricted = !fresh;
+        }
+    }
+
+    pub(super) fn released(&self, owner: &str, id: &str) -> Option<&DynamicMixerControl> {
+        if !self.released.contains(id) {
+            return None;
+        }
+        self.handles.as_ref()?.iter().find(|c| {
+            let target = c.target();
+            target.owner == owner && target.parameter_id == id && self.known.contains(target)
+        })
+    }
+
+    pub(super) fn locked(&self, id: &str) -> bool {
+        self.pending.contains_key(id) || self.active.contains_key(id)
+    }
+
+    pub(super) fn reserve(&mut self, change: &Change) {
+        self.pending.insert(
+            change.target.parameter_id.clone(),
+            Reservation {
+                revision: change.revision,
+                topology: change.topology.clone(),
+                target: change.target.clone(),
+                site: change.site.clone(),
+                assigning: change.definition.is_some(),
+            },
+        );
+    }
+
+    fn owns(&self, target: &DynamicMixerTarget, site: &Site) -> Result<bool, DeliveryError> {
+        match self.active.get(&target.parameter_id) {
+            Some((old, path)) if old != target || path != site => Err(DeliveryError::Fenced),
+            Some(_) => Ok(true),
+            None => Ok(false),
+        }
+    }
+
+    fn complete(&mut self, change: &Change, accepted: bool, fresh: bool) {
+        let id = &change.target.parameter_id;
+        if self
+            .pending
+            .get(id)
+            .is_some_and(|p| p.revision == change.revision)
+        {
+            self.pending.remove(id);
+        }
+        if !accepted {
+            return;
+        }
+        if change.definition.is_some() {
+            self.released.remove(id);
+            self.active
+                .insert(id.clone(), (change.target.clone(), change.site.clone()));
+        } else if self.active.remove(id).is_some() && fresh && self.restricted {
+            self.released.insert(id.clone());
+        }
+    }
+}
+
+impl Live {
+    pub(super) fn send_automation(
+        &self,
+        next: &EngineLiveState,
+        owners: &Group,
+        doc: &ProjectDocument,
+    ) -> Result<Option<Change>, String> {
+        if owners.len() != 1 {
+            return Ok(None);
+        }
+        let (target, topology, retained, needs_owner) = {
+            let desired = self.queue.desired()?;
+            let lanes = &desired.send_lanes;
+            if desired.epoch != self.epoch
+                || lanes.topology_pending
+                || desired.shared_routes.is_some()
+                || !matches!(desired.mixer, Mailbox::Active(_))
+            {
+                return Ok(None);
+            }
+            let mut targets = lanes
+                .known
+                .iter()
+                .filter(|t| owners.contains(&t.parameter_id));
+            let Some(target) = targets.next() else {
+                return Ok(None);
+            };
+            let id = &target.parameter_id;
+            let active = lanes.active.get(id);
+            let pending = lanes.pending.get(id);
+            if targets.next().is_some()
+                || pending.is_some_and(|p| {
+                    !Arc::ptr_eq(&p.topology, &lanes.topology) || &p.target != target
+                })
+                || active.is_some_and(|(old, _)| old != target)
+            {
+                return Ok(None);
+            }
+            let retained = pending
+                .map(|p| &p.site)
+                .or_else(|| active.map(|(_, site)| site));
+            if lanes.restricted && retained.is_none() && !lanes.released.contains(id) {
+                return Ok(None);
+            }
+            (
+                target.clone(),
+                lanes.topology.clone(),
+                retained.cloned(),
+                pending.map_or(active.is_some(), |p| p.assigning),
+            )
+        };
+        let Some(site) = Site::resolve(doc, &target) else {
+            return Ok(None);
+        };
+        if retained.is_some_and(|path| path != site) {
+            return Ok(None);
+        }
+        // A rejected projection remains a normal deferred automation edit.
+        // It must not invalidate handles for other confirmed routes.
+        // Undo of a failed release re-enables a disabled authored lane,
+        // even when the host still reserves its control. Only a retained
+        // writer can recover from a stale preceding route projection.
+        let projection = match self.state.dynamic_automation_to(next, &target) {
+            Err(blue_data::project::LiveControlError::StateUnavailable) => {
+                return Err(self.queue.fail());
+            }
+            Err(_) if needs_owner => self.state.retained_dynamic_automation_to(next, &target),
+            result => result,
+        };
+        let definition = match self.queue.projection(projection) {
+            Ok(definition) => definition,
+            Err(_) => {
+                self.queue.check()?;
+                return Ok(None);
+            }
+        };
+        Ok(Some(Change {
+            epoch: self.epoch,
+            revision: doc.revision(),
+            target,
+            topology,
+            site,
+            definition,
+            needs_owner,
+        }))
+    }
+}
+
+impl Delivery {
+    pub(super) fn deliver_send_automation(
+        &mut self,
+        queue: &Queue,
+        change: Change,
+        send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
+    ) -> Result<(), String> {
+        let epoch = change.epoch;
+        let revision = change.revision;
+        let target = &change.target;
+        let definition = &change.definition;
+        let mut attempted = false;
+        let id = &target.parameter_id;
+        let assign = definition.is_some();
+        let (current, switching, active) = {
+            let desired = queue.desired()?;
+            if desired.epoch != epoch {
+                return Ok(());
+            }
+            (
+                matches!(desired.mixer, Mailbox::Active(_))
+                    && !desired.send_lanes.awaiting_gate
+                    && Arc::ptr_eq(&desired.send_lanes.topology, &change.topology)
+                    && desired.send_lanes.known.contains(target),
+                desired.pending_switch.is_some(),
+                desired.send_lanes.owns(target, &change.site),
+            )
+        };
+        let outcome = if !current || active.is_err() {
+            Err(DeliveryError::Fenced)
+        } else if !assign && matches!(active, Ok(false)) {
+            // Undo after a rejected assignment has nothing to delete.
+            Ok(())
+        } else if change.needs_owner && matches!(active, Ok(false)) {
+            // A queued curve edit cannot create a lane after its assignment failed.
+            Err(DeliveryError::Fenced)
+        } else if switching
+            || self.pending_restore
+            || self.awaiting_automation_value()
+            || !self.declined.is_empty()
+            || self.held_back
+        {
+            Err(DeliveryError::Rejected(
+                "Mixer control changes are not confirmed.".into(),
+            ))
+        } else if assign && self.deferred.iter().any(|group| group.contains(id)) {
+            Err(DeliveryError::Rejected(
+                "A previous multi-line change must be applied together.".into(),
+            ))
+        } else {
+            // The model admits only the canonical continuous Send domain.
+            let curve = definition
+                .as_ref()
+                .map(|value| Curve::projected(value, "-1"));
+            attempted = true;
+            send(Write::SendAutomation(target.clone(), curve))
+        };
+        if let Err(error @ DeliveryError::Unresolved(_)) = &outcome {
+            return Err(error.to_string());
+        }
+        let mut desired = queue.desired()?;
+        if desired.epoch != epoch {
+            return Ok(());
+        }
+        let fresh = revision >= desired.dynamic_floor;
+        desired.send_lanes.complete(&change, outcome.is_ok(), fresh);
+        if let Err(error) = outcome {
+            if attempted && !assign && matches!(active, Ok(true)) {
+                // Deletion may have landed even if the fixed amount did not.
+                self.failed_send_releases.insert(id.clone());
+            }
+            desired.notice = Some(format!(
+                "Send automation at revision {revision} was deferred. It is saved and is heard on the next Play. {error}"
+            ));
+        } else {
+            self.failed_send_releases.remove(id);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(incarnation: u64) -> DynamicMixerTarget {
+        DynamicMixerTarget {
+            owner: "send".into(),
+            parameter_id: "amount".into(),
+            token: 2,
+            incarnation,
+            amount: 0.25,
+            kind: DynamicMixerKind::Send,
+        }
+    }
+
+    fn change(lanes: &Lanes, revision: u32, assign: bool) -> Change {
+        Change {
+            epoch: 0,
+            revision,
+            needs_owner: false,
+            topology: lanes.topology.clone(),
+            target: target(1),
+            site: Site {
+                channel: "source".into(),
+                tap: MixerTap::Pre,
+                index: 0,
+                destination: "room".into(),
+            },
+            definition: assign.then(|| EngineAutomation {
+                curve: blue_data::project::EngineCurve::Linear,
+                points: vec![(0., 0.5), (1., 0.5)],
+            }),
+        }
+    }
+
+    #[test]
+    fn manual_input_waits_for_the_latest_receipt_and_a_failed_release_keeps_its_owner() {
+        let mut lanes = Lanes::default();
+        let assign = change(&lanes, 1, true);
+        let release = change(&lanes, 2, false);
+        let latest = change(&lanes, 3, true);
+        lanes.reserve(&latest);
+        lanes.complete(&assign, true, true);
+        lanes.complete(&release, true, true);
+        assert!(lanes.locked("amount"));
+        lanes.complete(&latest, true, true);
+        let retry = change(&lanes, 4, false);
+        lanes.complete(&retry, false, true);
+        assert!(lanes.locked("amount"));
+        assert!(lanes.owns(&target(1), &retry.site).unwrap());
+        assert!(lanes.owns(&target(2), &retry.site).is_err());
+        let mut moved = retry.site.clone();
+        moved.destination = "different".into();
+        assert!(lanes.owns(&target(1), &moved).is_err());
+        lanes.complete(&retry, true, true);
+        assert!(!lanes.locked("amount"));
+    }
+
+    #[test]
+    fn a_retired_pass_cannot_lend_its_lane_to_the_next_pass() {
+        let queue = Queue::default();
+        let assign = change(&queue.desired().unwrap().send_lanes, 1, true);
+        queue
+            .desired()
+            .unwrap()
+            .send_lanes
+            .complete(&assign, true, true);
+        queue.finish_pass().unwrap();
+        assert!(!queue.desired().unwrap().send_lanes.locked("amount"));
+    }
+
+    #[test]
+    fn queued_move_cannot_install_a_refused_assignment_and_release_is_a_no_op() {
+        let queue = Queue::default();
+        let mut delivery = Delivery::default();
+        let (assign, mut movement, release) = {
+            let mut state = queue.desired().unwrap();
+            state.mixer = Mailbox::Active(None);
+            let lanes = &mut state.send_lanes;
+            lanes.refresh(false, true, vec![target(1)]);
+            let assign = change(lanes, 1, true);
+            let movement = change(lanes, 2, true);
+            let release = change(lanes, 3, false);
+            lanes.reserve(&release);
+            (assign, movement, release)
+        };
+        movement.needs_owner = true;
+        delivery
+            .deliver_send_automation(&queue, assign, &mut |_| {
+                Err(DeliveryError::Rejected("refused".into()))
+            })
+            .unwrap();
+        for edit in [movement, release] {
+            delivery
+                .deliver_send_automation(&queue, edit, &mut |_| panic!("no sounding owner"))
+                .unwrap();
+        }
+        assert!(!queue.desired().unwrap().send_lanes.locked("amount"));
+        assert!(!delivery.blocks_opening());
+    }
+
+    #[test]
+    fn blocked_switch_or_stale_release_preserves_only_the_affected_lane() {
+        for refusal in 0..3 {
+            let queue = Queue::default();
+            let mut delivery = Delivery::default();
+            let release = {
+                let mut state = queue.desired().unwrap();
+                state.mixer = Mailbox::Active(None);
+                let lanes = &mut state.send_lanes;
+                lanes.refresh(false, true, vec![target(1)]);
+                let assign = change(lanes, 1, true);
+                lanes.complete(&assign, true, true);
+                let release = change(lanes, 2, false);
+                lanes.reserve(&release);
+                match refusal {
+                    0 => state.pending_switch = Some(2),
+                    1 => lanes.refresh(true, true, vec![target(2)]),
+                    _ => lanes.refresh(false, true, vec![target(1)]),
+                }
+                release
+            };
+            delivery
+                .deliver_send_automation(&queue, release, &mut |_| panic!("unconfirmed endpoint"))
+                .unwrap();
+            assert!(queue.desired().unwrap().send_lanes.locked("amount"));
+            assert!(!delivery.blocks_opening());
+            assert!(queue.take_notice().unwrap().contains("deferred"));
+        }
+    }
+}

@@ -481,3 +481,158 @@ fn dynamic_return_meters_track_stereo_pcm_clear_removal_and_restore_at_both_scal
 
 mod cold_inserts;
 mod warm_transfers;
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn held_score_follows_new_send_automation_and_history() {
+    use blue_data::project::AutomationEdit;
+    const STEP: f64 = 0.5;
+    let source = gain(-6.);
+    let room = gain(-9.);
+    let mix = |amount| (source + amount) * room;
+    let scales = [
+        1.,
+        source,
+        source,
+        source,
+        mix(0.),
+        mix(1.),
+        mix(0.25),
+        mix(0.5),   // Transient Send preview, restored on assignment.
+        mix(0.25),  // Assign a one-point hold.
+        mix(0.375), // A ramp ending at second 2 is already past its end.
+        mix(0.75),
+        mix(0.375),
+        mix(0.75), // Move, undo, redo.
+        0.,
+        mix(0.75), // Gate-only receipts refresh the same owner.
+        mix(0.25),
+        mix(0.75),
+        mix(0.25),  // Release, undo, redo.
+        mix(0.625), // Manual input resumes on the confirmed release.
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("send-automation.pcm"));
+    let mut history = ProjectHistory::new(study());
+    let doc = history.document();
+    let request = play_as_workbench(
+        &mut player,
+        doc,
+        PlaybackSnapshot::for_test(doc.clone(), false),
+    );
+    assert_dynamic(&request);
+    let mut run = None;
+    let mut stage = 0;
+    let mut preview: Option<crate::engine::Preview> = None;
+    let stereo = perform_stereo(&mut player, request, |player, elapsed| {
+        if stage + 1 == scales.len() || elapsed < STEP * (stage + 1) as f64 {
+            return;
+        }
+        let server = player.server.as_ref().unwrap();
+        let token = server.token();
+        let (first, epoch) = run.get_or_insert_with(|| (token.clone(), server.latest.epoch));
+        assert!(Arc::ptr_eq(first, &token));
+        assert_eq!(*epoch, server.latest.epoch);
+        let doc = history.document();
+        let channels = doc.mixer_snapshot().channels;
+        let ids = || {
+            let send = &channels[0].pre[0];
+            (
+                send.id.clone(),
+                send.send.as_ref().unwrap().parameter_id.clone(),
+            )
+        };
+        let targets = |value| {
+            let (owner, id) = ids();
+            vec![(owner, id, value)]
+        };
+        match stage {
+            0..=5 => step(&mut history, stage),
+            6 | 17 => {
+                let lease = player
+                    .preview(doc.document_id(), doc.revision(), targets(0.25))
+                    .expect("manual Send lease");
+                assert!(lease.update(targets(if stage == 6 { 0.5 } else { 0.625 })));
+                preview = Some(lease);
+            }
+            7..=9 | 14 => {
+                let (owner, id) = ids();
+                let edit = match stage {
+                    7 => AutomationEdit::Assign {
+                        owner,
+                        id,
+                        enable: true,
+                    },
+                    8 => AutomationEdit::InsertPoint {
+                        owner,
+                        id,
+                        index: 1,
+                        time: 2.,
+                        value: 0.375,
+                    },
+                    9 => AutomationEdit::MovePoint {
+                        owner,
+                        id,
+                        index: 1,
+                        time: 2.,
+                        value: 0.75,
+                    },
+                    _ => AutomationEdit::Remove { owner, id },
+                };
+                let label = edit.label();
+                let patch =
+                    doc.automation_patch(doc.automation_snapshot().layers[0].id.clone(), edit);
+                history
+                    .perform(ProjectOperation::Automation(patch), label, &[], None)
+                    .unwrap()
+                    .unwrap();
+            }
+            10 | 11 | 15 | 16 => {
+                history.travel(matches!(stage, 11 | 16)).unwrap().unwrap();
+            }
+            12 | 13 => {
+                let edit = MixerEdit::SetChannelGates {
+                    target: channels[1].id.clone(),
+                    muted: Some(stage == 12),
+                    solo: None,
+                };
+                let label = edit.label();
+                history
+                    .perform(
+                        ProjectOperation::Mixer(doc.mixer_patch(edit)),
+                        label,
+                        &[],
+                        None,
+                    )
+                    .unwrap()
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        if !matches!(stage, 6 | 17) {
+            let kind = history.live_change(matches!(stage, 10 | 15)).unwrap();
+            let doc = history.document();
+            let notice = player.reconcile(Some((doc, kind)));
+            assert_eq!(notice, None, "stage {stage}: {}", player.messages());
+            if stage == 7 {
+                assert!(!preview.take().unwrap().update(targets(1.)));
+            }
+            if matches!(stage, 7..=13 | 15) {
+                assert!(
+                    player
+                        .preview(doc.document_id(), doc.revision(), targets(0.5))
+                        .is_none()
+                );
+            }
+        }
+        stage += 1;
+    });
+    assert_eq!(stage + 1, scales.len());
+    let messages = player.messages().to_lowercase();
+    assert!(
+        !messages.contains("next play") && !messages.contains("deferred"),
+        "{messages}"
+    );
+    verify_windows(&stereo, &scales, STEP, 0.3125);
+}

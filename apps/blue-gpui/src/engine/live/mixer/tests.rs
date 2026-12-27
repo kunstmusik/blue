@@ -2,6 +2,7 @@ mod cold_inserts;
 mod dynamic;
 mod gain_automation;
 mod return_removal;
+mod send_automation;
 mod warm_transfers;
 use super::*;
 use blue_data::project::{EffectEdit, LiveEdit, MixerEdit, MixerTap, ProjectOperation};
@@ -1496,7 +1497,7 @@ fn a_gain_write_never_passes_an_earlier_route_change() {
         .filter_map(|edit| match edit {
             Pending::Routing(update) => Some(update.document.revision()),
             Pending::Controls(_) => Some(0),
-            Pending::Automation(..) => None,
+            Pending::Automation(..) | Pending::SendAutomation(_) => None,
         })
         .collect();
     let write = order.iter().position(|&step| step == 0).unwrap();
@@ -2785,7 +2786,7 @@ impl Pass {
                     sent.rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
                     sent.gate = update.gate;
                 }
-                Pending::Automation(..) => {}
+                Pending::Automation(..) | Pending::SendAutomation(_) => {}
             }
         }
         sent

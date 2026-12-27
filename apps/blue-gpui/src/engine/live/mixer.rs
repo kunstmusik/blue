@@ -608,6 +608,9 @@ impl super::Desired {
         fence.store(document.revision(), Ordering::Release);
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
         self.dynamic_pending |= layout.is_dynamic();
+        if layout.is_dynamic() && !decision.as_ref().is_some_and(|c| c.gates_only()) {
+            self.send_lanes.topology_pending = true;
+        }
         // Dynamic barriers each own their fence through delivery. A queued
         // restoration can change inserts after an earlier move succeeds,
         // even if it matches today's receipt. Gate-only barriers cannot.
@@ -1090,7 +1093,7 @@ impl Queue {
         log: &Log,
     ) -> Result<(), DeliveryError> {
         let layout = update.layout.clone();
-        let mut gates_only = false;
+        let mut gates_only = update.decision.as_ref().is_some_and(|c| c.gates_only());
         let revision = update.document.revision();
         let mut confirmed_controls = None;
         let mut adoption = None;
@@ -1114,6 +1117,13 @@ impl Queue {
                 if adoption.is_some() {
                     state.dynamic_adoption = adoption;
                 }
+                let fresh = revision >= state.dynamic_floor;
+                state
+                    .send_lanes
+                    .receipt(gates_only, fresh, confirmed_controls.clone());
+                state.send_lanes.topology_pending = state.pending.iter().any(|p| {
+                    matches!(p, Pending::Routing(r) if !r.decision.as_ref().is_some_and(|c| c.gates_only()))
+                });
                 if revision >= state.dynamic_floor
                     && (!gates_only || state.dynamic_controls.is_some())
                 {

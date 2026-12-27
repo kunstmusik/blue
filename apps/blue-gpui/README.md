@@ -1347,7 +1347,15 @@ amount and curve on a new manual parameter. Cut is unavailable. A copied send
 follows a renamed Subchannel. Copy again if that Subchannel was removed and replaced.
 If a source strip started routed stereo Score playback with just one eligible Send,
 move it between Pre and Post on that strip to hear the change as you play.
-Replay to hear a new Send or a transfer to another strip.
+On a supported stereo Score with dynamic routing, add a Send during playback
+and wait for the new routing to take effect. You can assign Score automation
+to that Send and edit its points while the note continues. The curve follows
+the current playhead. Remove the assignment to hear the stored amount and
+regain manual control. Undo and Redo follow the same changes.
+
+This works for one new Send at a time with a compatible engine. While that
+curve is active, changes requiring a new routing graph can wait for the next
+Play. Restart playback to hear deferred changes, including on older engines.
 
 Click the output under a strip to choose a
 Subchannel or Master. A warning marks an unresolved or ambiguous destination.
