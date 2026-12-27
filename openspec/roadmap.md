@@ -626,7 +626,7 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 
 Follow the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-audit) with individually reviewed changes. Keep prior evidence and distinguish defensive hardening from observed failures.
 
-- **295. Linked Mixer edit atomicity.** Validate the full ordered plan and every affected owner or stage the operation as a whole. Inject a bad second step after a valid first one on edit and replay. Preserve XML, keys, revision, selection, dirty state and redo after rejection. Acquire both names before a linked group rename and restore both original names on Undo.
+- **295.** [Linked edits](specs/project-editing/evidence.md#phase-295-atomic-linked-mixer-edits) stage the channel list with its Arrangement or Track owner. A rejected step leaves Undo and Redo available.
 - **296. Mixer gate ordering.** Reject both missing and extra gates before publishing. Verify enabled Pre and Post Sends in order before each output through Master. Include disabled Sends, distinct Solo paths, diagnostics and fallback.
 - **297. Embedded BlueX7 voice.** Exercise the exact body, ordered signature, adaptation, release, algorithm, pitch envelope and output substitutions. Keep the asset digest and TypeScript comparison.
 - **298. Clippy qualification.** Trial `undocumented_unsafe_blocks` and `dbg_macro` on both workspaces including platform feature paths. Check Linux and Windows in authorized CI before adopting a permanent policy. Retain the existing macOS desktop suite and simulated CoreMIDI coverage. Keep hardware results separate.

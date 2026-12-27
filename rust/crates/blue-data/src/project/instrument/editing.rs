@@ -491,8 +491,15 @@ impl ProjectDocument {
             ),
         };
         let previous_order = (sort || order.is_some()).then(|| Arc::from(index.assignments()));
-        let (restore, key, kind) = restore.swap(project, index)?;
-        let channels = linked::swap(changes, project, index)?;
+        let ((restore, key, kind), channels) = if changes.is_empty() {
+            (restore.swap(project, index)?, Vec::new())
+        } else {
+            linked::atomic(project, index, |project, index| {
+                let assignment = restore.swap(project, index)?;
+                let channels = linked::swap(changes, project, index)?;
+                Ok((assignment, channels))
+            })?
+        };
         if sort {
             let mut slots: Vec<_> = (0..project.assignment.0.len()).collect();
             slots.sort_by(|&a, &b| compare(&project.assignment.0[a], &project.assignment.0[b]));

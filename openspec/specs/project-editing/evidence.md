@@ -979,3 +979,13 @@ At `a4997b267` Rust could reorder entries and move Sends to another chain, but i
 ## Phase 269 Mixer history classification
 
 The exhaustive `mixer_live_classes` suite exercises each Mixer operation and its inverse and redo. A distinct structural classification keeps additions, moves and removals eligible on the new routing companion without upgrading unrelated compiled work. The desktop still requires replay on fixed layouts. The command and capture tests in [Score routing](../desktop-workbench/evidence.md#phase-269-score-routing-commands) distinguish authored identity from physical route lifetimes. No serialization changes.
+
+## Phase 295 Atomic linked Mixer edits
+
+Phase 217 identified a failure inside a malformed linked edit, without a known public way to produce the malformed plan. `mixer/linked.rs` stages the ordered plan, the affected owner and the runtime index before publishing any of them. Arrangement and Track removals use that boundary for nonempty channel plans. Existing compound operations reuse it. Unlinked edits keep their prior paths. The index retains the same monotonic allocator. This costs a temporary project and index copy, in addition to any desktop history staging. History still retains compact inverses. Peak cost on large linked projects has not been measured.
+
+The new tests inject a stale channel step after a real first change. They compare XML, runtime targets, the Mixer snapshot, keyed timeline, revision and history position across failed edits, failed Undo and failed Redo. Fixtures include an automation reference and interleaved Track and Clip ownership. The linked rename code already resolves both owners before swapping either name. Coverage checks rejection with a missing target and Undo with two distinct original names. No XML or history protocol changes. Original Rust work under the existing licenses.
+
+After review the test also submits a fresh failing edit against the current revision with Redo pending, then exercises the original Redo. The desktop test checks selection, undo-to-clean and Redo on an ambiguous real Track association. The fault injection is confined to the portable tests.
+
+On macOS, `pnpm rust:verify` passed across native, Node WASM and Chromium WASM. The three rejection tests, 34 Arrangement and Score layout tests and the desktop session check passed. `pnpm rust:ui:verify` passed 2,666 enabled tests, with 190 opt-ins excluded. Lint, strict OpenSpec and whitespace checks passed. No Linux or Windows rerun for this increment.

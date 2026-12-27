@@ -43,12 +43,34 @@ pub(in crate::project) enum ChannelChange {
     RestoreLines(LayerLines),
 }
 
-/// Apply in order and return the changes that reverse them.
+#[cfg(test)]
+mod tests;
+
+/// Stage the whole owner edit, including any steps before or after the
+/// channel plan. Cloned indexes share the monotonic identity allocator.
+/// Only the compact inverse leaves the transaction.
+pub(in crate::project) fn atomic<T>(
+    project: &mut BlueData,
+    index: &mut IdentityIndex,
+    edit: impl FnOnce(&mut BlueData, &mut IdentityIndex) -> Result<T, EditError>,
+) -> Result<T, EditError> {
+    let mut candidate = project.clone();
+    let mut keys = index.clone();
+    let result = edit(&mut candidate, &mut keys)?;
+    *project = candidate;
+    *index = keys;
+    Ok(result)
+}
+
+/// Apply in order and return the changes that reverse them. Nonempty
+/// plans run inside the owner's atomic edit, never on published state.
 pub(in crate::project) fn swap(
     changes: Vec<ChannelChange>,
     project: &mut BlueData,
     index: &mut IdentityIndex,
 ) -> Result<Vec<ChannelChange>, EditError> {
+    #[cfg(test)]
+    let changes = tests::inject_stale_step(changes);
     let mut inverse = changes
         .into_iter()
         .map(|change| change.swap(project, index))

@@ -962,6 +962,55 @@ mod tests {
     }
 
     #[test]
+    fn rejected_linked_group_removal_keeps_the_selection_savepoint_and_redo() {
+        use blue_data::project::{EditError, StructureEdit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracks.blue");
+        let source = include_str!("../../../../rust/fixtures/mixer-track-audio-interleaved.blue")
+            .replace("</channelListGroups>", r#"<channelList listName="Duplicate" association="track-audio"/></channelListGroups>"#);
+        fs::write(&path, source).unwrap();
+        let mut session = ProjectSession::open(path, true, None, None);
+        let initial = base(&session);
+        let selected = vec![initial.target.clone().unwrap()];
+        assert_eq!(selected[0], session.targets[0].id);
+        session.selected = selected.clone();
+        let saved = session.history().unwrap().state();
+        session
+            .execute(text(&initial, "Edited"), None, || {})
+            .unwrap();
+        let edited = session.history().unwrap().state();
+        session.execute(Edit::Undo, None, || {}).unwrap();
+        let history = session.history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.state(), saved);
+        assert_eq!(history.redo_label(), Some("Rename project"));
+        let position = history.position();
+        let doc = history.document();
+        let revision = doc.revision();
+        let before = xml(&session);
+        let group = doc.keyed_score_timeline()[0].key.to_opaque_id();
+        let patch = doc.structure_patch(StructureEdit::RemoveGroup { group });
+        let edit = Edit::Operation(ProjectOperation::Structure(patch), "Remove Group", None);
+        assert!(matches!(
+            session.execute(edit, None, || panic!("reconciled a rejected removal")),
+            Err(CommandError::Edit(EditError::InvalidMixerGroupAssociation))
+        ));
+        let history = session.history().unwrap();
+        assert!(history.position() == position);
+        assert!(!history.dirty());
+        assert_eq!(history.state(), saved);
+        assert_eq!(history.document().revision(), revision);
+        assert_eq!(history.redo_label(), Some("Rename project"));
+        assert_eq!(xml(&session), before);
+        assert_eq!(session.selected, selected);
+        session.execute(Edit::Redo, None, || {}).unwrap();
+        assert_eq!(session.history().unwrap().state(), edited);
+        assert!(session.history().unwrap().dirty());
+        assert_eq!(session.selected, selected);
+    }
+
+    #[test]
     fn rejected_or_unchanged_drafts_preserve_redo_and_skip_playback() {
         use blue_data::project::{EditError, ProjectCodeField};
         let dir = tempfile::tempdir().unwrap();

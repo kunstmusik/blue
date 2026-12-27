@@ -325,7 +325,11 @@ impl Layout<'_> {
     fn remove_group(&mut self, target: &str) -> Result<Transition, EditError> {
         let (key, slot) = self.group(target)?;
         let removal = self.plan_removal(&[key])?;
-        self.detach_group(key, slot, removal)
+        if removal.is_empty() {
+            self.detach_group(key, slot, removal)
+        } else {
+            self.atomic(|candidate| candidate.detach_group(key, slot, removal))
+        }
     }
 
     fn detach_group(
@@ -355,23 +359,17 @@ impl Layout<'_> {
         ))
     }
 
-    // Stage the multi-splice on a private candidate so no failure during
-    // mixer reconciliation can publish a partial edit. History keeps only
-    // detached rows, channels and displaced automation.
     fn atomic<T>(
         &mut self,
         edit: impl FnOnce(&mut Layout<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        let mut project = self.project.clone();
-        let mut index = self.index.clone();
-        let value = edit(&mut Layout {
-            document: self.document,
-            project: &mut project,
-            index: &mut index,
-        })?;
-        *self.project = project;
-        *self.index = index;
-        Ok(value)
+        linked::atomic(self.project, self.index, |project, index| {
+            edit(&mut Layout {
+                document: self.document,
+                project,
+                index,
+            })
+        })
     }
 
     fn remove_layers(
@@ -437,7 +435,11 @@ impl Layout<'_> {
     fn remove_layer(&mut self, target: &str) -> Result<Transition, EditError> {
         let (key, parent, slot) = self.layer(target)?;
         let removal = self.plan_removal(&[key])?;
-        self.detach_layer(key, parent, slot, removal)
+        if removal.is_empty() {
+            self.detach_layer(key, parent, slot, removal)
+        } else {
+            self.atomic(|candidate| candidate.detach_layer(key, parent, slot, removal))
+        }
     }
 
     fn detach_layer(
@@ -758,6 +760,23 @@ impl Layout<'_> {
     }
 
     fn restore(&mut self, detached: &DetachedLayout) -> Result<Option<Transition>, EditError> {
+        // A multi-row restore already stages the entire batch. A single
+        // linked row also needs to keep its channels private until the
+        // parent, keys and Clip cells have all been restored.
+        match &detached.0 {
+            Detached::Group { channels, .. } | Detached::Layer { channels, .. }
+                if !channels.is_empty() =>
+            {
+                self.atomic(|candidate| candidate.restore_layout(detached))
+            }
+            _ => self.restore_layout(detached),
+        }
+    }
+
+    fn restore_layout(
+        &mut self,
+        detached: &DetachedLayout,
+    ) -> Result<Option<Transition>, EditError> {
         match &detached.0 {
             Detached::Layers {
                 rows,
@@ -766,7 +785,7 @@ impl Layout<'_> {
             } => self.atomic(|candidate| {
                 linked::swap(channels.clone(), candidate.project, candidate.index)?;
                 for row in rows.iter().rev() {
-                    candidate.restore(row)?;
+                    candidate.restore_layout(row)?;
                 }
                 Ok(Some((
                     StructureAction::Edit(redo.clone()),
