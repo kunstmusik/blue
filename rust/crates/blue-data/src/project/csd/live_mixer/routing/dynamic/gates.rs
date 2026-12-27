@@ -132,3 +132,40 @@ fn retained_runtime_return_never_borrows_a_replacement_switch() {
     retained.resolve_dynamic(&confirmed, 256, 1024).unwrap();
     assert_eq!(retained.graph(), muted.graph());
 }
+
+#[test]
+fn gate_order_refuses_short_or_surplus_confirmed_updates_atomically() {
+    let doc = load();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let owners = startup.dynamic_owners().unwrap();
+    let before = owners.confirmed.as_ref();
+    let channels: Vec<_> = doc
+        .project()
+        .unwrap()
+        .mixer
+        .channels()
+        .map(|(_, c)| c)
+        .collect();
+    // One active Post Send followed by four strip outputs. Use a different
+    // gate image to make partial updates to the confirmed mix observable.
+    let apply = |count| {
+        before.clone().apply_gates(
+            resolve_routes(&channels),
+            vec![0],
+            vec![0; count],
+            false,
+            GatePolicy::Only,
+        )
+    };
+    for count in [0, 1, 4, 6] {
+        let failure = apply(count).unwrap_err();
+        assert_eq!(failure.path, "/blueData/mixer");
+        assert_eq!(failure.message, gate_mismatch().message);
+        assert_eq!(before.graph, startup.graph);
+    }
+    let next = apply(5).unwrap();
+    assert!(next.graph.strips.iter().all(|s| s.gate == 0.));
+    assert!(next.graph.sends.iter().all(|s| s.gate == 0.));
+    assert_eq!(before.graph, startup.graph);
+}

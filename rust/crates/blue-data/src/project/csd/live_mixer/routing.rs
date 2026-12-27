@@ -10,7 +10,7 @@ use crate::project::{
     editing::identity::NodeId,
     mixer::{
         Channel, Entry, LEVEL_INDEX, Mixer, MixerChannelSlot, Send as MixerSend, bus_alias,
-        gates::{compute_for_channels, destination, resolve_routes, target_name},
+        gates::{ChannelRoutes, compute_for_channels, destination, resolve_routes, target_name},
     },
     xml::number,
 };
@@ -1737,7 +1737,28 @@ fn project_graph(
     }
     let ordered: Vec<_> = channels.iter().map(|(_, channel)| *channel).collect();
     let routes = resolve_routes(&ordered);
-    let mut gates = compute_for_channels(&ordered, &routes).gates.into_iter();
+    let gates = compute_for_channels(&ordered, &routes).gates;
+    graph_from_gates(channels, routes, dynamic, mixer.panning, qualified, gates)
+}
+
+fn gate_mismatch() -> CompileError {
+    error("Mixer gates do not match the enabled Sends and strip outputs.")
+}
+
+// The gate policy emits only enabled Sends (Pre then Post), followed
+// by each strip's output. Even terminal Master consumes an output gate.
+fn graph_from_gates(
+    channels: Vec<(MixerChannelSlot, &Channel)>,
+    routes: Vec<ChannelRoutes>,
+    dynamic: bool,
+    panning: bool,
+    qualified: &[&Entry],
+    gates: Vec<u8>,
+) -> Result<LiveMixerRoutingGraph, CompileError> {
+    if channels.len() != routes.len() {
+        return Err(gate_mismatch());
+    }
+    let mut gates = gates.into_iter();
     let names: HashMap<_, _> = channels
         .iter()
         .enumerate()
@@ -1780,7 +1801,7 @@ fn project_graph(
                         enabled: send.enabled,
                         amount: send.level,
                         gate: if send.enabled {
-                            f64::from(gates.next().unwrap())
+                            f64::from(gates.next().ok_or_else(gate_mismatch)?)
                         } else {
                             0.0
                         },
@@ -1804,13 +1825,16 @@ fn project_graph(
             level_db: channel.values[LEVEL_INDEX],
             // A panned pass starts without Subchannels. Compiled source and
             // Master panners keep their existing Csound channel owners.
-            pan: if dynamic && mixer.panning && role == 1 {
+            pan: if dynamic && panning && role == 1 {
                 channel.values[BALANCE_INDEX]
             } else {
                 0.
             },
-            gate: f64::from(gates.next().unwrap()),
+            gate: f64::from(gates.next().ok_or_else(gate_mismatch)?),
         });
+    }
+    if gates.next().is_some() {
+        return Err(gate_mismatch());
     }
     if !graph.valid_dense_layout(dynamic) {
         return Err(error(
@@ -2260,3 +2284,6 @@ fn startup_csd(
 
 #[cfg(test)]
 mod projection_tests;
+
+#[cfg(test)]
+mod gate_order;

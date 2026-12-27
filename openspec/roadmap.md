@@ -627,7 +627,7 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 Follow the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-audit) with individually reviewed changes. Keep prior evidence and distinguish defensive hardening from observed failures.
 
 - **295.** [Linked edits](specs/project-editing/evidence.md#phase-295-atomic-linked-mixer-edits) stage the channel list with its Arrangement or Track owner. A rejected step leaves Undo and Redo available.
-- **296. Mixer gate ordering.** Reject both missing and extra gates before publishing. Verify enabled Pre and Post Sends in order before each output through Master. Include disabled Sends, distinct Solo paths, diagnostics and fallback.
+- **296.** [Routing gates](specs/csd-generation/evidence.md#phase-296-exact-routing-gate-consumption) require the exact enabled Send and strip count for the new graph and updates to a confirmed graph.
 - **297. Embedded BlueX7 voice.** Exercise the exact body, ordered signature, adaptation, release, algorithm, pitch envelope and output substitutions. Keep the asset digest and TypeScript comparison.
 - **298. Clippy qualification.** Trial `undocumented_unsafe_blocks` and `dbg_macro` on both workspaces including platform feature paths. Check Linux and Windows in authorized CI before adopting a permanent policy. Retain the existing macOS desktop suite and simulated CoreMIDI coverage. Keep hardware results separate.
 - **299. Rust module paths.** Review the conflict helper, BlueX7 diagram data, launcher refresh tests and shared host audio fixture. Prefer normal paths. Explain real layout constraints and preserve generated references and integration coverage.

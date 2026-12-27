@@ -1404,3 +1404,17 @@ The portable model SHALL prepare the qualified manual Subchannel Pre stereo dela
 
 - **WHEN** a later proposal changes the incoming Send or substitutes an unqualified processor
 - **THEN** a valid destination change preserves the delay’s identity and an unsupported processor cannot borrow that identity
+
+### Requirement: Exact consumption of routed Mixer gates
+
+The routing projection SHALL consume exactly the supplied enabled Send and output gates in the order used by the project Mixer.
+
+#### Scenario: Distinguish paths
+
+- **WHEN** a mixture of enabled and disabled Pre and Post Sends is projected under Solo
+- **THEN** the enabled Sends precede the owning output and the terminal Master consumes the final output gate
+
+#### Scenario: Reject a size mismatch
+
+- **WHEN** a supplied gate list is too short or too long
+- **THEN** preparation returns a diagnostic and cannot publish an incomplete or misaligned candidate

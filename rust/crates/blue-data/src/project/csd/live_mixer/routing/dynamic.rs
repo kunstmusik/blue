@@ -2,10 +2,7 @@
 //! As in Electron's live-routing-reconciliation.ts, startup slots are reserved
 //! for the entire performance and current slots through the next receipt.
 use super::*;
-use crate::project::{
-    BlueData,
-    mixer::{compiled_writer_targets, gates::ChannelRoutes},
-};
+use crate::project::{BlueData, mixer::compiled_writer_targets};
 
 mod cold;
 pub(super) mod warm;
@@ -1197,19 +1194,33 @@ impl Confirmed {
                 }
             })
             .collect();
-        let mut values = compute_for_channels(&refs, &routes).gates.into_iter();
-        let mut enabled = enabled.into_iter();
+        let values = compute_for_channels(&refs, &routes).gates;
         // A rejected transfer must never be acknowledged via a gate-only
         // edit. Still allow a safety mute on the original signal path.
         let pending_move = !self.matches_warm(projection) || self.cold != projection.cold;
+        next.apply_gates(routes, enabled, values, pending_move, projection.gates)
+    }
+
+    // Consume only the detached proposal. A failure, even at Master,
+    // leaves the previously confirmed graph and switches intact.
+    fn apply_gates(
+        mut self,
+        routes: Vec<ChannelRoutes>,
+        enabled: Vec<usize>,
+        values: Vec<u8>,
+        pending_move: bool,
+        policy: GatePolicy,
+    ) -> Result<Self, CompileError> {
+        let graph = &mut self.graph;
+        if routes.len() != graph.strips.len() {
+            return Err(gate_mismatch());
+        }
+        let mut enabled = enabled.into_iter();
+        let mut values = values.into_iter();
         let mut tightened = false;
         let mut update = |gate: &mut f64| -> Result<(), CompileError> {
-            let value = f64::from(
-                values
-                    .next()
-                    .ok_or_else(|| error("Missing confirmed Mixer gate."))?,
-            );
-            if (pending_move || projection.gates == GatePolicy::NoOpenings) && value > *gate {
+            let value = f64::from(values.next().ok_or_else(gate_mismatch)?);
+            if (pending_move || policy == GatePolicy::NoOpenings) && value > *gate {
                 return Err(error("A pending Mixer change prevents opening this gate."));
             }
             tightened |= value < *gate;
@@ -1225,12 +1236,15 @@ impl Confirmed {
             }
             update(&mut strip.gate)?;
         }
+        if values.next().is_some() || enabled.next().is_some() {
+            return Err(gate_mismatch());
+        }
         if pending_move && !tightened {
             return Err(error(
                 "A pending Mixer delay change only permits closing existing gates.",
             ));
         }
-        Ok(next)
+        Ok(self)
     }
 }
 

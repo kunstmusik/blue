@@ -774,3 +774,11 @@ The compiler checks the stock call in the exact Subchannel Pre span. It retains 
 The tests in `shared_mixer_routing/delay.rs` first exposed a catalog mismatch. Binding the plan resolved the private effect key on a clone while the prepared Clip startup still carried the unbound gate. Both now use the verified catalog. Review also found that a bypass before admission could match the enabled startup. The startup check now requires the original state. After admission, toggling bypass keeps the same owner. The tests check the original site and generated opcode call, changed code, replacement, retarget, recovery and history. No new XML or asset contract, no external code or dependency.
 
 On macOS, all 44 shared routing model tests passed. The broader run passed 58 ordinary routing cases and 13 silent launcher routing cases. `pnpm rust:verify` covered native, Node WASM and Chromium WASM. The real engine cases are native only. Lint, strict OpenSpec and whitespace checks passed. Linux, Windows and hardware remain untested for this step.
+
+## Phase 296 Exact routing gate consumption
+
+The fixed and dynamic graph checks consume enabled Pre Sends, then enabled Post Sends, then the strip output for each strip through Master. Disabled Sends have no selection gate. Tests use distinct Solo paths and muted sources to distinguish positions. A missing gate now returns a compile diagnostic. A surplus cannot silently extend a graph. A failed update of a detached proposal leaves the confirmed state intact.
+
+These are injected invariant failures, without a known project that could produce them. Tests check the diagnostic and availability of ordinary compiled CSD. Inspection of `apps/blue-gpui/src/engine/live/mixer.rs` establishes the fallback path. No fault was injected in a running desktop application. The separate stock playback gate bank in `csd/playback/gates.rs` still defaults absent values to closed. The change applies only to routed graphs. No protocol, dependency or asset changes.
+
+On macOS, `pnpm rust:verify` passed across native, Node WASM and Chromium WASM. All three ordering and mismatch checks passed, with 58 ordinary and 51 shared routing cases. Separate silent captures covered 18 launcher routing cases with valid input. Lint, strict OpenSpec and whitespace checks passed. No Linux or Windows rerun for this increment.
