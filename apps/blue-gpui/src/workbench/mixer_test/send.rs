@@ -1,3 +1,4 @@
+mod saved_gesture;
 use super::*;
 use blue_data::project::{MixerEdit, MixerEntry, ProjectOperation};
 use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, MouseExitEvent, Pixels, Point, point, px};

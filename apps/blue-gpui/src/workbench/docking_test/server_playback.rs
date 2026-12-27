@@ -2,7 +2,7 @@
 //! Each Player gets a disposable capture, which selects the paced null backend.
 mod audition;
 mod blue_x7;
-mod clips;
+pub(in crate::workbench) mod clips;
 mod control_edits;
 mod live_cells;
 mod machines;

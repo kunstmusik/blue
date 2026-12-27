@@ -139,7 +139,11 @@ fn launch() -> LauncherCommand {
 }
 
 /// Drive until both Tracks report `clips` sounding bins, then let it settle.
-fn settle(player: &Entity<Player>, cx: &mut VisualTestContext, clips: usize) {
+pub(in crate::workbench) fn settle(
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+    clips: usize,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         drive(cx);
@@ -203,6 +207,13 @@ fn near(measured: f64, expected: f64, what: &str) {
 }
 
 fn dry_score_and_clips() -> String {
+    let notes: String = (0..64)
+        .map(|beat| format!("i1 {beat} 1 440 0.12\n"))
+        .collect();
+    dry_score_with_clips(&notes)
+}
+
+pub(in crate::workbench) fn dry_score_with_clips(notes: &str) -> String {
     // One 15-second note per Track, with no repeat during the measurements.
     let mixer = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
         .split_once("<mixer>")
@@ -223,9 +234,6 @@ fn dry_score_and_clips() -> String {
         )
         .replace("i1 0 3.9", "i1 0 60")
         .replace("60 440", "60 880");
-    let notes: String = (0..64)
-        .map(|beat| format!("i1 {beat} 1 440 0.12\n"))
-        .collect();
     xml.replace(
         r#"<track name="First" uniqueId="first"/>"#,
         &format!(r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
