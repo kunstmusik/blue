@@ -375,6 +375,100 @@ fn change_body(doc: &mut ProjectDocument, text: String) -> ProjectChange {
 }
 
 #[test]
+fn a_move_keeps_pending_assignment_text_private_and_scoped_to_one_revision() {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(FIXTURE, "study.blue", "project").ok);
+    let startup = doc.prepare_live_orchestra_with(true).unwrap();
+    let mut fork = doc.clone();
+    let original = startup.authored_body();
+    change_body(&mut doc, original.replace(", p4", ", p4 + 550"));
+    change_body(&mut fork, original.replace(", p4", ", p4 + 330"));
+    move_note(&mut doc, 11.);
+    move_note(&mut fork, 11.);
+    let moved = startup.note_move_score(&doc).unwrap();
+    let other = startup.note_move_score(&fork).unwrap();
+    assert!(moved.note_move_from(startup.score()).is_ok());
+    assert_eq!(moved.startup.csd_text, startup.score().startup.csd_text);
+    // A move at the same revision prepared without any pending body
+    // serializes exactly the same way, with no additional wire fields.
+    let mut plain = startup.score().clone();
+    plain.revision = moved.revision;
+    plain.events.clone_from(&moved.events);
+    let wire = serde_json::to_value(&moved).unwrap();
+    assert_eq!(wire, serde_json::to_value(&plain).unwrap());
+    assert!(wire.get("movedBody").is_none());
+    let candidate = doc.prepare_live_orchestra_with(true).unwrap();
+    startup.check_replacement(&candidate, &moved).unwrap();
+    assert!(candidate.matches_note_move_body(&moved));
+    assert!(!candidate.matches_note_move_body(&other));
+    assert!(
+        !doc.prepare_live_orchestra()
+            .unwrap()
+            .matches_note_move_body(&moved)
+    );
+    assert!(!candidate.matches_note_move_body(candidate.score()));
+    let mut stale = moved;
+    stale.revision += 1;
+    assert!(!candidate.matches_note_move_body(&stale));
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn an_applied_move_admits_only_its_pending_assignment_body_on_explicit_apply() {
+    use blue_host::engine::OrchestraApplied;
+
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(FIXTURE, "study.blue", "project").ok);
+    let plan = doc.prepare_live_orchestra_with(true).unwrap();
+    let root = CaptureDirectory::new();
+    let pcm = root.0.join("move-before-apply.pcm");
+    let mut session = EngineSession::start_live_orchestra(root.config(&pcm), &plan, 1).unwrap();
+    let before = wait_beat(&mut session, 1.);
+    let mut fork = doc.clone();
+    let original = plan.authored_body();
+    change_body(&mut doc, original.replace(", p4", ", p4 + 550"));
+    change_body(&mut fork, original.replace(", p4", ", p4 + 330"));
+    let stale = doc.prepare_live_orchestra_with(true).unwrap();
+    move_note(&mut doc, 11.);
+    move_note(&mut fork, 11.);
+    session
+        .publish_scheduled(plan.note_move_score(&doc).unwrap())
+        .unwrap();
+    for invalid in [
+        stale,
+        fork.prepare_live_orchestra_with(true).unwrap(),
+        doc.prepare_live_orchestra().unwrap(),
+    ] {
+        assert!(matches!(
+            session.replace_orchestra(invalid),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+    }
+    let moved = session.scheduled_state().unwrap();
+    assert_eq!(moved.applied_revision, doc.revision());
+    assert_eq!(moved.orchestra.unwrap().sounding_request, 0);
+    let desired = Arc::new(AtomicU32::new(doc.revision()));
+    let candidate = doc.prepare_live_orchestra_with(true).unwrap();
+    let (result, base) = session
+        .replace_orchestra_with_base(candidate.clone(), desired.clone())
+        .unwrap();
+    assert_eq!(base, 0);
+    let OrchestraApplied::Applied { request, .. } = result else {
+        panic!("The matching pending body did not apply");
+    };
+    assert_eq!(
+        session
+            .replace_orchestra_with_base(candidate, desired)
+            .unwrap(),
+        (OrchestraApplied::Unchanged, request)
+    );
+    let after = session.scheduled_state().unwrap();
+    assert_eq!(after.run_token, before.run_token);
+    assert_eq!(after.orchestra.unwrap().sounding_request, request);
+    session.stop().unwrap();
+}
+
+#[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
 fn live_orchestra_preserves_held_audio_and_recovers_from_refusal() {
     use blue_host::engine::OrchestraApplied;
@@ -398,11 +492,14 @@ fn live_orchestra_preserves_held_audio_and_recovers_from_refusal() {
     let bad = original.replace("aTone poscil", "aBad linseg 0, aEnv, 1\naTone poscil");
     let edit = change_body(&mut doc, bad);
     assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
-    let rejected = session.replace_orchestra(doc.prepare_live_orchestra().unwrap());
-    assert!(
-        matches!(rejected, Err(DeliveryError::Rejected(_))),
-        "{rejected:?}"
-    );
+    let bad_plan = doc.prepare_live_orchestra().unwrap();
+    for _ in 0..2 {
+        let rejected = session.replace_orchestra(bad_plan.clone());
+        assert!(
+            matches!(rejected, Err(DeliveryError::Rejected(_))),
+            "{rejected:?}"
+        );
+    }
     let ongoing = session.scheduled_state().unwrap();
     assert_eq!(ongoing.run_token, before.run_token);
     assert_eq!(ongoing.orchestra.unwrap().sounding_request, 0);
@@ -443,6 +540,9 @@ fn live_orchestra_preserves_held_audio_and_recovers_from_refusal() {
     else {
         panic!("The corrected body was not applied");
     };
+    // Two explicit refused attempts preceded this correction. Neither an
+    // obsolete request nor the note move sent a body to the performer.
+    assert_eq!(request, 3);
     assert_eq!(
         session.replace_orchestra(candidate).unwrap(),
         OrchestraApplied::Unchanged

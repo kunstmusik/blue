@@ -40,6 +40,7 @@ type RoutedValues = BTreeMap<u16, f64>;
 const RESTORE_LIMIT: u8 = 8;
 
 const DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play.";
+pub(super) const ORCHESTRA_PENDING: &str = "The instrument was edited in the project. The running pass keeps its current source until Apply to Audio or the next Play.";
 const UNCONFIRMED: &str = "The change was sent to the running pass. If the engine cannot take it, it is heard on the next Play.";
 const MACHINE_DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play. Apply to Audio in the Machine editor sends instrument changes now.";
 const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
@@ -767,11 +768,24 @@ impl Player {
             LiveEdit::Preference => LiveEdit::Stored,
             kind => kind,
         };
-        // A sounding schedule takes a moved note or a new body itself. It can
-        // refuse: without a live Orchestra, or with too many edits waiting.
-        if matches!(kind, LiveEdit::ScheduledNoteMove | LiveEdit::Orchestra) {
+        // Orchestra text is a project edit, even on an eligible pass. Only
+        // Apply to Audio can publish a body, after this revision is observed.
+        if kind == LiveEdit::Orchestra {
+            if self.observe_orchestra_edit(document) {
+                // Keep other replay obligations intact. An eligible body has
+                // its own Modified indication and needs no Output notice.
+                if let Some(live) = &mut self.live {
+                    live.advance(document);
+                    self.retire_unavailable_live();
+                }
+                // Return a receipt for the editing client without taking focus
+                // from the composer to open Output.
+                return Some(ORCHESTRA_PENDING);
+            }
+            kind = LiveEdit::Compiled;
+        }
+        if kind == LiveEdit::ScheduledNoteMove {
             if !self.clips_active()
-                && (kind != LiveEdit::Orchestra || self.schedule_accepts(document))
                 && matches!(self.submit_scheduled_edit(document, kind), Some(Ok(())))
             {
                 return Some(UNCONFIRMED);
@@ -842,7 +856,7 @@ impl Player {
                 self.advance_live_input_revision(document, (!current).then_some(false));
             }
             if let Some(run) = &self.server {
-                run.catch_up(document);
+                run.catch_up(document, kind);
             }
             return None;
         }
@@ -888,7 +902,7 @@ impl Player {
         }
         // A shared schedule shares this history's revisions.
         if let Some(run) = &self.server {
-            run.catch_up(document);
+            run.catch_up(document, kind);
         }
         let unheard = !written && !held && !inaudible && !current;
         if unheard {

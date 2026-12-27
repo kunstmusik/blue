@@ -206,6 +206,7 @@ pub(in crate::project) struct ArrangementInverse {
 enum Restore {
     Convert {
         key: NodeId,
+        mark: Option<NodeId>,
         builder: Option<Arc<Builder>>,
     },
     Bsb {
@@ -245,12 +246,14 @@ enum Restore {
 
 #[derive(Retained, Clone, Debug)]
 struct InstrumentContents {
+    mark: Option<NodeId>,
     instrument: GenericInstrument,
     opcode_keys: Vec<NodeId>,
 }
 
 #[derive(Retained, Debug)]
 struct DetachedAssignment {
+    mark: Option<NodeId>,
     assignment: Assignment,
     keys: DetachedKeys,
     slot: usize,
@@ -746,6 +749,7 @@ fn prepare(
             }
             Restore::Convert {
                 key,
+                mark: Some(index.allocate(allocate_id)?),
                 builder: Some(Arc::new(Builder::default())),
             }
         }
@@ -788,6 +792,7 @@ fn prepare(
             Restore::Replace {
                 key,
                 contents: Arc::new(InstrumentContents {
+                    mark: Some(index.allocate(allocate_id)?),
                     instrument: GenericInstrument::blank_generic(),
                     opcode_keys: Vec::new(),
                 }),
@@ -884,6 +889,7 @@ fn attach_new(
     }
     let keys = index.allocate_assignment(assignment.instrument.opcodes.len())?;
     Ok(Restore::Attach(Arc::new(DetachedAssignment {
+        mark: None,
         assignment,
         keys,
         slot,
@@ -911,13 +917,14 @@ impl Restore {
         }
         let assignments = &mut project.assignment.0;
         Ok(match self {
-            Self::Convert { key, builder } => {
+            Self::Convert { key, mark, builder } => {
                 let instrument = &mut assignments[assignment_slot(index, key)?].instrument;
                 // Only the class and its interface change. The assignment and
                 // its keyed local opcode list are shared by both classes.
                 instrument.kind = if builder.is_some() { BSB } else { GENERIC };
                 let builder = mem::replace(&mut instrument.builder, builder);
-                (Self::Convert { key, builder }, key, Kind::Convert)
+                let mark = index.swap_assignment_mark(key, mark);
+                (Self::Convert { key, mark, builder }, key, Kind::Convert)
             }
             Self::Attach(detached) => {
                 let key = detached.keys.id();
@@ -926,18 +933,21 @@ impl Restore {
                 }
                 assignments.insert(detached.slot, detached.assignment.clone());
                 index.insert(None, detached.slot, detached.keys.clone());
+                index.swap_assignment_mark(key, detached.mark);
                 let restore_as = detached.restore_as;
                 (Self::Detach { key, restore_as }, key, restore_as)
             }
             Self::Replace { key, contents } => {
                 let slot = assignment_slot(index, key)?;
                 let InstrumentContents {
+                    mark,
                     instrument,
                     opcode_keys,
                 } = Arc::unwrap_or_clone(contents);
                 let instrument = mem::replace(&mut assignments[slot].instrument, instrument);
                 let opcode_keys = mem::replace(index.assignment_opcodes_mut(key), opcode_keys);
                 let contents = Arc::new(InstrumentContents {
+                    mark: index.swap_assignment_mark(key, mark),
                     instrument,
                     opcode_keys,
                 });
@@ -948,6 +958,7 @@ impl Restore {
                 let keys = index.remove(key).ok_or(EditError::HistoryStateMismatch)?;
                 let assignment = assignments.remove(slot);
                 let detached = DetachedAssignment {
+                    mark: index.swap_assignment_mark(key, None),
                     assignment,
                     keys,
                     slot,

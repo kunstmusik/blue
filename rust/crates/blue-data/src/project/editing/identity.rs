@@ -273,6 +273,10 @@ pub(in crate::project) struct IdentityIndex {
     /// Tracks whose instrument was replaced or removed since loading. Keys are
     /// never reused, so a removed Track keeps its entry for undo.
     track_marks: HashMap<NodeId, NodeId>,
+    /// An assignment keeps its key across conversion and replacement. Only
+    /// these operations change the voice behind the key. Detached assignments
+    /// carry their marks in history until reattached.
+    assignment_marks: HashMap<NodeId, NodeId>,
 }
 
 impl IdentityIndex {
@@ -764,6 +768,21 @@ impl IdentityIndex {
         match mark {
             Some(mark) => self.track_marks.insert(track, mark),
             None => self.track_marks.remove(&track),
+        }
+    }
+
+    pub(in crate::project) fn assignment_mark(&self, key: NodeId) -> Option<NodeId> {
+        self.assignment_marks.get(&key).copied()
+    }
+
+    pub(in crate::project) fn swap_assignment_mark(
+        &mut self,
+        key: NodeId,
+        mark: Option<NodeId>,
+    ) -> Option<NodeId> {
+        match mark {
+            Some(mark) => self.assignment_marks.insert(key, mark),
+            None => self.assignment_marks.remove(&key),
         }
     }
 

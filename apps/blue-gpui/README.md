@@ -1456,11 +1456,23 @@ A change that a running pass cannot take is heard on the next Play. For live
 instrument replacement, open the
 [scheduled Piano Roll study](../../rust/fixtures/scheduled-piano-roll.blue)
 and start Play. In Orchestra, change the oscillator frequency from `p4`
-to `p4 + 550` and apply the body edit. Held notes keep their sound. Listen
-for the new pitch on the next attack. Output reports confirmed definitions
-or a refusal. This requires one eligible numeric GenericInstrument and a
-scheduled score with fixed dependencies. Use Apply before saving if you
-want to hear a change during playback. When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
+to `p4 + 550`. Click **Apply to Audio** (the circular arrow) or press
+Cmd/Ctrl+Shift+Enter in the instrument body. Blue commits that draft to
+the project and asks the running performer to change future attacks.
+Held notes keep their sound. Project Apply, Save, Undo and Redo alone
+leave the sounding instrument unchanged. You can save first and apply later.
+
+**Modified** means the visible code differs from the confirmed version.
+**Applying** means Blue is waiting for the performer. With **Failed**,
+correct the code and try again. **Next Play** explains why the change
+requires a new performance. Reverting to the sounding code clears the
+Modified label even if the project still has unsaved changes.
+
+This works for a scheduled Score with one eligible numeric GenericInstrument
+or fixed-control BlueSynthBuilder assignment and the mixer off. Finish
+competing drafts, text composition or code completion before applying.
+
+When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
 values. **Edit → Undo** and **Redo** operate on the focused text buffer
 or the owning project. An empty local input history protects the project.
 Applying several project text buffers together makes one history entry.

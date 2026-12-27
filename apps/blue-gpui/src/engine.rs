@@ -9,7 +9,6 @@ mod output;
 pub(crate) mod runtime;
 mod server;
 pub(crate) mod snapshots;
-pub(crate) use server::OrdinaryPauseCommand;
 pub(crate) use server::launcher::LauncherBinding;
 #[cfg(test)]
 pub(crate) use server::launcher::LauncherResult;
@@ -19,6 +18,7 @@ pub(crate) use server::launcher::{
     LauncherChange, LauncherCommand, LauncherStatus, Recall, parse_csd_layout,
 };
 pub(crate) use server::library as client_library;
+pub(crate) use server::{OrchestraApplyStatus, OrdinaryPauseCommand};
 
 #[cfg(test)]
 mod meter_signals;

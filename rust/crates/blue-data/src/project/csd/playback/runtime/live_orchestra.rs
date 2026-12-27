@@ -4,7 +4,8 @@
 use super::orchestra::{SHARED_VOICE_PREFIX, SHARED_VOICE_SUFFIX};
 use super::scheduled::{ScheduledScore, orchestra::statements};
 use crate::project::{
-    AssignmentKey, CompileError, LayerKey, ProjectDocument,
+    AssignmentKey, CompileError, HistoryState, LayerKey, ProjectDocument,
+    editing::identity::NodeId,
     instrument::{BSB, GENERIC, GenericInstrument},
 };
 use std::{ops::Range, sync::Arc};
@@ -39,6 +40,7 @@ impl LiveOrchestraOwner {
 #[derive(Clone, Debug)]
 pub struct LiveOrchestraPlan {
     owner: LiveOrchestraOwner,
+    assignment_mark: Option<NodeId>,
     target: u32,
     authored: String,
     authored_name: String,
@@ -52,6 +54,17 @@ pub struct LiveOrchestraPlan {
     metering: bool,
 }
 
+/// The note-move projection substitutes the startup body. Retain the
+/// original bytes only for a separate, explicit Apply at that same revision.
+#[derive(Debug)]
+pub(super) struct MovedBody {
+    owner: LiveOrchestraOwner,
+    assignment_mark: Option<NodeId>,
+    revision: u32,
+    metering: bool,
+    text: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct BuilderDependencies {
     replacements: Vec<(String, String)>,
@@ -61,23 +74,9 @@ struct BuilderDependencies {
     always_on: String,
 }
 
-impl ProjectDocument {
-    pub fn prepare_live_orchestra(&self) -> Result<LiveOrchestraPlan, CompileError> {
-        self.prepare_live_orchestra_with(false)
-    }
-
-    /// Prepare the live Orchestra with the same metering decision the shared
-    /// startup and every later replacement must keep.
-    pub fn prepare_live_orchestra_with(
-        &self,
-        metering: bool,
-    ) -> Result<LiveOrchestraPlan, CompileError> {
-        let (owner, authored) = self.live_orchestra_owner()?;
-        let score = match owner {
-            LiveOrchestraOwner::Assignment(_) => self.prepare_scheduled_score_with(metering)?,
-            LiveOrchestraOwner::Track { .. } => self.scheduled_track_score(metering)?,
-        };
-        let builder = if authored.kind == BSB {
+impl BuilderDependencies {
+    fn capture(authored: &GenericInstrument) -> Result<Option<Self>, CompileError> {
+        Ok(if authored.kind == BSB {
             Some(BuilderDependencies {
                 // A literal widget value may appear only inside the voice
                 // block excluded from the ordinary startup comparison.
@@ -94,7 +93,39 @@ impl ProjectDocument {
             })
         } else {
             None
+        })
+    }
+}
+
+struct LiveVoice<'a> {
+    owner: LiveOrchestraOwner,
+    assignment_mark: Option<NodeId>,
+    assignment_id: Option<&'a str>,
+    instrument: &'a GenericInstrument,
+}
+
+impl ProjectDocument {
+    pub fn prepare_live_orchestra(&self) -> Result<LiveOrchestraPlan, CompileError> {
+        self.prepare_live_orchestra_with(false)
+    }
+
+    /// Prepare the live Orchestra with the same metering decision the shared
+    /// startup and every later replacement must keep.
+    pub fn prepare_live_orchestra_with(
+        &self,
+        metering: bool,
+    ) -> Result<LiveOrchestraPlan, CompileError> {
+        let LiveVoice {
+            owner,
+            assignment_mark,
+            instrument: authored,
+            ..
+        } = self.live_orchestra_owner()?;
+        let score = match owner {
+            LiveOrchestraOwner::Assignment(_) => self.prepare_scheduled_score_with(metering)?,
+            LiveOrchestraOwner::Track { .. } => self.scheduled_track_score(metering)?,
         };
+        let builder = BuilderDependencies::capture(authored)?;
         let [target] = score.instrument_numbers.as_slice() else {
             return Err(unavailable());
         };
@@ -129,6 +160,7 @@ impl ProjectDocument {
         }
         Ok(LiveOrchestraPlan {
             owner,
+            assignment_mark,
             target,
             authored: authored.text.clone(),
             authored_name: authored.name.clone(),
@@ -141,9 +173,7 @@ impl ProjectDocument {
         })
     }
 
-    fn live_orchestra_owner(
-        &self,
-    ) -> Result<(LiveOrchestraOwner, &GenericInstrument), CompileError> {
+    fn live_orchestra_owner(&self) -> Result<LiveVoice<'_>, CompileError> {
         let data = self.compilable()?;
         if data.assignment.iter().next().is_none() && !data.mixer.enabled {
             // The event collector independently requires exactly this Track,
@@ -161,7 +191,12 @@ impl ProjectDocument {
                 .ok_or_else(unavailable)?;
             let id = LayerKey::new(&Arc::from(self.document.as_str()), layer.key).to_opaque_id();
             let replacement = self.track_instrument_revision(&id);
-            return Ok((LiveOrchestraOwner::Track { id, replacement }, voice));
+            return Ok(LiveVoice {
+                owner: LiveOrchestraOwner::Track { id, replacement },
+                assignment_mark: None,
+                assignment_id: None,
+                instrument: voice,
+            });
         }
         let mut enabled = data
             .assignment
@@ -171,6 +206,7 @@ impl ProjectDocument {
         let (slot, assignment) = enabled.next().ok_or_else(unavailable)?;
         if enabled.next().is_some()
             || data.mixer.enabled
+            || !assignment.instrument.enabled()
             || !matches!(assignment.instrument.kind, GENERIC | BSB)
         {
             return Err(unavailable());
@@ -181,16 +217,59 @@ impl ProjectDocument {
             .get(slot)
             .ok_or_else(unavailable)?;
         let owner = AssignmentKey::new(&Arc::from(self.document.as_str()), *key);
-        Ok((
-            LiveOrchestraOwner::Assignment(owner),
-            &assignment.instrument,
-        ))
+        Ok(LiveVoice {
+            owner: LiveOrchestraOwner::Assignment(owner),
+            assignment_mark: self.identities.assignment_mark(*key),
+            assignment_id: Some(&assignment.id),
+            instrument: &assignment.instrument,
+        })
     }
 }
 
 impl LiveOrchestraPlan {
     pub fn owner(&self) -> &LiveOrchestraOwner {
         &self.owner
+    }
+
+    /// Check the selected assignment without compiling its possibly unfinished
+    /// body. Replacing a voice can retain both the row key and the numeric ID.
+    pub fn matches_assignment(&self, document: &ProjectDocument, assignment: &str) -> bool {
+        matches!(&self.owner, LiveOrchestraOwner::Assignment(key) if key.to_opaque_id() == assignment)
+            && document
+                .live_orchestra_owner()
+                .is_ok_and(|voice| self.same_assignment(&voice))
+    }
+
+    /// Check the fixed authored controls and definitions without compiling
+    /// edited code. Workers still validate the complete compiled program.
+    pub fn matches_assignment_dependencies(&self, document: &ProjectDocument) -> bool {
+        // Compare only the realtime audio header here. Do not compile a
+        // partially typed body, or let disk-only options block live Apply.
+        let header = |doc: &ProjectDocument| {
+            super::audio_header(&doc.compilable()?.properties, super::Profile::Realtime)
+        };
+        let Ok(startup) = header(&self.score.source) else {
+            return false;
+        };
+        header(document).is_ok_and(|current| current == startup)
+            && document.live_orchestra_owner().is_ok_and(|voice| {
+                self.same_assignment(&voice)
+                    && BuilderDependencies::capture(voice.instrument)
+                        .is_ok_and(|current| current == self.builder)
+            })
+    }
+
+    /// A forked document may advance to the same revision with different edits.
+    pub fn history_state(&self) -> HistoryState {
+        self.score.source.history_state()
+    }
+
+    fn same_assignment(&self, voice: &LiveVoice<'_>) -> bool {
+        voice.owner == self.owner
+            && voice.assignment_mark == self.assignment_mark
+            && voice
+                .assignment_id
+                .is_some_and(|id| id == self.target.to_string())
     }
 
     pub fn track_owner(&self) -> Option<(&str, u64)> {
@@ -234,7 +313,7 @@ impl LiveOrchestraPlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<ScheduledScore, CompileError> {
-        if self.track_owner().is_some() || document.live_orchestra_owner()?.0 != self.owner {
+        if !self.same_assignment(&document.live_orchestra_owner()?) {
             return Err(unavailable());
         }
         let mut snapshot = document.clone();
@@ -244,13 +323,34 @@ impl LiveOrchestraPlan {
             .iter_mut()
             .find(|a| a.enabled)
             .ok_or_else(unavailable)?;
-        current.instrument.text.clone_from(&self.authored);
+        let text = std::mem::replace(&mut current.instrument.text, self.authored.clone());
         // Changing only the display name is not a DSP dependency. Keep the
         // original name in the detached engine signature for note moves.
         current.instrument.name.clone_from(&self.authored_name);
         let score = snapshot.prepare_live_orchestra_with(self.metering)?;
         self.check_fixed_program(&score)?;
-        Ok(score.score)
+        let mut moved = score.score;
+        moved.moved_body = Some(Arc::new(MovedBody {
+            owner: self.owner.clone(),
+            assignment_mark: self.assignment_mark,
+            revision: document.revision(),
+            metering: self.metering,
+            text,
+        }));
+        Ok(moved)
+    }
+
+    /// Use alongside check_replacement, which independently verifies the
+    /// applied events, owner, target and all fixed program dependencies.
+    pub fn matches_note_move_body(&self, applied: &ScheduledScore) -> bool {
+        applied.moved_body.as_ref().is_some_and(|body| {
+            body.revision == applied.revision
+                && body.revision == self.score.revision
+                && body.owner == self.owner
+                && body.assignment_mark == self.assignment_mark
+                && body.metering == self.metering
+                && body.text == self.authored
+        })
     }
 
     pub fn check_replacement(
@@ -280,6 +380,7 @@ impl LiveOrchestraPlan {
         // A metered startup never compares against an unmetered one.
         if self.metering != candidate.metering
             || self.owner != candidate.owner
+            || self.assignment_mark != candidate.assignment_mark
             || self.target != candidate.target
             || self.builder != candidate.builder
             || !equal_outside(

@@ -43,6 +43,9 @@ pub struct ScheduledScore {
     /// The project this was prepared from.
     #[serde(skip)]
     pub(super) source: Arc<ProjectDocument>,
+    /// Only an Orchestra note move can bind a pending body to this revision.
+    #[serde(skip)]
+    pub(super) moved_body: Option<Arc<super::live_orchestra::MovedBody>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -373,6 +376,7 @@ impl ProjectDocument {
             tempo,
             events,
             source: Arc::new(self.clone()),
+            moved_body: None,
         })
     }
 }

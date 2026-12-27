@@ -89,20 +89,23 @@ impl Draft {
         self.code.changes(&self.base, cx)
     }
 
-    fn instrument_pending(&self, cx: &App) -> bool {
+    fn instrument_pending_except(&self, except: Option<InstrumentTab>, cx: &App) -> bool {
         let Some(baseline) = &self.base.edit.instrument else {
             return false;
         };
-        InstrumentTab::EDITABLE.into_iter().any(|tab| {
-            let current = self
-                .instrument_editor(tab)
-                .map(|editor| editor.read(cx).text());
-            match (current, tab.value(baseline)) {
-                (Some(current), Some(saved)) => current != saved,
-                (None, None) => false,
-                _ => true,
-            }
-        })
+        InstrumentTab::EDITABLE
+            .into_iter()
+            .filter(|tab| Some(*tab) != except)
+            .any(|tab| {
+                let current = self
+                    .instrument_editor(tab)
+                    .map(|editor| editor.read(cx).text());
+                match (current, tab.value(baseline)) {
+                    (Some(current), Some(saved)) => current != saved,
+                    (None, None) => false,
+                    _ => true,
+                }
+            })
     }
 }
 
@@ -478,11 +481,24 @@ impl ProjectEditor {
     /// Apply to Audio may settle its own Track body only. Check the same
     /// buffers as the normal project-wide Apply before allowing settlement.
     pub(crate) fn pending_except_track_body(&self, target: Option<&str>, cx: &App) -> bool {
+        self.pending_except_body(target, None, cx)
+    }
+
+    pub(crate) fn pending_except_orchestra_body(&self, cx: &App) -> bool {
+        self.pending_except_body(None, Some(InstrumentTab::Body), cx)
+    }
+
+    fn pending_except_body(
+        &self,
+        target: Option<&str>,
+        except: Option<InstrumentTab>,
+        cx: &App,
+    ) -> bool {
         let Some(d) = &self.draft else { return false };
         d.title.read(cx).text() != d.base.edit.title.as_deref().unwrap()
             || d.score.read(cx).text() != d.base.edit.score_text.as_deref().unwrap()
             || d.code.pending(cx)
-            || d.instrument_pending(cx)
+            || d.instrument_pending_except(except, cx)
             || d.tracks.iter().any(|(key, track)| {
                 track.pending_except(
                     (target == Some(key.as_str())).then_some(InstrumentTab::Body),

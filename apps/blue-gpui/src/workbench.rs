@@ -515,6 +515,7 @@ impl Workbench {
                     );
                     subscriptions.extend(Self::bind_arrangement(
                         &instruments,
+                        &player,
                         &orchestra_tab,
                         window,
                         cx,

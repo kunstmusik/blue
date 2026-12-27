@@ -1044,24 +1044,43 @@ fn a_code_edit_the_schedule_refuses_leaves_playback_running(cx: &mut TestAppCont
     let arguments = json!({"instrumentId": "1", "changes": {"instrumentText": "a1 = 0"}});
     assert!(f.edit_playing("update_instrument_code", arguments));
 
-    // A live Orchestra takes a new body, until eight wait, as while paused.
-    // The engine has the last word, and the answer says so.
-    const SENT: &str = "sent to the running pass";
+    // Permission to edit the project does not grant Apply to Audio, even
+    // when this pass supports live replacement. Keep the note queue free.
+    const PENDING: &str = "until Apply to Audio or the next Play";
     const LATER: &str = "cannot be applied";
     let mut f = fixture(cx, LIVE);
     f.allow(Permission::Edit);
     f.serve(true);
-    for n in 0..8 {
+    let player = f.player();
+    for n in 0..9 {
         let text = format!("aTone poscil p5, p4 + {n}\nouts aTone, aTone");
         let warning = f.warning_playing("update_instrument_code", body(&text));
-        assert!(warning.contains(SENT), "{n} {warning}");
+        assert!(warning.contains(PENDING), "{n} {warning}");
+        assert!(!warning.contains("sent to the running pass"), "{warning}");
+        assert_eq!(f.pending(), 0);
+        let doc = f.document();
+        let row = doc.instrument_targets().remove(0);
+        assert_eq!(row.text.as_deref(), Some(text.as_str()));
+        f.view.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(!player.orchestra_apply_busy());
+            assert_eq!(
+                player.orchestra_apply_status(&doc, &row.id, &text),
+                crate::engine::OrchestraApplyStatus::Modified
+            );
+        });
     }
-    assert_eq!(f.pending(), 8);
+    for expected in 1..=8 {
+        f.move_note();
+        assert_eq!(f.pending(), expected);
+    }
+    f.move_note();
+    assert_eq!(f.pending(), 8, "the scheduled queue stays bounded");
     let warning = f.warning_playing(
         "update_instrument_code",
         body("aTone poscil p5, p4\nouts aTone, aTone"),
     );
-    assert!(warning.contains(LATER), "{warning}");
+    assert!(warning.contains(PENDING), "{warning}");
     assert_eq!(f.pending(), 8);
 
     // What the worker would refuse is not sent to it.
@@ -1080,9 +1099,14 @@ fn a_code_edit_the_schedule_refuses_leaves_playback_running(cx: &mut TestAppCont
         f.allow(Permission::Edit);
         f.serve(true);
         let first = f.warning_playing(tool, arguments);
-        assert!(first.contains(LATER), "{tool} {first}");
-        // A later eligible body replaces a refused one, but not a change of
-        // what the pass was started with.
+        let message = if tool == "update_instrument_code" {
+            PENDING
+        } else {
+            LATER
+        };
+        assert!(first.contains(message), "{tool} {first}");
+        assert_eq!(f.pending(), 0, "{tool}");
+        // A later eligible body cannot publish structural changes either.
         if tool == "update_instrument_code" {
             continue;
         }

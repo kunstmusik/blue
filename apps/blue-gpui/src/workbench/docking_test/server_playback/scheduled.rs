@@ -240,75 +240,229 @@ fn scheduled_note_move_undo_and_redo_keep_playing_then_replay_the_saved_revision
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
 fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) {
-    let (dir, path, input) = editable(FIXTURE);
+    // Leave room for a refusal and correction before E4, then apply
+    // between attacks. C4 spans the entire edit and both attacks.
+    let xml = FIXTURE
+        .replace("<start>9</start>", "<start>4</start>")
+        .replace("<start>16</start>", "<start>7</start>");
+    let (dir, path, input) = editable(&xml);
     let (shell, cx) = open_input(cx, input);
-    let player = capture(&shell, cx, &dir.path().join("body.pcm"));
-    let (project, initial, replacement) = cx.update(|_, cx| {
+    let pcm = dir.path().join("body.pcm");
+    let player = capture(&shell, cx, &pcm);
+    let (project, initial, original) = cx.update(|_, cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
             panic!()
         };
-        let history = project.read(cx).history().unwrap();
-        let doc = history.document();
+        let doc = project.read(cx).document().unwrap();
         (
             project.clone(),
             doc.revision(),
-            doc.instrument_targets()
-                .remove(0)
-                .text
-                .unwrap()
-                .replace("p4\n", "p4 + 550\n"),
+            doc.instrument_targets().remove(0).text.unwrap(),
         )
     });
-    click_transport(cx, "blue-play");
-    let mut at = None;
-    wait_for_revision(&player, cx, initial, &mut at, 0.25);
-    cx.update(|window, cx| {
-        let body = project
-            .read(cx)
-            .draft
-            .as_ref()
-            .unwrap()
-            .body
-            .clone()
-            .unwrap();
-        body.update(cx, |e, cx| e.set_value(replacement, window, cx));
-    });
-    cx.run_until_parked();
-    for (i, command) in [Command::Apply, Command::Undo, Command::Redo]
-        .into_iter()
-        .enumerate()
-    {
+    let replacement = original.replace("p4\n", "p4 + 550\n");
+    let invalid = original.replace("aTone poscil", "aBad linseg 0, aEnv, 1\naTone poscil");
+    let edit = |cx: &mut VisualTestContext, text: &str| {
+        cx.update(|window, cx| {
+            let body = project
+                .read(cx)
+                .draft
+                .as_ref()
+                .unwrap()
+                .body
+                .clone()
+                .unwrap();
+            body.update(cx, |e, cx| e.set_value(text.to_owned(), window, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("orchestra-apply-modified").is_some());
+    };
+    let command = |cx: &mut VisualTestContext, command: Command<'_>| {
         cx.update(|window, cx| {
             shell.update(cx, |s, cx| {
                 assert!(s.apply_project_command(command, window, cx))
             })
         });
-        let marker = format!(
-            "Orchestra project revision {} · applied definition {}",
-            initial + i as u32 + 1,
-            i + 1
-        );
-        let deadline = Instant::now() + Duration::from_secs(8);
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut VisualTestContext, revision: u32, text: &str, dirty: bool| {
+        cx.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            let doc = history.document();
+            assert_eq!(doc.revision(), initial + revision);
+            assert_eq!(history.dirty(), dirty);
+            assert_eq!(doc.instrument_targets()[0].text.as_deref(), Some(text));
+            assert!(!player.read(cx).orchestra_apply_busy());
+        });
+    };
+
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ShowOrchestra);
+    click_transport(cx, "blue-play");
+    let mut at = None;
+    wait_for_revision(&player, cx, initial, &mut at, 0.25);
+    let run = cx.update(|_, cx| player.read(cx).orchestra_apply_run().unwrap());
+    let mut wait = |cx: &mut VisualTestContext, marker: &str, minimum: f64, before: f64| {
+        let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             drive(cx);
             let (active, elapsed, log) = cx.update(|_, cx| {
                 let p = player.read(cx);
-                (p.active(), p.elapsed(), p.messages())
+                let same_run = p
+                    .orchestra_apply_run()
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &run));
+                (p.active() && same_run, p.elapsed(), p.messages())
             });
             assert!(
-                active && elapsed >= at && Instant::now() < deadline,
+                active
+                    && elapsed >= at
+                    && elapsed.is_some_and(|t| t < before)
+                    && Instant::now() < deadline,
                 "waiting for {marker} at {elapsed:?}: {log}"
             );
             at = elapsed;
-            if log.contains(&marker) {
+            if log.contains(marker) && elapsed.unwrap() >= minimum {
                 break;
             }
         }
-        cx.update(|_, cx| assert_eq!(project.read(cx).history().unwrap().dirty(), i != 1));
+    };
+
+    edit(cx, &replacement);
+    for (i, action) in [Command::Apply, Command::Undo, Command::Redo]
+        .into_iter()
+        .enumerate()
+    {
+        command(cx, action);
+        let changed = i != 1;
+        check(
+            cx,
+            i as u32 + 1,
+            if changed { &replacement } else { &original },
+            changed,
+        );
+        assert_eq!(
+            cx.debug_bounds("orchestra-apply-modified").is_some(),
+            changed
+        );
+        let log = cx.update(|_, cx| player.read(cx).messages());
+        assert!(
+            !log.contains("Orchestra requested project revision"),
+            "{log}"
+        );
+        assert!(!log.contains("applied definition"), "{log}");
     }
-    click_transport(cx, "blue-stop");
-    assert_eq!(fs::read_to_string(path).unwrap(), FIXTURE);
+    assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+
+    // Explicitly settle a broken draft. Csound rejects it, but the project
+    // keeps the edit and the first attack must still use the original.
+    edit(cx, &invalid);
+    click_transport(cx, "orchestra-apply-audio");
+    let refused = format!("Orchestra project revision {} could not apply", initial + 4);
+    wait(cx, &refused, 0., 4.);
+    check(cx, 4, &invalid, true);
+    assert!(cx.debug_bounds("orchestra-apply-failed").is_some());
+    command(cx, Command::Undo);
+    check(cx, 5, &replacement, true);
+    command(cx, Command::Save);
+    check(cx, 5, &replacement, false);
+    assert!(fs::read_to_string(&path).unwrap().contains("p4 + 550"));
+    assert!(cx.debug_bounds("orchestra-apply-modified").is_some());
+    wait(cx, "", 4.6, 7.);
+    check(cx, 5, &replacement, false);
+    assert!(cx.debug_bounds("orchestra-apply-modified").is_some());
+
+    click_transport(cx, "orchestra-apply-audio");
+    let applied = format!(
+        "Orchestra project revision {} · applied definition 1",
+        initial + 5
+    );
+    wait(cx, &applied, 0., 7.);
+    check(cx, 5, &replacement, false);
+    assert!(cx.debug_bounds("orchestra-apply-audio").is_some());
+    for state in [
+        "orchestra-apply-modified",
+        "orchestra-apply-applying",
+        "orchestra-apply-failed",
+        "orchestra-apply-next-play",
+    ] {
+        assert!(cx.debug_bounds(state).is_none(), "{state}");
+    }
+    // The replaceable status line may change after the receipt.
+    wait(cx, "", 7.6, 30.);
+    let stop = |cx: &mut VisualTestContext| {
+        click_transport(cx, "blue-stop");
+        let teardown = cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(!p.active());
+            assert!(p.orchestra_apply_run().is_none());
+            p.generation.clone()
+        });
+        drop(teardown.lock().unwrap());
+    };
+    stop(cx);
+    let held = 261.625565;
+    let first = 329.627557;
+    let second = 391.995436;
+    check_orchestra_pcm(
+        &pcm,
+        &[
+            (0.1, held, held + 550.),
+            (4.1, held, held + 550.),
+            (4.1, first, first + 550.),
+            (7.1, held, held + 550.),
+            (7.1, second + 550., second),
+        ],
+    );
+
+    let replay = dir.path().join("replay.pcm");
+    capture(&shell, cx, &replay);
+    click_transport(cx, "blue-play");
+    wait_for_revision(&player, cx, initial + 5, &mut None, 0.6);
+    check(cx, 5, &replacement, false);
+    assert!(cx.update(|_, cx| {
+        player
+            .read(cx)
+            .orchestra_apply_run()
+            .is_some_and(|current| !std::sync::Arc::ptr_eq(&current, &run))
+    }));
+    stop(cx);
+    check_orchestra_pcm(&replay, &[(0.1, held + 550., held)]);
 }
+
+fn check_orchestra_pcm(path: &std::path::Path, checks: &[(f64, f64, f64)]) {
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    let rate = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    assert_eq!(rate, 48_000);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    let frames = bytes[16..].as_chunks::<16>().0;
+    for channel in [0, 8] {
+        let sample =
+            |frame: &[u8; 16]| f64::from_le_bytes(frame[channel..channel + 8].try_into().unwrap());
+        // The managed server can capture silent blocks before Score starts.
+        let origin = frames.iter().position(|f| sample(f).abs() > 1e-6).unwrap();
+        for &(at, present, absent) in checks {
+            let start = origin + (at * rate as f64).round() as usize;
+            let window = &frames[start..start + rate * 3 / 10];
+            let amplitude = |hz: f64| {
+                let (mut sin, mut cos) = (0_f64, 0_f64);
+                for (i, frame) in window.iter().enumerate() {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / rate as f64;
+                    let (s, c) = phase.sin_cos();
+                    sin += sample(frame) * s;
+                    cos += sample(frame) * c;
+                }
+                2. * sin.hypot(cos) / window.len() as f64
+            };
+            let (wanted, other) = (amplitude(present), amplitude(absent));
+            assert!(
+                wanted > 0.10 && other < 0.01,
+                "{at}s: {present} Hz measured {wanted}, {absent} Hz measured {other}"
+            );
+        }
+    }
+}
+
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn project_audio_parks_score_and_plays_only_virtual_keys(cx: &mut TestAppContext) {

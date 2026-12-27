@@ -12,6 +12,7 @@ use blue_data::project::{EngineLiveState, EnginePlan, ScheduledScore};
 use blue_host::engine::{
     EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
 };
+pub(crate) use scheduled::OrchestraApplyStatus;
 use scheduled::Schedule;
 
 struct AuditionClock {
@@ -225,9 +226,13 @@ impl Run {
     }
 
     /// Follow several revisions at once.
-    pub(super) fn catch_up(&self, doc: &blue_data::project::ProjectDocument) {
+    pub(super) fn catch_up(
+        &self,
+        doc: &blue_data::project::ProjectDocument,
+        kind: blue_data::project::LiveEdit,
+    ) {
         if let Some(schedule) = &self.schedule {
-            schedule.catch_up(doc);
+            schedule.catch_up(doc, kind);
         }
     }
 }
@@ -235,6 +240,9 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
+        if let Some(schedule) = &self.schedule {
+            schedule.cancel_assignment();
+        }
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
@@ -677,7 +685,7 @@ impl Request {
                         if !cancelled.load(Ordering::Acquire) =>
                     {
                         if let SharedRequest::Scheduled(_, schedule, _) = &shared {
-                            schedule.check_health()?;
+                            schedule.fallback_to_prepared()?;
                         }
                         self.queue.check()?;
                         // The host has reaped the rejected candidate before
@@ -1119,7 +1127,12 @@ fn select_shared(
         SharedScore::Scheduled(score, orchestra)
             if schedule_matches(&score, orchestra.is_some(), plan, live) =>
         {
-            let queue = Schedule::new(&score.document, score.revision, metering);
+            let queue = Schedule::new(
+                &score.document,
+                score.revision,
+                metering,
+                orchestra.as_deref().cloned(),
+            );
             Some(SharedRequest::Scheduled(score, queue, orchestra))
         }
         SharedScore::Stock(score)
@@ -1303,12 +1316,6 @@ impl Player {
             capture_path: self.test_capture_path.clone(),
         };
         (request, live)
-    }
-
-    pub(super) fn schedule_accepts(&self, doc: &blue_data::project::ProjectDocument) -> bool {
-        (self.server.as_ref())
-            .and_then(|run| run.schedule.as_ref())
-            .is_some_and(|schedule| schedule.accepts(doc))
     }
 
     /// Queue an edit on a sounding schedule. `None` if there is none.
@@ -1546,11 +1553,13 @@ impl Player {
         self.live = state
             .requires_ordinary_writer()
             .then(|| live::Live::new(plan, state));
-        let schedule = Schedule::new(document.document_id(), document.revision(), false);
+        let initial = if orchestra {
+            document.prepare_live_orchestra().ok()
+        } else {
+            None
+        };
+        let schedule = Schedule::new(document.document_id(), document.revision(), false, initial);
         schedule.serve(orchestra);
-        if orchestra {
-            schedule.set_plan(document.prepare_live_orchestra().ok());
-        }
         self.set_test_pass(0.5);
         self.compiled = Some(compiled);
         self.position = Some(0.5);

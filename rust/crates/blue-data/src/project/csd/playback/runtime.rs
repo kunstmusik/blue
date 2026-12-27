@@ -420,6 +420,7 @@ impl ProjectDocument {
                 .runtime_score_csd(RuntimeScoreProfile::LiveOnly, metering, None)?;
         Ok(ScheduledScore {
             source: std::sync::Arc::new(self.clone()),
+            moved_body: None,
             document: self.document_id().into(),
             revision: self.revision(),
             startup: prepared.startup,

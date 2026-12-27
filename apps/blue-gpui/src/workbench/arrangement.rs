@@ -11,14 +11,16 @@ use gpui_kit::{component::dock::PanelId, *};
 impl Workbench {
     pub(super) fn bind_arrangement(
         view: &Entity<Orchestra>,
+        player: &Entity<crate::engine::Player>,
         pane: &Entity<Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 7] {
+    ) -> [Subscription; 8] {
         let panel = PanelId::from(pane.entity_id());
         let mut dirty = false;
         let surface = view.read(cx).surface.clone();
         [
+            Self::bind_orchestra_apply(view, player, panel, cx),
             Self::subscribe_main(cx, pane, window, |this, _, _: &PaneActivity, window, cx| {
                 this.orchestra_layout_changed(cx);
                 this.reflow(window, cx);

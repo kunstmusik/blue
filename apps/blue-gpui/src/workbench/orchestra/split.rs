@@ -12,6 +12,10 @@ const ARRANGEMENT_HEIGHT: f32 = 145.;
 // the two tab strips, one code row and one selectable assignment.
 const STACK_HEIGHT: f32 = 360.;
 const EDITOR_HEIGHT: f32 = 202.;
+// At the minimum width, allow two rows on each of the three Builder strips,
+// the full Apply diagnostic and a padded code viewport. Keep this stable
+// across receipts so the outer scrollbar does not jump on failure.
+const APPLY_EDITOR_HEIGHT: f32 = 3. * 69. + 54. + 84.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Frame {
@@ -139,19 +143,27 @@ impl Split {
         &self,
         arrangement: Div,
         editor: Div,
+        shows_apply: bool,
         window: &Window,
         cx: &Context<Orchestra>,
     ) -> Div {
         let frame = self.frame(window);
         let stacked = frame.stacked();
-        let extent = unit(self.extent(frame));
+        let extent = self.extent(frame);
+        let min_height = match (stacked, shows_apply) {
+            (true, true) => STACK_HEIGHT.max(extent + DIVIDER + APPLY_EDITOR_HEIGHT),
+            (true, false) => STACK_HEIGHT,
+            (false, true) => APPLY_EDITOR_HEIGHT,
+            (false, false) => EDITOR_HEIGHT,
+        };
+        let extent = unit(extent);
         let measured = self.measured.clone();
         let view = cx.weak_entity();
         let content = div()
             .w(frame.bounds.size.width)
             .h(frame.bounds.size.height)
             .min_w(unit(258.))
-            .min_h(unit(if stacked { STACK_HEIGHT } else { EDITOR_HEIGHT }))
+            .min_h(unit(min_height))
             .flex()
             .flex_none()
             .when(stacked, |el| el.flex_col())

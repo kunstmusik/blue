@@ -1,5 +1,7 @@
 //! A scheduled Score has one worker, a bounded FIFO of committed snapshots
 //! and its own publication receipts. Only the worker can advance applied.
+mod assignment;
+pub(crate) use assignment::OrchestraApplyStatus;
 mod track;
 use super::{
     Log, OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available,
@@ -25,14 +27,17 @@ struct State {
     /// The live Orchestra that the pass started from.
     plan: Option<Arc<LiveOrchestraPlan>>,
     active: bool,
+    // The engine declined this schedule before publishing any revision.
+    fallback: bool,
     // Every replacement must keep the startup's metering decision.
     metering: bool,
     // Score and Orchestra have independent native revisions. The queue
     // preserves history order across both, including Undo and Redo.
     orchestra: bool,
-    desired_body: Arc<std::sync::atomic::AtomicU32>,
+    assignment: assignment::Assignment,
     document: String,
     observed: u32,
+    observed_state: Option<blue_data::project::HistoryState>,
     requested: u32,
     applied: u32,
     pending: VecDeque<(LiveEdit, ProjectDocument)>,
@@ -45,10 +50,17 @@ struct State {
 pub(super) struct Schedule(Arc<Mutex<State>>);
 
 impl Schedule {
-    pub(super) fn new(document: &str, revision: u32, metering: bool) -> Self {
+    pub(super) fn new(
+        document: &str,
+        revision: u32,
+        metering: bool,
+        plan: Option<LiveOrchestraPlan>,
+    ) -> Self {
         Self(Arc::new(Mutex::new(State {
             document: document.to_owned(),
             observed: revision,
+            observed_state: plan.as_ref().map(LiveOrchestraPlan::history_state),
+            plan: plan.map(Arc::new),
             metering,
             ..State::default()
         })))
@@ -59,37 +71,13 @@ impl Schedule {
         self.lock().unwrap().observe(doc)
     }
 
-    /// Whether the worker would take this document's instrument code. The
-    /// engine can still refuse it later.
-    pub(super) fn accepts(&self, document: &ProjectDocument) -> bool {
-        let (plan, metering) = {
-            let Ok(state) = self.lock() else {
-                return false;
-            };
-            (state.plan.clone(), state.metering)
-        };
-        plan.is_some_and(|plan| {
-            if plan.track_owner().is_some() {
-                return false;
-            }
-            document
-                .prepare_live_orchestra_with(metering)
-                .and_then(|next| plan.check_replacement(&next, next.score()))
-                .is_ok()
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_plan(&self, plan: Option<LiveOrchestraPlan>) {
-        self.lock().unwrap().plan = plan.map(Arc::new);
-    }
-
-    pub(super) fn catch_up(&self, doc: &ProjectDocument) {
+    pub(super) fn catch_up(&self, doc: &ProjectDocument, kind: LiveEdit) {
         let Ok(mut state) = self.lock() else {
             return;
         };
         if state.document == doc.document_id() && state.observed < doc.revision() {
             state.cancel_track();
+            state.observe_assignment(doc, kind);
             state.observed = doc.revision();
         }
     }
@@ -107,6 +95,11 @@ impl Schedule {
 
     pub(super) fn active(&self) -> bool {
         self.lock().is_ok_and(|state| state.active)
+    }
+
+    pub(super) fn fallback_to_prepared(&self) -> Result<(), String> {
+        self.lock()?.fallback = true;
+        Ok(())
     }
 
     /// Stand in for a worker that observed the transport playing.
@@ -153,6 +146,9 @@ impl Schedule {
         log: &Log,
     ) -> Result<(), String> {
         let mut state = self.lock()?;
+        if kind != LiveEdit::ScheduledNoteMove {
+            return Err("Use Apply to Audio for an Orchestra edit.".into());
+        }
         if state.plan.as_ref().and_then(|p| p.track_owner()).is_some() {
             return Err("Track edits require explicit Apply or replay.".into());
         }
@@ -161,23 +157,6 @@ impl Schedule {
         }
         if state.pending.len() >= 8 {
             return Err("Too many pending Score changes.".into());
-        }
-        if kind == LiveEdit::Orchestra {
-            if !state.orchestra {
-                return Err("This performance does not support live Orchestra replacement.".into());
-            }
-            state
-                .desired_body
-                .store(document.revision(), Ordering::Release);
-            state.pending.push_back((kind, document.clone()));
-            notice(
-                log,
-                format!(
-                    "Orchestra requested project revision {}",
-                    document.revision()
-                ),
-            );
-            return Ok(());
         }
         state.requested = document.revision();
         state.reveal = false;
@@ -315,7 +294,9 @@ impl Schedule {
                 if !state.active {
                     state.active = true;
                     state.orchestra = orchestra.is_some();
-                    state.plan = orchestra.map(|plan| Arc::new(plan.clone()));
+                    if orchestra.is_none() {
+                        state.plan = None;
+                    }
                     state.applied = last.revision;
                     state.requested = last.revision;
                     if let Some((_, published)) = pause {
@@ -323,10 +304,15 @@ impl Schedule {
                     }
                     report(log, &state);
                 }
-                if orchestra.is_some_and(|plan| plan.track_owner().is_some())
-                    && let Some(voice) = snapshot.orchestra
-                {
-                    state.reconcile_track(voice.sounding_request)?;
+                if let Some(plan) = orchestra {
+                    let voice = snapshot
+                        .orchestra
+                        .ok_or("Lost the live Orchestra map. Play again.")?;
+                    if plan.track_owner().is_some() {
+                        state.reconcile_track(voice.sounding_request)?;
+                    } else {
+                        state.assignment.reconcile(voice.sounding_request)?;
+                    }
                 }
                 if let Some(event) = snapshot.orchestra.and_then(|status| status.last_rollback)
                     && rollback != Some(event)
@@ -335,17 +321,12 @@ impl Schedule {
                     state.orchestra_failure(
                         log,
                         format!(
-                            "Orchestra request {} failed to initialize at frame {}. The engine restored the previous definition. Play again to hear the committed project.",
+                            "Orchestra request {} failed to initialize at frame {}. The engine restored the previous definition. Use Apply to Audio to retry or Play again.",
                             event.request, event.frame
                         ),
                     );
                 }
-                // Defer live note/orchestra publication while paused; resume once unpaused.
-                if paused {
-                    None
-                } else {
-                    state.pending.pop_front()
-                }
+                state.next_publication(paused)
             };
             current
                 .lock()
@@ -364,30 +345,7 @@ impl Schedule {
             }
             if let Some((kind, document)) = next {
                 if kind == LiveEdit::Orchestra {
-                    let (desired, metering) = {
-                        let state = self.lock()?;
-                        (state.desired_body.clone(), state.metering)
-                    };
-                    if desired.load(Ordering::Acquire) != document.revision() {
-                        continue;
-                    }
-                    let prepared = document.prepare_live_orchestra_with(metering);
-                    if cancelled.load(Ordering::Acquire) {
-                        break;
-                    }
-                    self.check_health()?;
-                    reporting.check_health()?;
-                    let result = prepared
-                        .map_err(|e| DeliveryError::InvalidInput(e.to_string()))
-                        .and_then(|candidate| {
-                            session.replace_current_orchestra(candidate, desired.clone())
-                        });
-                    if matches!(result, Err(DeliveryError::Unresolved(_)))
-                        || desired.load(Ordering::Acquire) == document.revision()
-                    {
-                        self.lock()?
-                            .complete_orchestra(log, document.revision(), result)?;
-                    }
+                    self.publish_assignment(&mut session, &document, &last, cancelled, &reporting)?;
                     continue;
                 }
                 let metering = self.lock()?.metering;
@@ -418,13 +376,15 @@ impl Schedule {
                         continue;
                     }
                 };
-                last = score;
                 if cancelled.load(Ordering::Acquire) {
                     break;
                 }
                 self.check_health()?;
                 reporting.check_health()?;
-                let result = session.publish_scheduled(last.clone());
+                let result = session.publish_scheduled(score.clone());
+                if result.is_ok() {
+                    last = score;
+                }
                 let mut state = self.lock()?;
                 state.complete(log, revision, result)?;
                 applied = state.applied;
@@ -440,12 +400,22 @@ impl Schedule {
 }
 
 impl State {
+    // Pausing leaves both assignments and moves in their original FIFO order.
+    fn next_publication(&mut self, paused: bool) -> Option<(LiveEdit, ProjectDocument)> {
+        if paused {
+            None
+        } else {
+            self.pending.pop_front()
+        }
+    }
+
     fn observe(&mut self, doc: &ProjectDocument) -> bool {
         if self.document != doc.document_id()
             || self.observed.checked_add(1) != Some(doc.revision())
         {
             return false;
         }
+        self.observe_assignment(doc, LiveEdit::ScheduledNoteMove);
         self.observed = doc.revision();
         true
     }
@@ -479,7 +449,7 @@ impl State {
                 ));
             }
             Err(error) => {
-                self.orchestra_failure(log, format!("Orchestra project revision {project_revision} could not apply. The previous definition continues. Play again to hear the edit. {error}"));
+                self.orchestra_failure(log, format!("Orchestra project revision {project_revision} could not apply. The previous definition continues. {error}"));
                 return Ok(());
             }
         };
@@ -554,7 +524,7 @@ mod tests {
 
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml("<blueData/>", "grid.blue", "grid").ok);
-        let schedule = Schedule::new(doc.document_id(), doc.revision(), false);
+        let schedule = Schedule::new(doc.document_id(), doc.revision(), false, None);
         schedule.activate();
         let mut player = Player::default();
         player.set_test_pass(0.5);
@@ -575,9 +545,9 @@ mod tests {
         assert!(fault.is_err());
         let error = schedule.check_health().unwrap_err();
         assert!(!schedule.active());
-        assert!(!schedule.accepts(&doc));
+        assert!(player.orchestra_apply_run().is_none());
         assert!(!schedule.take_notice());
-        schedule.catch_up(&doc);
+        schedule.catch_up(&doc, LiveEdit::Stored);
         assert_eq!(
             schedule.submit(&doc, LiveEdit::ScheduledNoteMove, &player.log),
             Err(error)
@@ -594,7 +564,7 @@ mod tests {
         assert!(player.server.is_none());
         assert!(player.failed);
 
-        let replay = Schedule::new(doc.document_id(), doc.revision(), false);
+        let replay = Schedule::new(doc.document_id(), doc.revision(), false, None);
         replay.activate();
         player.set_test_pass(0.0);
         player.server.as_mut().unwrap().schedule = Some(replay.clone());
@@ -610,7 +580,7 @@ mod tests {
         use blue_data::project::{ClipsEdit, ProjectOperation};
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml("<blueData/>", "grid.blue", "grid").ok);
-        let schedule = Schedule::new(doc.document_id(), doc.revision(), false);
+        let schedule = Schedule::new(doc.document_id(), doc.revision(), false, None);
         let edit = doc.clips_patch(ClipsEdit::CreateScene {});
         let change = doc.submit(ProjectOperation::Clips(edit)).unwrap().unwrap();
         assert!(schedule.observe_grid(&doc));
@@ -634,7 +604,7 @@ mod tests {
 
     #[test]
     fn successful_note_move_does_not_clear_orchestra_failure() {
-        let schedule = Schedule::new("owner", 1, false);
+        let schedule = Schedule::new("owner", 1, false, None);
         let log = Log::default();
         schedule
             .lock()

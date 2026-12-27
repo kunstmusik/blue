@@ -21,13 +21,42 @@ struct Version {
     request: u64,
 }
 
+// check_replacement separately verifies the startup owner, target, metering,
+// dependencies and applied Score. Keep the source even after a refusal or a
+// rollback. Two different assignment drafts can normalize to the same source.
+struct RequestedBody {
+    revision: u32,
+    source: String,
+    authored: Option<String>,
+}
+
+impl RequestedBody {
+    fn new(plan: &LiveOrchestraPlan) -> Self {
+        Self {
+            revision: plan.score().revision,
+            source: plan.source().into(),
+            authored: plan
+                .track_owner()
+                .is_none()
+                .then(|| plan.authored_body().into()),
+        }
+    }
+
+    fn matches(&self, candidate: &LiveOrchestraPlan) -> bool {
+        self.source == candidate.source()
+            && self
+                .authored
+                .as_deref()
+                .is_none_or(|text| text == candidate.authored_body())
+    }
+}
+
 pub(super) struct Session {
     startup: LiveOrchestraPlan,
     sounding: Version,
     previous: Option<Version>,
     last_request: u64,
-    requested_revision: u32,
-    requested_track_source: Option<String>,
+    requested: RequestedBody,
     revision: u64,
     failure_cursor: u64,
     last_rollback: Option<OrchestraRollback>,
@@ -70,8 +99,7 @@ impl Session {
                 source: plan.source().into(),
                 request: 0,
             },
-            requested_revision: plan.score().revision,
-            requested_track_source: None,
+            requested: RequestedBody::new(&plan),
             startup: plan,
             previous: None,
             last_request: 0,
@@ -81,28 +109,29 @@ impl Session {
         }
     }
 
-    // Pin even an idempotent Track Apply. A later initialization failure
-    // can restore a different sounding request without changing the document.
+    // Pin even an idempotent Apply. A later initialization failure can
+    // restore a different sounding request without changing the document.
     fn confirm_unchanged(
         &mut self,
         candidate: &LiveOrchestraPlan,
-        score: u32,
+        score: &ScheduledScore,
     ) -> Result<bool, DeliveryError> {
         let revision = candidate.score().revision;
         let unchanged = candidate.source() == self.sounding.source;
-        let conflicts = match &self.requested_track_source {
-            Some(source) => candidate.track_owner().is_none() || source != candidate.source(),
-            None => !unchanged,
-        };
-        if (revision == self.requested_revision && conflicts) || (revision == score && !unchanged) {
+        // An independently published move shares its revision only with the
+        // exact pending body it set aside. Startup is already pinned above.
+        if (revision == self.requested.revision && !self.requested.matches(candidate))
+            || (revision == score.revision
+                && revision != self.startup.score().revision
+                && !candidate.matches_note_move_body(score))
+        {
             return Err(DeliveryError::InvalidInput(
                 "This project revision already belongs to another edit.".into(),
             ));
         }
-        self.requested_revision = revision;
-        self.requested_track_source = candidate
-            .track_owner()
-            .map(|_| candidate.source().to_owned());
+        if revision != self.requested.revision {
+            self.requested = RequestedBody::new(candidate);
+        }
         Ok(unchanged)
     }
 }
@@ -240,7 +269,7 @@ impl Peer<'_> {
         live.startup
             .check_replacement(&candidate, scheduled)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-        if revision < live.requested_revision {
+        if revision < live.requested.revision {
             return Err(DeliveryError::InvalidInput(
                 "The live Orchestra edit is obsolete.".into(),
             ));
@@ -258,7 +287,7 @@ impl Peer<'_> {
             return Err(DeliveryError::Fenced);
         }
         let base_request = live.sounding.request;
-        if live.confirm_unchanged(&candidate, scheduled.revision)? {
+        if live.confirm_unchanged(&candidate, scheduled)? {
             return Ok((OrchestraApplied::Unchanged, base_request));
         }
         let fence = Fence {
@@ -435,6 +464,62 @@ mod tests {
             Some(Request::OrchestraCancel)
         ));
     }
+
+    #[test]
+    fn assignment_refusal_and_rollback_leave_only_the_exact_explicit_retry() {
+        use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation};
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../fixtures/scheduled-piano-roll.blue"),
+                "study.blue",
+                "project"
+            )
+            .ok
+        );
+        let plan = doc.prepare_live_orchestra().unwrap();
+        let edit = |suffix: &str| {
+            let mut doc = doc.clone();
+            let patch = doc.patch(
+                None,
+                ProjectEdit {
+                    instrument: Some(InstrumentEdit {
+                        target: plan.owner().to_opaque_id(),
+                        text: plan.authored_body().replace(", p4", suffix),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+            doc.prepare_live_orchestra().unwrap()
+        };
+        let mut live = Session::new(plan.clone());
+        let score = plan.score();
+        let b = edit(", p4 + 10");
+        let comment = edit(", p4 + 10 ; fork");
+        let c = edit(", p4 + 20");
+        assert_eq!(b.source(), comment.source());
+        assert_ne!(b.authored_body(), comment.authored_body());
+        assert!(!live.confirm_unchanged(&b, score).unwrap());
+        // A refusal never replaces the sounding version.
+        assert!(live.confirm_unchanged(&comment, score).is_err());
+        assert!(live.confirm_unchanged(&c, score).is_err());
+        assert!(!live.confirm_unchanged(&b, score).unwrap());
+        let startup = std::mem::replace(
+            &mut live.sounding,
+            Version {
+                source: b.source().into(),
+                request: 2,
+            },
+        );
+        assert!(live.confirm_unchanged(&b, score).unwrap());
+        // A delayed initialization rollback cannot release the revision.
+        live.sounding = startup;
+        assert!(live.confirm_unchanged(&comment, score).is_err());
+        assert!(!live.confirm_unchanged(&b, score).unwrap());
+    }
+
     #[test]
     fn track_apply_unchanged_then_rollback_preserves_only_the_same_retry() {
         use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation};
@@ -448,7 +533,6 @@ mod tests {
             .ok
         );
         let plan = doc.prepare_live_orchestra().unwrap();
-        let revision = plan.score().revision;
         let mut live = super::Session::new(plan.clone());
         let edit = |mut doc: ProjectDocument, shift: &str| {
             let instrument = InstrumentEdit {
@@ -469,7 +553,7 @@ mod tests {
         let b = edit(doc.clone(), ", p4 + 10");
         let c = edit(doc.clone(), ", p4 + 20");
         let a = edit(doc, ", p4  ");
-        assert!(!live.confirm_unchanged(&b, revision).unwrap());
+        assert!(!live.confirm_unchanged(&b, plan.score()).unwrap());
         let startup = std::mem::replace(
             &mut live.sounding,
             super::Version {
@@ -477,10 +561,10 @@ mod tests {
                 request: 1,
             },
         );
-        assert!(live.confirm_unchanged(&b, revision).unwrap());
+        assert!(live.confirm_unchanged(&b, plan.score()).unwrap());
         live.sounding = startup;
-        assert!(live.confirm_unchanged(&c, revision).is_err());
-        assert!(live.confirm_unchanged(&a, revision).is_err());
-        assert!(!live.confirm_unchanged(&b, revision).unwrap());
+        assert!(live.confirm_unchanged(&c, plan.score()).is_err());
+        assert!(live.confirm_unchanged(&a, plan.score()).is_err());
+        assert!(!live.confirm_unchanged(&b, plan.score()).unwrap());
     }
 }

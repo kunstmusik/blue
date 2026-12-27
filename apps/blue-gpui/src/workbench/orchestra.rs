@@ -1,5 +1,6 @@
 //! The project owns selection and draft buffers. Orchestra presents those
 //! buffers and owns the local split and the performance surface.
+mod apply;
 mod arrangement;
 mod blue_x7;
 mod field;
@@ -65,6 +66,7 @@ pub(super) struct Orchestra {
     /// Orchestra, which follows its selection.
     pub(super) track: Option<String>,
     pub(super) track_apply: Option<super::track_instrument::Apply>,
+    apply: Option<apply::Apply>,
     viewport: CodeViewport,
     pub(super) surface: Entity<super::bsb::BsbSurface>,
     pub(super) opcodes: Entity<OpcodePanel>,
@@ -150,6 +152,7 @@ impl Orchestra {
             project,
             owner,
             track_apply: None,
+            apply: None,
             viewport: Default::default(),
             surface,
             opcodes,
@@ -280,6 +283,10 @@ impl Orchestra {
             }))
     }
 
+    fn shows_apply(&self, item: &InstrumentTarget, active: InstrumentTab) -> bool {
+        self.track.is_none() && active == InstrumentTab::Body && apply::supported(item)
+    }
+
     fn editor(
         &self,
         project: &ProjectEditor,
@@ -335,6 +342,8 @@ impl Orchestra {
         let tabs = self.tabs("orchestra-editor-tabs", &item.id, &outer, active, false, cx);
         let panel = if self.track.is_some() && item.kind == "blue.orchestra.GenericInstrument" {
             self.track_apply_header(panel, tabs, project, active, cx)
+        } else if self.shows_apply(item, active) {
+            self.apply_header(panel, tabs, window, cx)
         } else {
             panel.child(tabs)
         };
@@ -551,6 +560,7 @@ impl Render for Orchestra {
             .element(
                 self.arrangement(project.instruments(), selected, cx),
                 self.editor(project, current, window, cx),
+                current.is_some_and(|item| self.shows_apply(item, project.instrument_tab())),
                 window,
                 cx,
             )

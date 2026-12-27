@@ -573,6 +573,7 @@ fn live_orchestra_layout_is_detached_and_dependency_checked() {
         .unwrap();
     assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
     let proposed = document.prepare_live_orchestra().unwrap();
+    assert!(plan.matches_assignment(&document, &voice.id));
     plan.check_replacement(&proposed, plan.score()).unwrap();
     assert_ne!(proposed.source(), plan.source());
     // The title is written ahead of the program, which the engine skips.
@@ -706,6 +707,120 @@ fn edit_builder_body(
 }
 
 #[test]
+fn live_assignment_rejects_a_recreated_voice_even_at_the_same_key_and_revision() {
+    use blue_data::project::ArrangementEdit;
+
+    // Recreate the exact original voice, including the default display name.
+    // Seed its ordinary Orchestra channel too. Replacing an instrument
+    // otherwise repairs the absent channel and changes the saved XML.
+    let xml = SCORE.replace("<name>Sine</name>", "<name>untitled</name>").replace(
+        "</arrangement>",
+        r#"</arrangement><mixer><enabled>false</enabled><channelList listName="Orchestra" list="channels"><channel association="1"><name>untitled</name></channel></channelList></mixer>"#,
+    );
+    let mut document = load(&xml, "same-key");
+    let saved = document.project().unwrap().save_xml();
+    let original = document.prepare_live_orchestra().unwrap();
+    let target = original.owner().to_opaque_id();
+    let mut fork = document.clone();
+    let replace = |doc: &mut ProjectDocument| {
+        let patch = doc.arrangement_patch(ArrangementEdit::ReplaceWithGeneric {
+            target: target.clone(),
+        });
+        let replacement = doc
+            .submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap();
+        assert!(!original.matches_assignment(doc, &target));
+        let text = edit_builder_body(doc, |edit| edit.text = original.authored_body().to_owned());
+        (replacement, text)
+    };
+    let (replacement, text) = replace(&mut document);
+    let current = document.prepare_live_orchestra().unwrap();
+    assert_eq!(current.owner(), original.owner());
+    assert_eq!(current.startup_csd(), original.startup_csd());
+    assert_eq!(document.project().unwrap().save_xml(), saved);
+    assert!(!original.matches_assignment(&document, &target));
+    assert!(original.note_move_score(&document).is_err());
+    assert!(
+        original
+            .check_replacement(&current, original.score())
+            .is_err()
+    );
+
+    replace(&mut fork);
+    assert_eq!(document.revision(), fork.revision());
+    assert!(!current.matches_assignment(&fork, &target));
+    let moved = current.note_move_score(&document).unwrap();
+    assert!(current.matches_note_move_body(&moved));
+    let other = fork.prepare_live_orchestra().unwrap();
+    assert!(!other.matches_note_move_body(&moved));
+    assert!(current.check_replacement(&other, &moved).is_err());
+
+    let redo_text = document.replay(&text.inverse).unwrap();
+    let redo_replacement = document.replay(&replacement.inverse).unwrap();
+    assert!(original.matches_assignment(&document, &target));
+    assert!(!current.matches_assignment(&document, &target));
+    document.replay(&redo_replacement.inverse).unwrap();
+    document.replay(&redo_text.inverse).unwrap();
+    assert!(current.matches_assignment(&document, &target));
+    assert!(!original.matches_assignment(&document, &target));
+}
+
+#[test]
+fn live_assignment_requires_the_selected_enabled_numeric_target_and_restores_conversions() {
+    use blue_data::project::ArrangementEdit;
+
+    let mut document = load(SCORE, "assignment");
+    let plan = document.prepare_live_orchestra().unwrap();
+    let target = plan.owner().to_opaque_id();
+    assert!(plan.matches_assignment(&document, &target));
+    assert!(!plan.matches_assignment(&document, "1"));
+    assert!(!plan.matches_assignment(&load(SCORE, "assignment"), &target));
+    let apply = |doc: &mut ProjectDocument, edit| {
+        let patch = doc.arrangement_patch(edit);
+        doc.submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap()
+    };
+    for edit in [
+        ArrangementEdit::Renumber {
+            target: target.clone(),
+            id: "2".into(),
+        },
+        ArrangementEdit::SetEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    ] {
+        let change = apply(&mut document, edit);
+        assert!(!plan.matches_assignment(&document, &target));
+        document.replay(&change.inverse).unwrap();
+        assert!(plan.matches_assignment(&document, &target));
+    }
+    let conversion = apply(
+        &mut document,
+        ArrangementEdit::ConvertGenericToBsb {
+            target: target.clone(),
+        },
+    );
+    let converted = document.prepare_live_orchestra().unwrap();
+    assert!(!plan.matches_assignment(&document, &target));
+    let removed = apply(
+        &mut document,
+        ArrangementEdit::Remove {
+            target: target.clone(),
+        },
+    );
+    assert!(!converted.matches_assignment(&document, &target));
+    document.replay(&removed.inverse).unwrap();
+    assert!(converted.matches_assignment(&document, &target));
+    let redo = document.replay(&conversion.inverse).unwrap();
+    assert!(plan.matches_assignment(&document, &target));
+    document.replay(&redo.inverse).unwrap();
+    assert!(converted.matches_assignment(&document, &target));
+}
+
+#[test]
 fn live_builder_body_commit_and_history_keep_frozen_parameter_bindings() {
     use blue_data::project::{ArrangementEdit, BsbEdit, BsbProperty};
     let mut document = load(&direct_builder(), "live-builder");
@@ -751,6 +866,7 @@ fn live_builder_body_commit_and_history_keep_frozen_parameter_bindings() {
         .unwrap()
         .unwrap();
     let changed_gain = with_changed_gain.prepare_live_orchestra().unwrap();
+    assert!(startup.matches_assignment(&with_changed_gain, &startup.owner().to_opaque_id()));
     assert_eq!(candidate.source(), changed_gain.source());
     assert!(
         changed_gain
@@ -826,6 +942,8 @@ fn live_builder_rejects_a_literal_widget_change_and_a_same_owner_kind_change() {
     let startup = document.prepare_live_orchestra().unwrap();
     assert!(startup.score().startup.parameters.is_empty());
     assert!(startup.source().contains("aEnv * p5 * 0.5, p4"));
+    assert!(startup.matches_assignment_dependencies(&document));
+    assert_eq!(startup.history_state(), document.history_state());
     let assignment = document.instrument_targets().remove(0).id;
     let widget = document
         .bsb_interface(&assignment)
@@ -846,6 +964,8 @@ fn live_builder_rejects_a_literal_widget_change_and_a_same_owner_kind_change() {
         .unwrap();
     let changed = document.prepare_live_orchestra().unwrap();
     assert!(changed.source().contains("aEnv * p5 * 0.25, p4"));
+    assert!(!startup.matches_assignment_dependencies(&document));
+    assert_ne!(startup.history_state(), document.history_state());
     assert!(changed.score().startup.parameters.is_empty());
     assert!(
         startup

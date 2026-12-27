@@ -1,3 +1,4 @@
+mod apply;
 mod blue_x7;
 mod bsb;
 mod bsb_fields;
