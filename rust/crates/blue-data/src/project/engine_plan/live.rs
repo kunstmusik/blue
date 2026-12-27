@@ -108,7 +108,9 @@ pub struct EngineLiveState {
     routed_sends: Option<Arc<HashSet<String>>>,
     /// Only Subchannels added during playback use these native writers.
     routed_levels: HashMap<String, String>,
-    routed_pans: HashMap<String, String>,
+    // Only position has a native writer. Width, left and right are
+    // stored for inactive modes on this qualified Balance owner.
+    routed_pans: HashMap<String, [String; 4]>,
     dynamic_routes: bool,
     guarded_gain: Option<Arc<super::GuardedGain>>,
     /// Only startup owners still on their compiled strip and tap may preview.
@@ -699,7 +701,7 @@ impl EngineLiveState {
         let pan = self
             .routed_pans
             .get(owner)
-            .is_some_and(|id| id == parameter_id);
+            .is_some_and(|[position, ..]| position == parameter_id);
         let send = self
             .routed_sends
             .as_ref()
@@ -857,7 +859,10 @@ impl EngineLiveState {
             let value = current.manual.unwrap_or(current.fixed);
             if old.manual.unwrap_or(old.fixed) == value
                 || after.routed_levels.get(&current.owner) == Some(&current.id)
-                || after.routed_pans.get(&current.owner) == Some(&current.id)
+                || after
+                    .routed_pans
+                    .get(&current.owner)
+                    .is_some_and(|ids| ids.contains(&current.id))
                 || after
                     .routed_sends
                     .as_ref()
@@ -988,7 +993,7 @@ impl EngineLiveState {
         mut self,
         sends: HashSet<String>,
         levels: HashMap<String, String>,
-        pans: HashMap<String, String>,
+        pans: HashMap<String, [String; 4]>,
         inserts: bool,
     ) -> Self {
         self.dynamic_routes = true;

@@ -195,16 +195,12 @@ impl Startup {
         if mixer.panning != self.panning {
             return Err(error("Replay to change Mixer panning enablement."));
         }
-        // Panned startup has no Subchannels. New Subchannels use the
-        // generic path, which has a single Balance coordinate.
-        if self.panning
-            && mixer
-                .subs
-                .iter()
-                .any(|ch| ch.mode != "balance" || ch.values[2..] != [1., 0., 1.])
-        {
+        // Like Electron's live-routing-reconciliation.ts, check the active
+        // mode only. Width and dual positions survive a return to Balance
+        // but do not participate in the native strip's single pan lane.
+        if self.panning && mixer.subs.iter().any(|ch| ch.mode != "balance") {
             return Err(error(
-                "A new Subchannel needs Balance with default width and dual controls. Replay to use its panner.",
+                "A new Subchannel needs Balance. Replay to use Stereo Pan or Dual Pan.",
             ));
         }
         let processor = self.processor(startup, doc, project)?;

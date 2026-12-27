@@ -272,8 +272,8 @@ fn panned_dynamic_companions_keep_the_compiled_dsp_and_manual_writers() {
 }
 
 #[test]
-fn panned_dynamic_new_returns_refuse_uncompiled_modes_and_width() {
-    use blue_data::project::{MixerPanControl, MixerPanMode};
+fn panned_dynamic_new_returns_refuse_uncompiled_modes() {
+    use blue_data::project::MixerPanMode;
     let mut doc = load(PROJECT, "pan");
     mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
     let plan = doc.to_realtime_engine_plan().unwrap();
@@ -307,11 +307,6 @@ fn panned_dynamic_new_returns_refuse_uncompiled_modes_and_width() {
         MixerEdit::SetPanMode {
             target: room.clone(),
             mode: MixerPanMode::DualPan,
-        },
-        MixerEdit::SetPanValue {
-            target: room.clone(),
-            control: MixerPanControl::Width,
-            value: 0.5,
         },
     ] {
         let change = mix(&mut doc, edit);
@@ -452,6 +447,20 @@ fn switching_back_to_a_routed_balance_is_not_deferred() {
                 mode,
             },
         );
+        for (control, value) in [
+            (MixerPanControl::Width, 0.4),
+            (MixerPanControl::Left, 0.2),
+            (MixerPanControl::Right, 0.8),
+        ] {
+            mix(
+                &mut doc,
+                MixerEdit::SetPanValue {
+                    target: room.clone(),
+                    control,
+                    value,
+                },
+            );
+        }
         mix(
             &mut doc,
             MixerEdit::SetPanValue {
@@ -466,10 +475,10 @@ fn switching_back_to_a_routed_balance_is_not_deferred() {
             installed.update_to(&waiting).unwrap().deferred,
             Some(LiveControlError::Unsupported)
         );
-        mix(
+        let balance = mix(
             &mut doc,
             MixerEdit::SetPanMode {
-                target: room,
+                target: room.clone(),
                 mode: MixerPanMode::Balance,
             },
         );
@@ -479,5 +488,132 @@ fn switching_back_to_a_routed_balance_is_not_deferred() {
         assert!(update.values.is_empty());
         let next = doc.live_mixer_routing_update(&startup).unwrap();
         assert_eq!(next.graph().strips[1].pan, 0.25);
+        let undo = doc.replay(&balance.inverse).unwrap();
+        assert!(doc.live_mixer_routing_update(&startup).is_err());
+        doc.replay(&undo.inverse).unwrap();
+        assert_eq!(
+            doc.live_mixer_routing_update(&startup).unwrap().graph(),
+            next.graph()
+        );
+        let saved = load(&doc.project().unwrap().checked_save_xml().unwrap(), "saved");
+        for project in [&doc, &saved] {
+            let strip = &project.mixer_snapshot().channels[1];
+            assert_eq!(strip.pan_mode, MixerPanMode::Balance);
+            assert_eq!(
+                [
+                    strip.pan,
+                    strip.pan_width,
+                    strip.dual_pan_left,
+                    strip.dual_pan_right
+                ],
+                [0.25, 0.4, 0.2, 0.8]
+            );
+        }
+        let channel = source(&doc, 0);
+        mix(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel,
+                tap: MixerTap::Post,
+                destination: room.clone(),
+            },
+        );
+        let mut proposal = doc.live_mixer_routing_update(&startup).unwrap();
+        let owners = proposal
+            .resolve_dynamic(&startup.dynamic_owners().unwrap(), 8, 8)
+            .unwrap();
+        assert_eq!(proposal.graph().sends.len(), 1);
+        assert_eq!(
+            owners
+                .controls()
+                .iter()
+                .filter(|target| target.owner == room)
+                .count(),
+            2
+        );
     }
+}
+
+#[test]
+fn dormant_return_pan_values_have_no_route_write_preview_or_automation_exception() {
+    use blue_data::project::MixerPanControl;
+    let mut doc = load(PROJECT, "inactive pan controls");
+    mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let first = startup.live_state(&plan, &doc).unwrap();
+    let original = doc.live_mixer_routing_update(&startup).unwrap();
+    let position = doc
+        .mixer_control_parameter_id(&room, Some(MixerPanControl::Position))
+        .unwrap()
+        .to_owned();
+    for (control, value) in [
+        (MixerPanControl::Width, 0.25),
+        (MixerPanControl::Left, 0.3),
+        (MixerPanControl::Right, 0.7),
+    ] {
+        mix(
+            &mut doc,
+            MixerEdit::SetPanValue {
+                target: room.clone(),
+                control,
+                value,
+            },
+        );
+        let id = doc
+            .mixer_control_parameter_id(&room, Some(control))
+            .unwrap();
+        let active = startup.live_state(&plan, &doc).unwrap();
+        let update = first.update_to(&active).unwrap();
+        assert!(
+            update.values.is_empty() && update.deferred.is_none() && update.gates.is_none(),
+            "{update:?}"
+        );
+        assert!(active.dynamic_preview(&room, &position, 0.4));
+        assert!(!active.dynamic_preview(&room, id, value));
+        assert!(active.manual_preview(&room, id, value).is_err());
+        let mut candidate = doc.live_mixer_routing_update(&startup).unwrap();
+        assert_eq!(candidate.graph(), original.graph());
+        let owners = candidate
+            .resolve_dynamic(&startup.dynamic_owners().unwrap(), 8, 8)
+            .unwrap();
+        assert!(
+            owners
+                .controls()
+                .iter()
+                .all(|binding| binding.parameter_id != id)
+        );
+    }
+    let id = doc
+        .mixer_control_parameter_id(&room, Some(MixerPanControl::Width))
+        .unwrap()
+        .to_owned();
+    let patch = doc.automation_patch(
+        doc.automation_snapshot().layers[0].id.clone(),
+        AutomationEdit::Assign {
+            owner: room.clone(),
+            id,
+            enable: true,
+        },
+    );
+    let assigned = doc
+        .submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    assert!(
+        !startup
+            .installed_controls(&plan, &doc)
+            .unwrap()
+            .dynamic_preview(&room, &position, 0.4)
+    );
+    doc.replay(&assigned.inverse).unwrap();
+    assert!(
+        startup
+            .live_state(&plan, &doc)
+            .unwrap()
+            .dynamic_preview(&room, &position, 0.4)
+    );
 }

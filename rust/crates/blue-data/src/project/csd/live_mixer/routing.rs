@@ -544,7 +544,11 @@ impl LiveMixerRoutingStartup {
                     (!self.strips.strip_keys.contains(&key)).then(|| {
                         let id = doc.mixer_channel_id(key);
                         if profile.panning {
-                            pans.insert(id.clone(), channel.ids[BALANCE_INDEX].clone());
+                            let [_, position, width, left, right] = &channel.ids;
+                            pans.insert(
+                                id.clone(),
+                                [position, width, left, right].map(String::clone),
+                            );
                         }
                         (id, channel.ids[LEVEL_INDEX].clone())
                     })

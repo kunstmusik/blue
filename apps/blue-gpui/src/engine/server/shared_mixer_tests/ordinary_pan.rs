@@ -519,6 +519,127 @@ fn fresh_balance_preserves_stereo_lanes_history_and_upstream_sends() {
         !messages.contains("using ordinary mixer playback") && !messages.contains("next play"),
         "{messages}"
     );
+    check_held_stereo(&stereo, STEP, &gains);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn subchannel_balance_resumes_after_deferred_pan_edits_without_interrupting_the_send() {
+    const STEP: f64 = 0.625;
+    // The dry source stays at unity. Its Post Send adds a second copy
+    // through the Subchannel with the last confirmed Balance and level.
+    let held = [2., 1.5];
+    let right = [1., 2.];
+    let trimmed = [1., 1. + gain(-6.)];
+    let gains = [
+        [1.; 2],
+        [1.; 2],
+        [2.; 2],
+        held,
+        // A new Position during Stereo Pan stays inaudible throughout both deferred modes.
+        held,
+        held,
+        held,
+        held,
+        held,
+        held,
+        // Balance must restore that Position before the next live write.
+        [1.5, 2.],
+        right,
+        trimmed,
+        right,
+        trimmed,
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("subchannel-balance.pcm"));
+    let mut history = ProjectHistory::new(project(true));
+    let doc = history.document();
+    let request = play_as_workbench(
+        &mut player,
+        doc,
+        PlaybackSnapshot::for_test(doc.clone(), false),
+    );
+    assert!(
+        matches!(&request.mixer, Some(MixerStartup::Routing(layout, ..)) if layout.is_dynamic())
+    );
+    let mut stage = 0;
+    let stereo = perform_stereo(&mut player, request, |player, elapsed| {
+        if stage + 1 == gains.len() || elapsed < STEP * (stage + 1) as f64 {
+            return;
+        }
+        let channels = history.document().mixer_snapshot().channels;
+        let room = || channels[1].id.clone();
+        let mode = |mode| MixerEdit::SetPanMode {
+            target: room(),
+            mode,
+        };
+        let pan = |control, value| MixerEdit::SetPanValue {
+            target: room(),
+            control,
+            value,
+        };
+        if stage >= 12 {
+            history.travel(stage == 13).unwrap().unwrap();
+        } else {
+            let edit = match stage {
+                0 => MixerEdit::AddSubchannel {},
+                1 => MixerEdit::AddSend {
+                    channel: channels[0].id.clone(),
+                    tap: MixerTap::Post,
+                    destination: room(),
+                },
+                2 => pan(Control::Position, 0.25),
+                3 => mode(Mode::StereoPan),
+                4 => pan(Control::Width, 0.),
+                5 => pan(Control::Position, 0.75),
+                6 => mode(Mode::DualPan),
+                7 => pan(Control::Left, 1.),
+                8 => pan(Control::Right, 0.),
+                9 => mode(Mode::Balance),
+                10 => pan(Control::Position, 1.),
+                11 => MixerEdit::SetChannelLevel {
+                    target: room(),
+                    level: -6.,
+                },
+                _ => unreachable!(),
+            };
+            let label = edit.label();
+            let patch = history.document().mixer_patch(edit);
+            history
+                .perform(ProjectOperation::Mixer(patch), label, &[], None)
+                .unwrap()
+                .unwrap();
+        }
+        let kind = history.live_change(stage == 12).unwrap();
+        let notice = player.reconcile(Some((history.document(), kind)));
+        if matches!(stage, 3 | 6) {
+            assert!(
+                notice.is_some_and(|text| text.contains("next Play")),
+                "stage {stage}: {notice:?}"
+            );
+        } else if !(3..=8).contains(&stage) {
+            assert_eq!(notice, None, "stage {stage}: {}", player.messages());
+        }
+        stage += 1;
+    });
+    assert_eq!(stage + 1, gains.len());
+    let room = &history.document().mixer_snapshot().channels[1];
+    assert_eq!(room.pan_mode, Mode::Balance);
+    assert_eq!(
+        [room.pan_width, room.dual_pan_left, room.dual_pan_right],
+        [0., 1., 0.]
+    );
+    assert!(
+        !player.messages().contains("Using ordinary mixer playback"),
+        "{}",
+        player.messages()
+    );
+    check_held_stereo(&stereo, STEP, &gains);
+}
+
+// Each stage spans whole cycles of both tones. Check phase as well as gain.
+fn check_held_stereo(stereo: &[Vec<f64>; 2], step: f64, gains: &[[f64; 2]]) {
     for (lane, samples) in stereo.iter().enumerate() {
         let reference = window(samples, 0.375, 0.125);
         close(
@@ -526,7 +647,7 @@ fn fresh_balance_preserves_stereo_lanes_history_and_upstream_sends() {
             [0.16, 0.08][lane] * gain(-6.),
         );
         for (index, scale) in gains.iter().enumerate() {
-            let measured = window(samples, STEP * index as f64 + 0.375, 0.125);
+            let measured = window(samples, step * index as f64 + 0.375, 0.125);
             let error = measured
                 .iter()
                 .zip(reference)
