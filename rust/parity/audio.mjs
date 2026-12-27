@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderPcm } from './offline-pcm.mjs';
 import { referenceRequire } from './reference-build.mjs';
 import { projectCases } from './project-reference.mjs';
 import { projectSuite } from './project-suite.mjs';
@@ -94,43 +95,8 @@ const native = JSON.parse(
   }),
 );
 
-// Compare PCM without container metadata such as creation dates.
-function pcm(wav) {
-  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
-  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
-  let stereo16 = false;
-  for (let i = 12; i + 8 <= wav.length;) {
-    const id = wav.toString('ascii', i, i + 4);
-    const size = wav.readUInt32LE(i + 4);
-    i += 8;
-    assert.ok(size <= wav.length - i);
-    if (id === 'fmt ') {
-      stereo16 =
-        wav.readUInt16LE(i) === 1 &&
-        wav.readUInt16LE(i + 2) === 2 &&
-        wav.readUInt16LE(i + 14) === 16;
-    }
-    if (id === 'data') {
-      assert.ok(stereo16 && size > 0 && size % 4 === 0);
-      return wav.subarray(i, i + size);
-    }
-    i += size + (size % 2);
-  }
-  assert.fail('Missing PCM data');
-}
-
 const dir = mkdtempSync(join(tmpdir(), 'blue-audio-'));
-function render(file, csd) {
-  const input = join(dir, file + '.csd');
-  const output = join(dir, file + '.wav');
-  writeFileSync(input, csd);
-  execFileSync(engine, ['--run-csound', '--', '-W', '-s', '-o', output, input], {
-    cwd: dir,
-    stdio: 'pipe',
-    timeout: 30_000,
-  });
-  return pcm(readFileSync(output));
-}
+const render = (file, csd) => renderPcm(engine, dir, file, csd);
 
 function verifyEffectCopyAudio() {
   const fromNative = native[cases.length];
