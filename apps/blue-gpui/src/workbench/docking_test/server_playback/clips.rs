@@ -204,6 +204,164 @@ fn near(measured: f64, expected: f64, what: &str) {
 
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn powered_clips_keep_held_notes_through_a_parallel_send_and_history(cx: &mut TestAppContext) {
+    use blue_data::project::MixerTap;
+
+    // One 15-second note per Track, with no repeat during the measurements.
+    let mixer = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
+        .split_once("<mixer>")
+        .unwrap()
+        .1
+        .split_once("</mixer>")
+        .unwrap()
+        .0;
+    let xml = FIXTURE
+        .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
+        .replace(
+            "</arrangement>",
+            &format!(r#"</arrangement><mixer panningEnabled="false">{mixer}</mixer>"#),
+        )
+        .replace(
+            "<subjectiveDuration>4</subjectiveDuration>",
+            "<subjectiveDuration>64</subjectiveDuration>",
+        )
+        .replace("i1 0 3.9", "i1 0 60")
+        .replace("60 440", "60 880");
+    let notes: String = (0..64)
+        .map(|beat| format!("i1 {beat} 1 440 0.12\n"))
+        .collect();
+    let xml = xml.replace(
+        r#"<track name="First" uniqueId="first"/>"#,
+        &format!(r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
+          <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <score>{notes}</score></soundObject></track>"#),
+    );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("shared-routing.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    let pass = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(p.active() && !p.failed, "{}", p.messages());
+            let status = p.clips_status().unwrap();
+            assert!(status.powered && status.input.ready());
+            (
+                status.run,
+                status.state.as_ref().unwrap().run_token,
+                status.activations.clone(),
+            )
+        })
+    };
+    let initial = pass(cx);
+    let check = |cx: &mut VisualTestContext, gain: f64| {
+        let [low, high, _] = levels(cx, &pcm);
+        let expected = gain * 0.12 * 10_f64.powf(-6. / 20.);
+        near(low, expected, "First Track");
+        near(high, expected, "Second Track");
+        assert_eq!(pass(cx), initial);
+    };
+    check(cx, 1.);
+    apply(&shell, cx, |doc| {
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSubchannel {})).into()
+    });
+    check(cx, 1.);
+    apply(&shell, cx, |doc| {
+        let strips = doc.mixer_snapshot().channels;
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSend {
+            channel: strips[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: strips[1].id.clone(),
+        }))
+        .into()
+    });
+    check(cx, 2.);
+    apply(&shell, cx, |_| Command::Undo);
+    check(cx, 1.);
+    apply(&shell, cx, |_| Command::Redo);
+    check(cx, 2.);
+
+    // Join Score on this same powered session. Returning both Tracks
+    // leaves just the Score's 440 Hz attacks through the confirmed Send.
+    command(&shell, &player, cx, LauncherCommand::PlayScore);
+    settle(&player, cx, 2);
+    let tracks = cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .bindings
+            .iter()
+            .map(|binding| binding.track_key)
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::Return(tracks.into_iter().collect(), ClipGrid::Immediate),
+    );
+    settle(&player, cx, 0);
+    let score_level = |cx: &mut VisualTestContext, gain: f64| {
+        let [low, high, peak] = levels(cx, &pcm);
+        near(low, 0., "First Clip after return");
+        near(high, 0., "Second Clip after return");
+        let expected = gain * 0.12 * 10_f64.powf(-6. / 20.);
+        near(peak, expected, "Score level");
+        // Each Score attack restarts phase. At least four of six 50 ms
+        // windows are wholly inside one 250 ms note.
+        let (rate, samples) = captured(&pcm);
+        let mut tones = samples
+            .rchunks_exact((rate / 20.) as usize)
+            .take(6)
+            .map(|window| amplitude(window, rate, 440.))
+            .collect::<Vec<_>>();
+        tones.sort_by(f64::total_cmp);
+        near(tones[3], expected, "440 Hz Score through the Send");
+        assert_eq!(pass(cx).0, initial.0);
+    };
+    score_level(cx, 2.);
+    apply(&shell, cx, |_| Command::Undo);
+    score_level(cx, 1.);
+    apply(&shell, cx, |_| Command::Redo);
+    score_level(cx, 2.);
+
+    command(&shell, &player, cx, LauncherCommand::Park);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        !player.transport_pending()
+            && player.clips_status().is_some_and(|s| {
+                s.state
+                    .as_ref()
+                    .is_some_and(|state| state.transport == ScheduledTransport::Parked)
+            })
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "waiting for powered Score to park"
+        );
+        drive(cx);
+    }
+    assert_eq!(pass(cx).0, initial.0);
+    command(&shell, &player, cx, launch());
+    settle(&player, cx, 2);
+    let [low, high, _] = levels(cx, &pcm);
+    for level in [low, high] {
+        near(
+            level,
+            2. * 0.12 * 10_f64.powf(-6. / 20.),
+            "relaunched Clip through the Send",
+        );
+    }
+    assert_eq!(pass(cx).0, initial.0);
+    stop(&shell, &player, cx);
+    cx.update(|_, cx| assert!(!player.read(cx).active()));
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn clips_keep_their_controls_through_launches_and_the_return_to_score(cx: &mut TestAppContext) {
     // 0.12 is each clip note. The Send adds half of the second voice.
     const NOTE: f64 = 0.12;

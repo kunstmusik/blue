@@ -800,3 +800,68 @@ fn a_pending_mute_defers_mixer_automation_creation_edits_and_handoff() {
         }
     }
 }
+
+#[test]
+fn shared_refusal_survives_partial_gate_confirmation_until_the_graph_recovers() {
+    let mut feedback = SharedRouteFeedback::default();
+    let refused = DeliveryError::Rejected("graph declined".into());
+    assert!(feedback.report(4, false, Some(&refused)));
+    assert!(feedback.report(5, true, None));
+    let warning = feedback.notice.take().unwrap();
+    assert!(warning.contains("graph declined"));
+    assert!(warning.contains("turn Project Audio off"));
+    assert!(!warning.contains("Play again"));
+    assert!(feedback.report(6, false, None));
+    assert!(feedback.notice.take().unwrap().contains("confirmed"));
+    assert!(feedback.report(4, false, Some(&refused)));
+    assert!(feedback.notice.is_none());
+
+    assert!(feedback.report(7, true, Some(&refused)));
+    assert!(feedback.report(8, true, None));
+    assert!(feedback.notice.take().unwrap().contains("confirmed"));
+}
+
+#[test]
+fn shared_route_undo_clears_rejection_but_another_owner_never_receives_it() {
+    for replace_owner in [false, true] {
+        let (mut doc, mut live, startup) = start();
+        let queue = live.queue();
+        let MixerStartup::Routing(layout, ..) = &startup else {
+            unreachable!()
+        };
+        queue.activate_routing(layout);
+        let patch = doc.mixer_patch(MixerEdit::AddSubchannel {});
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
+        let pop = || match queue.lock().pending.pop_front().unwrap() {
+            Pending::Routing(update) => update,
+            _ => panic!("expected a routing proposal"),
+        };
+        let log = Log::default();
+        queue
+            .deliver_routing_with(pop(), &log, |_, _| {
+                if replace_owner {
+                    queue.finish_pass().unwrap();
+                    queue.activate_routing(&Arc::new(layout.as_ref().clone()));
+                }
+                Err(DeliveryError::Rejected("shared route declined".into()))
+            })
+            .unwrap();
+        if replace_owner {
+            assert!(queue.take_notice().is_none());
+            continue;
+        }
+        let notice = queue.take_notice().unwrap();
+        assert!(notice.contains("shared route declined"));
+        assert!(notice.contains("turn Project Audio off"));
+        assert!(queue.take_notice().is_none());
+        let undo = doc.replay(&change.inverse).unwrap();
+        assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
+        queue
+            .deliver_routing_with(pop(), &log, |_, _| Ok(None))
+            .unwrap();
+        assert!(queue.take_notice().unwrap().contains("confirmed"));
+        assert!(queue.take_notice().is_none());
+        queue.check().unwrap();
+    }
+}

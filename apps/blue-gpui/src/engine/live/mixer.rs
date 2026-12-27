@@ -345,6 +345,54 @@ fn return_decision(routes: &Option<Routes>) -> Option<Box<LiveMixerRoutingCandid
 
 pub(super) type DeclinedBypasses = Arc<std::collections::BTreeMap<String, (u32, bool)>>;
 
+/// Owned by a single admitted launcher. A parked transport can still own
+/// held input voices, so never force a restart or disable its other controls.
+#[derive(Default)]
+pub(super) struct SharedRouteFeedback {
+    latest: Option<u32>,
+    refused: Option<RefusalScope>,
+    pub(super) notice: Option<String>,
+}
+
+enum RefusalScope {
+    Gates,
+    Routing,
+}
+
+impl SharedRouteFeedback {
+    /// Return true when this outcome replaces the ordinary Score notice.
+    fn report(&mut self, revision: u32, gates_only: bool, refusal: Option<&DeliveryError>) -> bool {
+        if self.latest.is_some_and(|r| r >= revision) {
+            return true;
+        }
+        self.latest = Some(revision);
+        if let Some(error) = refusal {
+            if !gates_only {
+                self.refused = Some(RefusalScope::Routing);
+            } else if self.refused.is_none() {
+                self.refused = Some(RefusalScope::Gates);
+            }
+            self.notice = Some(format!(
+                "Live mixer revision {revision} was not applied. {error} The previous mix continues. To hear the committed Mixer edits, stop playback, turn Project Audio off, then restart playback."
+            ));
+            return true;
+        }
+        // An acknowledged gate on the previous graph cannot confirm the
+        // missing route. A full receipt (including Undo to the already
+        // sounding graph) supersedes both kinds of refusal.
+        if gates_only && matches!(self.refused, Some(RefusalScope::Routing)) {
+            return true;
+        }
+        if self.refused.take().is_some() {
+            self.notice = Some(format!(
+                "Live mixer revision {revision} confirmed. No restart is needed for this Mixer edit."
+            ));
+            return true;
+        }
+        false
+    }
+}
+
 pub(super) struct RoutingUpdate {
     // Freeze the refusal in force at this barrier. A later invalid toggle
     // cannot release an earlier edit still awaiting delivery.
@@ -357,6 +405,13 @@ pub(super) struct RoutingUpdate {
     desired: Arc<AtomicU32>,
     gate: bool,
     barrier: bool,
+}
+
+#[cfg(test)]
+impl RoutingUpdate {
+    pub(super) fn switch_barrier(&self) -> bool {
+        self.gate && self.barrier && self.decision.as_ref().is_some_and(|c| c.gates_only())
+    }
 }
 
 impl super::Desired {
@@ -401,6 +456,43 @@ impl super::Desired {
             self.blocked_cold_inserts = Some(doc.revision());
             self.routed_queued = None;
         }
+    }
+
+    /// The startup handoff holds one final snapshot, not individual edits.
+    /// Only installed switches can cross here. Never admit structural edits
+    /// from that same snapshot. Queue closures ahead of any ordinary boost.
+    pub(super) fn handover_switches(
+        &mut self,
+        layout: &Arc<LiveMixerRoutingStartup>,
+        doc: &ProjectDocument,
+        edits: &mut Vec<Pending>,
+    ) -> Result<(), String> {
+        let switches = doc
+            .live_mixer_routing_gates(layout)
+            .map_err(|e| e.to_string())?;
+        // A pure opening waits for the folded attenuation. Resolve a copy
+        // against confirmed owners. The worker resolves again at delivery.
+        if !edits.is_empty()
+            && let (Some(owners), Some(old)) = (&self.gate_owners, &self.audible_graph)
+        {
+            let mut resolved = switches.clone();
+            resolved
+                .resolve_dynamic(owners, 256, 1024)
+                .map_err(|e| e.to_string())?;
+            if opens_gate(old, resolved.graph()) && !opens_gate(resolved.graph(), old) {
+                self.pending.extend(edits.drain(..));
+            }
+        }
+        self.queue_route(
+            layout.clone(),
+            Box::new(doc.clone()),
+            true,
+            true,
+            Some(Box::new(switches)),
+        )?;
+        self.routed_queued = None;
+        self.changed = true;
+        Ok(())
     }
 
     /// Publish a whole step's routes, gates and Sends once the route owner is
@@ -611,6 +703,7 @@ impl Live {
         let snapshot = Box::new(doc.clone());
         let routes = routing
             .as_deref()
+            .filter(|_| !self.held_layout)
             .and_then(|layout| routes(&self.queue, layout, doc));
         let rack = queued_rack(&self.queue, doc, routes.as_ref());
         let mut desired = self.queue.desired()?;
@@ -773,37 +866,46 @@ impl Queue {
     }
 
     pub(in crate::engine) fn activate_mixer(&self, startup: &MixerStartup) {
-        let Ok(mut state) = self.desired() else {
-            return;
-        };
-        state.finish_negotiation(
-            matches!(startup, MixerStartup::Routing(layout, ..) if layout.is_dynamic()),
-        );
-        state.audible_rack = Some(
-            match startup {
-                MixerStartup::Effects(layout) => layout.initial(),
-                MixerStartup::Routing(layout, ..) => layout.initial(),
-            }
-            .clone(),
-        );
-        let unadmitted = state.unadmitted.take();
-        let switches = std::mem::take(&mut state.admission_switches);
-        let MixerStartup::Routing(route, ..) = startup else {
-            if let MixerStartup::Effects(fixed) = startup {
+        match startup {
+            MixerStartup::Routing(route, ..) => self.install_routing(route, false),
+            MixerStartup::Effects(fixed) => {
+                let Ok(mut state) = self.desired() else {
+                    return;
+                };
+                state.finish_negotiation(false);
+                state.audible_rack = Some(fixed.initial().clone());
+                let unadmitted = state.unadmitted.take();
+                state.admission_switches.clear();
                 state.master_pre_owner = fixed.master_pre_owner().map(str::to_owned);
                 state.rack_queued = Some(match &unadmitted {
                     Some(document) => rack(self, document),
                     None => Ok(fixed.initial().clone()),
                 });
+                if let Some(document) = &unadmitted {
+                    state
+                        .mixer_revision
+                        .store(document.revision(), Ordering::Release);
+                }
+                state.mixer = Mailbox::Active(unadmitted);
             }
-            if let Some(document) = &unadmitted {
-                state
-                    .mixer_revision
-                    .store(document.revision(), Ordering::Release);
-            }
-            state.mixer = Mailbox::Active(unadmitted);
+        }
+    }
+
+    /// Shared sessions have no fixed-rack fallback. Install exactly the
+    /// routing layout the running engine acknowledged.
+    pub(in crate::engine) fn activate_routing(&self, route: &Arc<LiveMixerRoutingStartup>) {
+        self.install_routing(route, true);
+    }
+
+    fn install_routing(&self, route: &Arc<LiveMixerRoutingStartup>, shared: bool) {
+        let Ok(mut state) = self.desired() else {
             return;
         };
+        state.shared_routes = shared.then(SharedRouteFeedback::default);
+        state.finish_negotiation(route.is_dynamic());
+        state.audible_rack = Some(route.initial().clone());
+        let unadmitted = state.unadmitted.take();
+        let switches = std::mem::take(&mut state.admission_switches);
         state.routing = Some(route.clone());
         state.audible_graph = Some(route.graph.clone());
         state.gate_owners = route.dynamic_owners().map(Arc::new);
@@ -1048,7 +1150,7 @@ impl Queue {
             ..
         } = update;
         let revision = document.revision();
-        let (epoch, owners, gain_rack) = {
+        let (epoch, owners, gain_rack, shared) = {
             let mut state = self.desired().map_err(delivery_failure)?;
             if desired.load(Ordering::Acquire) != revision {
                 // A superseded switch cannot authorize the next gain.
@@ -1062,6 +1164,7 @@ impl Queue {
                 state.epoch,
                 state.gate_owners.clone(),
                 state.bound_gain().then(|| state.audible_rack.clone()),
+                state.shared_routes.is_some(),
             )
         };
         let mut deferred_definition = false;
@@ -1377,6 +1480,24 @@ impl Queue {
                 .unwrap_or_else(PoisonError::into_inner)
                 .notice(message);
             return Ok(());
+        }
+        if shared && !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.epoch != epoch
+                || !matches!(state.mixer, Mailbox::Active(_))
+                || !state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &layout))
+                || desired.load(Ordering::Acquire) != revision
+            {
+                return Ok(());
+            }
+            if let Some(feedback) = &mut state.shared_routes
+                && feedback.report(revision, gates_only, outcome.as_ref().err())
+            {
+                return Ok(());
+            }
         }
         self.report_mixer(revision, outcome, log)
     }

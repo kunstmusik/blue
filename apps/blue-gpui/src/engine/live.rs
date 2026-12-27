@@ -142,6 +142,7 @@ struct Desired {
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
     /// The graph and rack last queued for the route owner.
     routed_queued: Option<mixer::Routes>,
+    shared_routes: Option<mixer::SharedRouteFeedback>,
     /// Last authored Master Post state, including bypass intent on both paths.
     rack_queued: Option<mixer::Rack>,
     /// Only startup and a native receipt can advance this rack.
@@ -178,6 +179,8 @@ struct Desired {
     admission_switches: Vec<(usize, Box<ProjectDocument>)>,
     /// A live mixer is being prepared for this pass and not yet admitted.
     awaiting_mixer: bool,
+    /// A startup snapshot may fold a mute and later boosts into one batch.
+    shared_gate_batch: bool,
     /// A valid transfer has no ordinary write. Wait for the negotiated
     /// owner before deciding whether to report that it needs another Play.
     awaiting_transfer: bool,
@@ -247,6 +250,7 @@ impl Queue {
     pub(super) fn finish_pass(&self) -> Result<(), String> {
         let mut desired = self.desired()?;
         desired.readback = None;
+        desired.shared_routes = None;
         desired.dynamic_controls = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
@@ -270,7 +274,11 @@ impl Queue {
     }
 
     pub(super) fn take_notice(&self) -> Option<String> {
-        self.desired().ok()?.notice.take()
+        let mut state = self.desired().ok()?;
+        state
+            .notice
+            .take()
+            .or_else(|| state.shared_routes.as_mut()?.notice.take())
     }
 
     pub(super) fn has_pending(&self) -> bool {
@@ -303,6 +311,10 @@ impl Queue {
 pub(super) struct Live {
     pub(super) epoch: u64,
     pub(super) live_input: bool,
+    catching_up: bool,
+    /// The launcher accepts gates and controls during compilation, but
+    /// never publishes an authored topology as part of that handover.
+    held_layout: bool,
     pub(super) ordinary_panners: bool,
     pub(super) plan: Arc<EnginePlan>,
     pub(super) applies: machine_apply::Applies,
@@ -326,6 +338,8 @@ impl Live {
         Self {
             epoch: 0,
             live_input: false,
+            catching_up: false,
+            held_layout: false,
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -347,6 +361,8 @@ impl Live {
         Self {
             epoch: 0,
             live_input: true,
+            catching_up: false,
+            held_layout: false,
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -373,7 +389,9 @@ impl Live {
 
     /// Take the edits made while this pass was starting.
     pub(super) fn catch_up(&mut self, (document, deferred): (Box<ProjectDocument>, bool)) {
+        self.catching_up = true;
         self.advance(&document);
+        self.catching_up = false;
         if deferred {
             self.queue.notify(DEFERRED);
         }
@@ -577,6 +595,23 @@ impl Live {
     ) -> Result<(), String> {
         let waiting = routing.is_none();
         let dynamic = routing.as_ref().is_some_and(|r| r.is_dynamic());
+        if dynamic
+            && self.live_input
+            && (self.catching_up || self.held_layout)
+            && doc.document_id() == self.plan.document
+            && doc.revision() >= self.revision
+        {
+            // Shared routing starts with just source and Master, both dry.
+            // A later fader, bypass or mixed edit must not install a deferred
+            // chain or Subchannel. Restoration is independent of fader values.
+            let channels = doc.mixer_snapshot().channels;
+            self.held_layout = channels.len() != 2
+                || channels.iter().any(|c| {
+                    c.kind == blue_data::project::MixerChannelKind::Submix
+                        || !c.pre.is_empty()
+                        || !c.post.is_empty()
+                });
+        }
         let kind = match original {
             LiveEdit::MixerStructure if dynamic => LiveEdit::MixerRouting,
             LiveEdit::MixerStructure => LiveEdit::Compiled,
@@ -663,7 +698,7 @@ impl Live {
         // Keep ordinary writes when the current graph cannot be admitted.
         let dynamic_level = dynamic && kind == LiveEdit::Manual;
         let routes = (routing.as_deref())
-            .filter(|_| structural || dynamic_level)
+            .filter(|_| !self.held_layout && (structural || dynamic_level))
             .and_then(|layout| mixer::routes(&self.queue, layout, doc));
         let republish = structural || dynamic_level && routes.is_some();
         let switches_changed =
@@ -692,6 +727,7 @@ impl Live {
         {
             edits.push(Pending::Automation(doc.revision(), owners, proposal));
         }
+        let startup_gates = self.live_input && self.catching_up && waiting && delta.gates.is_some();
         if !delta.values.is_empty() || delta.gates.is_some() || !delta.curved.is_empty() {
             edits.push(Pending::Controls(delta));
         }
@@ -699,20 +735,26 @@ impl Live {
         // final mixer image. A control must never pass a startup mute.
         // A merge below may add the *new* gate to the last value batch.
         // Capture its predecessor while it still identifies the old edit.
+        let handover = self.live_input && original == LiveEdit::ManagedInput;
+        let switches = handover && dynamic && self.state.mixer_switches_changed(&next);
         let previous_switch = desired.has_new_switch();
         let reserve = if desired.awaiting_mixer {
             1 + desired.admission_switches.len() + usize::from(previous_switch)
         } else {
             0
         };
-        if desired.pending.len() + edits.len() + reserve > 128
-            && !merge_values(&mut desired, &mut edits)
+        if desired.pending.len() + edits.len() + reserve + usize::from(switches) > 128
+            && (switches || !merge_values(&mut desired, &mut edits))
         {
             if republish {
                 desired.fence_unresolved_inserts(doc);
             }
             return Err("Too many pending live controls.".into());
         }
+        if switches && let Some(layout) = &routing {
+            desired.handover_switches(layout, doc, &mut edits)?;
+        }
+        desired.shared_gate_batch |= startup_gates;
         let negotiating = desired.awaiting_mixer && transfer && edits.is_empty();
         if desired.awaiting_mixer && original == LiveEdit::MixerStructure {
             desired.awaiting_transfer = negotiating;
@@ -1463,6 +1505,9 @@ impl Delivery {
                     format!("{name}={value}")
                 })),
                 Write::Gates(vector) => writes.push(format!("gates={vector:?}")),
+                Write::Routing(update) if update.switch_barrier() => {
+                    writes.push("switch barrier".into())
+                }
                 _ => panic!("unexpected write on a shared Score"),
             }
             Ok(())
@@ -1512,7 +1557,13 @@ impl Delivery {
         // A gate opening must never overtake attenuation and a gain increase
         // must never overtake a mute. Only transient pointer motion coalesces.
         // Limit each poll to the work already queued at its beginning.
-        let count = queue.desired()?.pending.len();
+        let (count, shared_gate_batch) = {
+            let mut desired = queue.desired()?;
+            (
+                desired.pending.len(),
+                std::mem::take(&mut desired.shared_gate_batch),
+            )
+        };
         for _ in 0..count {
             let Some(edit) = queue.desired()?.pending.pop_front() else {
                 break;
@@ -1593,24 +1644,22 @@ impl Delivery {
             // A failed mute is still audible. Before sending a possible
             // increase, retry only the closing part of a gate transition.
             // An opening must still wait for the control receipt below.
-            if plan.ordinary_pan_channels().next().is_some()
-                && (!self.declined.is_empty() || !edit.values.is_empty())
-                && let Some(vector) = edit.gates.take().or(self.wanted_gates.take())
+            if (!self.declined.is_empty() || !edit.values.is_empty())
+                && (plan.ordinary_pan_channels().next().is_some() || shared_gate_batch)
+                && let Some(vector) = edit.gates.as_ref().or(self.wanted_gates.as_ref())
+                && let Some(closed) = self.closures(plan, vector)
             {
-                if let Some(closed) = self.closures(plan, &vector) {
-                    self.publish(plan, queue, closed, &mut send)?;
-                    if self.wanted_gates.is_some() {
-                        self.wanted_gates = Some(vector);
-                        for value in edit.values {
-                            self.declined.insert(value.channel.clone(), value);
-                        }
-                        self.held_back |= self.declined.values().any(|v| v.level);
-                        continue;
+                let vector = vector.clone();
+                self.publish(plan, queue, closed, &mut send)?;
+                if self.wanted_gates.is_some() {
+                    self.wanted_gates = Some(vector);
+                    for value in edit.values {
+                        self.declined.insert(value.channel.clone(), value);
                     }
+                    self.held_back |= self.declined.values().any(|v| v.level);
+                    continue;
                 }
-                if self.gates.as_ref() != Some(&vector) {
-                    edit.gates = Some(vector);
-                }
+                edit.gates = (self.gates.as_ref() != Some(&vector)).then_some(vector);
             }
             let mut again = std::mem::take(&mut self.declined);
             again.retain(|channel, _| !self.lane(plan, channel).0);
@@ -1660,6 +1709,16 @@ impl Delivery {
             if let Some(vector) = edit.gates.or_else(|| self.wanted_gates.clone()) {
                 self.publish(plan, queue, vector, &mut send)?;
             }
+        }
+        // Only an unconfirmed startup mute needs the ordering barrier on
+        // the next drain. Do not change unrelated shared input edits.
+        if shared_gate_batch
+            && self
+                .wanted_gates
+                .as_ref()
+                .is_some_and(|g| self.closures(plan, g).is_some())
+        {
+            queue.desired()?.shared_gate_batch = true;
         }
         let preview = {
             let mut desired = queue.desired()?;
@@ -1830,8 +1889,11 @@ impl Delivery {
     fn closures(&self, plan: &EnginePlan, target: &[u8]) -> Option<Vec<u8>> {
         let mut current = self.current_gates(plan)?;
         let mut closes = false;
-        for (gate, &next) in current.iter_mut().zip(target) {
-            if next < *gate {
+        // Bypassing a gain-reducing effect can increase the level. Leave
+        // every effect switch in its confirmed state until after the faders.
+        let bank = plan.playback.mixer_gate_bindings.as_ref()?;
+        for ((gate, &next), binding) in current.iter_mut().zip(target).zip(&bank.gates) {
+            if next < *gate && matches!(binding.locator.route, "output" | "send") {
                 *gate = next;
                 closes = true;
             }
@@ -1847,7 +1909,18 @@ impl Delivery {
         send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
     ) -> Result<(), String> {
         let current = self.current_gates(plan);
-        let opens = current.is_none_or(|old| vector.iter().zip(old).any(|(new, old)| *new > old));
+        // Neither enabling nor bypassing an effect is a guaranteed
+        // attenuation. Wait for a declined fader before retrying either.
+        let bank = plan.playback.mixer_gate_bindings.as_ref();
+        let opens = current.is_none_or(|old| {
+            vector.iter().zip(old).enumerate().any(|(i, (new, old))| {
+                *new > old
+                    || (*new != old
+                        && bank
+                            .and_then(|b| b.gates.get(i))
+                            .is_some_and(|gate| gate.locator.route == "effect"))
+            })
+        });
         // A confirmed retry (or a superseding gate edit) releases the
         // ceiling. Reconcile the held target after this receipt.
         if self.pending_pre_bypass(plan, queue)?.is_some() {
@@ -1856,7 +1929,7 @@ impl Delivery {
         self.wanted_gates = None;
         if self.blocks_opening() && opens {
             queue.desired()?.notice = Some(
-                "A mute or solo waits for a level that the engine declined. It applies once a level lands.".into(),
+                "The engine declined a level change. The pending mute or solo change or effect switch will apply once the engine accepts the level.".into(),
             );
             self.wanted_gates = Some(vector);
             return Ok(());
@@ -3033,6 +3106,82 @@ mod tests {
         assert_eq!(writes.last(), refused.first());
         assert_eq!(delivery.gates, Some(open));
         assert!(delivery.wanted_gates.is_none() && !delivery.held_back);
+    }
+
+    #[test]
+    fn shared_bypass_retry_waits_for_attenuation_even_after_an_input_advance() {
+        for reject_level in [false, true] {
+            let mut doc = ProjectDocument::default();
+            let xml = include_str!("../../../../rust/fixtures/mixer-insert-study.blue")
+                .replace("<mixer>", r#"<mixer panningEnabled="false">"#);
+            assert!(doc.load_xml(&xml, "gain.blue", "shared").ok);
+            let master = doc.mixer_snapshot().channels.pop().unwrap();
+            let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+            let queue = Queue::default();
+            let mut live =
+                Live::new_live_input(plan.clone(), plan.live_state(&doc).unwrap(), queue.clone());
+            let mut delivery = Delivery::default();
+
+            // A routine input revision does not start a second handover.
+            let rename = blue_data::project::ArrangementEdit::Rename {
+                target: doc.instrument_targets()[0].id.clone(),
+                name: "Renamed".into(),
+            };
+            doc.submit(ProjectOperation::Arrangement(doc.arrangement_patch(rename)))
+                .unwrap()
+                .unwrap();
+            live.advance(&doc);
+            assert!(!queue.lock().shared_gate_batch);
+
+            let mut commit = |edit| {
+                let change = doc
+                    .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+                    .unwrap()
+                    .unwrap();
+                live.try_commit(&doc, change.inverse.live_edit().unwrap())
+                    .unwrap();
+            };
+            commit(MixerEdit::SetEntryEnabled {
+                target: master.pre[0].id.clone(),
+                enabled: false,
+            });
+            let refused = declining(&mut delivery, &plan, &queue, Some(1));
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].starts_with("gates"));
+            let bypass = delivery.wanted_gates.as_ref().unwrap();
+            assert!(delivery.closures(&plan, bypass).is_none());
+            // A combined mute and bypass must close the output alone.
+            let mut mixed = bypass.clone();
+            let output = plan
+                .playback
+                .mixer_gate_bindings
+                .as_ref()
+                .unwrap()
+                .gates
+                .iter()
+                .find(|gate| gate.locator.route == "output" && gate.initial == 1)
+                .unwrap()
+                .ordinal;
+            mixed[output] = 0;
+            let mut expected = delivery.current_gates(&plan).unwrap();
+            expected[output] = 0;
+            assert_eq!(delivery.closures(&plan, &mixed), Some(expected));
+
+            let level = |level| MixerEdit::SetChannelLevel {
+                target: master.id.clone(),
+                level,
+            };
+            commit(level(-12.));
+            let writes = declining(&mut delivery, &plan, &queue, reject_level.then_some(1));
+            if reject_level {
+                assert_eq!(writes, ["write -12"]);
+                commit(level(-18.));
+                let retry = declining(&mut delivery, &plan, &queue, None);
+                assert_eq!(retry, ["write -18", refused[0].as_str()]);
+            } else {
+                assert_eq!(writes, ["write -12", refused[0].as_str()]);
+            }
+        }
     }
 
     #[test]
