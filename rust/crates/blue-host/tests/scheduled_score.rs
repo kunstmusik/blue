@@ -928,3 +928,103 @@ fn a_writable_builder_keeps_one_gain_and_held_phase_across_refusal_move_and_appl
         }
     }
 }
+
+mod scheduled_score {
+    use super::*;
+    mod mixer_order;
+
+    // One dry stereo strip feeding Master, with no inserts or panning.
+    fn dry_score(target: u32, first_beats: u32) -> ProjectDocument {
+        let (_, mixer) = include_str!("../../../fixtures/scheduled-parameter-mixer.blue")
+            .split_once("<mixer ")
+            .unwrap();
+        let (mixer, _) = mixer.split_once("</mixer>").unwrap();
+        let mixer = mixer.replace("panningEnabled=\"true\"", "panningEnabled=\"false\"");
+        let xml = FIXTURE
+            .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
+            .replace(
+                "</arrangement>",
+                &format!("</arrangement><mixer {mixer}</mixer>"),
+            )
+            .replace(
+                "<arrangement>",
+                "<globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco><arrangement>",
+            )
+            .replace(
+                "arrangementId=\"1\"",
+                &format!("arrangementId=\"{target}\""),
+            )
+            .replace(
+                "<instrumentId>1</instrumentId>",
+                &format!("<instrumentId>{target}</instrumentId>"),
+            )
+            .replace("<name>1</name>", &format!("<name>{target}</name>"))
+            .replace(
+                "<duration>30</duration>",
+                &format!("<duration>{first_beats}</duration>"),
+            )
+            .replace(
+                "<start>9</start><duration>0.5</duration>",
+                "<start>9</start><duration>12</duration>",
+            )
+            .replace("<start>16</start>", "<start>24</start>");
+        let mut doc = ProjectDocument::default();
+        let loaded = doc.load_xml(&xml, "mixer-voice.blue", "mixer-voice");
+        assert!(loaded.ok, "{loaded:?}");
+        doc
+    }
+
+    fn record_attack(mut session: EngineSession) -> usize {
+        let origin = wait_beat(&mut session, 2.).origin_frame;
+        session.stop().unwrap();
+        origin as usize
+    }
+
+    // Align to each transport origin, never to the attacks. A Mixer that
+    // reads before the source would delay the attack by one control block.
+    fn assert_same_attack(
+        reference_path: &Path,
+        reference_origin: usize,
+        candidate_path: &Path,
+        candidate_origin: usize,
+    ) {
+        for side in 0..2 {
+            let reference = read_channel(reference_path, side);
+            let reference = &reference[reference_origin..][..frame(1.5)];
+            let revised = read_channel(candidate_path, side);
+            let revised = &revised[candidate_origin..][..frame(1.5)];
+            assert_same_note(side, reference, revised);
+        }
+    }
+
+    fn assert_same_note(side: usize, reference: &[f64], revised: &[f64]) {
+        const KSMPS: usize = 64;
+        let pitch = 261.6255653005986;
+        let expected = 0.12 * 10_f64.powf(-9. / 20.);
+        let onset = |pcm: &[f64]| {
+            pcm.iter()
+                .position(|v| v.abs() > 1e-8)
+                .expect("silent attack")
+        };
+        let first = onset(reference);
+        assert!(first < KSMPS, "side {side} reference onset {first}");
+        assert_eq!(onset(revised), first, "side {side} candidate onset");
+        for pcm in [reference, revised] {
+            assert!(
+                pcm[frame(1.) + KSMPS..].iter().all(|v| v.abs() < 1e-8),
+                "side {side} still sounding after the one-beat note"
+            );
+            let amplitude = gain(pcm, frame(0.4), 0.12, pitch);
+            assert!(
+                (amplitude - expected).abs() < 0.001,
+                "side {side} gain {amplitude}"
+            );
+        }
+        for (i, (&actual, &baseline)) in revised.iter().zip(reference).enumerate() {
+            assert!(
+                (actual - baseline).abs() < 1e-8,
+                "side {side} frame {i}: {actual} vs {baseline}"
+            );
+        }
+    }
+}

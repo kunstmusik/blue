@@ -38,6 +38,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 pub(super) struct Layout {
     site_count: usize,
     insertions: [usize; 4],
+    header: String,
     master_post: [usize; 2],
     routing: Option<RoutingPositions>,
 }
@@ -45,7 +46,6 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn new(
         site_count: usize,
-        bind: usize,
         master_post: [usize; 2],
         output: usize,
         complete: usize,
@@ -53,10 +53,18 @@ impl Layout {
     ) -> Self {
         Self {
             site_count,
-            insertions: [0, bind, output, complete],
+            insertions: [0, 0, output, complete],
+            header: String::new(),
             master_post,
             routing,
         }
+    }
+
+    pub(super) fn with_header(self, start: usize, header: &str) -> Self {
+        let mut layout = self.offset(start + header.len());
+        layout.insertions[0] = start;
+        layout.header = header.to_owned();
+        layout
     }
 
     pub(super) fn offset(self, bytes: usize) -> Self {
@@ -77,28 +85,10 @@ pub(super) fn source_version(source: &str) -> u64 {
     stamp.finish()
 }
 
-// After rack qualification only a private gain can own a Post UDO.
-// Startup retains the authored definition, but the rack uses generated
-// lanes from the first block. Fence both the stock and companion text.
-fn startup_source(
-    project: &BlueData,
-    plan: &EnginePlan,
-    startup: &str,
-    delay: bool,
-) -> Result<Option<u64>, CompileError> {
-    let private = project.mixer.master.chains[MixerTap::Post.slot()]
-        .iter()
-        .find_map(|entry| match entry {
-            Entry::Effect(fx) if fx.opcodes.len() != 0 => Some(fx),
-            _ => None,
-        });
-    if !delay && private.is_none() {
-        // Ordinary closed effects can still use the reduced startup.
-        return Ok(None);
-    }
-    if private.is_some_and(|fx| !fx.enabled) {
-        return Err(error("Live private gain needs an enabled startup effect."));
-    }
+// Validate the entire generated pass, including the score event, before
+// deriving either companion. A reduced retry modifies already prepared
+// companions; it does not admit a different stock program.
+fn validate_stock(plan: &EnginePlan) -> Result<(), CompileError> {
     if plan.stock_mixer_source.is_none()
         || plan.stock_mixer_source != plan.playback.mixer_source_version()
     {
@@ -106,15 +96,85 @@ fn startup_source(
             "Live Mixer definitions no longer match the playback compilation.",
         ));
     }
-    Ok(Some(source_version(startup)))
+    Ok(())
 }
 
-fn valid_sources(plan: &EnginePlan, startup: &str, stamp: Option<u64>) -> bool {
-    stamp.is_none_or(|expected| {
-        source_version(startup) == expected
-            && plan.stock_mixer_source.is_some()
-            && plan.stock_mixer_source == plan.playback.mixer_source_version()
+// The first reduced retry still uses the original plan. Subsequent passes
+// use the corresponding reduced plan. Neither may supply arbitrary CSD.
+#[derive(Clone, Copy, Debug)]
+struct StartupSource {
+    original: u64,
+    retry: Option<ReducedSource>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ReducedSource {
+    stock: u64,
+    companion: u64,
+}
+
+fn startup_source(
+    project: &BlueData,
+    plan: &EnginePlan,
+    startup: &str,
+    strict: bool,
+) -> Result<StartupSource, CompileError> {
+    let private = project.mixer.master.chains[MixerTap::Post.slot()]
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::Effect(fx) if fx.opcodes.len() != 0 => Some(fx),
+            _ => None,
+        });
+    if private.is_some_and(|fx| !fx.enabled) {
+        return Err(error("Live private gain needs an enabled startup effect."));
+    }
+    // Only ordinary closed effects qualify for a reduced startup.
+    let retry = plan
+        .playback
+        .stubbed
+        .as_ref()
+        .filter(|_| !strict && private.is_none())
+        .and_then(|_| {
+            let mut reduced = plan.playback.csd_text.clone();
+            plan.stub_closed_effects(&mut reduced);
+            if reduced == plan.playback.csd_text {
+                return None;
+            }
+            let mut companion = startup.to_owned();
+            plan.stub_closed_effects(&mut companion);
+            Some(ReducedSource {
+                stock: source_version(&reduced),
+                companion: source_version(&companion),
+            })
+        });
+    Ok(StartupSource {
+        original: source_version(startup),
+        retry,
     })
+}
+
+fn valid_sources(plan: &EnginePlan, startup: &str, stamp: StartupSource, controls: bool) -> bool {
+    let Some(stock) = plan.playback.mixer_source_version() else {
+        return false;
+    };
+    let stock = match plan.machine_mixer_source {
+        Some((admitted, current)) if controls && stock == current => admitted,
+        Some(_) => return false,
+        None => stock,
+    };
+    let companion = source_version(startup);
+    let original = plan.stock_mixer_source == Some(stock);
+    (original && companion == stamp.original)
+        || stamp.retry.is_some_and(|retry| {
+            companion == retry.companion
+                && (original
+                    || (stock == retry.stock
+                        && plan
+                            .playback
+                            .stubbed
+                            .as_ref()
+                            .is_some_and(|stub| stub.applied)))
+        })
 }
 
 /// PCM DSP regions captured in ordinary render order, tagged with the stable
@@ -154,7 +214,7 @@ impl RoutingPositions {
 #[derive(Clone, Debug)]
 pub struct LiveMixerStartup {
     pub csd_text: String,
-    startup_source: Option<u64>,
+    startup_source: StartupSource,
     private_gain: Option<private_gain::Owner>,
     delay_layout: Option<(u32, u32)>,
     pub site_count: usize,
@@ -183,7 +243,7 @@ impl LiveMixerStartup {
     /// This companion belongs to the exact compilation used for the pass.
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
-            && valid_sources(plan, &self.csd_text, self.startup_source)
+            && valid_sources(plan, &self.csd_text, self.startup_source, false)
     }
 }
 
@@ -412,6 +472,7 @@ impl ProjectDocument {
         let mut initial = self.startup_post_chain(project)?;
         initial.bind_fixed(Arc::new(()), self.revision, Box::default());
         let post_site = layout.site_count - 1;
+        validate_stock(plan)?;
         let csd_text = build_startup(plan, layout, post_site, &initial, pre_owner.is_some())
             .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
         let delay_layout = delay::startup_layout(project, plan);
@@ -771,7 +832,7 @@ fn build_startup(
     let [bank, bind, output_bus, complete] = layout.insertions;
     let [post_start, post_end] = layout.master_post;
     let header = stock.get(bank..bind)?;
-    if !header.starts_with("\tinstr BlueMixer\t") || !header.ends_with('\n') {
+    if header.is_empty() || header != layout.header {
         return None;
     }
     let mut output = String::with_capacity(stock.len() + 20_000);

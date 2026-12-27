@@ -38,7 +38,7 @@ const SEND_OFFSET: u16 = 1024;
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
-    startup_source: Option<u64>,
+    startup_source: super::StartupSource,
     dynamic: Option<Arc<dynamic::Startup>>,
     pub graph: LiveMixerRoutingGraph,
     mutes: Vec<bool>,
@@ -434,8 +434,12 @@ impl LiveMixerRoutingStartup {
     }
 
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
+        self.matches_pass(plan, false)
+    }
+
+    fn matches_pass(&self, plan: &EnginePlan, controls: bool) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
-            && super::valid_sources(plan, &self.csd_text, self.startup_source)
+            && super::valid_sources(plan, &self.csd_text, self.startup_source, controls)
             && self
                 .dynamic
                 .as_ref()
@@ -481,7 +485,7 @@ impl LiveMixerRoutingStartup {
         doc: &ProjectDocument,
         strict: bool,
     ) -> Result<EngineLiveState, LiveControlError> {
-        if !self.matches_plan(plan)
+        if !self.matches_pass(plan, true)
             || doc.load_failed
             || doc.document != self.strips.document
             || doc.revision < plan.revision
@@ -1157,6 +1161,7 @@ impl ProjectDocument {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
         let post_site = layout.site_count - 1;
+        super::validate_stock(plan)?;
         let csd_text = startup_csd(
             plan, layout, mixer, &graph, post_site, &initial, dynamic, cold,
         )
@@ -1701,7 +1706,7 @@ fn startup_csd(
     let [insert, bind, output_bus, complete] = layout.insertions;
     let [post, master_end] = layout.master_post;
     let header = stock.get(insert..bind)?;
-    if !header.starts_with("\tinstr BlueMixer\t") || !header.ends_with('\n') {
+    if header.is_empty() || header != layout.header {
         return None;
     }
     let mut output = String::with_capacity(stock.len() + 20_000);

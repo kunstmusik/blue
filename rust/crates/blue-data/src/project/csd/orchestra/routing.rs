@@ -4,7 +4,7 @@ mod pan;
 use super::super::live_mixer::{RoutingPositions, StripPositions};
 use super::super::meters::{MeterBindingMap, WINDOW, emit_taps};
 use super::processing::Processing;
-use super::{CompileError, Mixer, Orchestra, OutputLayout, instrument};
+use super::{CompileError, Mixer, Orchestra, OutputLayout, append_body};
 use crate::project::mixer::gates::{resolve_routes, target_name};
 use std::fmt::Write;
 
@@ -390,28 +390,20 @@ pub(super) fn generate(
         panner.push('\n');
     }
     o.live_prelude = format!("\n{init}\n{gates}\n{panner}{params}");
-    o.mixer_body = instrument("BlueMixer", "Blue Mixer Instrument", &body);
+    // Measure relative to the body. Only after end-marker and helper
+    // allocation do we know the address and therefore the header length.
+    append_body(&mut o.mixer_body, &body);
     if let Some(site_count) = live_site_count {
-        let header = o.mixer_body.find('\n').unwrap() + 1;
-        // Strip spans were measured before the boost prologue. Keep it
-        // before the replaced gate bank and the macro outside the instrument.
-        let dsp = header + prefix;
-        let layout = super::super::live_mixer::Layout::new(
+        o.live_mixer = Some(super::super::live_mixer::Layout::new(
             site_count,
-            header,
-            master_post.map(|position| dsp + position),
-            dsp + output_start,
-            header + body.len(),
-            routing_layout.map(|positions| positions.offset(dsp)),
-        );
-        o.live_mixer = Some(if stereo {
-            layout.offset(pan::MACRO.len())
-        } else {
-            layout
-        });
+            master_post.map(|position| prefix + position),
+            prefix + output_start,
+            body.len(),
+            routing_layout.map(|positions| positions.offset(prefix)),
+        ));
     }
     if stereo {
-        o.mixer_body.insert_str(0, pan::MACRO);
+        o.mixer_prefix = pan::MACRO;
     }
     o.meter_binding_map = meters;
     o.mixer_body.pop(); // Final generated mixer section has a single trailing newline.

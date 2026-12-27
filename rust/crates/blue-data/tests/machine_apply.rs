@@ -842,3 +842,58 @@ fn authored_control_tokens_do_not_alias_literal_channel_names() {
             .is_some()
     );
 }
+
+#[test]
+fn installed_mixer_controls_follow_applied_machine_code_without_readmitting_old_startup() {
+    let voice = machine("AUDIO", 0., BODY, "");
+    let xml = include_str!("../../../fixtures/live-terminal-return.blue")
+        .replace("</soundLayer>", &format!("{voice}</soundLayer>"));
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&xml, "apply.blue", "apply");
+    assert!(report.ok, "{:?}", report.diagnostics);
+    let target = targets(&doc).remove(0);
+    let given = plan(&doc);
+    let fixed = doc.prepare_live_mixer_startup(&given).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&given).unwrap();
+    routed.live_state(&given, &doc).unwrap();
+
+    body(&mut doc, &target, &BODY.replace("440", "880"));
+    let next = plan(&doc);
+    let replacement = given
+        .machine_replacement(&next, &target, 1)
+        .unwrap()
+        .unwrap();
+    let applied = given.with_machine(&replacement);
+    assert_ne!(given.playback.csd_text, applied.playback.csd_text);
+    assert!(!fixed.matches_plan(&applied));
+    assert!(!routed.matches_plan(&applied));
+    assert!(routed.installed_controls(&next, &doc).is_err());
+    routed.installed_controls(&applied, &doc).unwrap();
+    routed.live_state(&applied, &doc).unwrap();
+
+    body(&mut doc, &target, &BODY.replace("440", "660"));
+    let second = applied
+        .machine_replacement(&plan(&doc), &target, 2)
+        .unwrap()
+        .unwrap();
+    let updated = applied.with_machine(&second);
+    routed.installed_controls(&updated, &doc).unwrap();
+    let reverted = updated.with_code_of(&applied);
+    routed.installed_controls(&reverted, &doc).unwrap();
+    assert!(!routed.matches_plan(&reverted));
+    let original = reverted.with_code_of(&given);
+    assert!(fixed.matches_plan(&original));
+    assert!(routed.matches_plan(&original));
+
+    let mut changed = applied.clone();
+    changed.playback.csd_text.push(' ');
+    assert!(routed.installed_controls(&changed, &doc).is_err());
+    assert!(
+        routed
+            .installed_controls(&changed.with_machine(&second), &doc)
+            .is_err()
+    );
+    let mut altered_startup = routed.clone();
+    altered_startup.csd_text.push(' ');
+    assert!(altered_startup.installed_controls(&applied, &doc).is_err());
+}

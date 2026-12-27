@@ -85,6 +85,10 @@ pub struct EnginePlan {
     // Keep the original stamp outside the publicly replaceable playback result.
     #[serde(skip)]
     pub(super) stock_mixer_source: Option<u64>,
+    // (Admitted source, current source) after a Machine replacement.
+    // Controls may continue on this pass, but startup still needs stock.
+    #[serde(skip)]
+    pub(super) machine_mixer_source: Option<(u64, u64)>,
     /// The live routing strips of this pass, once prepared.
     #[serde(skip)]
     pub(super) routed: Arc<Mutex<Option<Arc<Strips>>>>,
@@ -519,6 +523,7 @@ impl ProjectDocument {
                 &data.mixer,
                 playback.panner_bindings.as_ref(),
             )),
+            machine_mixer_source: None,
             stock_mixer_source: playback.mixer_source_version(),
             playback,
             document: self.document.clone(),
@@ -648,6 +653,7 @@ impl ProjectDocument {
         }
         Ok(EnginePlan {
             panners: Default::default(),
+            machine_mixer_source: None,
             stock_mixer_source: playback.mixer_source_version(),
             playback,
             document: self.document.clone(),

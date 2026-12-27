@@ -855,3 +855,67 @@ fn master_pre_requires_a_verified_writer_and_gate_and_fixed_stereo_shape() {
         assert!(doc.prepare_live_mixer_routing(&ordinary).is_err());
     }
 }
+
+fn sparse_ordinary_mixer() -> ProjectDocument {
+    let xml = include_str!("../../../fixtures/live-terminal-return.blue")
+        .replace("arrangementId=\"1\"", "arrangementId=\"2\"")
+        .replace("<name>1</name>", "<name>2</name>")
+        .replace("i1 0 6", "i2 0 6")
+        .replace(
+            "<mixer>",
+            "<globalOrcSco><globalOrc>giExample init 1</globalOrc></globalOrcSco><mixer>",
+        );
+    load(&xml, "ordinary")
+}
+
+#[test]
+fn ordinary_companions_reject_moving_the_mixer_before_its_source() {
+    let doc = sparse_ordinary_mixer();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let mut routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    assert!(fixed.cold_delay_layout().is_none());
+    assert!(routed.cold_delay_layout().is_none());
+    assert!(fixed.matches_plan(&plan));
+    assert!(routed.matches_plan(&plan));
+    for text in [&mut fixed.csd_text, &mut routed.csd_text] {
+        let header = "\tinstr 3\t;Blue Mixer Instrument";
+        assert!(text.contains(header));
+        *text = text.replacen(header, "\tinstr 1\t;Blue Mixer Instrument", 1);
+    }
+    assert!(!fixed.matches_plan(&plan));
+    assert!(!routed.matches_plan(&plan));
+}
+
+#[test]
+fn only_exact_reduced_companions_match_the_retry_and_later_passes() {
+    let mut doc = sparse_ordinary_mixer();
+    add(&mut doc, MixerTap::Post, GAIN);
+    let target = doc.mixer_snapshot().channels[2].post[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target,
+            enabled: false,
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let mut routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut reduced = plan.without_closed_effects().unwrap();
+    assert!(!fixed.matches_plan(&reduced));
+    assert!(!routed.matches_plan(&reduced));
+    reduced.stub_closed_effects(&mut fixed.csd_text);
+    reduced.stub_closed_effects(&mut routed.csd_text);
+    for pass in [&plan, &reduced] {
+        assert!(fixed.matches_plan(pass));
+        assert!(routed.matches_plan(pass));
+    }
+    reduced.playback.csd_text.push(' ');
+    assert!(!fixed.matches_plan(&reduced));
+    assert!(!routed.matches_plan(&reduced));
+    fixed.csd_text.push(' ');
+    routed.csd_text.push(' ');
+    assert!(!fixed.matches_plan(&plan));
+    assert!(!routed.matches_plan(&plan));
+}

@@ -175,8 +175,8 @@
       "packages/blue-app/assets/examples/pieces/daveSeidel/05_Aurora/Aurora.blue"
     ],
     "sha256": "021cda990c8a9e667090d6bd9e8558d8079bc7f75a0f848a1df61af4c5242110",
-    "realtime": "16531d5c795acbf8f55ea5f9c22c8d01233fbec7a72679ae4bf6a4db06b70aad",
-    "disk": "a0f5e3db0bc7db277d14253b426d987a79704440449adb45c3914f2454e977ce"
+    "realtime": "aa2c72b906ca54be64525379ade01807bb9df14eb0bf2640db3cf58ebe33250b",
+    "disk": "333460e9fef12ba77d51e2ad21dd77e1f9c735dc760cc47d6102bb2c24cfdf11"
   },
   {
     "paths": [
@@ -184,8 +184,8 @@
       "packages/blue-app/assets/examples/pieces/daveSeidel/06_SecondSleep/SecondSleep.blue"
     ],
     "sha256": "a10b8eed5021fb78d6ae795480fa197dbf3258483f2538ddced722ee4cd6fe88",
-    "realtime": "82175599eb0790a8c5e5984e54e45bcfdc6a4d7650ce6c73f03ae1a0b01d5afc",
-    "disk": "4437bb71d77738c7d69cb46d1692b48d263ad91e553ea35afc70f2c74ee91f0b"
+    "realtime": "15e887a0313c5e729d53d98a677e732582768a006d0b2579c1ad539af65b6de3",
+    "disk": "9d81d1f97a8300aa0256787d74b6aa6c224af52ae8d51745f551511805970b1a"
   },
   {
     "paths": [

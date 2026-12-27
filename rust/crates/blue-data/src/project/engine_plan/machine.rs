@@ -926,6 +926,12 @@ impl EnginePlan {
         let mut plan = self.clone();
         plan.playback.csd_text = earlier.playback.csd_text.clone();
         plan.machine_code = earlier.machine_code.clone();
+        plan.machine_mixer_source =
+            if std::sync::Arc::ptr_eq(&self.binding_generation, &earlier.binding_generation) {
+                earlier.machine_mixer_source
+            } else {
+                None
+            };
         plan
     }
 
@@ -935,6 +941,17 @@ impl EnginePlan {
         let mut csd = std::mem::take(&mut plan.playback.csd_text);
         self.patch_machine_csd(replacement, &mut csd);
         plan.playback.csd_text = csd;
+        // Carry forward the exact source from before the first application.
+        // A subsequent replacement cannot bless intervening text changes.
+        plan.machine_mixer_source = self.playback.mixer_source_version().and_then(|before| {
+            let admitted = match self.machine_mixer_source {
+                Some((original, current)) if current == before => original,
+                Some(_) => return None,
+                None => before,
+            };
+            self.takes(replacement)
+                .then_some((admitted, plan.playback.mixer_source_version()?))
+        });
         let code = std::sync::Arc::make_mut(&mut plan.machine_code);
         code.machines
             .insert(replacement.target.clone(), replacement.machine.clone());

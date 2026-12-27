@@ -3,6 +3,8 @@ mod always;
 mod automation;
 #[cfg(test)]
 mod java_automation;
+mod mixer_address;
+pub(super) use mixer_address::MixerAddress;
 mod processing;
 mod routing;
 use super::{CompileError, MeterBindingMap};
@@ -49,6 +51,8 @@ pub(super) struct Orchestra {
     pub closed_effects: Vec<String>,
     pub meter_binding_map: Option<MeterBindingMap>,
     mixer_body: String,
+    mixer_prefix: &'static str,
+    order: mixer_address::Order,
     pub(super) live_mixer: Option<super::live_mixer::Layout>,
     extra: f64,
     start: f64,
@@ -63,8 +67,12 @@ pub(super) struct Orchestra {
 
 impl Orchestra {
     pub fn reserve_id(&mut self) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = if self.mixer_body.is_empty() {
+            self.next_id
+        } else {
+            self.order.allocate(self.next_id, 1)
+        };
+        self.next_id = id + 1;
         id
     }
     /// Whether the pass has code for an effect or Send.
@@ -177,26 +185,42 @@ impl Orchestra {
         if !helper_duration.is_finite() {
             return Err(CompileError::new(PATH, "Invalid mixer duration."));
         }
+        let mixer = if self.mixer_body.is_empty() {
+            None
+        } else {
+            Some(self.mixer_address(self.curves.len(), false)?)
+        };
         self.finish_always(lines, helper_duration);
-        if !self.mixer_body.is_empty() {
+        if let Some(address) = mixer {
             *duration = helper_duration;
-            lines.push(format!("i\"BlueMixer\"\t0.0\t{}", blue_number(*duration)));
+            lines.push(address.event(*duration));
         }
         self.emit_automation(lines, *duration)?;
-        self.live_mixer = self
-            .live_mixer
-            .take()
-            .map(|layout| layout.offset(self.body.len()));
-        self.body.push_str(&self.mixer_body);
+        if let Some(address) = mixer {
+            self.append_mixer(address);
+        }
         Ok(())
     }
     pub fn finish_live_mixer(&mut self, score: &mut String) -> Result<(), CompileError> {
-        self.live_always(score)?;
-        if !self.mixer_body.is_empty() {
-            score.push_str("i \"BlueMixer\" 0 36000\n");
-            self.body.push_str(&self.mixer_body);
+        if self.mixer_body.is_empty() {
+            return self.live_always(score);
         }
+        let address = self.mixer_address(0, true)?;
+        self.live_always(score)?;
+        score.push_str(&address.live_event());
+        self.append_mixer(address);
         Ok(())
+    }
+
+    fn append_mixer(&mut self, address: MixerAddress) {
+        self.body.push_str(self.mixer_prefix);
+        let header = address.header();
+        self.live_mixer = self
+            .live_mixer
+            .take()
+            .map(|layout| layout.with_header(self.body.len(), &header));
+        self.body.push_str(&header);
+        self.body.push_str(&self.mixer_body);
     }
 }
 pub(super) struct OutputLayout<'a> {
@@ -235,6 +259,9 @@ pub(super) fn render(
     let mut scores = Vec::new();
     for assignment in arrangement.iter() {
         if !assignment.enabled {
+            if mixer.enabled {
+                orc.order.reserve(assignment.number(), &assignment.id);
+            }
             continue;
         }
         let id = assignment.id.as_str();
@@ -301,6 +328,13 @@ pub(super) fn render(
         } else {
             &source.text
         };
+        if mixer.enabled {
+            if body.is_empty() {
+                orc.order.reserve(number, id);
+            } else {
+                orc.order.declare(number, id);
+            }
+        }
         if !body.is_empty() {
             let text = routing::rewrite(
                 &assignment.expand_target(body),
@@ -327,6 +361,8 @@ pub(super) fn render(
     orc.live_global_orc = globals.join("\n");
     orc.global_orc = process_globals(&orc.live_global_orc)?;
     if mixer.enabled {
+        orc.order.globals(layout.definitions)?;
+        orc.order.globals(&orc.global_orc)?;
         routing::generate(&mut orc, mixer, layout, disk)?;
     } else {
         orc.prelude = format!(
@@ -357,7 +393,13 @@ pub(super) const SHARED_VOICE_SUFFIX: &str =
 
 fn instrument(id: &str, name: &str, text: &str) -> String {
     let name = name.replace("\r\n", " ").replace(['\r', '\n'], " ");
-    let mut out = format!("\tinstr {id}\t;{name}\n{text}");
+    let mut out = format!("\tinstr {id}\t;{name}\n");
+    append_body(&mut out, text);
+    out
+}
+
+fn append_body(out: &mut String, text: &str) {
+    out.push_str(text);
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -365,7 +407,6 @@ fn instrument(id: &str, name: &str, text: &str) -> String {
         out.push('\n');
     }
     out.push_str("\tendin\n\n");
-    out
 }
 
 /// Instrument globals recognize Blue's pre and once sections. Project

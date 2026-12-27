@@ -304,6 +304,8 @@ fn linked_mixer_renumber_preserves_the_exact_channel_and_unlinks_a_leftover() {
     let mut doc = load(&xml);
     let original = save(&doc);
     let original_csd = doc.to_csd().unwrap();
+    let original_disk = doc.to_disk_csd().unwrap();
+    let original_state = doc.history_state();
     assert!(original_csd.contains("ga_bluemix_0_0 +=  aout"));
     let target = doc.instrument_targets()[0].id.clone();
     // Taking the ID of a leftover channel unlinks it and keeps its settings.
@@ -335,10 +337,26 @@ fn linked_mixer_renumber_preserves_the_exact_channel_and_unlinks_a_leftover() {
     );
     assert_eq!(doc.instrument_targets()[0].id, target);
     let edited = save(&doc);
-    assert_eq!(
-        doc.to_csd().unwrap(),
-        original_csd.replace("instr 1\t;Sine", "instr 8\t;Sine"),
-    );
+    // A named Mixer would now take free slot 1, before the producer at
+    // 8. Only the generated declaration and event move to 9. The authored
+    // score text, channel routing and all other generated code stay intact.
+    let sparse = |csd: &str| {
+        let source = "\tinstr 1\t;Sine\n";
+        let mixer = "\tinstr BlueMixer\t;Blue Mixer Instrument\n";
+        let event = "\ni\"BlueMixer\"\t0.0\t";
+        for part in [source, mixer, event] {
+            assert_eq!(csd.matches(part).count(), 1, "{part:?}");
+        }
+        csd.replacen(source, "\tinstr 8\t;Sine\n", 1)
+            .replacen(mixer, "\tinstr 9\t;Blue Mixer Instrument\n", 1)
+            .replacen(event, "\ni9\t0.0\t", 1)
+    };
+    let edited_csd = sparse(&original_csd);
+    let edited_disk = sparse(&original_disk);
+    let edited_state = doc.history_state();
+    assert_ne!(original_state, edited_state);
+    assert_eq!(doc.to_csd().unwrap(), edited_csd);
+    assert_eq!(doc.to_disk_csd().unwrap(), edited_disk);
     assert_eq!(
         edited,
         original
@@ -349,9 +367,20 @@ fn linked_mixer_renumber_preserves_the_exact_channel_and_unlinks_a_leftover() {
             )
     );
     let redo = doc.replay(&renumber.inverse).unwrap();
+    assert_eq!(doc.history_state(), original_state);
+    assert_eq!(doc.instrument_targets()[0].id, target);
     assert_eq!(save(&doc), original);
+    assert_eq!(doc.to_csd().unwrap(), original_csd);
+    assert_eq!(doc.to_disk_csd().unwrap(), original_disk);
     doc.replay(&redo.inverse).unwrap();
-    assert_eq!(save(&doc), edited);
+    assert_eq!(doc.history_state(), edited_state);
+    assert_eq!(doc.instrument_targets()[0].id, target);
+    let reopened = load(&save(&doc));
+    for project in [&doc, &reopened] {
+        assert_eq!(save(project), edited);
+        assert_eq!(project.to_csd().unwrap(), edited_csd);
+        assert_eq!(project.to_disk_csd().unwrap(), edited_disk);
+    }
 
     // The channel without an instrument stays when the instrument leaves.
     submit(&mut doc, ArrangementEdit::Remove { target });

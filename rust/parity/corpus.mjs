@@ -14,6 +14,7 @@ import { checkRetainedObjectTiming } from './retained-objects.mjs';
 import { checkRhinoClasses } from './legacy-scripts.mjs';
 import { checkProjectVersions } from './project-versions.mjs';
 import { checkEarlyMixer } from './early-mixer.mjs';
+import { checkMixerOrder } from './mixer-order.mjs';
 import { inspectMixerEnabled } from './mixer-enabled.mjs';
 import { visitExamples } from './examples.mjs';
 import { runCorpus } from './corpus-process.mjs';
@@ -540,6 +541,7 @@ async function inventory(page) {
     await assertAtomicMigration(cases, Project);
     if (page) await page.evaluate(assertAtomicMigration, cases);
   }
+  await checkMixerOrder({ page, Project, readProjectXml });
   await inspectAudioLayers(page);
   await inspectHistoricalReferences(page);
   await inspectJavaEnvelope(page);
