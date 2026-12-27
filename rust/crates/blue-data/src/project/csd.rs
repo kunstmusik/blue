@@ -572,6 +572,12 @@ impl BlueData {
         } else {
             self.score.timing.active_tempos()
         };
+        // The launcher starts with zero duration. Remember substitutions in
+        // either Global Score after instrument expansion, before replacing them.
+        if let Some(layout) = &mut instruments.live_mixer {
+            layout.uses_score_duration = self.global_sco.contains("<TOTAL_DUR>")
+                || instruments.global_sco.contains("<TOTAL_DUR>");
+        }
         let global_sco = tempo::global_score(
             &self.global_sco,
             &instruments.global_sco,

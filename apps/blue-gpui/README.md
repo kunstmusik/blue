@@ -1636,8 +1636,9 @@ On the shared transport, the primary control switches to **Pause** and then **Re
 
 While Clips and Score share a performance, **All Notes Off** releases managed input notes. **Stop All Clips** leaves the joined Score playing. The instrument fader affects notes using that instrument, including Blue Live and MIDI. A Subchannel fader changes the contribution through that Subchannel. Editing a fader with Project Audio off does not start playback.
 
-Starting with Clips or powering Project Audio can also make live routing
-available on a simple stereo project. Start with one numbered instrument
+Score, Clips and Project Audio can share live routing on a simple stereo
+project. For Score, start at the beginning with no end marker or extra
+render time. Unsupported layouts keep ordinary Score playback. Start with one numbered instrument
 feeding its own dry Mixer strip, no panning or automation, and an empty
 path to Master. Add a Subchannel and a Post Send while a Clip is held.
 Undo removes the Send without restarting the Clip. You can join Score and

@@ -162,3 +162,66 @@ fn shared_projections_reject_another_layout_gate_history_or_writer_before_previe
         first.channel
     );
 }
+
+fn score_and_clips() -> String {
+    launcher(1).replace(
+        r#"<track name="First" uniqueId="first"/>"#,
+        r#"<track name="First" uniqueId="first">
+          <soundObject type="blue.soundObject.GenericScore">
+            <startTime>1</startTime><subjectiveDuration>2</subjectiveDuration>
+            <timeBehavior>2</timeBehavior><score>i1 0 2 440 0.12</score>
+          </soundObject>
+        </track>"#,
+    )
+}
+
+#[test]
+fn score_first_requires_unchanged_score_coordinates_but_clips_keep_the_launcher_clock() {
+    let beats = score_and_clips();
+    let seconds = beats.replace(
+        "<startTime>1</startTime>",
+        r#"<startTime type="SECONDS"><totalSeconds>1</totalSeconds></startTime>"#,
+    );
+    let bin_seconds = beats.replacen(
+        "<subjectiveDuration>4</subjectiveDuration>",
+        r#"<subjectiveDuration type="SECONDS"><totalSeconds>2</totalSeconds></subjectiveDuration>"#,
+        1,
+    );
+    for (xml, eligible, onset, clip_length) in [
+        (beats, true, 1., 4.),
+        (seconds.replace("t 0 240", "t 0 60"), true, 1., 4.),
+        (seconds, false, 4., 4.),
+        (bin_seconds, true, 1., 8.),
+    ] {
+        let doc = load(&xml);
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert_eq!(score.events[0].start_beat, onset);
+        assert_eq!(score.clips[0].length_beats, clip_length);
+        assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_ok());
+        assert_eq!(
+            ordinary.can_share_mixer_with_launcher(&doc, &plan),
+            eligible
+        );
+    }
+}
+
+#[test]
+fn score_first_preserves_duration_substitutions_in_both_global_scores() {
+    let table = "f 1 0 1024 -2 &lt;TOTAL_DUR&gt;";
+    for xml in [
+        score_and_clips().replace("t 0 240", table),
+        score_and_clips().replace(
+            "</instrument>",
+            &format!("<globalSco>{table}</globalSco></instrument>"),
+        ),
+    ] {
+        let doc = load(&xml);
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert!(ordinary.playback.csd_text.contains("f 1 0 1024 -2 3.0"));
+        assert!(score.startup.csd_text.contains("f 1 0 1024 -2 0.0"));
+        assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_ok());
+        assert!(!ordinary.can_share_mixer_with_launcher(&doc, &plan));
+    }
+}

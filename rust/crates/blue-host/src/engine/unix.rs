@@ -874,13 +874,6 @@ impl Cancellation {
     }
 }
 
-fn shared_routing_error(error: EngineError) -> EngineError {
-    match error {
-        EngineError::UnsupportedCapability(reason) => EngineError::Protocol(reason),
-        other => other,
-    }
-}
-
 struct Peer<'a> {
     child: &'a mut OwnedChild,
     private: &'a mut Private,
@@ -1344,23 +1337,22 @@ impl<'a> Peer<'a> {
                 media,
                 routing,
             }) => {
-                if let Some(startup) = routing {
-                    // The parked graph and Mixer are one admission. Once the
-                    // graph could have been sent, never request a second launch.
+                if routing.is_some() {
                     self.meter_buffer.resize(meters::STEREO_BUFFER, 0);
                     self.shared_returns = config
                         .shared_meters
                         .as_ref()
                         .map(|_| meters::Meters::default());
-                    self.admit_clips(*score, loop_range, media, &program, deadline)
-                        .map_err(shared_routing_error)?;
-                    let state = self.state(deadline).map_err(shared_routing_error)?;
-                    return self
-                        .admit_routing(*startup, state, deadline)
-                        .map_err(shared_routing_error);
                 }
-                self.admit_clips(*score, loop_range, media, &program, deadline)?;
-                return self.state(deadline);
+                let prepared = self.prepare_clips(*score, loop_range, media, &program, deadline);
+                return clips::publish_prepared(prepared, |session, payload| {
+                    self.publish_initial_clips(session, payload, deadline)?;
+                    let state = self.state(deadline)?;
+                    match routing {
+                        Some(startup) => self.admit_routing(*startup, state, deadline),
+                        None => Ok(state),
+                    }
+                });
             }
             ordinary => ordinary,
         };

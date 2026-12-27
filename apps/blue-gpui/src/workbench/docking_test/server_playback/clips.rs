@@ -202,11 +202,7 @@ fn near(measured: f64, expected: f64, what: &str) {
     );
 }
 
-#[gpui::test]
-#[ignore = "requires Blue Engine managed input and paced null PCM"]
-fn powered_clips_keep_held_notes_through_a_parallel_send_and_history(cx: &mut TestAppContext) {
-    use blue_data::project::MixerTap;
-
+fn dry_score_and_clips() -> String {
     // One 15-second note per Track, with no repeat during the measurements.
     let mixer = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
         .split_once("<mixer>")
@@ -230,12 +226,207 @@ fn powered_clips_keep_held_notes_through_a_parallel_send_and_history(cx: &mut Te
     let notes: String = (0..64)
         .map(|beat| format!("i1 {beat} 1 440 0.12\n"))
         .collect();
-    let xml = xml.replace(
+    xml.replace(
         r#"<track name="First" uniqueId="first"/>"#,
         &format!(r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
           <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration><timeBehavior>2</timeBehavior>
           <score>{notes}</score></soundObject></track>"#),
+    )
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing and paced null PCM"]
+fn score_first_joins_a_clip_after_a_send_and_returns_without_restarting(cx: &mut TestAppContext) {
+    use blue_data::project::MixerTap;
+    let (dir, _, input) = editable(&dry_score_and_clips());
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("score-first.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    settle(&player, cx, 0);
+    let pass = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let player = player.read(cx);
+            let status = player.clips_status().expect("shared Score");
+            let state = status.state.as_ref().unwrap();
+            assert!(state.score_participating && !status.powered);
+            (status.run, state.run_token, state.beat)
+        })
+    };
+    let (run, token, mut beat) = pass(cx);
+    let mut check = |cx: &mut VisualTestContext, gain: f64, joined: bool| {
+        let [low, high, _] = levels(cx, &pcm);
+        let expected = gain * 0.12 * 10_f64.powf(-6. / 20.);
+        near(low, 0., "unlaunched Clip");
+        near(
+            high,
+            if joined { expected } else { 0. },
+            "Second Track Clip",
+        );
+        let (rate, samples) = captured(&pcm);
+        let mut tones = samples
+            .rchunks_exact((rate / 20.) as usize)
+            .take(6)
+            .map(|w| amplitude(w, rate, 440.))
+            .collect::<Vec<_>>();
+        tones.sort_by(f64::total_cmp);
+        near(tones[3], expected, "continuing First Track Score");
+        let (now, current, next) = pass(cx);
+        assert_eq!((now, current), (run, token));
+        assert!(next > beat, "Score clock {beat} to {next}");
+        beat = next;
+    };
+    check(cx, 1., false);
+    apply(&shell, cx, |doc| {
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSubchannel {})).into()
+    });
+    apply(&shell, cx, |doc| {
+        let strips = doc.mixer_snapshot().channels;
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSend {
+            channel: strips[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: strips[1].id.clone(),
+        }))
+        .into()
+    });
+    check(cx, 2., false);
+    let track = cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .bindings
+            .iter()
+            .find(|b| b.clip_id == "high")
+            .unwrap()
+            .track_key
+    });
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::Scene {
+            changes: vec![LauncherChange::Play {
+                clip_id: "high".into(),
+                entry: ClipEntry::FromStart,
+            }],
+            grid: ClipGrid::Immediate,
+        },
     );
+    settle(&player, cx, 1);
+    check(cx, 2., true);
+    apply(&shell, cx, |_| Command::Undo);
+    check(cx, 1., true);
+    apply(&shell, cx, |_| Command::Redo);
+    check(cx, 2., true);
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::Return(vec![track], ClipGrid::Immediate),
+    );
+    settle(&player, cx, 0);
+    check(cx, 2., false);
+    stop(&shell, &player, cx);
+    cx.update(|_, cx| assert!(!player.read(cx).active()));
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine and paced null PCM"]
+fn score_first_refused_graph_keeps_the_prepared_score_and_fader(cx: &mut TestAppContext) {
+    check_prepared_score_fallback(cx, &dry_score_and_clips(), true);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing and paced null PCM"]
+fn score_first_over_track_limit_keeps_the_prepared_score_and_fader(cx: &mut TestAppContext) {
+    // Keep the original two sounding Tracks and the dry source and Master.
+    // Silent Tracks count toward the negotiated limit without adding voices.
+    let extra: String = (3..=129)
+        .map(|n| format!(r#"<track name="Extra {n}" uniqueId="extra-{n}"/>"#))
+        .collect();
+    let xml = dry_score_and_clips().replacen("</tracks>", &format!("{extra}</tracks>"), 1);
+    let mut doc = ProjectDocument::default();
+    let loaded = doc.load_xml(&xml, "capacity.blue", "capacity");
+    assert!(loaded.ok, "{loaded:?}");
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    assert_eq!(score.tracks.len(), 129);
+    assert!(!score.events.is_empty());
+    let ordinary = doc.to_realtime_engine_plan().unwrap();
+    assert!(ordinary.can_share_mixer_with_launcher(&doc, &plan));
+    let layout = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    assert!(layout.matches_shared_plan(&score, &plan));
+    check_prepared_score_fallback(cx, &xml, false);
+}
+
+fn check_prepared_score_fallback(cx: &mut TestAppContext, xml: &str, add_subchannel: bool) {
+    let (dir, _, input) = editable(xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("ordinary-score.pcm");
+    let player = capture(&shell, cx, &pcm);
+    if add_subchannel {
+        // An authored Subchannel lies outside the shared startup profile.
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSubchannel {})).into()
+        });
+    }
+    click_transport(cx, "blue-play");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        drive(cx);
+        if cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(
+                p.active() && !p.failed && Instant::now() < deadline,
+                "{}",
+                p.messages()
+            );
+            p.elapsed().is_some_and(|at| at > 0.1)
+        }) {
+            break;
+        }
+    }
+    let check = |cx: &mut VisualTestContext, db: f64| {
+        let [low, high, peak] = levels(cx, &pcm);
+        near(low, 0., "no Clip on First Track");
+        near(high, 0., "no Clip on Second Track");
+        near(peak, 0.12 * 10_f64.powf(db / 20.), "ordinary Master");
+        cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(p.clips_status().is_none());
+            if !add_subchannel {
+                assert!(
+                    p.messages()
+                        .contains("The compiled launcher exceeds negotiated engine limits"),
+                    "{}",
+                    p.messages()
+                );
+            }
+            assert_eq!(
+                p.messages().matches("Playing the prepared Score").count(),
+                1,
+                "{}",
+                p.messages()
+            );
+            p.elapsed().unwrap()
+        })
+    };
+    let at = check(cx, -6.);
+    apply(&shell, cx, |doc| {
+        let target = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel { target, level: 0. }))
+            .into()
+    });
+    assert!(check(cx, 0.) > at);
+    stop(&shell, &player, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn powered_clips_keep_held_notes_through_a_parallel_send_and_history(cx: &mut TestAppContext) {
+    use blue_data::project::MixerTap;
+
+    let xml = dry_score_and_clips();
     let (dir, _, input) = editable(&xml);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("shared-routing.pcm");

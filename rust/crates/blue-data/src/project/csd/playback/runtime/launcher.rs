@@ -519,6 +519,10 @@ fn clips_range(data: &BlueData) -> Result<(f64, bool), CompileError> {
 /// lengths and object times written in seconds or frames follow it.
 /// Follows createConstantPlaybackContext.
 fn on_launch_clock(data: &BlueData, bpm: f64) -> Result<BlueData, CompileError> {
+    launch_projection(data, bpm).map(|(clocked, _)| clocked)
+}
+
+fn launch_projection(data: &BlueData, bpm: f64) -> Result<(BlueData, bool), CompileError> {
     let invalid = |_| {
         CompileError::new(
             "/blueData/clips",
@@ -527,11 +531,11 @@ fn on_launch_clock(data: &BlueData, bpm: f64) -> Result<BlueData, CompileError> 
     };
     let context = data.score.time_context().with_constant_tempo(bpm);
     let context = Arc::new(context.map_err(invalid)?);
+    let (mut geometry, preserves_score) =
+        GeometryChange::prepare_with_score_status(data, context, false).map_err(|_| invalid(""))?;
     let mut clocked = data.clone();
-    GeometryChange::prepare(data, context, false)
-        .map_err(|_| invalid(""))?
-        .swap(&mut clocked);
-    Ok(clocked)
+    geometry.swap(&mut clocked);
+    Ok((clocked, preserves_score))
 }
 
 /// Runtimes the whole launch would call, each with the first thing that needs
@@ -1691,7 +1695,8 @@ impl ProjectDocument {
         let tempo = clips_tempo(data)?;
         let frames = Frames::new(data, &tempo)?;
         let (start_beat, bounded) = clips_range(data)?;
-        let data = &on_launch_clock(data, tempo[0].bpm)?;
+        let (clocked, preserves_score) = launch_projection(data, tempo[0].bpm)?;
+        let data = &clocked;
         let clips = data
             .clips
             .as_ref()
@@ -1857,6 +1862,7 @@ impl ProjectDocument {
             startup.launcher = layout.launcher.clone();
             plan.shared_mixer = Some(Arc::new(crate::project::engine_plan::SharedMixerCatalog {
                 stamp,
+                preserves_score: preserves_score && !scripted,
                 document: plan.document.clone(),
                 revision: plan.revision,
                 render_start: plan.render_start,

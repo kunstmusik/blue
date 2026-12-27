@@ -1,6 +1,6 @@
 //! One worker owns the compiled launcher, its transport and all mutations.
 use super::{
-    EngineError, EngineProgram, Peer, Request, TICK, protocol,
+    EngineError, EngineProgram, EngineState, Peer, Request, TICK, protocol,
     scheduled::{
         check_identity, check_layout, check_readiness, check_shared_layout, expect_revision,
         rejected, wire_revision,
@@ -150,6 +150,19 @@ fn mixed_revision(
     Ok(next)
 }
 
+// Local encoding can decline the negotiated limits. Once SharedPublish
+// might have reached the engine, even a Mixer refusal must stop this launch.
+pub(super) fn publish_prepared(
+    prepared: Result<(Session, Vec<u8>), EngineError>,
+    publish: impl FnOnce(Session, &[u8]) -> Result<EngineState, EngineError>,
+) -> Result<EngineState, EngineError> {
+    let (session, payload) = prepared?;
+    publish(session, &payload).map_err(|error| match error {
+        EngineError::UnsupportedCapability(reason) => EngineError::Protocol(reason),
+        other => other,
+    })
+}
+
 impl Peer<'_> {
     // Recheck on every would-block retry. Once the engine accepts the
     // request, always drain its receipt, even if Save As retires the grant.
@@ -170,14 +183,14 @@ impl Peer<'_> {
         )
     }
 
-    pub(super) fn admit_clips(
+    pub(super) fn prepare_clips(
         &mut self,
         score: PreparedClipScore,
         loop_range: Option<(f64, f64)>,
         media: Option<Box<crate::PreparedTrackMedia>>,
         program: &EngineProgram,
         deadline: Instant,
-    ) -> Result<(), EngineError> {
+    ) -> Result<(Session, Vec<u8>), EngineError> {
         let (rate, quantum) = check_layout(program)?;
         protocol::ack(self.send(Request::Score, program.score.as_bytes(), deadline)?)?;
         let initial = self.shared_read(Owner::default(), 0, deadline)?;
@@ -252,29 +265,6 @@ impl Peer<'_> {
                 "The saved Score loop is shorter than one engine control period",
             ));
         }
-        // SharedPublish installs the prepared reader. Only an exact Ready
-        // receipt followed by the matching Applied record can arm a launch.
-        let receipt = self
-            .send_clip_request(Request::SharedPublish, &payload, deadline, media.as_deref())?
-            .ok_or_else(|| {
-                EngineError::InvalidInput("Audio folder access has been withdrawn.".into())
-            })?;
-        let reply = wire::clip_receipt(receipt)?;
-        expect_revision(
-            reply.members.is_empty()
-                && reply.target.is_none()
-                && reply.crossing.is_none()
-                && reply.loop_range.is_none(),
-        )?;
-        check_identity(reply.proof, 0, revision)?;
-        if reply.proof.code != ResultCode::Ready {
-            return Err(rejected("initial Clip graph publication", reply.proof));
-        }
-        expect_revision(
-            reply.proof.revision == revision && reply.proof.run == 0 && reply.proof.reason == 0,
-        )?;
-        let writer = self.private.writer;
-        protocol::ack(self.send(Request::StartShared, &writer, deadline)?)?;
         let mixed = (media.is_some() && score.compiled_graph.is_some()).then(|| {
             let mut base = score.clone();
             base.compiled_graph = None;
@@ -282,7 +272,7 @@ impl Peer<'_> {
         });
         let mut tracks = score.tracks;
         tracks.sort_unstable();
-        let mut session = Session {
+        let session = Session {
             mixed,
             media,
             owner,
@@ -320,6 +310,45 @@ impl Peer<'_> {
                 active_candidate: None,
             },
         };
+        Ok((session, payload))
+    }
+
+    pub(super) fn publish_initial_clips(
+        &mut self,
+        mut session: Session,
+        payload: &[u8],
+        deadline: Instant,
+    ) -> Result<(), EngineError> {
+        let owner = session.owner;
+        let revision = session.wire_revision;
+        // SharedPublish installs the prepared reader. Only an exact Ready
+        // receipt followed by the matching Applied record can arm a launch.
+        let receipt = self
+            .send_clip_request(
+                Request::SharedPublish,
+                payload,
+                deadline,
+                session.media.as_deref(),
+            )?
+            .ok_or_else(|| {
+                EngineError::InvalidInput("Audio folder access has been withdrawn.".into())
+            })?;
+        let reply = wire::clip_receipt(receipt)?;
+        expect_revision(
+            reply.members.is_empty()
+                && reply.target.is_none()
+                && reply.crossing.is_none()
+                && reply.loop_range.is_none(),
+        )?;
+        check_identity(reply.proof, 0, revision)?;
+        if reply.proof.code != ResultCode::Ready {
+            return Err(rejected("initial Clip graph publication", reply.proof));
+        }
+        expect_revision(
+            reply.proof.revision == revision && reply.proof.run == 0 && reply.proof.reason == 0,
+        )?;
+        let writer = self.private.writer;
+        protocol::ack(self.send(Request::StartShared, &writer, deadline)?)?;
         loop {
             let snapshot = self.read_clips(owner, 0, deadline)?;
             session.check_layout(&snapshot)?;
@@ -358,7 +387,7 @@ impl Peer<'_> {
             thread::sleep(TICK);
         }
         if session.media.is_none() {
-            self.install_managed_input(owner, rate, session.revision);
+            self.install_managed_input(owner, session.rate, session.revision);
         }
         self.clips = Some(session);
         Ok(())
@@ -1944,6 +1973,42 @@ mod tests {
             issued: HashMap::new(),
             tx: SharedAuditionState::default(),
         }
+    }
+
+    #[test]
+    fn negotiated_track_limit_declines_before_publication() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../tests/fixtures/clips-launcher.blue");
+        assert!(doc.load_xml(xml, "launcher.blue", "limits").ok);
+        let (mut score, _) = doc.prepare_clips(false, Default::default()).unwrap();
+        let mut session = base_session();
+        session.limits.tracks = 128;
+        let encode = |score: &PreparedClipScore| {
+            wire::publish_clips(
+                session.owner,
+                session.wire_revision,
+                score,
+                None,
+                session.limits,
+            )
+        };
+        score.tracks = (1..=128).collect();
+        encode(&score).unwrap();
+        score.tracks.push(129);
+        let prepared = encode(&score).map(|payload| (session, payload));
+        let result = publish_prepared(prepared, |_, _| panic!("must not publish"));
+        assert!(matches!(result, Err(EngineError::UnsupportedCapability(_))));
+    }
+
+    #[test]
+    fn refusal_after_publication_never_permits_another_launch() {
+        let result = publish_prepared(Ok((base_session(), vec![])), |_, _| {
+            Err(EngineError::UnsupportedCapability("late routing refusal"))
+        });
+        assert!(matches!(
+            result,
+            Err(EngineError::Protocol("late routing refusal"))
+        ));
     }
 
     fn poll() -> ClipSessionState {

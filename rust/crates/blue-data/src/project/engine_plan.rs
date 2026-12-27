@@ -75,6 +75,7 @@ pub(super) struct GuardedGain {
 /// for startup admission, never to check a knob during playback.
 #[derive(Debug)]
 pub(super) struct SharedMixerCatalog {
+    pub(super) preserves_score: bool,
     pub(super) stamp: u64,
     pub(super) document: String,
     pub(super) revision: u32,

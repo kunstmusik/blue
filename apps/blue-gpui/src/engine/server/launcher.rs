@@ -1231,21 +1231,33 @@ impl Player {
             return;
         }
         let (document, plan, runtime) = prepared;
-        if plan.document != document.document_id() || plan.revision != document.revision() {
+        if !plan.compiled_from(&document) || plan.revision != document.revision() {
             self.fail("The prepared Score belongs to another project revision.".into());
             cx.notify();
             return;
         }
         // Metering alone keeps the shared launcher. It reads the advisory
         // meter topic instead of the ordinary meter request.
+        let writer = bindings
+            .0
+            .as_ref()
+            .is_some_and(EngineLiveState::requires_ordinary_writer);
+        // Never trade away a scheduled writer, automation or a loop. A dry
+        // Mixer hint still has to pass the worker's exact catalog check.
+        let try_mixer = writer
+            && !looping
+            && bindings.1.is_none()
+            && plan.playback.mixer_gate_bindings.is_some()
+            && plan
+                .controls
+                .iter()
+                .all(|control| !control.manual_locked && control.automation.is_none());
         if document.has_audio_bins()
-            || !plan.controls.is_empty()
-            || plan.playback.mixer_gate_bindings.is_some()
             || plan.playback.panner_bindings.is_some()
-            || bindings
-                .0
-                .as_ref()
-                .is_some_and(EngineLiveState::requires_ordinary_writer)
+            || (!try_mixer
+                && (writer
+                    || !plan.controls.is_empty()
+                    || plan.playback.mixer_gate_bindings.is_some()))
         {
             self.start_plan((None, plan, runtime), bindings, cwd, looping, meters, cx);
             return;
@@ -1464,7 +1476,17 @@ impl Startup {
                 .lock()
                 .map_err(|_| "Input observation failed.")?
                 .powered;
-            let clips = if powered && self.document.has_audio_bins() {
+            let mixer_score = self
+                .ordinary
+                .as_ref()
+                .filter(|request| request.plan.playback.mixer_gate_bindings.is_some());
+            let clips = if mixer_score.is_some() {
+                // The ordinary compilation already used the project grants.
+                // A second preparation must never invoke a host, even for a
+                // script that appears only in a dormant bin.
+                prepare_mixer_clips(&self.document, self.metering, &token)
+                    .map(|(score, plan)| (score, plan, None))
+            } else if powered && self.document.has_audio_bins() {
                 Err("Stop Project Audio before launching an audio bin.".into())
             } else {
                 blue_host::prepare_launcher(&self.document, self.metering, &options)
@@ -1555,6 +1577,7 @@ impl Startup {
                                 plan: plan.clone(),
                                 state: state.clone(),
                                 routing: None,
+                                require_routing: false,
                                 hand_over: hand_over.clone(),
                             }),
                             None,
@@ -1688,14 +1711,17 @@ impl Startup {
             }
             let (score, plan, media) = clips.map_err(LauncherError::Unavailable)?;
             let controls = if media.is_none() {
-                let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
-                let routing = if self.ordinary.is_none() && !self.for_play {
+                let routing = if let Some(request) = mixer_score {
+                    Some(score_routing(&self.document, &request.plan, &score, &plan)?)
+                } else if self.ordinary.is_none() && !self.for_play {
                     shared_routing(&self.document, &score, &plan)?
                 } else {
                     None
                 };
+                let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
                 Some(Controls {
                     routing,
+                    require_routing: mixer_score.is_some(),
                     plan: Arc::new(plan),
                     state,
                     hand_over: hand_over.clone(),
@@ -2031,11 +2057,52 @@ fn shared_routing(
     }
 }
 
+fn prepare_mixer_clips(
+    doc: &ProjectDocument,
+    metering: bool,
+    token: &Arc<AtomicBool>,
+) -> Result<(PreparedClipScore, EnginePlan), String> {
+    doc.prepare_clips(
+        metering,
+        blue_data::project::ClipHost {
+            cancelled: Some(token.clone()),
+            ..Default::default()
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Score-first may replace the prepared ordinary writer only with the same
+/// manual controls and gate layout. The launcher owns independent gate memory
+/// and its own sealed startup, including the final Mixer after every source.
+fn score_routing(
+    doc: &ProjectDocument,
+    ordinary: &EnginePlan,
+    score: &PreparedClipScore,
+    plan: &EnginePlan,
+) -> Result<SharedRouting, LauncherError> {
+    let unavailable = || {
+        LauncherError::Unavailable("The launcher cannot preserve the prepared Score Mixer.".into())
+    };
+    // Shared Score stops at the last event. Keep the ordinary writer
+    // whenever it owns an additional release interval after that event.
+    if doc.mixer_snapshot().extra_render_time != 0.
+        || score.bounded
+        || score.start_beat != 0.
+        || ordinary.playback.meter_binding_map != score.startup.meter_binding_map
+        || !ordinary.can_share_mixer_with_launcher(doc, plan)
+    {
+        return Err(unavailable());
+    }
+    shared_routing(doc, score, plan)?.ok_or_else(unavailable)
+}
+
 /// The controls of a launcher startup, handed to the UI once it runs.
 struct Controls {
     plan: Arc<EnginePlan>,
     state: EngineLiveState,
     routing: Option<SharedRouting>,
+    require_routing: bool,
     hand_over: HandOver,
 }
 
@@ -2182,7 +2249,14 @@ fn perform(
             run,
             saved_loop,
         ) {
-            Err(EngineError::UnsupportedCapability(_)) if !cancelled.load(Ordering::Acquire) => {
+            Err(EngineError::UnsupportedCapability(reason))
+                if !cancelled.load(Ordering::Acquire) =>
+            {
+                // Score-first has an exact, already compiled fallback. Only
+                // Power/Clips can negotiate a plain launcher instead.
+                if controls.as_ref().is_some_and(|c| c.require_routing) {
+                    return Err(LauncherError::Unavailable(reason.into()));
+                }
                 routing = None;
                 prepare(&score, Some(plan))
             }
@@ -4005,7 +4079,7 @@ mod tests {
         (player, ready, performer)
     }
 
-    fn dry_shared_project() -> ProjectDocument {
+    fn dry_shared_xml() -> String {
         let mixer = include_str!("../../../../../rust/fixtures/automation-gain.blue")
             .split_once("<mixer>")
             .unwrap()
@@ -4013,15 +4087,145 @@ mod tests {
             .split_once("</mixer>")
             .unwrap()
             .0;
-        let xml = FIXTURE
+        FIXTURE
             .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
             .replace(
                 "</arrangement>",
                 &format!(r#"</arrangement><mixer panningEnabled="false">{mixer}</mixer>"#),
-            );
+            )
+    }
+
+    fn dry_shared_project() -> ProjectDocument {
+        let xml = dry_shared_xml();
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml(&xml, "shared.blue", "shared").ok);
         doc
+    }
+
+    #[test]
+    fn score_first_requires_the_original_mixer_writers_and_startup() {
+        let xml = dry_shared_xml().replace(r#"<track name="First" uniqueId="first"/>"#,
+            r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
+            <startTime>0</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <score>i1 0 3.9 440 0.12</score></soundObject></track>"#);
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "routed.blue", "routed").ok);
+        let mut tailed = ProjectDocument::default();
+        let with_tail = xml.replace("<extraRenderTime>0", "<extraRenderTime>4");
+        assert!(tailed.load_xml(&with_tail, "tail.blue", "tail").ok);
+        assert_eq!(tailed.mixer_snapshot().extra_render_time, 4.);
+        for emit_metering in [true, false] {
+            let ordinary = blue_host::compile_playback_observed(
+                &doc,
+                &Default::default(),
+                blue_data::project::CsdOptions { emit_metering },
+            )
+            .0
+            .unwrap();
+            let (score, plan) = prepare_mixer_clips(&doc, emit_metering, &Arc::default()).unwrap();
+            assert!(!score.events.is_empty());
+            let (layout, _) = score_routing(&doc, &ordinary, &score, &plan).unwrap();
+            assert!(layout.matches_shared_plan(&score, &plan));
+            let (source, _) = layout
+                .csd_text
+                .split_once(";Blue Mixer Instrument")
+                .unwrap();
+            assert!(source.contains("ga_bluemix_0_0 +="));
+            let refused = |other: &EnginePlan, candidate: &PreparedClipScore| {
+                assert!(matches!(
+                    score_routing(&doc, other, candidate, &plan),
+                    Err(LauncherError::Unavailable(_))
+                ));
+            };
+            let mut other = ordinary.clone();
+            other.playback.csd_text.push_str("; changed");
+            refused(&other, &score);
+            let mut other = ordinary.clone();
+            other.playback.parameters[0]
+                .compilation_var_name
+                .push_str("_changed");
+            refused(&other, &score);
+            let mut other = ordinary.clone();
+            other
+                .playback
+                .mixer_gate_bindings
+                .as_mut()
+                .unwrap()
+                .gates
+                .swap(0, 1);
+            refused(&other, &score);
+            let mut other = ordinary.clone();
+            other.render_start = 1.;
+            refused(&other, &score);
+            let mut other = ordinary.clone();
+            other.controls[0].value = -42.;
+            refused(&other, &score);
+            let mut other = ordinary.clone();
+            other.playback.mixer_gate_bindings.as_mut().unwrap().gates[0].initial ^= 1;
+            refused(&other, &score);
+            let mut other = ordinary.clone();
+            other.revision += 1;
+            refused(&other, &score);
+            let (foreign, _) = prepare_mixer_clips(&doc, emit_metering, &Arc::default()).unwrap();
+            refused(&ordinary, &foreign);
+
+            let with_tail = blue_host::compile_playback_observed(
+                &tailed,
+                &Default::default(),
+                blue_data::project::CsdOptions { emit_metering },
+            )
+            .0
+            .unwrap();
+            let (score, plan) =
+                prepare_mixer_clips(&tailed, emit_metering, &Arc::default()).unwrap();
+            assert!(matches!(
+                score_routing(&tailed, &with_tail, &score, &plan),
+                Err(LauncherError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn score_first_keeps_render_windows_on_the_ordinary_mixer() {
+        let xml = dry_shared_xml().replace(r#"<track name="First" uniqueId="first"/>"#,
+            r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
+            <startTime>0</startTime><subjectiveDuration>16</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <score>i1 0 15 440 0.12</score></soundObject></track>"#);
+        for (start, end) in [(0, 4), (1, -1)] {
+            let window = xml.replace("</blueData>", &format!(
+                "<renderStartTime>{start}</renderStartTime><renderEndTime>{end}</renderEndTime></blueData>"));
+            let mut doc = ProjectDocument::default();
+            assert!(doc.load_xml(&window, "window.blue", "window").ok);
+            let ordinary = doc.to_realtime_engine_plan().unwrap();
+            let (score, plan) = prepare_mixer_clips(&doc, false, &Arc::default()).unwrap();
+            assert_eq!(score.start_beat, f64::from(start));
+            assert_eq!(score.bounded, end > 0);
+            assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_ok());
+            assert!(!ordinary.can_share_mixer_with_launcher(&doc, &plan));
+            assert!(matches!(
+                score_routing(&doc, &ordinary, &score, &plan),
+                Err(LauncherError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn score_first_never_reuses_project_grants_to_execute_clip_scripts() {
+        let xml = dry_shared_xml()
+            .replacen(
+                "blue.soundObject.GenericScore",
+                "blue.soundObject.JavaScriptObject",
+                1,
+            )
+            .replacen(
+                "<score>i1 0 3.9 220 0.12</score>",
+                "<javaScriptCode>score = '';</javaScriptCode>",
+                1,
+            );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "script.blue", "script").ok);
+        let error = prepare_mixer_clips(&doc, false, &Arc::default()).unwrap_err();
+        assert!(error.contains("Allow scripts"), "{error}");
     }
 
     #[test]

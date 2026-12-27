@@ -72,6 +72,17 @@ impl GeometryChange {
         context: Arc<TimeContext>,
         preserve_musical_beats: bool,
     ) -> Result<Self, EditError> {
+        Self::prepare_with_score_status(project, context, preserve_musical_beats)
+            .map(|(change, _)| change)
+    }
+
+    /// Return whether the Score and its shared definitions keep their exact
+    /// coordinates. Scene clips alone may legitimately change on launch.
+    pub(in crate::project) fn prepare_with_score_status(
+        project: &BlueData,
+        context: Arc<TimeContext>,
+        preserve_musical_beats: bool,
+    ) -> Result<(Self, bool), EditError> {
         let mut change = Self {
             context,
             objects: vec![],
@@ -107,6 +118,7 @@ impl GeometryChange {
                 false,
             )?;
         }
+        let preserves_score = change.objects.is_empty() && change.audio.is_empty();
         if let Some(clips) = &project.clips {
             for object in clips.sounds() {
                 change.prepare_node(
@@ -122,7 +134,7 @@ impl GeometryChange {
                 change.prepare_audio(clip, old, &mut audio_slot, false, true)?;
             }
         }
-        Ok(change)
+        Ok((change, preserves_score))
     }
 
     fn prepare_node(

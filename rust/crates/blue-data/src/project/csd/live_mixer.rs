@@ -42,6 +42,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 #[derive(Clone, Debug)]
 pub(super) struct Layout {
     pub(super) launcher: Option<std::sync::Arc<()>>,
+    pub(super) uses_score_duration: bool,
     site_count: usize,
     insertions: [usize; 4],
     header: String,
@@ -59,6 +60,7 @@ impl Layout {
     ) -> Self {
         Self {
             launcher: None,
+            uses_score_duration: false,
             site_count,
             insertions: [0, 0, output, complete],
             header: String::new(),
@@ -104,6 +106,47 @@ fn validate_stock(plan: &EnginePlan) -> Result<(), CompileError> {
         ));
     }
     Ok(())
+}
+
+impl EnginePlan {
+    /// Check the prepared Score against the sealed launcher catalog before
+    /// exchanging writers. The two passes have separate gate memory, but
+    /// their ordered routes, controls and compiled bindings must agree.
+    pub fn can_share_mixer_with_launcher(&self, doc: &ProjectDocument, launcher: &Self) -> bool {
+        self.is_score_writer()
+            && self.matches_document(doc)
+            && self.render_start == 0.
+            && doc
+                .project()
+                .is_some_and(|p| p.render_start == 0. && p.render_end == -1.)
+            && validate_stock(self).is_ok()
+            && self.playback.panner_bindings.is_none()
+            && launcher.matches_document(doc)
+            && launcher.matches_launcher_catalog()
+            && launcher
+                .shared_mixer
+                .as_ref()
+                .is_some_and(|catalog| catalog.preserves_score)
+            && self
+                .playback
+                .live_mixer
+                .as_ref()
+                .is_some_and(|layout| !layout.uses_score_duration)
+            && self.controls == launcher.controls
+            && self.playback.parameters == launcher.playback.parameters
+            && self.playback.meter_binding_map == launcher.playback.meter_binding_map
+            && self
+                .playback
+                .mixer_gate_bindings
+                .as_ref()
+                .zip(launcher.playback.mixer_gate_bindings.as_ref())
+                .is_some_and(|(a, b)| {
+                    a.signature == b.signature
+                        && a.gates == b.gates
+                        && a.commit_channel == b.commit_channel
+                        && a.applied_channel == b.applied_channel
+                })
+    }
 }
 
 // The first reduced retry still uses the original plan. Subsequent passes
