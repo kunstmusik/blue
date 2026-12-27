@@ -380,8 +380,17 @@ const RATE: usize = 48_000;
 fn perform_on_engine(
     player: &mut Player,
     request: Request,
-    mut step: impl FnMut(&mut Player, f64),
+    step: impl FnMut(&mut Player, f64),
 ) -> Vec<f64> {
+    let [left, _] = perform_stereo(player, request, step);
+    left
+}
+
+fn perform_stereo(
+    player: &mut Player,
+    request: Request,
+    mut step: impl FnMut(&mut Player, f64),
+) -> [Vec<f64>; 2] {
     let capture = request.capture_path.clone().unwrap();
     player.server = Some(Run::start(request, player.generation.clone()).unwrap());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -405,7 +414,7 @@ fn perform_on_engine(
         "shared playback fell back: {}",
         player.messages()
     );
-    // The left lane from the first audible frame, where the Score starts.
+    // Align both lanes to the first audible frame on the left.
     let bytes = std::fs::read(capture).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
     let left: Vec<f64> = bytes[16..]
@@ -415,7 +424,14 @@ fn perform_on_engine(
         .map(|frame| f64::from_le_bytes(frame[..8].try_into().unwrap()))
         .collect();
     let start = left.iter().position(|v| v.abs() > 1e-6).unwrap();
-    left[start..].to_vec()
+    let right = bytes[16..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .skip(start)
+        .map(|frame| f64::from_le_bytes(frame[8..].try_into().unwrap()))
+        .collect();
+    [left[start..].to_vec(), right]
 }
 
 fn window(signal: &[f64], from: f64, seconds: f64) -> &[f64] {
@@ -1167,3 +1183,5 @@ fn a_failed_retry_reports_what_is_still_wrong() {
     assert!(messages.contains("otherbroken"), "{messages}");
     assert!(!messages.contains("nosuchopcode"), "{messages}");
 }
+
+mod ordinary_pan;

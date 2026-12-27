@@ -246,6 +246,7 @@ impl Queue {
 pub(super) struct Live {
     pub(super) epoch: u64,
     pub(super) live_input: bool,
+    pub(super) ordinary_panners: bool,
     pub(super) plan: Arc<EnginePlan>,
     pub(super) applies: machine_apply::Applies,
     /// The Machine code last seen waiting for Apply to Audio.
@@ -270,6 +271,7 @@ impl Live {
             live_input: false,
             revision: plan.revision,
             bindings_current: true,
+            ordinary_panners: false,
             plan,
             applies: Default::default(),
             offered: Vec::new(),
@@ -290,6 +292,7 @@ impl Live {
             live_input: true,
             revision: plan.revision,
             bindings_current: true,
+            ordinary_panners: false,
             plan,
             applies: Default::default(),
             offered: Vec::new(),
@@ -384,6 +387,7 @@ impl Live {
     ) -> Result<EngineLiveState, blue_data::project::LiveControlError> {
         self.queue.projection(match routing {
             Some(layout) => layout.installed_controls(&self.plan, doc),
+            None if self.ordinary_panners => self.plan.ordinary_running_state(doc),
             None => self.plan.running_state(doc),
         })
     }
@@ -1136,8 +1140,10 @@ impl Delivery {
             match request {
                 Write::Controls(values) => writes.extend(values.iter().map(|(channel, value)| {
                     let mut controls = plan.controls.iter();
-                    let control = controls.find(|c| c.channel == *channel).unwrap();
-                    format!("{}={value}", control.parameter_id)
+                    let name = controls
+                        .find(|c| c.channel == *channel)
+                        .map_or(channel, |control| &control.parameter_id);
+                    format!("{name}={value}")
                 })),
                 Write::Gates(vector) => writes.push(format!("gates={vector:?}")),
                 _ => panic!("unexpected write on a shared Score"),
@@ -1226,6 +1232,28 @@ impl Delivery {
             if edit.values.len() != count {
                 queue.desired()?.notice = Some(DEFERRED.into());
             }
+            // A failed mute is still audible. Before sending a possible
+            // increase, retry only the closing part of a gate transition.
+            // An opening must still wait for the control receipt below.
+            if plan.ordinary_pan_channels().next().is_some()
+                && (!self.declined.is_empty() || !edit.values.is_empty())
+                && let Some(vector) = edit.gates.take().or(self.wanted_gates.take())
+            {
+                if let Some(closed) = self.closures(plan, &vector) {
+                    self.publish(plan, queue, closed, &mut send)?;
+                    if self.wanted_gates.is_some() {
+                        self.wanted_gates = Some(vector);
+                        for value in edit.values {
+                            self.declined.insert(value.channel.clone(), value);
+                        }
+                        self.held_back |= self.declined.values().any(|v| v.level);
+                        continue;
+                    }
+                }
+                if self.gates.as_ref() != Some(&vector) {
+                    edit.gates = Some(vector);
+                }
+            }
             let mut again = std::mem::take(&mut self.declined);
             again.retain(|channel, _| !self.lane(plan, channel).0);
             let has_level = again.values().chain(&edit.values).any(|value| value.level);
@@ -1269,7 +1297,16 @@ impl Delivery {
         };
         let mut sounding = self.committed.clone();
         let (identity, routed) = if let Some((identity, mut values, routed)) = preview {
-            values.retain(|channel, _| !self.lane(plan, channel).0);
+            // A position, width or side preview would be read under the
+            // wrong gain law or mode until a rejected setting lands.
+            let pending = plan
+                .ordinary_pan_channels()
+                .any(|(channel, _)| self.declined.contains_key(channel))
+                || self
+                    .wanted_gates
+                    .as_ref()
+                    .is_some_and(|vector| self.closures(plan, vector).is_some());
+            values.retain(|channel, value| !(self.lane(plan, channel).0 || pending && value.level));
             sounding.extend(values);
             (Some(identity), routed)
         } else {
@@ -1333,6 +1370,25 @@ impl Delivery {
         Ok((current == 1 && read(wanted)? == 0).then_some(owner))
     }
 
+    fn current_gates(&self, plan: &EnginePlan) -> Option<Vec<u8>> {
+        self.gates.clone().or_else(|| {
+            let bindings = plan.playback.mixer_gate_bindings.as_ref()?;
+            Some(bindings.gates.iter().map(|gate| gate.initial).collect())
+        })
+    }
+
+    fn closures(&self, plan: &EnginePlan, target: &[u8]) -> Option<Vec<u8>> {
+        let mut current = self.current_gates(plan)?;
+        let mut closes = false;
+        for (gate, &next) in current.iter_mut().zip(target) {
+            if next < *gate {
+                *gate = next;
+                closes = true;
+            }
+        }
+        closes.then_some(current)
+    }
+
     fn publish(
         &mut self,
         plan: &EnginePlan,
@@ -1340,10 +1396,7 @@ impl Delivery {
         vector: Vec<u8>,
         send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
     ) -> Result<(), String> {
-        let current = self.gates.clone().or_else(|| {
-            let bindings = plan.playback.mixer_gate_bindings.as_ref()?;
-            Some(bindings.gates.iter().map(|gate| gate.initial).collect())
-        });
+        let current = self.current_gates(plan);
         let opens = current.is_none_or(|old| vector.iter().zip(old).any(|(new, old)| *new > old));
         // A confirmed retry (or a superseding gate edit) releases the
         // ceiling. Reconcile the held target after this receipt.
@@ -1542,6 +1595,12 @@ impl Delivery {
 
     /// Adopt edits still queued at the end of a pass without writing them.
     pub(super) fn settle(&mut self, plan: &EnginePlan, queue: &Queue) -> Result<(), String> {
+        // Nothing can acknowledge a retry after this worker stopped.
+        // Preserve the confirmed seeds and let the next real drain offer
+        // the pending edits in order, including any waiting unmute.
+        if !self.declined.is_empty() || self.wanted_gates.is_some() || self.held_back {
+            return queue.check();
+        }
         self.drain(plan, queue, |write| {
             // A route revision cannot be seeded into the next pass.
             if matches!(write, Write::Routing(_)) {
@@ -1570,8 +1629,9 @@ impl Delivery {
             .map_err(|e| e.to_string())?;
         self.sounding = self.committed.clone();
         self.unknown.clear();
-        // Gates still waiting for a level keep waiting in the next pass.
-        (self.held_back, self.stalled) = (self.wanted_gates.is_some(), 0);
+        // A rejected gate alone is not a rejected level. Carry the actual
+        // level barrier through repeat so a gate-only retry can still open.
+        self.stalled = 0;
         Ok(result)
     }
 }
@@ -1587,6 +1647,11 @@ fn seed(plan: &EnginePlan, key: &str) -> Result<f64, String> {
         .iter()
         .find(|v| v.channel == key)
         .map(|v| v.value)
+        .or_else(|| {
+            plan.ordinary_pan_channels()
+                .find(|(name, _)| *name == key)
+                .map(|(_, v)| v)
+        })
         .ok_or_else(|| "Unknown live channel".into())
 }
 #[cfg(test)]
@@ -2388,6 +2453,181 @@ mod tests {
         let gates = handed_over(&player).1;
         assert_eq!(gates[0][output_gate(&plan, "two")], 0);
         assert_eq!(gates[0][output_gate(&plan, "one")], 1);
+    }
+
+    #[test]
+    fn ordinary_pan_decline_keeps_the_previous_seed_and_blocks_unmute_until_recovery() {
+        use blue_data::project::MixerPanMode;
+        for (key, value) in [
+            ("gk_blue_pan_mode_0", 2.),
+            ("gk_blue_score_pan_law", -6.),
+            ("gk_blue_score_pan_boost", 1.),
+        ] {
+            let mut doc = ProjectDocument::default();
+            let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue");
+            assert!(doc.load_xml(xml, "pan.blue", "pan").ok);
+            let target = doc.mixer_snapshot().channels[0].id.clone();
+            let mut player = Player::default();
+            player.enable_preview_test(&doc);
+            let live = player.live.as_mut().unwrap();
+            live.ordinary_panners = true;
+            let (queue, plan) = (live.queue(), live.plan.clone());
+            let gate = |muted| MixerEdit::SetChannelGates {
+                target: target.clone(),
+                muted: Some(muted),
+                solo: None,
+            };
+            let mut delivery = Delivery::default();
+            commit_mixer_edit(&mut doc, &mut player, gate(true));
+            let setting = match key {
+                "gk_blue_pan_mode_0" => MixerEdit::SetPanMode {
+                    target: target.clone(),
+                    mode: MixerPanMode::DualPan,
+                },
+                "gk_blue_score_pan_law" => MixerEdit::SetPanLaw { db: value },
+                _ => MixerEdit::SetPanBoost { enabled: true },
+            };
+            commit_mixer_edit(&mut doc, &mut player, setting);
+            assert_eq!(declining(&mut delivery, &plan, &queue, Some(2)).len(), 2);
+            assert!(delivery.declined.contains_key(key));
+            // A new gesture must not raise the level or repan a signal
+            // through the previous setting before recovery.
+            let preview = player
+                .preview(
+                    doc.document_id(),
+                    doc.revision(),
+                    vec![(target.clone(), "source-pan".into(), 0.9)],
+                )
+                .unwrap();
+            assert!(declining(&mut delivery, &plan, &queue, None).is_empty());
+            drop(preview);
+            assert!(declining(&mut delivery, &plan, &queue, None).is_empty());
+            assert!(delivery.declined.contains_key(key));
+            commit_mixer_edit(&mut doc, &mut player, gate(false));
+            let muted = delivery.gates.clone().unwrap();
+            assert!(muted.contains(&0));
+            queue.finish_pass().unwrap();
+            delivery.settle(&plan, &queue).unwrap();
+            let repeated = delivery.repeat(&plan).unwrap();
+            assert_eq!(seed(&repeated, key), seed(&plan, key));
+            assert_eq!(Delivery::default().current_gates(&repeated), Some(muted));
+            assert!(delivery.declined.contains_key(key));
+            assert_eq!(
+                declining(&mut delivery, &plan, &queue, Some(1)),
+                [format!("write {value}")]
+            );
+            assert!(delivery.wanted_gates.is_some());
+            commit_mixer_edit(
+                &mut doc,
+                &mut player,
+                MixerEdit::SetChannelLevel { target, level: -9. },
+            );
+            let writes = declining(&mut delivery, &plan, &queue, None);
+            assert_eq!(writes.len(), 2);
+            assert!(writes[1].starts_with("gates"));
+            let next = delivery.repeat(&plan).unwrap();
+            assert_eq!(seed(&next, key).unwrap(), value);
+            assert!(
+                next.playback
+                    .csd_text
+                    .contains(&format!("{key} init {value}\n"))
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_pan_retries_a_gate_only_refusal_on_repeat_without_another_level() {
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue");
+        assert!(doc.load_xml(xml, "pan.blue", "pan").ok);
+        let target = doc.mixer_snapshot().channels[0].id.clone();
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        let live = player.live.as_mut().unwrap();
+        live.ordinary_panners = true;
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let gate = |muted| MixerEdit::SetChannelGates {
+            target: target.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        let mut delivery = Delivery::default();
+        let open = delivery.current_gates(&plan).unwrap();
+        commit_mixer_edit(&mut doc, &mut player, gate(true));
+        let mute = declining(&mut delivery, &plan, &queue, None);
+        assert_eq!(mute.len(), 1);
+        let closed = delivery.gates.clone().unwrap();
+        assert_ne!(closed, open);
+        commit_mixer_edit(&mut doc, &mut player, gate(false));
+        let refused = declining(&mut delivery, &plan, &queue, Some(1));
+        assert_eq!(refused, [format!("gates {open:?}")]);
+        assert!(delivery.declined.is_empty());
+        commit_mixer_edit(&mut doc, &mut player, gate(true));
+        commit_mixer_edit(&mut doc, &mut player, gate(false));
+        queue.finish_pass().unwrap();
+        delivery.settle(&plan, &queue).unwrap();
+        let repeated = delivery.repeat(&plan).unwrap();
+        assert_eq!(Delivery::default().current_gates(&repeated), Some(closed));
+        let writes = declining(&mut delivery, &repeated, &queue, None);
+        assert_eq!(writes.last(), refused.first());
+        assert_eq!(delivery.gates, Some(open));
+        assert!(delivery.wanted_gates.is_none() && !delivery.held_back);
+    }
+
+    #[test]
+    fn ordinary_pan_retries_muting_before_boost_even_after_another_refusal() {
+        use blue_data::project::MixerPanMode;
+        for reject_again in [false, true] {
+            let mut doc = ProjectDocument::default();
+            let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue");
+            assert!(doc.load_xml(xml, "pan.blue", "pan").ok);
+            let target = doc.mixer_snapshot().channels[0].id.clone();
+            let mode = doc.mixer_patch(MixerEdit::SetPanMode {
+                target: target.clone(),
+                mode: MixerPanMode::DualPan,
+            });
+            doc.submit(ProjectOperation::Mixer(mode)).unwrap().unwrap();
+            let mut player = Player::default();
+            player.enable_preview_test(&doc);
+            let live = player.live.as_mut().unwrap();
+            live.ordinary_panners = true;
+            let (queue, plan) = (live.queue(), live.plan.clone());
+            let mut delivery = Delivery::default();
+            commit_mixer_edit(
+                &mut doc,
+                &mut player,
+                MixerEdit::SetChannelGates {
+                    target: target.clone(),
+                    muted: Some(true),
+                    solo: None,
+                },
+            );
+            let mute = declining(&mut delivery, &plan, &queue, Some(1));
+            assert_eq!(mute.len(), 1);
+            assert!(mute[0].starts_with("gates"));
+            commit_mixer_edit(
+                &mut doc,
+                &mut player,
+                MixerEdit::SetPanBoost { enabled: true },
+            );
+            let writes = declining(&mut delivery, &plan, &queue, reject_again.then_some(1));
+            assert_eq!(writes[0], mute[0]);
+            if reject_again {
+                assert_eq!(writes, mute);
+                assert!(delivery.committed.is_empty());
+                commit_mixer_edit(
+                    &mut doc,
+                    &mut player,
+                    MixerEdit::SetChannelLevel { target, level: -9. },
+                );
+                let retry = declining(&mut delivery, &plan, &queue, None);
+                assert_eq!(retry[0], mute[0]);
+                assert_eq!(retry.len(), 2);
+            } else {
+                assert_eq!(writes[1], "write 1");
+            }
+            assert_eq!(delivery.committed["gk_blue_score_pan_boost"].value, 1.);
+        }
     }
 
     #[test]

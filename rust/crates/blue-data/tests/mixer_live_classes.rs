@@ -133,14 +133,14 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
             Manual,
         ),
         (MixerEdit::SetPanningEnabled { enabled: true }, Compiled),
-        (MixerEdit::SetPanLaw { db: -6.0 }, Compiled),
-        (MixerEdit::SetPanBoost { enabled: true }, Compiled),
+        (MixerEdit::SetPanLaw { db: -6.0 }, Manual),
+        (MixerEdit::SetPanBoost { enabled: true }, Manual),
         (
             MixerEdit::SetPanMode {
                 target: source.clone(),
                 mode: MixerPanMode::DualPan,
             },
-            Compiled,
+            Manual,
         ),
         (
             MixerEdit::SetPanValue {
@@ -296,4 +296,89 @@ fn definition() -> blue_data::project::EffectEdit {
         code: "aout1 = ain1\naout2 = ain2".into(),
         comments: String::new(),
     }
+}
+
+#[test]
+fn ordinary_pan_modes_match_compiled_identity_and_only_confirmed_seeds_repeat() {
+    use blue_data::project::LiveControlError;
+    let mut doc = ProjectDocument::default();
+    let xml = include_str!("../../../fixtures/automation-gain.blue").replace("</channelList>", r#"</channelList><channelList list="subChannels"><channel><name>Room</name><outChannel>Master</outChannel></channel></channelList>"#);
+    assert!(doc.load_xml(&xml, "pan.blue", "pan").ok);
+    let enable = doc.mixer_patch(MixerEdit::SetPanningEnabled { enabled: true });
+    doc.submit(ProjectOperation::Mixer(enable))
+        .unwrap()
+        .unwrap();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let before = plan.live_state(&doc).unwrap();
+    let mixer = doc.mixer_snapshot();
+    let strip = mixer
+        .channels
+        .iter()
+        .find(|strip| strip.name == "Room")
+        .unwrap();
+    let level = doc.mixer_control_parameter_id(&strip.id, None).unwrap();
+    let mode_channel = plan
+        .playback
+        .panner_bindings
+        .as_ref()
+        .unwrap()
+        .channels
+        .iter()
+        .find(|p| p.channel_identity == level)
+        .unwrap()
+        .mode_channel
+        .clone();
+    let edit = MixerEdit::SetPanMode {
+        target: strip.id.clone(),
+        mode: MixerPanMode::DualPan,
+    };
+    let change = doc
+        .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+        .unwrap()
+        .unwrap();
+    let waiting = before
+        .update_to(&plan.running_state(&doc).unwrap())
+        .unwrap();
+    assert!(waiting.values.is_empty());
+    assert_eq!(waiting.deferred, Some(LiveControlError::Unsupported));
+    let next = plan.ordinary_running_state(&doc).unwrap();
+    let update = before.update_to(&next).unwrap();
+    assert!(update.deferred.is_none());
+    assert_eq!(update.values.len(), 1);
+    let value = &update.values[0];
+    assert_eq!(value.owner, strip.id);
+    assert_eq!(value.channel, mode_channel);
+    assert_eq!(value.value, 2.);
+    let repeat = plan.restage(&update.values, None).unwrap();
+    assert_eq!(repeat.controls, plan.controls);
+    assert!(
+        repeat
+            .playback
+            .csd_text
+            .contains(&format!("{mode_channel} init 2\n"))
+    );
+    let other = doc.to_realtime_engine_plan().unwrap();
+    assert!(matches!(
+        other.restage(&update.values, None),
+        Err(LiveControlError::BindingChanged)
+    ));
+    let mut invalid = value.clone();
+    invalid.value = 1.5;
+    assert!(matches!(
+        plan.restage(&[invalid], None),
+        Err(LiveControlError::BindingChanged)
+    ));
+    doc.replay(&change.inverse).unwrap();
+    let restored = next
+        .update_to(&plan.ordinary_running_state(&doc).unwrap())
+        .unwrap();
+    assert_eq!(restored.values[0].value, 0.);
+    assert_eq!(
+        repeat
+            .restage(&restored.values, None)
+            .unwrap()
+            .playback
+            .csd_text,
+        plan.playback.csd_text
+    );
 }

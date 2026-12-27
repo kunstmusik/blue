@@ -1381,6 +1381,8 @@ left and right positions to cross. Use arrows for 0.01 steps, Home and End
 for the limits or double-click to reset a control. Automation locks its
 own parameter. Turning panning off preserves the settings.
 
+With panning enabled at the start of an ordinary stereo Score pass, you can change a compiled strip’s mode, the pan law and boost while listening. A shared or routed performance, or a strip added after the start, needs a new Play for these changes. A refused setting keeps the previous value.
+
 Right-click a **Pre** or **Post** chain and choose **Add New Effect**.
 The draft starts in Edit Mode with two inputs, two outputs and Modern style.
 **OK** appends and selects the new effect. **Cancel** leaves the chain alone.

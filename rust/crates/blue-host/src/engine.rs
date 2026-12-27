@@ -656,6 +656,7 @@ pub struct EngineSession {
     fixed_locks: HashSet<String>,
     automation_channels: HashSet<String>,
     writable_controls: HashSet<String>,
+    manual_panners: std::collections::HashMap<String, &'static [f64]>,
     routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
     /// Routed Sends take graph snapshots and never a channel write.
     routed_channels: HashSet<String>,
@@ -663,7 +664,110 @@ pub struct EngineSession {
     dropped: Arc<AtomicBool>,
 }
 
+const MAX_CHANNELS: usize = 4096;
+
+/// Extra settings are all-or-none. Adding them must never turn an
+/// otherwise playable project into an oversized startup catalog.
+pub fn supports_ordinary_panners(plan: &blue_data::project::EnginePlan) -> bool {
+    let count = plan.ordinary_pan_channels().count();
+    count != 0 && plan.controls.len().saturating_add(count) <= MAX_CHANNELS
+}
+
+#[test]
+fn ordinary_pan_capacity_preserves_the_original_manual_catalog() {
+    use blue_data::project::ProjectDocument;
+    let mut doc = ProjectDocument::default();
+    let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue");
+    assert!(doc.load_xml(xml, "pan.blue", "pan").ok);
+    let mut plan = doc.to_realtime_engine_plan().unwrap();
+    let added = plan.ordinary_pan_channels().count();
+    // Two strips, global law and boost. Exercise just the admission
+    // arithmetic so this check doesn't allocate thousands of real strips.
+    assert_eq!(added, 4);
+    let original = plan.controls[0].clone();
+    plan.controls.resize(MAX_CHANNELS - added, original.clone());
+    assert!(supports_ordinary_panners(&plan));
+    plan.controls.push(original);
+    assert!(!supports_ordinary_panners(&plan));
+    assert_eq!(plan.controls.len(), MAX_CHANNELS - added + 1);
+}
+
+#[test]
+fn ordinary_pan_rejects_wrong_domains_and_automation_before_ipc() {
+    let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue");
+    let mut doc = blue_data::project::ProjectDocument::default();
+    assert!(doc.load_xml(xml, "pan.blue", "pan").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let (commands, receiver) = std::sync::mpsc::sync_channel(1);
+    drop(receiver); // A sent command would return Unresolved, not InvalidInput.
+    let mut session = EngineSession {
+        pass: Pass {
+            document: plan.document.clone(),
+            revision: plan.revision.into(),
+            id: 1,
+        },
+        launch: String::new(),
+        commands,
+        fixed_locks: Default::default(),
+        automation_channels: Default::default(),
+        writable_controls: plan
+            .ordinary_pan_channels()
+            .map(|(name, _)| name.to_owned())
+            .collect(),
+        manual_panners: Default::default(),
+        routing_binding: None,
+        routed_channels: Default::default(),
+        worker: None,
+        dropped: Arc::default(),
+    };
+    session.bind_panners(&plan);
+    for (name, invalid) in [
+        ("gk_blue_pan_mode_0", 1.5),
+        ("gk_blue_score_pan_law", -4.),
+        ("gk_blue_score_pan_boost", 2.),
+    ] {
+        let entry = || AutomationUpdate {
+            channel: name.into(),
+            curve: Curve {
+                kind: CurveKind::Step,
+                resolution: "1".into(),
+                points: vec![(0., 0.)],
+            },
+        };
+        for result in [
+            session.write_controls(vec![(name.into(), invalid)]),
+            session.create_automations(vec![entry()]),
+            session.update_automations(vec![entry()]),
+            session.delete_automation(name.into()),
+        ] {
+            assert!(
+                matches!(result, Err(DeliveryError::InvalidInput(_))),
+                "{name}: {result:?}"
+            );
+        }
+        assert!(session.writable_controls.contains(name));
+        assert!(!session.automation_channels.contains(name));
+    }
+}
+
 impl EngineSession {
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+    fn bind_panners(&mut self, plan: &blue_data::project::EnginePlan) {
+        self.manual_panners = plan
+            .ordinary_pan_domains()
+            .map(|(name, values)| (name.to_owned(), values))
+            .collect();
+    }
+
+    fn reject_pan_automation(&self, channel: &str) -> Result<(), DeliveryError> {
+        if self.manual_panners.contains_key(channel) {
+            return Err(DeliveryError::InvalidInput(format!(
+                "Panner setting {channel} is manual only"
+            )));
+        }
+        Ok(())
+    }
+
     /// A pass ID is supplied by the player. The compiler owns the document
     /// and revision, so callers cannot label an old program with a new pass.
     pub fn start_plan(
@@ -683,7 +787,24 @@ impl EngineSession {
                 .mixer_gate_bindings
                 .as_ref()
                 .map(GateCatalog::from);
-            Self::start_worker(config, pass, EngineProgram::try_from(plan)?, gates, None)
+            let mut program = EngineProgram::try_from(plan)?;
+            // Only this start path owns the ordinary Score panner. Never
+            // add its private writers to a shared or negotiated graph.
+            if supports_ordinary_panners(plan) {
+                program
+                    .channels
+                    .extend(plan.ordinary_pan_channels().map(|(name, initial)| Control {
+                        name: name.into(),
+                        initial,
+                        manual_locked: false,
+                        automation: None,
+                    }));
+            }
+            let mut session = Self::start_worker(config, pass, program, gates, None)?;
+            if supports_ordinary_panners(plan) {
+                session.bind_panners(plan);
+            }
+            Ok(session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
@@ -1233,6 +1354,7 @@ impl EngineSession {
             fixed_locks,
             automation_channels,
             writable_controls,
+            manual_panners: Default::default(),
             routing_binding: None,
             routed_channels: HashSet::new(),
             dropped,
@@ -1343,6 +1465,15 @@ impl EngineSession {
                     "Channel {name} is not a manual binding of this pass"
                 )));
             }
+            if self
+                .manual_panners
+                .get(name)
+                .is_some_and(|domain| !domain.contains(value))
+            {
+                return Err(DeliveryError::InvalidInput(format!(
+                    "Invalid panner setting for {name}"
+                )));
+            }
             if !value.is_finite() || !names.insert(name) {
                 return Err(DeliveryError::InvalidInput(format!(
                     "Invalid or duplicate manual value for {name}"
@@ -1370,6 +1501,9 @@ impl EngineSession {
         &mut self,
         entries: Vec<AutomationUpdate>,
     ) -> Result<(), DeliveryError> {
+        for entry in &entries {
+            self.reject_pan_automation(&entry.channel)?;
+        }
         self.deliver(Delivery::Automations(entries))
     }
 
@@ -1381,6 +1515,7 @@ impl EngineSession {
     ) -> Result<(), DeliveryError> {
         let channels: Vec<_> = entries.iter().map(|entry| entry.channel.clone()).collect();
         for channel in &channels {
+            self.reject_pan_automation(channel)?;
             if !self.writable_controls.contains(channel) && !self.fixed_locks.contains(channel) {
                 return Err(DeliveryError::InvalidInput(format!(
                     "Channel {channel} cannot take a new automation on this pass"
@@ -1399,6 +1534,7 @@ impl EngineSession {
     /// Hand one compiled channel back to manual writes, deleting its
     /// definition first when one is installed.
     pub fn delete_automation(&mut self, channel: String) -> Result<(), DeliveryError> {
+        self.reject_pan_automation(&channel)?;
         if !self.writable_controls.contains(&channel)
             && !self.fixed_locks.contains(&channel)
             && !self.automation_channels.contains(&channel)

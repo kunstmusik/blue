@@ -1319,6 +1319,14 @@ impl Player {
             .filter(|state| shared.is_none() || state.requires_ordinary_writer())
             .map(|state| live::Live::new(plan.clone(), state));
         let mixer = mixer.filter(|_| live.is_some() && !looping);
+        if let Some(live) = &mut live {
+            // Freeze the writer set before the worker negotiates playback.
+            // A shared-to-ordinary fallback doesn't retroactively authorize
+            // edits that arrived while that negotiation was pending.
+            live.ordinary_panners = shared.is_none()
+                && mixer.is_none()
+                && blue_host::engine::supports_ordinary_panners(&plan);
+        }
         if let (Some(live), Some(_)) = (&live, &mixer) {
             live.queue().await_mixer();
         }

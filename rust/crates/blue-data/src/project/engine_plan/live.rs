@@ -19,6 +19,7 @@ use std::{
 const MACHINE: &str = "machine";
 
 mod automation;
+pub(super) mod pan;
 pub use automation::EngineAutomationValue;
 use automation::{AutomationProjection, Placement};
 
@@ -28,7 +29,7 @@ pub struct EngineManualValue {
     pub parameter_id: String,
     pub channel: String,
     pub value: f64,
-    /// A Mixer level. A declined one holds back gate openings.
+    /// A Mixer level or panner setting. A declined one holds back gate openings.
     pub level: bool,
     /// The Machine whose channels belong in one batch with this one.
     pub machine: Option<String>,
@@ -93,6 +94,7 @@ impl Switch {
 pub struct EngineLiveState {
     generation: Arc<()>,
     revision: u32,
+    pan: pan::Settings,
     parameters: Vec<AutomationParameter>,
     writable: HashMap<(String, String), EngineControl>,
     has_private_controls: bool,
@@ -378,6 +380,7 @@ impl EnginePlan {
             memory.revision = document.revision;
         }
         Ok(EngineLiveState {
+            pan: pan::Settings::new(document, mixer),
             machines: Arc::new(machines),
             generation: self.binding_generation.clone(),
             revision: document.revision,
@@ -538,7 +541,11 @@ impl EnginePlan {
             return Err(LiveControlError::BindingChanged);
         }
         let mut replacements = HashMap::new();
-        let mut used = 0;
+        let mut used = Arc::make_mut(&mut next.panners).restage(
+            &self.binding_generation,
+            &by_channel,
+            &mut replacements,
+        )?;
         for (binding, compiled) in next.controls.iter_mut().zip(&mut next.playback.parameters) {
             let seed = binding.value;
             let mut target = seed;
@@ -745,6 +752,8 @@ impl EngineLiveState {
         let mut held = after.clone();
         let mut values = vec![];
         let mut deferred = None;
+        self.pan
+            .changes(&after.pan, &self.generation, &mut values, &mut deferred);
         let mut curved = vec![];
         for current in &mut held.parameters {
             let Some(&old) = before.get(&(current.owner.as_str(), current.id.as_str())) else {

@@ -93,9 +93,11 @@ impl UndoOperation {
             Self::BlueLivePianoRoll { .. } => Some(LiveEdit::Preference),
             Self::MidiInput(_) | Self::BlueLive(_) => Some(LiveEdit::ManagedInput),
             Self::Mixer(MixerAction::Edit(edit)) => match edit {
-                MixerEdit::SetChannelLevel { .. } | MixerEdit::SetPanValue { .. } => {
-                    Some(LiveEdit::Manual)
-                }
+                MixerEdit::SetChannelLevel { .. }
+                | MixerEdit::SetPanValue { .. }
+                | MixerEdit::SetPanLaw { .. }
+                | MixerEdit::SetPanBoost { .. }
+                | MixerEdit::SetPanMode { .. } => Some(LiveEdit::Manual),
                 MixerEdit::SetSendAmount { .. } => Some(LiveEdit::MixerSendAmount),
                 MixerEdit::SetChannelGates { .. } => Some(LiveEdit::Gates),
                 MixerEdit::SetEntryEnabled { target, .. } => {
@@ -107,9 +109,6 @@ impl UndoOperation {
                 }
                 MixerEdit::SetEnabled { .. }
                 | MixerEdit::SetPanningEnabled { .. }
-                | MixerEdit::SetPanLaw { .. }
-                | MixerEdit::SetPanBoost { .. }
-                | MixerEdit::SetPanMode { .. }
                 | MixerEdit::SetMetersEnabled { .. }
                 | MixerEdit::SetExtraRenderTime { .. } => Some(LiveEdit::Compiled),
                 MixerEdit::SetMeterProfile { .. } => Some(LiveEdit::Stored),

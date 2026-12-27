@@ -73,6 +73,8 @@ pub struct EnginePlan {
     pub render_start: f64,
     pub controls: Vec<EngineControl>,
     #[serde(skip)]
+    panners: Arc<live::pan::Catalog>,
+    #[serde(skip)]
     clock: Arc<PassClock>,
     #[serde(skip)]
     render_end: f64,
@@ -509,6 +511,11 @@ impl ProjectDocument {
         }
         Ok(EnginePlan {
             machine_code,
+            panners: Arc::new(live::pan::Catalog::bind(
+                self,
+                &data.mixer,
+                playback.panner_bindings.as_ref(),
+            )),
             playback,
             document: self.document.clone(),
             revision: self.revision,
@@ -636,6 +643,7 @@ impl ProjectDocument {
             gates.bind_entries(&entry_keys(self));
         }
         Ok(EnginePlan {
+            panners: Default::default(),
             playback,
             document: self.document.clone(),
             revision: self.revision,
