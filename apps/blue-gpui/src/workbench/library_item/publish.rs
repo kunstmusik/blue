@@ -138,7 +138,7 @@ impl Item {
                 }
                 return Ok(latest);
             }
-            let instrument = private_original.is_some();
+            let has_private_editor = private_original.is_some();
             let (xml, original) = match roll_xml {
                 Some((xml, original)) => (xml, Some(original)),
                 None => (
@@ -160,7 +160,7 @@ impl Item {
             let resource = load
                 .value
                 .ok_or_else(|| Error::Rejected("Invalid library resource.".into()))?;
-            if original.is_some() && !instrument && resource.save_xml() != xml {
+            if original.is_some() && !has_private_editor && resource.save_xml() != xml {
                 return Err(Error::Rejected(
                     "The Piano Roll changed on XML reload.".into(),
                 ));
@@ -178,7 +178,7 @@ impl Item {
                 {
                     return Err(Error::Rejected("Stale revision".into()));
                 }
-                equivalent = if instrument {
+                equivalent = if has_private_editor {
                     // The editor writer preserves tiny authored fonts.
                     xml == baseline.edited_xml(&[]).map_err(Error::Rejected)?
                 } else {
@@ -255,15 +255,14 @@ impl Item {
                                     .is_some_and(|m| Arc::ptr_eq(&submitted_model, &m.resource));
                                 let unchanged = current == submitted && !draft.composing(cx);
                                 let acknowledged_mount = unchanged && same_request;
-                                if !reload && saved.origin == origin && structured {
-                                    if unchanged && same_model {
-                                        item.rebind_fields(Vec::new(), window, cx);
-                                    } else {
-                                        item.sync_roll_ui(window, cx);
-                                        item.sync_knobs(window, cx);
-                                        cx.notify();
-                                    }
-                                    return acknowledged_mount.then_some(item.request);
+                                let equivalent = !reload && saved.origin == origin && structured;
+                                if equivalent && (!unchanged || !same_model) {
+                                    // No write occurred and a later edit still belongs
+                                    // to this draft. Do not report a revision conflict.
+                                    item.sync_roll_ui(window, cx);
+                                    item.sync_knobs(window, cx);
+                                    cx.notify();
+                                    return None;
                                 }
                                 if (reload && !acknowledged_mount)
                                     || (structured && (!unchanged || !same_model)) {
@@ -285,27 +284,33 @@ impl Item {
                                     current.fields
                                 };
                                 item.notice = None;
-                                // A successful body edit cannot change declaration order.
-                                // A reload from another writer can, so reset its selection.
+                                // Preserve the focused parent or private text field only
+                                // on a same-item save. A reload can reorder declarations.
                                 let selection = draft.private.as_ref().map(|p| {
-                                    // A successful Save replaces the immutable resource. Only
-                                    // restore a caret still owned by the visible editor.
-                                    let caret = p.editor().filter(|editor| {
+                                    let caret = draft.visible_text().filter(|editor| {
                                         visible && window.is_window_active()
                                             && editor.focus_handle(cx).is_focused(window)
                                     }).map(|editor| editor.read(cx).selected_range());
                                     (p.selected, p.comments, p.viewport.clone(), caret)
                                 });
-                                item.mount(saved, remaining, index, window, cx);
+                                if equivalent {
+                                    // Keep the original resource and its local history,
+                                    // but normalize equivalent spellings in the inputs.
+                                    item.rebind_fields(Vec::new(), window, cx);
+                                } else {
+                                    item.mount(saved, remaining, index, window, cx);
+                                }
                                 if !reload && let Some((selected, comments, viewport, caret)) = selection
-                                    && let Some(private) = item.draft.as_mut().and_then(|d| d.private.as_mut())
-                                    && selected < private.rows.len()
+                                    && let Some(draft) = item.draft.as_mut()
+                                    && let Some(private) = &mut draft.private
                                 {
-                                    private.selected = selected;
-                                    private.comments = comments;
-                                    private.scroll.scroll_to_item(selected);
                                     private.viewport = viewport;
-                                    if let Some(range) = caret && let Some(editor) = private.editor() {
+                                    if selected < private.rows.len() {
+                                        private.selected = selected;
+                                        private.comments = comments;
+                                        private.scroll.scroll_to_item(selected);
+                                    }
+                                    if let Some(range) = caret && let Some(editor) = draft.visible_text() {
                                         editor.update(cx, |state, cx| state.set_selected_range(range, cx));
                                         window.focus(&editor.focus_handle(cx), cx);
                                     }

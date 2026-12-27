@@ -55,7 +55,7 @@ struct SoundContext {
 #[derive(Clone, Debug)]
 enum Payload {
     Instrument(std::sync::Arc<GenericInstrument>),
-    Effect(Box<Effect>),
+    Effect(std::sync::Arc<Effect>),
     Sound(Box<Object>, Option<Box<SoundContext>>),
     Udo(Opcode),
     Preset(Preset),
@@ -187,9 +187,11 @@ impl Resource {
             ResourceKind::Instrument => Payload::Instrument(std::sync::Arc::new(
                 GenericInstrument::read(&node, warnings, &source.id_prefix)?,
             )),
-            ResourceKind::Effect => {
-                Payload::Effect(Box::new(Effect::read(&node, warnings, &source.id_prefix)?))
-            }
+            ResourceKind::Effect => Payload::Effect(std::sync::Arc::new(Effect::read(
+                &node,
+                warnings,
+                &source.id_prefix,
+            )?)),
             ResourceKind::SoundObject => {
                 super::timing::prepare_states(&mut node, warnings)?;
                 Payload::Sound(Box::new(Object::read_live(&node, warnings)?), None)

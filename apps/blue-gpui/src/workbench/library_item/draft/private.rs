@@ -1,6 +1,6 @@
 //! A private opcode address belongs to the resource kept by Content. Only
 //! text and selection travel across frames, never editor handles or history.
-use super::{Item, style_value};
+use super::{Item, LibraryType, style_value};
 use crate::csound::{self, completion};
 use blue_data::project::{ResourceOpcode, ResourceOpcodeEdit};
 use gpui_kit::{
@@ -167,7 +167,11 @@ impl Private {
             .collect()
     }
 
-    pub(super) fn scope(&self) -> Vec<completion::Definition> {
+    pub(super) fn scope(&self, kind: LibraryType) -> Vec<completion::Definition> {
+        let source = match kind {
+            LibraryType::Effect => completion::Source::Effect,
+            _ => completion::Source::Instrument,
+        };
         self.rows
             .iter()
             .filter_map(|row| {
@@ -177,7 +181,7 @@ impl Private {
                     style_value(d.style),
                     &d.inputs,
                     &d.out_types,
-                    completion::Source::Instrument,
+                    source,
                 )
             })
             .collect()

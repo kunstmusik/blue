@@ -69,7 +69,7 @@ impl Item {
         let roll = draft.roll.is_some();
         let structured = roll || draft.private.is_some() || draft.knobs.is_some();
         let source_index = draft.source_index();
-        let tabs = roll
+        let mut tabs = roll
             .then_some(("piano-roll", "Notes"))
             .into_iter()
             .chain(draft.knobs.as_ref().map(|_| ("interface", "Interface")))
@@ -80,7 +80,17 @@ impl Item {
                     .map(|(key, _)| (field_id(*key), tab_label(content, draft.kind, *key))),
             )
             .chain(draft.private.as_ref().map(|_| ("udo", "UDO")))
-            .chain(xml.map(|_| ("xml", "XML")));
+            .chain(xml.map(|_| ("xml", "XML")))
+            .enumerate()
+            .collect::<Vec<_>>();
+        // Match the effect editor's Code, UDO, Comments order. Keep the draft's
+        // field indices unchanged so parking and save restore the same editor.
+        if draft.kind == LibraryType::Effect
+            && let Some(comments) = tabs.iter().position(|(_, (id, _))| *id == "comments")
+            && let Some(udo) = tabs.iter().position(|(_, (id, _))| *id == "udo")
+        {
+            tabs.swap(comments, udo);
+        }
         let source = source_index
             .and_then(|index| draft.long.get(index))
             .map(|(key, editor)| {
@@ -113,7 +123,7 @@ impl Item {
                     .px(unit(8.))
                     .border_b_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .children(tabs.enumerate().map(|(index, (id, label))| {
+                    .children(tabs.into_iter().map(|(index, (id, label))| {
                         let active = index == draft.index;
                         Tab::new(("library-item-editor-tab", index))
                             .debug_selector(move || format!("library-item-tab-{id}"))
@@ -159,7 +169,9 @@ impl Item {
                     .private
                     .as_ref()
                     .filter(|_| source_index == Some(draft.long.len())),
-                |body, private| body.child(self.private_view(private, lock_actions, cx)),
+                |body, private| {
+                    body.child(self.private_view(draft.kind, private, lock_actions, cx))
+                },
             )
             .when(draft.index == 0 && draft.knobs.is_some(), |body| {
                 body.child(

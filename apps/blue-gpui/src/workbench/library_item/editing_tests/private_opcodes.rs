@@ -1,4 +1,4 @@
-//! Real detached editors and a disposable user store. Both instrument rows
+//! Real detached editors and a disposable user store. Both library rows
 //! have the same name, and both private declarations are exactly identical.
 use super::{Item, click, sqlite_content};
 use crate::{test_support, workbench::Workbench};
@@ -9,6 +9,8 @@ use gpui_kit::{
     component::input::EditorState,
 };
 use std::sync::Arc;
+
+mod effects;
 
 const ORIGINAL: &str = "Local voice oscillator";
 const EDIT: &str = "kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 3\nxout aSig";
@@ -38,18 +40,17 @@ impl Studio {
         let (start, rest) = voice.xml().split_once("<opcodeList>").unwrap();
         let (definition, end) = rest.split_once("</opcodeList>").unwrap();
         let xml = format!("{start}<opcodeList>{definition}{definition}</opcodeList>{end}");
+        Self::pair(cx, LibraryType::Instrument, "Nested Synth", &xml)
+    }
+
+    fn pair(cx: &mut TestAppContext, kind: LibraryType, name: &str, xml: &str) -> Self {
         let project = include_str!("../../../../../../rust/fixtures/project-udos.blue")
             .replace("AdjustLevel", "VoiceProject");
         let (dir, shell, mut view) = test_support::open_score(cx, &project, true);
         let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
         let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
-        let kind = LibraryType::Instrument;
         let root = client.get_root(kind).unwrap();
-        let nodes = std::array::from_fn(|_| {
-            client
-                .create_item(kind, &root.id, "Nested Synth", &xml)
-                .unwrap()
-        });
+        let nodes = std::array::from_fn(|_| client.create_item(kind, &root.id, name, xml).unwrap());
         let item = view.update(|_, cx| {
             let panels = shell.read(cx).library_panels().unwrap();
             let item = panels.item.clone();

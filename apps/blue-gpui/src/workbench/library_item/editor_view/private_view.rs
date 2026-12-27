@@ -41,7 +41,17 @@ impl Item {
         cx.notify();
     }
 
-    pub(super) fn private_view(&self, private: &Private, locked: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn private_view(
+        &self,
+        kind: LibraryType,
+        private: &Private,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (table_label, empty) = match kind {
+            LibraryType::Effect => ("Effect UDOs", "This effect has no private UDOs."),
+            _ => ("Instrument UDOs", "This instrument has no private UDOs."),
+        };
         let request = self.request;
         let selected = private.selected;
         let comments = private.comments;
@@ -57,7 +67,7 @@ impl Item {
         let table = div()
             .id("library-private-rows")
             .role(Role::Table)
-            .aria_label("Instrument UDOs")
+            .aria_label(table_label)
             .track_focus(&self.focus)
             .tab_index(0)
             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
@@ -158,7 +168,7 @@ impl Item {
                     .justify_center()
                     .blue_text(TextRole::Callout)
                     .text_color(rgb(palette::MUTED))
-                    .child("This instrument has no private UDOs."),
+                    .child(empty),
             );
         };
         let tabs = Tabs::new("library-private-tabs")

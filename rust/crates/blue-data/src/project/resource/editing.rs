@@ -1,8 +1,9 @@
 //! Editable text and scalar fields of portable, detached library resources.
-use super::{Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
+use super::{Effect, Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
 use crate::project::{
     BsbInterface, EditError, OpcodeDefinition, ProjectOpcodeStyle,
     instrument::{BSB, GenericInstrument},
+    opcode::OpcodeList,
     xml::{MAX_NODES, valid_text},
 };
 use std::{
@@ -77,11 +78,46 @@ pub struct ResourceField {
     pub value: String,
 }
 
-/// One private declaration in a particular immutable library instrument.
+#[derive(Clone, Debug)]
+enum OpcodeOwner {
+    Instrument(Weak<GenericInstrument>),
+    Effect(Weak<Effect>),
+}
+
+impl OpcodeOwner {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Instrument(a), Self::Instrument(b)) => a.ptr_eq(b),
+            (Self::Effect(a), Self::Effect(b)) => a.ptr_eq(b),
+            _ => false,
+        }
+    }
+
+    fn apply(&self, list: &mut OpcodeList, opcodes: &[ResourceOpcodeEdit]) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for edit in opcodes {
+            let target = &edit.target;
+            if !self.matches(&target.owner) {
+                return Err("The selected UDO belongs to another library draft.".into());
+            }
+            if !seen.insert(target.index) {
+                return Err(format!(
+                    "UDO {} was supplied more than once.",
+                    target.index + 1
+                ));
+            }
+            list.edit_body(target.index, &target.definition, &edit.code, &edit.comments)
+                .map_err(|error| format!("UDO {}: {error}", target.index + 1))?;
+        }
+        Ok(())
+    }
+}
+
+/// One private declaration in a particular immutable library instrument or effect.
 /// Cloning a Resource keeps this address valid. Reloading it does not.
 #[derive(Clone, Debug)]
 pub struct ResourceOpcode {
-    owner: Weak<GenericInstrument>,
+    owner: OpcodeOwner,
     index: usize,
     definition: OpcodeDefinition,
 }
@@ -172,16 +208,25 @@ impl Resource {
         self.edited_root_xml(edits, &[], &[])
     }
 
-    /// Ordered private UDOs, including an empty list for a BSB with no definitions.
+    /// Ordered private UDOs of a BSB instrument or effect, including empty lists.
     pub fn bsb_opcodes(&self) -> Option<Vec<ResourceOpcode>> {
-        let instrument = self.bsb_instrument()?;
+        let (owner, list) = match &self.0 {
+            Payload::Effect(effect) => {
+                (OpcodeOwner::Effect(Arc::downgrade(effect)), &effect.opcodes)
+            }
+            _ => {
+                let instrument = self.bsb_instrument()?;
+                (
+                    OpcodeOwner::Instrument(Arc::downgrade(instrument)),
+                    &instrument.opcodes,
+                )
+            }
+        };
         Some(
-            instrument
-                .opcodes
-                .definitions()
+            list.definitions()
                 .enumerate()
                 .map(|(index, definition)| ResourceOpcode {
-                    owner: Arc::downgrade(instrument),
+                    owner: owner.clone(),
                     index,
                     definition,
                 })
@@ -244,33 +289,31 @@ impl Resource {
         self.edited_root_xml(edits, opcodes, knobs)
     }
 
-    fn edited_instrument_xml(
+    fn edited_bsb_xml(
         &self,
         opcodes: &[ResourceOpcodeEdit],
         knobs: &[ResourceKnobEdit],
+        changes: &mut Vec<(&str, String)>,
     ) -> Result<String, String> {
+        if let Payload::Effect(effect) = &self.0 {
+            if !knobs.is_empty() {
+                return Err("Knob editing requires a BlueSynthBuilder instrument.".into());
+            }
+            let mut candidate = effect.as_ref().clone();
+            OpcodeOwner::Effect(Arc::downgrade(effect)).apply(&mut candidate.opcodes, opcodes)?;
+            // Empty effect code is omitted. Let the writer add or remove
+            // this optional leaf in canonical order before checking reload.
+            if let Some(i) = changes.iter().position(|(tag, _)| *tag == "code") {
+                candidate.code = changes.remove(i).1;
+            }
+            return Ok(Self(Payload::Effect(Arc::new(candidate))).editor_xml());
+        }
         let instrument = self
             .bsb_instrument()
-            .ok_or("Control and private UDO editing requires a BlueSynthBuilder instrument.")?;
+            .ok_or("This item has no editable BSB interface or private UDOs.")?;
         let owner = Arc::downgrade(instrument);
-        let mut seen = BTreeSet::new();
         let mut candidate = instrument.as_ref().clone();
-        for edit in opcodes {
-            let target = &edit.target;
-            if !owner.ptr_eq(&target.owner) {
-                return Err("The selected UDO belongs to another library draft.".into());
-            }
-            if !seen.insert(target.index) {
-                return Err(format!(
-                    "UDO {} was supplied more than once.",
-                    target.index + 1
-                ));
-            }
-            candidate
-                .opcodes
-                .edit_body(target.index, &target.definition, &edit.code, &edit.comments)
-                .map_err(|error| format!("UDO {}: {error}", target.index + 1))?;
-        }
+        OpcodeOwner::Instrument(owner.clone()).apply(&mut candidate.opcodes, opcodes)?;
         let mut widgets = BTreeSet::new();
         for edit in knobs {
             if !owner.ptr_eq(&edit.owner) {
@@ -322,7 +365,7 @@ impl Resource {
             return Ok(self.editor_xml());
         }
         let mut xml = if structured {
-            self.edited_instrument_xml(opcodes, knobs)?
+            self.edited_bsb_xml(opcodes, knobs, &mut changes)?
         } else {
             self.editor_xml()
         };
@@ -351,7 +394,7 @@ impl Resource {
             .map_err(|issue| format!("{} {}", issue.path, issue.message))?;
         let saved = candidate.editor_xml();
         if structured && xml != saved {
-            return Err("The edited BlueSynthBuilder instrument would change on reload.".into());
+            return Err("The edited library item would change on reload.".into());
         }
         Ok(saved)
     }

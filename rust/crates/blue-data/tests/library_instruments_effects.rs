@@ -1283,3 +1283,232 @@ fn detached_bsb_return_to_original_preserves_independent_fixed_value() {
         before
     );
 }
+
+#[test]
+fn detached_effect_edits_keep_duplicate_occurrences_and_automation_separate_from_root_fields() {
+    use ResourceFieldKey::*;
+    let first = extract_block(UDO, "<udo>", "</udo>");
+    let widgets = WIDGETS.replace(
+        r#"bdresolution="-1"/>"#,
+        r#"bdresolution="-1" automationEnabled="true">
+          <line version="2" min="0" max="1" bdresolution="-1">
+            <linePoint x="0" y="0.75"/><linePoint x="2" y="0.5"/>
+          </line></parameter>"#,
+    );
+    let xml = format!(
+        "<effect><enabled>false</enabled>{widgets}<opcodeList>{first}{first}</opcodeList></effect>"
+    );
+    let original = standalone(ResourceKind::Effect, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    let rows = original.bsb_opcodes().unwrap();
+    assert_eq!(rows[0].definition(), rows[1].definition());
+    let mut second = ResourceOpcodeEdit {
+        target: rows[1].clone(),
+        code: "kIn xin\nxout kIn * 0.5".into(),
+        comments: "  Private <&>\r\n\t".into(),
+    };
+    let root = [
+        (Name, "Pair".into()),
+        (EffectInputs, " 1 ".into()),
+        (EffectOutputs, "3".into()),
+        (EffectStyle, "MODERN".into()),
+        (Code, "aout1 = ain1".into()),
+        (Comments, "Parent".into()),
+    ];
+    let edited = original
+        .clone()
+        .edited_xml_with_bsb(&root, std::slice::from_ref(&second), &[])
+        .unwrap();
+    let reopened = standalone(ResourceKind::Effect, &edited);
+    assert_eq!(reopened.edited_xml(&[]).unwrap(), edited);
+    for (key, expected) in root {
+        assert!(
+            reopened
+                .editor_fields()
+                .iter()
+                .any(|f| f.key == key && f.value == expected.trim())
+        );
+    }
+    let saved = reopened.bsb_opcodes().unwrap();
+    assert_eq!(saved[0].definition(), rows[0].definition());
+    let mut expected = rows[1].definition().clone();
+    expected.code.clone_from(&second.code);
+    expected.comments.clone_from(&second.comments);
+    assert_eq!(saved[1].definition(), &expected);
+    for token in [
+        "<enabled>false</enabled>",
+        "source-gain",
+        "source-knob",
+        "<size>14.5</size>",
+        r#"automationEnabled="true""#,
+        r#"y="0.5""#,
+    ] {
+        assert!(edited.contains(token), "missing {token} in {edited}");
+    }
+    assert_eq!(
+        before.split_once("</opcodeList>").unwrap().1,
+        edited.split_once("</opcodeList>").unwrap().1
+    );
+    second.target = saved[1].clone();
+    let cleared = reopened
+        .edited_xml_with_opcodes(&[(Code, String::new())], &[second])
+        .unwrap();
+    assert!(!cleared.contains("<code>"));
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+}
+
+#[test]
+fn detached_effect_rejects_foreign_invalid_and_duplicate_private_edits_atomically() {
+    let xml = format!("<effect>{UDO}</effect>");
+    let original = standalone(ResourceKind::Effect, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    let instrument = standalone(ResourceKind::Instrument, &nested_bsb_library_xml());
+    let edit = ResourceOpcodeEdit {
+        target: original.bsb_opcodes().unwrap().remove(0),
+        code: "kIn xin\nxout kIn * 0.5".into(),
+        comments: "Revision".into(),
+    };
+    let one = std::slice::from_ref(&edit);
+    let root = [(ResourceFieldKey::Name, "Changed".into())];
+    assert!(
+        standalone(ResourceKind::Effect, "<effect/>")
+            .bsb_opcodes()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        standalone(ResourceKind::Effect, &xml)
+            .edited_xml_with_opcodes(&root, one)
+            .is_err()
+    );
+    assert!(instrument.edited_xml_with_opcodes(&root, one).is_err());
+    let knob = instrument.bsb_knob_edit("lib-freq-knob", 660.0).unwrap();
+    assert!(original.edited_xml_with_bsb(&root, one, &[knob]).is_err());
+    assert!(
+        original
+            .edited_xml_with_opcodes(&root, &[edit.clone(), edit.clone()])
+            .is_err()
+    );
+    assert!(
+        original
+            .edited_xml_with_opcodes(&[(ResourceFieldKey::EffectInputs, "257".into())], one)
+            .is_err()
+    );
+    for bad in [
+        ResourceOpcodeEdit {
+            target: instrument.bsb_opcodes().unwrap().remove(0),
+            ..edit.clone()
+        },
+        ResourceOpcodeEdit {
+            comments: "\0".into(),
+            ..edit.clone()
+        },
+        ResourceOpcodeEdit {
+            code: "\u{1}".into(),
+            ..edit
+        },
+    ] {
+        assert!(original.edited_xml_with_opcodes(&root, &[bad]).is_err());
+    }
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+}
+
+#[test]
+fn detached_effect_transfers_keep_pre_and_post_bodies_independent_across_undo_and_reload() {
+    let xml = format!(
+        r#"<effect><name>Pair</name><code>kLevel LocalGain &lt;gain&gt;
+aout1 = ain1 * kLevel
+aout2 = ain2 * kLevel</code>{WIDGETS}{UDO}</effect>"#
+    );
+    let original = standalone(ResourceKind::Effect, &xml);
+    let mut document = load(STUDY);
+    let master = document.mixer_snapshot().channels.pop().unwrap();
+    let paste = |document: &mut ProjectDocument, tap, after: &str, xml: &str| {
+        let patch = document.mixer_patch(MixerEdit::PasteEffect {
+            channel: master.id.clone(),
+            tap,
+            after: Some(after.into()),
+            effect: document.library_effect_transfer(xml).unwrap(),
+        });
+        document
+            .submit(ProjectOperation::Mixer(patch))
+            .unwrap()
+            .unwrap()
+    };
+    paste(
+        &mut document,
+        MixerTap::Pre,
+        &master.pre[0].id,
+        &original.edited_xml(&[]).unwrap(),
+    );
+    let one = save(&document);
+    let edited = original
+        .edited_xml_with_opcodes(
+            &[],
+            &[ResourceOpcodeEdit {
+                target: original.bsb_opcodes().unwrap().remove(0),
+                code: "kIn xin\nxout kIn * 0.5".into(),
+                comments: "New gain".into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(save(&document), one);
+    let transfer = paste(&mut document, MixerTap::Post, &master.post[0].id, &edited);
+    let two = save(&document);
+    let pair = document.mixer_snapshot().channels.pop().unwrap();
+    let pre = &pair.pre[1].id;
+    let post = &pair.post[1].id;
+    let first = document.effect_opcode_state(pre).unwrap().opcodes.remove(0);
+    let second = document
+        .effect_opcode_state(post)
+        .unwrap()
+        .opcodes
+        .remove(0);
+    assert_ne!(first.id, second.id);
+    assert_eq!(first.comments, "Keep this local");
+    assert_eq!(second.comments, "New gain");
+    let redo = document.replay(&transfer.inverse).unwrap();
+    assert_eq!(save(&document), one);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&document), two);
+    assert_eq!(
+        document.effect_opcode_state(post).unwrap().opcodes[0].id,
+        second.id
+    );
+    let reopened = load(&two);
+    assert_eq!(save(&reopened), two);
+    for csd in [
+        reopened.to_disk_csd().unwrap(),
+        reopened.to_realtime_playback_csd().unwrap().csd_text,
+    ] {
+        assert!(!extract_block(&csd, "opcode LocalGain,k,k", "endop").contains("* 0.5"));
+        assert!(extract_block(&csd, "opcode uniqueUDO0,k,k", "endop").contains("xout kIn * 0.5"));
+        // The fixture starts with one existing effect in each Master chain.
+        // Assert the alias in each new wrapper, then the actual mixer calls.
+        for (index, alias) in [(1, "LocalGain"), (3, "uniqueUDO0")] {
+            let wrapper = extract_block(
+                &csd,
+                &format!("opcode blueEffect{index},aa,aa ; Pair"),
+                "endop",
+            );
+            let calls: Vec<_> = wrapper
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("kLevel ")?
+                        .split_whitespace()
+                        .next()
+                })
+                .collect();
+            assert_eq!(calls, [alias]);
+        }
+        let calls: Vec<_> = csd
+            .lines()
+            .filter_map(|line| {
+                let (_, call) = line.split_once("\tblueEffect")?;
+                call.split_once('\t').map(|(n, _)| n)
+            })
+            .collect();
+        assert_eq!(calls, ["0", "1", "2", "3"]);
+    }
+}

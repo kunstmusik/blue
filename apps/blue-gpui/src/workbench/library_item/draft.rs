@@ -91,7 +91,12 @@ impl Draft {
         let private = model
             .node
             .as_ref()
-            .filter(|node| node.library_type == LibraryType::Instrument)
+            .filter(|node| {
+                matches!(
+                    node.library_type,
+                    LibraryType::Instrument | LibraryType::Effect
+                )
+            })
             .and_then(|_| model.resource.bsb_opcodes())
             .map(|opcodes| Private::new(opcodes, snapshot, &mut subscriptions, window, cx));
         let baseline = model
@@ -185,6 +190,17 @@ impl Draft {
             long,
             baseline,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// A same-item save preserves the tab and private declaration order.
+    /// A remote reload can change both and must not reuse this selection.
+    pub(super) fn visible_text(&self) -> Option<&Entity<EditorState>> {
+        let index = self.source_index()?;
+        if index == self.long.len() {
+            self.private.as_ref()?.editor()
+        } else {
+            self.long.get(index).map(|(_, editor)| editor)
         }
     }
 
@@ -407,14 +423,14 @@ impl Item {
             && draft.source_index() == Some(draft.long.len())
         {
             return (!private.comments && private.editor()?.entity_id() == source)
-                .then(|| private.scope());
+                .then(|| private.scope(draft.kind));
         }
         let (key, editor) = draft.long.get(draft.source_index()?)?;
         if *key != Key::Code || editor.entity_id() != source {
             return None;
         }
         if let Some(private) = &draft.private {
-            return Some(private.scope());
+            return Some(private.scope(draft.kind));
         }
         // The active library draft supplies its own signature for recursion.
         // It never borrows the open project's opcode list.
