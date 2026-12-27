@@ -1,3 +1,4 @@
+#include "automation/AutomationManager.h"
 #include "engine/MixerRevisionPublication.h"
 #include "protocol/MixerRevisionProtocol.h"
 
@@ -600,6 +601,97 @@ void testRoutingBlockAndControlFences() {
           "unperformed routing adoption left candidate state or a successful receipt");
 }
 
+void testRoutingAutomationHandoff() {
+  MixerStartup startup;
+  startup.routeChannels = 2;
+  startup.chains.resize(MixerMaxSites);
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(92, startup);
+  require(mixer->bindRouteAudio(2, 64) && mixer->start(48000, {}) && mixer->bind(),
+          "could not bind the automation handoff mixer");
+  auto store = std::make_shared<AutomationStore>();
+  AutomationManager manager(store, {}, [&](const auto &name) { return mixer->findColdControl(name); },
+                            [&] { return mixer->bindingEpoch(); });
+  const auto perform = [&](int64_t frame) {
+    manager.process(frame, 48000);
+    mixer->prepareControls();
+    mixer->routeBegin();
+    mixer->markMixerComplete();
+    mixer->completeBlock(true);
+  };
+  mixer->beginBlock(0);
+  perform(0);
+  MixerRoutingCandidate route{1, {{"mix", 92, 1, 0, 10}, startup.chains}, startup.routes};
+  route.graph.strips.push_back({2, MixerRouteRole::Return, 1, 1});
+  route.graph.sends.push_back({MixerSendOffset, 2, 1, true, 0.45, 1});
+  route.mixer.chains[1] = {MixerSendOffset};
+  require(mixer->prepareRouting(route, "add").outcome == MixerOutcome::Prepared &&
+          mixer->publish(route.mixer.fence).outcome == MixerOutcome::Pending, "could not add the Send");
+  mixer->beginBlock(64);
+  perform(64);
+
+  const MixerRevisionFence fence{"mix", 92, 2, 1, 11};
+  const auto write = [&](uint16_t token, MixerRouteControl kind, double value, uint64_t sequence) {
+    require(mixer->writeRoutingControl({fence, token, 1, sequence, kind, value}).outcome ==
+            MixerOutcome::Pending, "routing write refused");
+  };
+  const auto fixed = [&](uint64_t sequence) {
+    write(MixerSendOffset, MixerRouteControl::Send, 0.25, sequence);
+    write(2, MixerRouteControl::Level, -3, sequence);
+    write(2, MixerRouteControl::Pan, -0.5, sequence);
+  };
+  const auto values = [&](double send, double level, double pan) {
+    return mixer->routeSend(MixerSendOffset).amount == send &&
+           mixer->routeControls(2).levelDb == level && mixer->routeControls(2).pan == pan;
+  };
+  const auto epoch = mixer->bindingEpoch();
+  fixed(1);
+  mixer->beginBlock(128);
+  require(mixer->bindingEpoch() == epoch, "preview of empty lanes invalidated bindings");
+
+  // The previous manual owner queues its restore after the block has drained
+  // writes. Automation is then installed before this same block evaluates it.
+  fixed(2);
+  require(store->createAutomations({
+      {"blue_route_send_1024_1", AutomationCurve::LINEAR, {{0, 0.625}}, true, "-1"},
+      {"blue_route_level_2_1", AutomationCurve::LINEAR, {{0, -6}}, true, "-1"},
+      {"blue_route_pan_2_1", AutomationCurve::LINEAR, {{0, 0.75}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not install held automation");
+  perform(128);
+  require(values(0.625, -6, 0.75), "automation did not take ownership");
+  mixer->beginBlock(192);
+  require(values(0.25, -3, -0.5), "queued writes did not clear the automation lanes");
+  perform(192);
+  require(values(0.625, -6, 0.75) && mixer->bindingEpoch() == epoch + 1,
+          "completed automation lost to a queued restore or rebound more than once");
+
+  write(MixerSendOffset, MixerRouteControl::SendGate, 0, 1);
+  write(2, MixerRouteControl::Gate, 0, 1);
+  mixer->beginBlock(256);
+  perform(256);
+  require(values(0.625, -6, 0.75) && mixer->bindingEpoch() == epoch + 1,
+          "gates disturbed automation bindings");
+
+  require(store->deleteAutomation("blue_route_send_1024_1") &&
+          store->deleteAutomation("blue_route_level_2_1") &&
+          store->deleteAutomation("blue_route_pan_2_1"), "could not release automation");
+  // A quick Undo can assign a second definition before the release drains.
+  mixer->beginBlock(320);
+  fixed(3);
+  require(store->createAutomations({
+      {"blue_route_send_1024_1", AutomationCurve::LINEAR, {{0, 0.25}, {0.001, 0.875}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not reassign the released Send");
+  perform(320);
+  mixer->beginBlock(384);
+  perform(384);
+  require(values(0.875, -3, -0.5), "an earlier release displaced the reassigned Send");
+  require(store->deleteAutomation("blue_route_send_1024_1"), "could not release the reassigned Send");
+  fixed(4);
+  mixer->beginBlock(448);
+  perform(448);
+  require(values(0.25, -3, -0.5), "deleted automation reclaimed fixed controls");
+}
+
 void testRoutingDependencySchedule() {
   MixerChains chains(MixerMaxSites);
   MixerRouteGraph graph;
@@ -723,6 +815,7 @@ int main() {
   testWire();
   testRoutingDependencySchedule();
   testRoutingBlockAndControlFences();
+  testRoutingAutomationHandoff();
   testRoutingReturnRemoval();
   testFirstEligibleStereoMove();
   testFencesAndFade();

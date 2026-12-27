@@ -540,6 +540,15 @@ format and delivery semantics.
 | 0x00 | OK                                     |
 | 0x01 | ERROR (payload contains error message) |
 
+### Automation on Mixer routes
+
+`live-mixer-route-automation-v1` identifies the automation ports on Sends and
+Subchannels added during playback. `live-mixer-route-automation-handoff-v1`
+adds an ordering guarantee. When a queued manual write clears a previously
+held value, the performer refreshes active automation in that same block.
+A deleted definition stays deleted. This also covers reassigning a curve
+before the previous release drains. Commands and payloads are unchanged.
+
 ### Automation protocol version
 
 Automation decimal resolution is part of protocol version 2 and is advertised

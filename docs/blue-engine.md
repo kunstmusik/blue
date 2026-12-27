@@ -556,6 +556,11 @@ The slot and incarnation keep old curves away from replacements. Main retires
 removed bindings after confirmation. Startup controls keep their Csound channels.
 See the [port lifecycle](../specs/132-dynamic-mixer-routing/contracts/engine.md#runtime-automation).
 
+Electron uses the original route automation capability. Rust also requires
+`live-mixer-route-automation-handoff-v1` before enabling automation on a new
+route. This guarantees that a pending manual write cannot displace a held
+curve on the next block. Older engines can continue to accept manual edits.
+
 ### Routing order, controls and metering
 
 The main process validates the complete proposed graph, including muted

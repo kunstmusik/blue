@@ -586,6 +586,7 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 
 - **274.** [Restoring Balance on a new Subchannel](specs/csd-generation/evidence.md#phase-274-recovering-live-balance) applies the current position even with retained Stereo Pan width and Dual Pan coordinates. Those two modes still need replay.
 - **275. Automation during an ordinary Score.** Follow a new Send from acknowledged manual control through curve assignment, edit and release. Check Undo and Redo, retained gates, refused writes and a continuous held note. Qualify host ownership, clock projection and the workbench in separate changes. Keep unconfirmed topology and shared sessions out of the initial scope.
+  - **275p.** [Native automation handoff](specs/host-execution/evidence.md#phase-275p-preserving-held-route-automation) keeps a queued manual write from displacing an active curve at the next processing block. Clients can check this guarantee independently.
 - **Further live Mixer checks.** Qualify automation on new Subchannel levels and Balance, coupled graph and curve edits, and then shared playback. Treat additional panner coordinates, new Orchestra and Track owners, more processor families and Mixer enablement separately. Preserve the [gesture matrix](specs/desktop-workbench/live-mixer-gestures.md), the last confirmed sound and Mixer-last scheduling across each extension.
 
 ### Parallel platform work

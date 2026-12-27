@@ -585,6 +585,10 @@ add_test(NAME RuntimeScoreProtocolTests COMMAND test_runtime_score_protocol)
 
 add_executable(test_live_mixer_revision
     test_live_mixer_revision.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/MixerRevisionProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/MixerRoutingProtocol.cpp
@@ -592,6 +596,7 @@ add_executable(test_live_mixer_revision
     ${CMAKE_SOURCE_DIR}/src/engine/MixerRoutingPublication.cpp
 )
 target_include_directories(test_live_mixer_revision PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_live_mixer_revision PRIVATE Boost::boost)
 add_test(NAME LiveMixerRevisionTests COMMAND test_live_mixer_revision)
 
 add_executable(test_mixer_routing_protocol
