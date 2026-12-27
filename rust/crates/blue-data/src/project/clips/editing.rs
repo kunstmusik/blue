@@ -1,6 +1,9 @@
 //! Revisioned authoring for dormant Clips data. A bin is addressed by its
 //! scene and authored Score Track identities, independent of display order.
 
+mod piano_roll;
+pub use piano_roll::ClipsPianoRollPatch;
+
 use super::{Cell, Clip, Clips, Item, Scene};
 use crate::project::{
     BlueData, ChangeKind, EditError, ProjectDocument, ScoreClipboard,
@@ -748,7 +751,7 @@ fn prepare(
             scene.name.push_str(" copy");
             for cell in &mut scene.cells {
                 if let Some(clip) = &mut cell.clip {
-                    clip.id = fresh_id(identities, "clip")?;
+                    clip.rekey(identities)?;
                 }
             }
             Some(Restore::Scene {
@@ -832,11 +835,13 @@ fn prepare_cell(
             if matches!(expected, ClipsExpected::Clip { .. }) {
                 return Err(EditError::ClipsCellChanged);
             }
-            let clip = Clip {
+            let mut clip = Clip {
+                note_keys: vec![],
                 id: fresh_id(identities, "clip")?,
                 mode: ClipMode::OneShot,
                 item: Item::Sound(Box::new(Object::new_clip(*object_type))),
             };
+            clip.allocate_note_keys(identities)?;
             let incoming = index.replacement(Some(clip));
             Some(Restore::Cells(vec![(index, Some(incoming))]))
         }
@@ -900,7 +905,7 @@ fn prepare_cell(
             }
             let mut clip = clip_at(clips, &source, clip_id)?.clone();
             check_expected(destination.cell(clips), expected)?;
-            clip.id = fresh_id(identities, "clip")?;
+            clip.rekey(identities)?;
             let incoming = destination.replacement(Some(clip));
             Some(Restore::Cells(vec![(destination, Some(incoming))]))
         }
@@ -1012,7 +1017,7 @@ fn prepare_cell(
                 None
             } else {
                 let mut copy = clip.clone();
-                copy.id = fresh_id(identities, "clip")?;
+                copy.rekey(identities)?;
                 let incoming = destination.replacement(Some(copy));
                 Some(Restore::Cells(vec![(destination, Some(incoming))]))
             }
@@ -1062,11 +1067,13 @@ fn inbound_clips_cell(
     mode: ClipMode,
 ) -> Result<Restore, EditError> {
     normalize_inbound(data, &mut item)?;
-    let clip = Clip {
+    let mut clip = Clip {
+        note_keys: vec![],
         id: fresh_id(identities, "clip")?,
         mode,
         item,
     };
+    clip.allocate_note_keys(identities)?;
     let incoming = index.replacement(Some(clip));
     Ok(Restore::Cells(vec![(index, Some(incoming))]))
 }

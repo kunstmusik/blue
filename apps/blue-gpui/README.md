@@ -1475,6 +1475,8 @@ accepts Ctrl+Y for Redo.
 
 Open **Window → Editors → Clips**. If there are no Tracks, use **Add Track Layer**. Choose **Create Scene** and use a bin's menu to create a GenericScore, PianoRoll or PatternObject. Use the scene menu to edit its name and color, duplicate it, move it or remove it. A scene and its clips go at once; Undo restores them. Drag a clip to move it. Editing a GenericScore changes the clip's local text.
 
+For a PianoRoll bin, press Enter, double-click or choose **Edit Piano Roll**. The Score Object Editor takes focus so Delete removes selected notes. Use **Edit clip…** to change the name or color. Finish a rename or a Place in Score dialog before editing the notes in another window. Edits to an eligible playing loop take effect on repeat.
+
 A blank bin means Keep Playing. A Stop marker releases its Track when that scene is launched. Launch Quantization and Launch Mode are project settings. Removing a Track removes its bins in the same undo step.
 
 Copy a root Track item and paste it into a bin, or drag a library SoundObject there. Copy a bin with Option-drag on macOS or Ctrl-drag elsewhere. Dropping, moving or pasting onto a filled bin replaces it without asking; Undo restores it.

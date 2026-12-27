@@ -1227,7 +1227,7 @@ impl ProjectDocument {
                 }
             }
         }
-        let identities = IdentityIndex::build(&candidate)?;
+        let identities = IdentityIndex::build(&mut candidate)?;
         let document = crate::project::editing::document_id("new-project-defaults")?;
         identities.debug_validate(&candidate);
         self.current = Some(candidate);

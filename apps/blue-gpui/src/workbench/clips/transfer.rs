@@ -438,11 +438,8 @@ fn show(
         return;
     };
     let modal = owner.read(cx).clips_modal.clone();
-    if modal.active() {
-        return;
-    }
     let restore = window.focused(cx);
-    let form = cx.new(|cx: &mut Context<Form>| {
+    let Some(form) = modal.open(&owner, window, cx, |lease, cx: &mut Context<Form>| {
         let observers = vec![
             cx.observe(&fields.start, |_, _, cx| cx.notify()),
             cx.observe(&fields.duration, |_, _, cx| cx.notify()),
@@ -454,10 +451,12 @@ fn show(
             message: None,
             focus: cx.focus_handle(),
             dialog: None,
-            lease: Some(modal.open(window.window_handle())),
+            lease: Some(lease),
             _fields_observers: observers,
         }
-    });
+    }) else {
+        return;
+    };
     form.update(cx, |form, cx| form.refresh(window, cx));
     let child = form.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {

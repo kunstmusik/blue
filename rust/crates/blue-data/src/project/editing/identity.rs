@@ -133,6 +133,37 @@ pub(in crate::project) fn allocate_id(next: &mut u64) -> Result<NodeId, EditErro
     Ok(id)
 }
 
+/// Split the allocation frontier from the mutable note sequence. Both
+/// Score and Clips rolls allocate in the same document namespace.
+pub(in crate::project) struct NoteAllocator<'a>(&'a AtomicU64);
+
+impl NoteAllocator<'_> {
+    pub(in crate::project) fn one(&self) -> Result<NodeId, EditError> {
+        allocate_from(self.0, allocate_id)
+    }
+
+    pub(in crate::project) fn many(&self, count: usize) -> Result<Vec<NodeId>, EditError> {
+        allocate_from(self.0, |next| {
+            (0..count).map(|_| allocate_id(next)).collect()
+        })
+    }
+}
+
+fn allocate_from<T>(
+    next_id: &AtomicU64,
+    build: impl Fn(&mut u64) -> Result<T, EditError>,
+) -> Result<T, EditError> {
+    let mut base = next_id.load(Ordering::Relaxed);
+    loop {
+        let mut next = base;
+        let branch = build(&mut next)?;
+        match next_id.compare_exchange_weak(base, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(branch),
+            Err(actual) => base = actual,
+        }
+    }
+}
+
 fn allocate_opcode_keys(next: &mut u64, count: usize) -> Result<Vec<NodeId>, EditError> {
     (0..count).map(|_| allocate_id(next)).collect()
 }
@@ -380,7 +411,7 @@ impl IdentityIndex {
         }
     }
 
-    pub(in crate::project) fn build(project: &BlueData) -> Result<Self, EditError> {
+    pub(in crate::project) fn build(project: &mut BlueData) -> Result<Self, EditError> {
         let loaded_definition_ids = project
             .score
             .shared_sound_object_ids()
@@ -459,6 +490,9 @@ impl IdentityIndex {
                 .map(|_| allocate_id(next))
                 .collect::<Result<_, _>>()
         })?;
+        if let Some(clips) = &mut project.clips {
+            clips.allocate_note_keys(&index)?;
+        }
         index.debug_validate(project);
         Ok(index)
     }
@@ -517,33 +551,15 @@ impl IdentityIndex {
         })
     }
 
-    pub(in crate::project) fn allocate_piano_note(&self) -> Result<NodeId, EditError> {
-        self.allocate(allocate_id)
-    }
-
-    pub(in crate::project) fn allocate_piano_notes(
-        &self,
-        count: usize,
-    ) -> Result<Vec<NodeId>, EditError> {
-        self.allocate(|next| (0..count).map(|_| allocate_id(next)).collect())
+    pub(in crate::project) fn note_allocator(&self) -> NoteAllocator<'_> {
+        NoteAllocator(&self.next)
     }
 
     pub(in crate::project) fn allocate<T>(
         &self,
         build: impl Fn(&mut u64) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        let mut base = self.next.load(Ordering::Relaxed);
-        loop {
-            let mut next = base;
-            let branch = build(&mut next)?;
-            match self
-                .next
-                .compare_exchange_weak(base, next, Ordering::Relaxed, Ordering::Relaxed)
-            {
-                Ok(_) => return Ok(branch),
-                Err(actual) => base = actual,
-            }
-        }
+        allocate_from(&self.next, build)
     }
 
     /// Publish the keys of a prepared splice after its model slot is validated.
@@ -788,29 +804,16 @@ impl IdentityIndex {
         &self.nodes[&placement].note_keys
     }
 
-    pub(in crate::project) fn piano_note_keys_mut(
+    pub(in crate::project) fn piano_notes_mut(
         &mut self,
         placement: NodeId,
-    ) -> &mut Vec<NodeId> {
+    ) -> (NoteAllocator<'_>, &mut Vec<NodeId>) {
         let node = self
             .nodes
             .get_mut(&placement)
             .expect("validated piano roll");
         debug_assert_eq!(node.kind, Kind::Placement);
-        &mut node.note_keys
-    }
-
-    pub(in crate::project) fn insert_piano_note(
-        &mut self,
-        placement: NodeId,
-        slot: usize,
-        key: NodeId,
-    ) {
-        self.piano_note_keys_mut(placement).insert(slot, key);
-    }
-
-    pub(in crate::project) fn remove_piano_note(&mut self, placement: NodeId, slot: usize) {
-        self.piano_note_keys_mut(placement).remove(slot);
+        (NoteAllocator(&self.next), &mut node.note_keys)
     }
 
     pub(in crate::project) fn contains(&self, key: NodeId) -> bool {
@@ -1044,6 +1047,9 @@ impl IdentityIndex {
                 + self.project_opcodes.len(),
             seen.len()
         );
+        if let Some(clips) = &project.clips {
+            clips.validate_note_keys(&mut seen);
+        }
         let frontier = self.next.load(Ordering::Relaxed);
         assert!(seen.iter().all(|id| id.0 < frontier));
     }

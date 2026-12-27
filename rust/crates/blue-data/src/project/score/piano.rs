@@ -4,13 +4,13 @@ mod editing;
 mod tuning;
 use crate::project::format::is_ecmascript_whitespace;
 pub use audition::{PianoAuditionField, PianoAuditionNote, PianoAuditionPitch};
-pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
     PatternSourcePianoRollPatch, PianoFieldDefinition, PianoFieldType, PianoFieldValue,
     PianoNoteClipboard, PianoNoteDetails, PianoNoteMove, PianoNotePaste, PianoNoteProjection,
     PianoNoteResize, PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
     PianoRollZoom,
 };
+pub(in crate::project) use editing::{PianoRollAction, swap_clip_notes};
 use tuning::octave_factor;
 
 use super::super::{

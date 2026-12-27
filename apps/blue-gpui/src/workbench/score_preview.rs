@@ -310,9 +310,9 @@ impl Workbench {
             EditorKind::Pattern => project.inspected_pattern().is_some_and(|binding| {
                 binding.source_row.is_none() && binding.grid.id == request.target
             }),
-            EditorKind::PianoRoll => project.inspected_piano_roll().is_some_and(|binding| {
-                binding.source_row.is_none() && binding.roll.id == request.target
-            }),
+            EditorKind::PianoRoll => project
+                .inspected_piano_roll()
+                .is_some_and(|binding| binding.placed() && binding.roll.id == request.target),
             EditorKind::SoundObject => {
                 self.score_panel()
                     .zip(request.scope.as_ref())

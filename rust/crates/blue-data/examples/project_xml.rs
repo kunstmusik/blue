@@ -83,6 +83,8 @@ struct Case {
     pattern_grid_steps: Option<Vec<PatternGridStep>>,
     #[serde(rename = "patternSourceRow")]
     pattern_source_row: Option<usize>,
+    #[serde(rename = "clipRollMove")]
+    clip_roll_move: Option<PianoRollEdit>,
     #[serde(rename = "pianoRollSteps")]
     piano_roll_steps: Option<Vec<PianoRollStep>>,
     #[serde(rename = "arrangementSteps")]
@@ -740,6 +742,68 @@ fn piano_roll_snapshot(
         "xml": doc.project().unwrap().save_xml(),
         "csd": compile_pair(doc, false, false, false),
     })
+}
+
+fn exercise_clip_roll(doc: &mut ProjectDocument, op: PianoRollEdit, name: &str) -> Value {
+    use blue_data::project::ClipsSlot;
+
+    let first = ClipsSlot {
+        scene_id: "first".into(),
+        group_id: "group".into(),
+        track_id: "music".into(),
+    };
+    let second = ClipsSlot {
+        scene_id: "second".into(),
+        ..first.clone()
+    };
+    let capture = |doc: &ProjectDocument| {
+        let rolls = [(&first, "one"), (&second, "two")].map(|(slot, id)| {
+            let roll = doc.clips_piano_roll(slot, id).unwrap();
+            assert_eq!(roll.id, id);
+            json!({"notes": roll.notes, "noteDetails": roll.note_details})
+        });
+        json!({
+            "rolls": rolls,
+            "xml": doc.project().unwrap().save_xml(),
+            "launcher": doc.prepare_clip_score().unwrap().clips,
+        })
+    };
+    let before = capture(doc);
+    let history = doc.history_state();
+    let revision = doc.revision();
+    assert!(doc.clips_piano_roll(&first, "two").is_err());
+    let wrong = doc.clips_piano_roll_patch(first.clone(), "two".into(), op.clone());
+    assert!(doc.submit(ProjectOperation::ClipsPianoRoll(wrong)).is_err());
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.history_state(), history);
+    assert_eq!(capture(doc), before);
+
+    let patch = ProjectOperation::ClipsPianoRoll(doc.clips_piano_roll_patch(
+        second.clone(),
+        "two".into(),
+        op,
+    ));
+    let change = doc.submit(patch.clone()).unwrap().unwrap();
+    assert!(matches!(change.kind, ChangeKind::Clips));
+    assert_eq!(doc.revision(), revision + 1);
+    let after = capture(doc);
+    let committed = doc.history_state();
+    assert_eq!(
+        doc.submit(patch.clone()).unwrap_err(),
+        EditError::StaleRevision
+    );
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.history_state(), history);
+    assert_eq!(capture(doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.history_state(), committed);
+    assert_eq!(capture(doc), after);
+
+    let diagnostics = reload(doc, after["xml"].as_str().unwrap(), name);
+    assert_eq!(doc.submit(patch).unwrap_err(), EditError::WrongDocument);
+    let mut step = after;
+    step["changed"] = json!(true);
+    json!({"before": before, "steps": [step], "reopened": capture(doc), "diagnostics": diagnostics})
 }
 
 fn exercise_piano_roll(
@@ -1555,6 +1619,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "report": report,
             "patternGrid": exercise_pattern_grid(doc, edits, case.pattern_source_row, &case.name),
         });
+    }
+    if let Some(op) = case.clip_roll_move {
+        return json!({"report": report, "pianoRoll": exercise_clip_roll(doc, op, &case.name)});
     }
     if let Some(edits) = case.piano_roll_steps {
         return json!({

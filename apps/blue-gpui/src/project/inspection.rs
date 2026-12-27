@@ -2,15 +2,16 @@
 //! Cache the selected editor projection once per revision, never per paint or player tick.
 use super::ProjectEditor;
 use blue_data::project::{
-    ChangeKind, MachineEdit, MachineSound, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch,
-    PatternGridProjection, PatternRowChange, PatternSourcePianoRollPatch, PianoNoteKey,
-    PianoRollEdit, PianoRollPatch, PianoRollProjection, PlacementKey, PolyObjectChild,
-    ProjectDocument, ProjectOperation, SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
+    ChangeKind, ClipsPianoRollPatch, ClipsSlot, MachineEdit, MachineSound, ObjectPropertiesKind,
+    PatternGridEdit, PatternGridPatch, PatternGridProjection, PatternRowChange,
+    PatternSourcePianoRollPatch, PianoNoteKey, PianoRollEdit, PianoRollPatch, PianoRollProjection,
+    PlacementKey, PolyObjectChild, ProjectDocument, ProjectOperation, SoundObjectContent,
+    SoundObjectEdit, SoundObjectPatch,
 };
 use std::rc::Rc;
 
 pub(super) struct Inspection {
-    key: PlacementKey,
+    key: Option<PlacementKey>,
     editor: ObjectEditor,
 }
 
@@ -50,11 +51,20 @@ impl PatternBinding {
     }
 }
 
+/// The projection ID identifies the roll within this owner. A bin has no
+/// Score placement, and its clip ID alone never authorizes a cell edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RollOwner {
+    Placement,
+    Pattern(String),
+    Clip(ClipsSlot),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PianoRollBinding {
     pub(crate) document: String,
     pub(crate) revision: u32,
-    pub(crate) source_row: Option<String>,
+    pub(crate) owner: RollOwner,
     pub(crate) roll: PianoRollProjection,
     /// Same authored order as roll.notes, including visually identical notes.
     pub(crate) keys: Vec<PianoNoteKey>,
@@ -63,30 +73,50 @@ pub(crate) struct PianoRollBinding {
 /// Capture the owner when preparing the edit, including drafts settled on blur.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PianoRollChange {
-    pub(crate) source_row: Option<String>,
+    pub(crate) owner: RollOwner,
     pub(crate) patch: PianoRollPatch,
 }
 
 impl PianoRollChange {
     pub(crate) fn operation(self) -> ProjectOperation {
         let patch = self.patch;
-        match self.source_row {
-            None => ProjectOperation::PianoRoll(patch),
-            Some(row) => ProjectOperation::PatternSourcePianoRoll(PatternSourcePianoRollPatch {
+        match self.owner {
+            RollOwner::Placement => ProjectOperation::PianoRoll(patch),
+            RollOwner::Clip(slot) => ProjectOperation::ClipsPianoRoll(ClipsPianoRollPatch {
                 document: patch.document,
                 revision: patch.revision,
-                row,
+                slot,
                 target: patch.target,
                 op: patch.op,
             }),
+            RollOwner::Pattern(row) => {
+                ProjectOperation::PatternSourcePianoRoll(PatternSourcePianoRollPatch {
+                    document: patch.document,
+                    revision: patch.revision,
+                    row,
+                    target: patch.target,
+                    op: patch.op,
+                })
+            }
         }
     }
 }
 
 impl PianoRollBinding {
+    pub(crate) fn source_row(&self) -> Option<&str> {
+        match &self.owner {
+            RollOwner::Pattern(row) => Some(row),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn placed(&self) -> bool {
+        matches!(self.owner, RollOwner::Placement)
+    }
+
     pub(crate) fn patch(&self, op: PianoRollEdit) -> PianoRollChange {
         PianoRollChange {
-            source_row: self.source_row.clone(),
+            owner: self.owner.clone(),
             patch: PianoRollPatch {
                 document: self.document.clone(),
                 revision: self.revision,
@@ -145,9 +175,23 @@ impl ProjectEditor {
     pub(crate) fn inspected_source_row(&self) -> Option<&str> {
         match &self.inspection.as_ref()?.editor {
             ObjectEditor::Pattern(binding) => binding.source_row.as_deref(),
-            ObjectEditor::PianoRoll(binding) => binding.source_row.as_deref(),
+            ObjectEditor::PianoRoll(binding) => binding.source_row(),
             _ => None,
         }
+    }
+
+    pub(crate) fn inspected_bin(&self) -> Option<(&ClipsSlot, &str)> {
+        let ObjectEditor::PianoRoll(binding) = &self.inspection.as_ref()?.editor else {
+            return None;
+        };
+        let RollOwner::Clip(slot) = &binding.owner else {
+            return None;
+        };
+        Some((slot, &binding.roll.id))
+    }
+
+    pub(super) fn inspect_bin(&self, slot: &ClipsSlot, id: &str) -> Option<Inspection> {
+        self.inspect_roll(None, RollOwner::Clip(slot.clone()), id)
     }
 
     pub(super) fn inspect_source(
@@ -156,26 +200,39 @@ impl ProjectEditor {
         row: &str,
         change: Option<&ChangeKind>,
     ) -> Option<Inspection> {
-        self.inspect_pattern(key, Some(row), change)
-            .or_else(|| self.inspect_roll(key, Some(row)))
+        self.inspect_pattern(key, Some(row), change).or_else(|| {
+            self.inspect_roll(
+                Some(key),
+                RollOwner::Pattern(row.to_owned()),
+                &key.to_opaque_id(),
+            )
+        })
     }
 
-    fn inspect_roll(&self, key: &PlacementKey, row: Option<&str>) -> Option<Inspection> {
+    fn inspect_roll(
+        &self,
+        key: Option<&PlacementKey>,
+        owner: RollOwner,
+        id: &str,
+    ) -> Option<Inspection> {
         let doc = self.history()?.document();
-        let id = key.to_opaque_id();
-        let (roll, keys) = match row {
-            Some(row) => (
-                doc.pattern_source_piano_roll(row, &id).ok()?,
-                doc.pattern_source_piano_note_keys(row, &id).ok()?,
+        let (roll, keys) = match &owner {
+            RollOwner::Pattern(row) => (
+                doc.pattern_source_piano_roll(row, id).ok()?,
+                doc.pattern_source_piano_note_keys(row, id).ok()?,
             ),
-            None => (doc.piano_roll(&id).ok()?, doc.piano_note_keys(&id).ok()?),
+            RollOwner::Clip(slot) => (
+                doc.clips_piano_roll(slot, id).ok()?,
+                doc.clips_piano_note_keys(slot, id).ok()?,
+            ),
+            RollOwner::Placement => (doc.piano_roll(id).ok()?, doc.piano_note_keys(id).ok()?),
         };
         Some(Inspection {
-            key: key.clone(),
+            key: key.cloned(),
             editor: ObjectEditor::PianoRoll(Rc::new(PianoRollBinding {
                 document: self.draft.as_ref()?.base.document.clone(),
                 revision: doc.revision(),
-                source_row: row.map(str::to_owned),
+                owner,
                 roll,
                 keys,
             })),
@@ -202,7 +259,7 @@ impl ProjectEditor {
             _ => None,
         };
         Some(Inspection {
-            key: key.clone(),
+            key: Some(key.clone()),
             editor: ObjectEditor::Pattern(Rc::new(PatternBinding {
                 document: self.draft.as_ref()?.base.document.clone(),
                 revision: doc.revision(),
@@ -251,11 +308,13 @@ impl ProjectEditor {
                     target: id,
                 }))
             }
-            ObjectPropertiesKind::PianoRoll => return self.inspect_roll(key, None),
+            ObjectPropertiesKind::PianoRoll => {
+                return self.inspect_roll(Some(key), RollOwner::Placement, &id);
+            }
             ObjectPropertiesKind::PatternObject => return self.inspect_pattern(key, None, change),
         };
         Some(Inspection {
-            key: key.clone(),
+            key: Some(key.clone()),
             editor,
         })
     }
@@ -275,9 +334,16 @@ impl ProjectEditor {
                     )
                 ))
         {
-            self.inspection = match self.inspected_source_row() {
-                Some(row) => self.inspect_source(&inspection.key, row, change),
-                None => self.inspect(&inspection.key, change),
+            self.inspection = if let Some((slot, id)) = self.inspected_bin() {
+                self.inspect_bin(slot, id)
+            } else {
+                inspection
+                    .key
+                    .as_ref()
+                    .and_then(|key| match self.inspected_source_row() {
+                        Some(row) => self.inspect_source(key, row, change),
+                        None => self.inspect(key, change),
+                    })
             };
         }
     }
@@ -326,6 +392,6 @@ impl ProjectEditor {
     }
 
     pub(crate) fn inspected_object(&self) -> Option<&PlacementKey> {
-        Some(&self.inspection.as_ref()?.key)
+        self.inspection.as_ref()?.key.as_ref()
     }
 }

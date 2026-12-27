@@ -3,7 +3,7 @@ use super::{
     EditGeometry, NoteEditRequest, NoteSelection, PendingEdit, PianoRollBinding, PianoRollChange,
     PianoRollEditor, Space,
 };
-use crate::workbench::files;
+use crate::{project::RollOwner, workbench::files};
 use blue_data::project::{PianoNoteClipboard, PianoRollEdit};
 use gpui_kit::*;
 use std::rc::Rc;
@@ -274,11 +274,14 @@ impl PianoRollEditor {
                     let document = self.project.read(cx).history()?.document();
                     let binding = &pending.binding;
                     let notes = &pending.selection.order;
-                    match &binding.source_row {
-                        Some(row) => {
+                    match &binding.owner {
+                        RollOwner::Pattern(row) => {
                             document.copy_pattern_source_piano_notes(row, &binding.roll.id, notes)
                         }
-                        None => document.copy_piano_notes(&binding.roll.id, notes),
+                        RollOwner::Clip(slot) => {
+                            document.copy_clips_piano_notes(slot, &binding.roll.id, notes)
+                        }
+                        RollOwner::Placement => document.copy_piano_notes(&binding.roll.id, notes),
                     }
                 };
                 let contents = match contents {

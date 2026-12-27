@@ -816,6 +816,20 @@ export class BlueProject {
     return changed;
   }
 
+  clipsPianoRoll(slot, target) {
+    if (typeof target !== 'string') throw new TypeError('Expected a clip ID');
+    const input = JSON.stringify(projectEditData(slot));
+    return JSON.parse(this.#current().clipsPianoRoll(input, target));
+  }
+
+  applyClipsPianoRoll(patch) {
+    const handle = this.#current();
+    const input = JSON.stringify(projectEditData(patch, 0, validatePianoEdit));
+    const changed = handle.applyClipsPianoRoll(input);
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   pianoRollTargets() {
     return JSON.parse(this.#current().pianoRollTargets());
   }

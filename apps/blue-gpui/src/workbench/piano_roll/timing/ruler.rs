@@ -127,6 +127,10 @@ impl PianoRollEditor {
         cx.notify();
     }
 
+    pub(crate) fn has_open_ruler(&self) -> bool {
+        self.timing.ruler.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn ruler_cancel_focus(&self, cx: &App) -> Option<FocusHandle> {
         Some(

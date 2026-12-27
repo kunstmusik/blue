@@ -148,6 +148,12 @@ operations as a placed roll. Each enabled step uses the edited local notes.
 Both keys are required, including after a row moves. Nested objects inside
 a source cannot be addressed this way.
 
+For a direct Clips bin PianoRoll, read `clipsPianoRoll(slot, target)` with the
+`{ sceneId, groupId, trackId }` address and the clip ID from `clipsSnapshot()`.
+Submit `applyClipsPianoRoll({ document, revision, slot, target, op })` using
+the same snapshot and local note operations as a placed roll. After moving or
+replacing a clip, read its new address and ID before editing.
+
 Use `pianoRollTargets()` to find directly placed PianoRolls. `pianoRoll(id)` returns the notes in authored order and the roll's pitch and grid settings. Submit `applyPianoRoll({ document, revision, target: id, op })` with a document and revision from `patch(null, {})`. Use `{ type: 'moveNote', index, start, octave, scaleDegree }` to set one note's start in local Csound beats and its pitch, or `{ type: 'resizeNote', index, start, duration }` to set one note's local start and duration together. Use `{ type: 'addNote', start, duration, octave, scaleDegree }` to append one note with the roll's field defaults and inherited template. The local start must be nonnegative, and the duration must advance the end. Use `{ type: 'removeNote', index }` to remove one note. The zero-based index addresses the authored order at the patch revision. A committed edit advances the revision and cancels pending compilation. An unchanged move or resize returns `false`. Invalid requests throw and leave the document and pending compilation intact.
 
 Use `{ type: 'moveNotes', notes }` with named `{ index, start, octave, scaleDegree }` records, or `{ type: 'resizeNotes', notes }` with named `{ index, start, duration }` records. Use `{ type: 'removeNotes', indices }` to remove notes by their indices at the patch revision, in any order. A group requires at least one note and unique indices. All members are validated before the edit takes effect. A group change advances the revision once and cancels pending compilation. An unchanged group returns `false`. Rejections and unchanged groups leave the revision and pending compilation intact.

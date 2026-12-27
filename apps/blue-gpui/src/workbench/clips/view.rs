@@ -777,6 +777,12 @@ impl Clips {
                 "Edit clip…".into(),
                 Action::Open(form::Seed::Clip(target.clone(), clip_id.clone())),
             ));
+            if *object_type == "PianoRoll" {
+                entries.push((
+                    "Edit Piano Roll".into(),
+                    Action::EditRoll(target.clone(), clip_id.clone()),
+                ));
+            }
             if *object_type == "GenericScore" {
                 entries.push((
                     "Edit score text…".into(),
@@ -896,6 +902,7 @@ impl Clips {
         let project_scope = scope.clone();
         let drag_scope = scope.clone();
         let menu_scope = scope.clone();
+        let click_scope = scope.clone();
         let (file_scope, file_slot) = (scope.clone(), slot.clone());
         let selected = self.selected.as_ref() == Some(&target);
         let mut body = div()
@@ -919,6 +926,9 @@ impl Clips {
             .on_click(cx.listener({
                 let target = target.clone();
                 move |this, e: &ClickEvent, window, cx| {
+                    if !this.current(&click_scope, window, cx) {
+                        return;
+                    }
                     this.select(target.clone(), window, cx);
                     if e.click_count() == 2 {
                         this.activate(&target, window, cx);
@@ -1151,8 +1161,13 @@ impl Render for Clips {
                 .iter()
                 .any(|other| first.group_id != other.group_id)
         });
+        // The scroll handle measures its direct children. Include all Track
+        // columns even when they extend beyond the available viewport.
+        let row_width = unit(176. + 196. * view.tracks.len() as f32);
         let header = div()
             .flex()
+            .flex_none()
+            .min_w(row_width)
             .gap(unit(4.))
             .h(unit(36.))
             .child(
@@ -1175,7 +1190,15 @@ impl Render for Clips {
                 };
                 self.track_header(column, label, &scope, cx)
             }));
-        root.child(self.toolbar(view, &scope, cx))
+        // On small docks or at high zoom the toolbar can wrap taller than
+        // the whole panel. Keep both the controls and the bin grid reachable.
+        let controls = div()
+            .id("clips-controls")
+            .debug_selector(|| "clips-controls".into())
+            .flex_none()
+            .max_h(relative(0.45))
+            .overflow_scroll()
+            .child(self.toolbar(view, &scope, cx))
             .when_some(self.playback_message(), |root, message| {
                 root.child(
                     div()
@@ -1207,33 +1230,36 @@ impl Render for Clips {
                         .text_color(rgb(palette::MUTED))
                         .child("Create a scene to organize clips across Tracks."),
                 )
-            })
-            .child(
-                div()
-                    .id("clips-grid")
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_scroll()
-                    .track_scroll(&self.scroll)
-                    .p(unit(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(unit(4.))
-                    .child(header)
-                    .children(view.scenes.iter().enumerate().map(|(row, scene)| {
-                        div()
-                            .id(("clips-grid-row", row))
-                            .flex()
-                            .gap(unit(4.))
-                            .flex_none()
-                            .h(unit(48.))
-                            .child(self.scene_row(row, scene, view, &scope, cx))
-                            .children(
-                                view.tracks.iter().enumerate().map(|(col, track)| {
-                                    self.bin(row, col, scene, track, &scope, cx)
-                                }),
-                            )
-                    })),
-            )
+            });
+        root.child(controls).child(
+            div()
+                .id("clips-grid")
+                .debug_selector(|| "clips-grid".into())
+                .min_h_0()
+                .flex_1()
+                .overflow_scroll()
+                .track_scroll(&self.scroll)
+                .p(unit(12.))
+                .flex()
+                .flex_col()
+                .gap(unit(4.))
+                .child(header)
+                .children(view.scenes.iter().enumerate().map(|(row, scene)| {
+                    div()
+                        .id(("clips-grid-row", row))
+                        .min_w(row_width)
+                        .flex()
+                        .gap(unit(4.))
+                        .flex_none()
+                        .h(unit(48.))
+                        .child(self.scene_row(row, scene, view, &scope, cx))
+                        .children(
+                            view.tracks
+                                .iter()
+                                .enumerate()
+                                .map(|(col, track)| self.bin(row, col, scene, track, &scope, cx)),
+                        )
+                })),
+        )
     }
 }

@@ -1,5 +1,6 @@
 mod audition;
 mod clipboard;
+mod clips;
 mod field_definitions;
 mod note_details;
 mod note_groups;

@@ -4499,16 +4499,29 @@ mod tests {
     #[test]
     #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
     fn looping_clip_switches_pitch_at_repeat_while_other_track_and_one_shot_continue() {
-        check_refresh_at_repeat(false);
+        check_refresh_at_repeat(LoopSource::Generic);
     }
 
     #[test]
     #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
     fn literal_machine_refresh_at_repeat_keeps_other_track_and_one_shot() {
-        check_refresh_at_repeat(true);
+        check_refresh_at_repeat(LoopSource::Machine);
     }
 
-    fn check_refresh_at_repeat(machine: bool) {
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
+    fn piano_roll_refresh_at_repeat_keeps_other_track_and_one_shot() {
+        check_refresh_at_repeat(LoopSource::PianoRoll);
+    }
+
+    enum LoopSource {
+        Generic,
+        Machine,
+        PianoRoll,
+    }
+
+    fn check_refresh_at_repeat(source: LoopSource) {
+        let machine = matches!(source, LoopSource::Machine);
         use blue_data::project::{ClipsEdit, ClipsSlot, ProjectOperation};
 
         let edited = |name: &str, duration: &str, notes: &str| {
@@ -4530,7 +4543,16 @@ mod tests {
                 <name>{name}</name>{body}</soundObject>"#
             )
         };
-        let looping = edited("Loop", "1", "i1 0 1 440");
+        let looping = if matches!(source, LoopSource::PianoRoll) {
+            r#"<soundObject type="blue.soundObject.PianoRoll">
+                <name>Loop</name><subjectiveDuration>1</subjectiveDuration><timeBehavior>2</timeBehavior>
+                <instrumentId>1</instrumentId>
+                <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt;</noteTemplate>
+                <pianoNote><start>0</start><duration>1</duration><octave>8</octave><scaleDegree>9</scaleDegree></pianoNote>
+            </soundObject>"#.to_owned()
+        } else {
+            edited("Loop", "1", "i1 0 1 440")
+        };
         let hit = edited("OneShot", "1.5", "i3 0 1.5 554");
         let xml = format!(
             r##"<blueData version="3.0.0">
@@ -4667,19 +4689,30 @@ out a1</instrumentText>
 
         // Edit loop c1 from 440 -> 880 Hz and one-shot c3 from 554 -> 660 Hz mid-cycle.
         thread::sleep(Duration::from_millis(120));
-        doc.submit(ProjectOperation::Clips(doc.clips_patch(
-            ClipsEdit::SetClipText {
-                slot: ClipsSlot {
-                    scene_id: "s1".into(),
-                    group_id: "group".into(),
-                    track_id: "t1".into(),
+        let slot = ClipsSlot {
+            scene_id: "s1".into(),
+            group_id: "group".into(),
+            track_id: "t1".into(),
+        };
+        let edit = if matches!(source, LoopSource::PianoRoll) {
+            ProjectOperation::ClipsPianoRoll(doc.clips_piano_roll_patch(
+                slot,
+                "c1".into(),
+                blue_data::project::PianoRollEdit::MoveNote {
+                    index: 0,
+                    start: 0.,
+                    octave: 9,
+                    scale_degree: 9,
                 },
+            ))
+        } else {
+            ProjectOperation::Clips(doc.clips_patch(ClipsEdit::SetClipText {
+                slot,
                 clip_id: "c1".into(),
                 text: "i1 0 1 880".into(),
-            },
-        )))
-        .unwrap()
-        .unwrap();
+            }))
+        };
+        doc.submit(edit).unwrap().unwrap();
         doc.submit(ProjectOperation::Clips(doc.clips_patch(
             ClipsEdit::SetClipText {
                 slot: ClipsSlot {

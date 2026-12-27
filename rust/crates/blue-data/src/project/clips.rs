@@ -12,8 +12,8 @@ mod placement;
 pub(super) use editing::ClipsAction;
 pub use editing::{
     ClipLaunchMode, ClipLaunchQuantization, ClipLibrarySource, ClipMode, ClipSoundType, ClipsCell,
-    ClipsCellContent, ClipsEdit, ClipsExpected, ClipsPatch, ClipsScene, ClipsSlot, ClipsSnapshot,
-    ClipsTrack,
+    ClipsCellContent, ClipsEdit, ClipsExpected, ClipsPatch, ClipsPianoRollPatch, ClipsScene,
+    ClipsSlot, ClipsSnapshot, ClipsTrack,
 };
 pub(super) use placement::ClipsPlacementAction;
 pub use placement::{
@@ -58,6 +58,9 @@ pub(super) struct Cell {
 }
 #[derive(Retained, Clone, Debug)]
 struct Clip {
+    // Runtime only. Travel with the payload through detached cells, scenes,
+    // Tracks and their inverses. Independent copies allocate new keys.
+    note_keys: Vec<super::editing::identity::NodeId>,
     id: String,
     mode: ClipMode,
     item: Item,
@@ -381,6 +384,7 @@ impl Clips {
                         ));
                     };
                     Some(Clip {
+                        note_keys: vec![],
                         id: id.into(),
                         mode,
                         item: Item::read(payload, score, warnings)?,

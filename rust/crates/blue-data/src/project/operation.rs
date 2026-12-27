@@ -123,6 +123,7 @@ pub enum ProjectOperation {
     MidiInput(super::MidiInputPatch),
     BlueLive(super::BlueLivePatch),
     Clips(super::ClipsPatch),
+    ClipsPianoRoll(super::ClipsPianoRollPatch),
     AudioClip(super::AudioClipPatch),
     AudioRepair(super::AudioRepairPatch),
     ClipsPlacement(super::ClipsPlacementPatch),
@@ -246,6 +247,11 @@ enum UndoOperation {
     MidiInput(super::MidiInputEdit),
     BlueLive(BlueLiveAction),
     Clips(ClipsAction),
+    ClipsPianoRoll {
+        slot: super::ClipsSlot,
+        target: String,
+        action: PianoRollAction,
+    },
     AudioClip {
         target: String,
         action: AudioClipAction,
@@ -336,6 +342,15 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::BlueLive(BlueLiveAction::new(patch.edit)),
+            ),
+            Self::ClipsPianoRoll(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ClipsPianoRoll {
+                    slot: patch.slot,
+                    target: patch.target,
+                    action: patch.op.into(),
+                },
             ),
             Self::Clips(patch) => (
                 patch.document,
@@ -604,6 +619,11 @@ impl ProjectDocument {
             UndoOperation::MidiInput(edit) => self.swap_midi_input(edit, travel.is_some())?,
             UndoOperation::BlueLive(action) => self.swap_blue_live(action)?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,
+            UndoOperation::ClipsPianoRoll {
+                slot,
+                target,
+                action,
+            } => self.swap_clips_piano_roll(slot, target, action)?,
             UndoOperation::AudioClip { target, action } => self.swap_audio_clip(target, action)?,
             UndoOperation::AudioRepair(action) => self.swap_audio_repair(action)?,
             UndoOperation::ClipsPlacement(action) => self.swap_clips_placement(action)?,

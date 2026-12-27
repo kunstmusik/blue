@@ -1,5 +1,10 @@
 # Rust project fixtures
 
+[clip-source-piano-roll.blue](clip-source-piano-roll.blue) adapts Blue’s
+GPL-3.0-or-later Pattern source study for two independent same-name Clips
+PianoRolls with different starts, a text peer, a Stop cell and an empty scene.
+It uses the same self-contained instrument and requires no external assets.
+
 [pattern-source-piano-roll.blue](pattern-source-piano-roll.blue) is an original
 GPL-3.0-or-later model fixture for direct PianoRoll sources, repeated triggers,
 crossed row identities and the placement-only editor boundary.

@@ -3,7 +3,7 @@ mod file;
 mod history_reset;
 mod inspection;
 pub(crate) use inspection::{
-    MachineBinding, PatternBinding, PianoRollBinding, PianoRollChange, PolyBinding,
+    MachineBinding, PatternBinding, PianoRollBinding, PianoRollChange, PolyBinding, RollOwner,
     SoundObjectBinding,
 };
 mod media;
@@ -78,6 +78,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::PatternSourceGrid(p) => p.op.label(),
             ProjectOperation::PianoRoll(p) => p.op.label(),
             ProjectOperation::PatternSourcePianoRoll(p) => p.op.label(),
+            ProjectOperation::ClipsPianoRoll(p) => p.op.label(),
             ProjectOperation::SoundObject(p) => p.op.label(),
             ProjectOperation::NoteProcessors(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
@@ -542,7 +543,7 @@ impl ProjectEditor {
     }
 
     pub(crate) fn inspected_placement(&self) -> Option<blue_data::project::PlacementKey> {
-        if self.inspected_source_row().is_some() {
+        if self.inspected_source_row().is_some() || self.inspected_bin().is_some() {
             return None;
         }
         if let Some(key) = self.inspected_object() {

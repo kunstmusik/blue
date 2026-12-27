@@ -14,6 +14,7 @@ import {
   type BlueX7Edit,
   type BsbEdit,
   type BsbInterface,
+  type ClipsPianoRollPatch,
   type EffectEdit,
   type EffectTransfer,
   type HostSession,
@@ -158,6 +159,21 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       const bin = { sceneId: 's', groupId: 'g', trackId: 't' };
       const clipText: string = project.clipsClipText(bin, 'c');
       const gridPatch = { document: clipsDocument, revision: gridRevision };
+      const phrase = project.clipsPianoRoll(bin, 'c');
+      const rollChange: ClipsPianoRollPatch = {
+        ...gridPatch,
+        slot: bin,
+        target: 'c',
+        op: { type: 'setSnap', enabled: phrase.snapEnabled, value: phrase.snapValue },
+      };
+      const changedPhrase: boolean = project.applyClipsPianoRoll(rollChange);
+      void changedPhrase;
+      // @ts-expect-error A clip ID alone cannot address a bin roll.
+      project.applyClipsPianoRoll({ ...gridPatch, target: 'c', op: rollChange.op });
+      // @ts-expect-error A bin edit cannot be submitted as a placed roll.
+      project.applyPianoRoll(rollChange);
+      // @ts-expect-error A bin address cannot also identify a Pattern row.
+      project.applyPatternSourcePianoRoll({ ...rollChange, row: 'r' });
       const clipChanged: boolean = project.applyClips({
         ...gridPatch,
         op: { type: 'setClipText', slot: bin, clipId: 'c', text: clipText },

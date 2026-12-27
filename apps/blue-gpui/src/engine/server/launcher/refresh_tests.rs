@@ -1106,3 +1106,103 @@ fn a_fenced_batch_is_not_retried_after_a_new_edit_or_stop() {
         Ok(Publication::Superseded)
     ));
 }
+
+#[test]
+fn piano_roll_edit_and_undo_refresh_only_the_sounding_bin() {
+    use blue_data::project::PianoRollEdit;
+
+    let mut doc = doc_with_clips(include_str!(
+        "../../../../../../rust/fixtures/clip-source-piano-roll.blue"
+    ));
+    let check = |doc: &ProjectDocument| {
+        let diagnostics = doc.check_clip_playback("second", Some("two")).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    };
+    check(&doc);
+    let (initial, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+    let channel = ClipRefreshChannel::new(Arc::default());
+    channel.install_base(Arc::new(ClipGraphBase::from_prepared(&initial).unwrap()));
+    let mut graph = ClipGraphState::from_initial(&initial);
+    let sounding = initial
+        .clips
+        .iter()
+        .find(|clip| clip.clip_id == "two")
+        .unwrap();
+    assert!(sounding.looping);
+    let playing = engine_state(
+        vec![ClipTrackState {
+            track_key: sounding.track_key,
+            source: ClipSource::Clip(sounding.instance_id),
+            pending: None,
+            phase_frames: None,
+        }],
+        vec![sounding.instance_id],
+        ClipLimits::default(),
+    );
+
+    let patch = doc.clips_piano_roll_patch(
+        ClipsSlot {
+            scene_id: "second".into(),
+            group_id: "group".into(),
+            track_id: "music".into(),
+        },
+        "two".into(),
+        PianoRollEdit::MoveNote {
+            index: 0,
+            start: 1.,
+            octave: 9,
+            scale_degree: 0,
+        },
+    );
+    let change = doc
+        .submit(ProjectOperation::ClipsPianoRoll(patch))
+        .unwrap()
+        .unwrap();
+    let mut refresh = |doc: &ProjectDocument, edited: bool| {
+        check(doc);
+        channel.enqueue(doc);
+        prepare_next(&channel);
+        let item = channel.take_prepared().unwrap();
+        assert_eq!(item.document_revision, doc.revision());
+        assert!(item.batch.refusals.is_empty());
+        assert_eq!(item.batch.updates.len(), 1);
+        assert_eq!(item.batch.updates[0].clip_id, "two");
+        assert_eq!(
+            item.batch.unchanged_clip_ids,
+            BTreeSet::from(["one".into(), "text".into()])
+        );
+
+        let plan = graph.plan_batch(&item.batch, &playing);
+        assert!(plan.refusals.is_empty());
+        let candidate = plan.candidate.unwrap();
+        assert_eq!(candidate.score.clips.len(), initial.clips.len());
+        for original in &initial.clips {
+            let current = candidate
+                .score
+                .clips
+                .iter()
+                .find(|clip| clip.instance_id == original.instance_id)
+                .unwrap();
+            assert_eq!(current.clip_id, original.clip_id);
+            assert_eq!(current.looping, original.looping);
+            assert_eq!(current.track_key, original.track_key);
+            if edited && original.clip_id == "two" {
+                assert_eq!(current.events.len(), 1);
+                assert_eq!(current.events[0].start_beat, 1.);
+                assert_eq!(current.events[0].end_beat, 1.5);
+                assert!((current.events[0].pfields[3] - 523.251).abs() < 0.001);
+            } else {
+                assert_eq!(current.events, original.events);
+            }
+        }
+        // Acknowledge the candidate so undo compares against the edited graph.
+        assert!(matches!(
+            channel.try_publish(&item, || Ok(1)).unwrap(),
+            Publication::Applied
+        ));
+        graph.commit(candidate, plan.refusals, item.document_revision);
+    };
+    refresh(&doc, true);
+    doc.replay(&change.inverse).unwrap();
+    refresh(&doc, false);
+}

@@ -51,9 +51,9 @@ impl Clips {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
+        let Some(owner) = self.owner.upgrade() else {
             return;
-        }
+        };
         let metadata = |name: &str, color: &str, window: &mut Window, cx: &mut Context<Self>| {
             let name = cx.new(|cx| TextareaState::new(window, cx).default_value(name.to_owned()));
             let color = cx.new(|cx| InputState::new(window, cx).default_value(color.to_owned()));
@@ -116,16 +116,17 @@ impl Clips {
         };
         let wide = matches!(seed, Seed::Text(..));
         let view = cx.weak_entity();
-        let modal = Some(self.modal.open(window.window_handle()));
-        let form = cx.new(|_| Form {
+        let Some(form) = self.modal.open(&owner, window, cx, |modal, _| Form {
             view,
             scope,
             seed,
             fields,
             dialog: None,
             message: None,
-            modal,
-        });
+            modal: Some(modal),
+        }) else {
+            return;
+        };
         let child = form.clone();
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let restore = restore.clone();

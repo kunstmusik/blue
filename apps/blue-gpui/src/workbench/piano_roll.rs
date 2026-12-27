@@ -184,7 +184,7 @@ fn is_resize_hit(space: Space, notes: &[PianoNoteProjection], point: Point<Pixel
 }
 
 fn same_target(a: &PianoRollBinding, b: &PianoRollBinding) -> bool {
-    a.document == b.document && a.source_row == b.source_row && a.roll.id == b.roll.id
+    a.document == b.document && a.owner == b.owner && a.roll.id == b.roll.id
 }
 
 impl PianoRollEditor {
@@ -1065,7 +1065,7 @@ fn details(
         .child(editor.timing_controls(roll, cx))
         .child(
             score_preview::button("piano-roll-score-test", &target, revision)
-                .when(binding.source_row.is_some(), |button| {
+                .when(!binding.placed(), |button| {
                     button
                         .disabled(true)
                         .tooltip("Test requires a placed PianoRoll")

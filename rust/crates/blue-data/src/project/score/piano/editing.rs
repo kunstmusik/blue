@@ -11,8 +11,8 @@ use super::{
     Event, Piano,
 };
 use crate::project::{
-    ChangeKind, EditError, PianoNoteKey, ProjectDocument,
-    editing::identity::{IdentityIndex, NodeId},
+    ChangeKind, ClipsSlot, EditError, PianoNoteKey, ProjectDocument,
+    editing::identity::{NodeId, NoteAllocator},
     midi::Scale,
     operation::{named, named_patch},
     timing::{DISPLAYS, SNAP_VALUES, snap_step},
@@ -341,7 +341,8 @@ impl ProjectDocument {
     }
 
     pub fn piano_roll(&self, target: &str) -> Result<PianoRollProjection, EditError> {
-        self.roll_projection(target, self.placed_piano_roll(target)?)
+        let (_, object, piano) = self.placed_piano_roll(target)?;
+        self.roll_projection(target, object, piano)
     }
 
     pub fn pattern_source_piano_roll_patch(
@@ -364,13 +365,15 @@ impl ProjectDocument {
         row: &str,
         target: &str,
     ) -> Result<PianoRollProjection, EditError> {
-        self.roll_projection(target, self.resolve_piano_roll(Some(row), target)?)
+        let (_, object, piano) = self.resolve_piano_roll(Some(row), target)?;
+        self.roll_projection(target, object, piano)
     }
 
     fn roll_projection(
         &self,
         target: &str,
-        (_, object, piano): (NodeId, &Object, &Piano),
+        object: &Object,
+        piano: &Piano,
     ) -> Result<PianoRollProjection, EditError> {
         let (notes, note_details) = piano
             .events
@@ -449,7 +452,7 @@ impl ProjectDocument {
     /// Native runtime keys in the same authored order as the note projection.
     pub fn piano_note_keys(&self, target: &str) -> Result<Vec<PianoNoteKey>, EditError> {
         let (placement, _, _) = self.placed_piano_roll(target)?;
-        Ok(self.roll_note_keys(placement))
+        Ok(self.roll_note_keys(self.identities.piano_note_keys(placement)))
     }
 
     pub fn pattern_source_piano_note_keys(
@@ -458,14 +461,12 @@ impl ProjectDocument {
         target: &str,
     ) -> Result<Vec<PianoNoteKey>, EditError> {
         let (placement, _, _) = self.resolve_piano_roll(Some(row), target)?;
-        Ok(self.roll_note_keys(placement))
+        Ok(self.roll_note_keys(self.identities.piano_note_keys(placement)))
     }
 
-    fn roll_note_keys(&self, placement: NodeId) -> Vec<PianoNoteKey> {
+    fn roll_note_keys(&self, keys: &[NodeId]) -> Vec<PianoNoteKey> {
         let document = Arc::from(self.document.as_str());
-        self.identities
-            .piano_note_keys(placement)
-            .iter()
+        keys.iter()
             .map(|&key| PianoNoteKey::new(&document, key))
             .collect()
     }
@@ -534,206 +535,253 @@ impl ProjectDocument {
         let Content::Piano(piano) = &mut object.content else {
             return Err(EditError::UnsupportedPianoRollTarget);
         };
-        debug_assert_eq!(
-            piano.events.len(),
-            identities.piano_note_keys(placement).len()
-        );
-        match action.0 {
-            Action::Edit(PianoRollEdit::SetProperties { .. }) | Action::RestoreProperties(_) => {
-                properties::swap(piano, action)
+        let (allocator, note_keys) = identities.piano_notes_mut(placement);
+        swap_roll(piano, allocator, note_keys, action)
+    }
+}
+
+impl Object {
+    fn direct_roll(&self) -> Result<&Piano, EditError> {
+        match &self.content {
+            Content::Piano(piano) => Ok(piano),
+            _ => Err(EditError::UnsupportedPianoRollTarget),
+        }
+    }
+
+    pub(in crate::project) fn direct_roll_note_count(&self) -> usize {
+        self.direct_roll().map_or(0, Piano::note_count)
+    }
+}
+
+impl ProjectDocument {
+    pub fn clips_piano_roll(
+        &self,
+        slot: &ClipsSlot,
+        target: &str,
+    ) -> Result<PianoRollProjection, EditError> {
+        let (object, _) = self.clips_roll_source(slot, target)?;
+        self.roll_projection(target, object, object.direct_roll()?)
+    }
+
+    pub fn clips_piano_note_keys(
+        &self,
+        slot: &ClipsSlot,
+        target: &str,
+    ) -> Result<Vec<PianoNoteKey>, EditError> {
+        let (object, keys) = self.clips_roll_source(slot, target)?;
+        object.direct_roll()?;
+        Ok(self.roll_note_keys(keys))
+    }
+}
+
+pub(in crate::project) fn swap_clip_notes(
+    object: &mut Object,
+    allocator: NoteAllocator<'_>,
+    keys: &mut Vec<NodeId>,
+    action: &mut PianoRollAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    let Content::Piano(piano) = &mut object.content else {
+        return Err(EditError::UnsupportedPianoRollTarget);
+    };
+    swap_roll(piano, allocator, keys, action).map(|change| change.map(|_| ChangeKind::Clips))
+}
+
+fn swap_roll(
+    piano: &mut Piano,
+    allocator: NoteAllocator<'_>,
+    note_keys: &mut Vec<NodeId>,
+    action: &mut PianoRollAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    debug_assert_eq!(piano.events.len(), note_keys.len());
+    match action.0 {
+        Action::Edit(PianoRollEdit::SetProperties { .. }) | Action::RestoreProperties(_) => {
+            properties::swap(piano, action)
+        }
+        Action::Edit(PianoRollEdit::SetSnap {
+            ref mut enabled,
+            ref mut value,
+        }) => {
+            if !SNAP_VALUES.contains(&value.as_str()) {
+                return Err(EditError::UnknownPianoRollSnapValue);
             }
-            Action::Edit(PianoRollEdit::SetSnap {
-                ref mut enabled,
-                ref mut value,
-            }) => {
-                if !SNAP_VALUES.contains(&value.as_str()) {
-                    return Err(EditError::UnknownPianoRollSnapValue);
-                }
-                if *enabled == piano.snap && *value == piano.snap_value {
-                    return Ok(None);
-                }
-                mem::swap(enabled, &mut piano.snap);
-                mem::swap(value, &mut piano.snap_value);
-                Ok(Some(ChangeKind::PianoRoll))
+            if *enabled == piano.snap && *value == piano.snap_value {
+                return Ok(None);
             }
-            Action::Edit(PianoRollEdit::SetRuler {
-                ref mut use_global_ruler,
-                ref mut primary_time_display,
-                ref mut secondary_ruler_enabled,
-                ref mut secondary_time_display,
-            }) => {
-                if !DISPLAYS.contains(&primary_time_display.as_str())
-                    || !DISPLAYS.contains(&secondary_time_display.as_str())
-                {
-                    return Err(EditError::UnknownPianoRollTimeDisplay);
-                }
-                if *use_global_ruler == piano.global
-                    && *primary_time_display == piano.primary
-                    && *secondary_ruler_enabled == piano.secondary_enabled
-                    && *secondary_time_display == piano.secondary
-                {
-                    return Ok(None);
-                }
-                mem::swap(use_global_ruler, &mut piano.global);
-                mem::swap(primary_time_display, &mut piano.primary);
-                mem::swap(secondary_ruler_enabled, &mut piano.secondary_enabled);
-                mem::swap(secondary_time_display, &mut piano.secondary);
-                Ok(Some(ChangeKind::PianoRoll))
+            mem::swap(enabled, &mut piano.snap);
+            mem::swap(value, &mut piano.snap_value);
+            Ok(Some(ChangeKind::PianoRoll))
+        }
+        Action::Edit(PianoRollEdit::SetRuler {
+            ref mut use_global_ruler,
+            ref mut primary_time_display,
+            ref mut secondary_ruler_enabled,
+            ref mut secondary_time_display,
+        }) => {
+            if !DISPLAYS.contains(&primary_time_display.as_str())
+                || !DISPLAYS.contains(&secondary_time_display.as_str())
+            {
+                return Err(EditError::UnknownPianoRollTimeDisplay);
             }
-            Action::Edit(PianoRollEdit::Zoom { direction }) => {
-                let (mut pixel_second, mut note_height) = (piano.pixel, piano.height);
-                // XML can contain historical scales outside the editor's limits.
-                // Change only the selected axis and apply its directional limit.
-                match direction {
-                    PianoRollZoom::HorizontalIn => pixel_second = (pixel_second + 8).min(512),
-                    PianoRollZoom::HorizontalOut => pixel_second = (pixel_second - 8).max(16),
-                    PianoRollZoom::VerticalIn => note_height = (note_height + 1).min(25),
-                    PianoRollZoom::VerticalOut => note_height = (note_height - 1).max(5),
-                }
-                if (pixel_second, note_height) == (piano.pixel, piano.height) {
-                    return Ok(None);
-                }
-                action.0 = Action::RestoreZoom {
-                    pixel_second: mem::replace(&mut piano.pixel, pixel_second),
-                    note_height: mem::replace(&mut piano.height, note_height),
-                };
-                Ok(Some(ChangeKind::PianoRoll))
+            if *use_global_ruler == piano.global
+                && *primary_time_display == piano.primary
+                && *secondary_ruler_enabled == piano.secondary_enabled
+                && *secondary_time_display == piano.secondary
+            {
+                return Ok(None);
             }
-            Action::RestoreZoom {
-                ref mut pixel_second,
-                ref mut note_height,
-            } => {
-                mem::swap(&mut piano.pixel, pixel_second);
-                mem::swap(&mut piano.height, note_height);
-                Ok(Some(ChangeKind::PianoRoll))
+            mem::swap(use_global_ruler, &mut piano.global);
+            mem::swap(primary_time_display, &mut piano.primary);
+            mem::swap(secondary_ruler_enabled, &mut piano.secondary_enabled);
+            mem::swap(secondary_time_display, &mut piano.secondary);
+            Ok(Some(ChangeKind::PianoRoll))
+        }
+        Action::Edit(PianoRollEdit::Zoom { direction }) => {
+            let (mut pixel_second, mut note_height) = (piano.pixel, piano.height);
+            // XML can contain historical scales outside the editor's limits.
+            // Change only the selected axis and apply its directional limit.
+            match direction {
+                PianoRollZoom::HorizontalIn => pixel_second = (pixel_second + 8).min(512),
+                PianoRollZoom::HorizontalOut => pixel_second = (pixel_second - 8).max(16),
+                PianoRollZoom::VerticalIn => note_height = (note_height + 1).min(25),
+                PianoRollZoom::VerticalOut => note_height = (note_height - 1).max(5),
             }
-            Action::Edit(PianoRollEdit::ImportScale { .. } | PianoRollEdit::ResetScale {})
-            | Action::RestoreScale(_) => scale::swap(piano, action),
-            Action::Edit(
-                PianoRollEdit::AddField { .. }
-                | PianoRollEdit::UpdateField { .. }
-                | PianoRollEdit::RemoveField { .. }
-                | PianoRollEdit::MoveField { .. },
-            )
-            | Action::RestoreField(_) => fields::swap(piano, action),
-            Action::Edit(
-                PianoRollEdit::SetNoteTemplate { .. } | PianoRollEdit::SetFieldValues { .. },
-            )
-            | Action::RestoreNoteDetails(_) => note_details::swap(piano, action),
-            Action::Edit(
-                PianoRollEdit::MoveNotes { .. }
-                | PianoRollEdit::ResizeNotes { .. }
-                | PianoRollEdit::RemoveNotes { .. },
-            )
-            | Action::RestoreGroup(_) => {
-                groups::swap(piano, identities.piano_note_keys_mut(placement), action)
+            if (pixel_second, note_height) == (piano.pixel, piano.height) {
+                return Ok(None);
             }
-            Action::Edit(PianoRollEdit::PasteNotes { ref notes }) => {
-                let events = clipboard::prepare_paste(piano, notes)?;
-                let keys = identities.allocate_piano_notes(events.len())?;
-                let inverse = GroupHistory::remove_appended(piano.events.len(), &keys);
-                piano.events.extend(events);
-                identities.piano_note_keys_mut(placement).extend(keys);
-                action.0 = Action::RestoreGroup(inverse);
-                Ok(Some(ChangeKind::PianoRoll))
-            }
-            Action::Edit(PianoRollEdit::MoveNote {
-                index,
+            action.0 = Action::RestoreZoom {
+                pixel_second: mem::replace(&mut piano.pixel, pixel_second),
+                note_height: mem::replace(&mut piano.height, note_height),
+            };
+            Ok(Some(ChangeKind::PianoRoll))
+        }
+        Action::RestoreZoom {
+            ref mut pixel_second,
+            ref mut note_height,
+        } => {
+            mem::swap(&mut piano.pixel, pixel_second);
+            mem::swap(&mut piano.height, note_height);
+            Ok(Some(ChangeKind::PianoRoll))
+        }
+        Action::Edit(PianoRollEdit::ImportScale { .. } | PianoRollEdit::ResetScale {})
+        | Action::RestoreScale(_) => scale::swap(piano, action),
+        Action::Edit(
+            PianoRollEdit::AddField { .. }
+            | PianoRollEdit::UpdateField { .. }
+            | PianoRollEdit::RemoveField { .. }
+            | PianoRollEdit::MoveField { .. },
+        )
+        | Action::RestoreField(_) => fields::swap(piano, action),
+        Action::Edit(
+            PianoRollEdit::SetNoteTemplate { .. } | PianoRollEdit::SetFieldValues { .. },
+        )
+        | Action::RestoreNoteDetails(_) => note_details::swap(piano, action),
+        Action::Edit(
+            PianoRollEdit::MoveNotes { .. }
+            | PianoRollEdit::ResizeNotes { .. }
+            | PianoRollEdit::RemoveNotes { .. },
+        )
+        | Action::RestoreGroup(_) => groups::swap(piano, note_keys, action),
+        Action::Edit(PianoRollEdit::PasteNotes { ref notes }) => {
+            let events = clipboard::prepare_paste(piano, notes)?;
+            let keys = allocator.many(events.len())?;
+            let inverse = GroupHistory::remove_appended(piano.events.len(), &keys);
+            piano.events.extend(events);
+            note_keys.extend(keys);
+            action.0 = Action::RestoreGroup(inverse);
+            Ok(Some(ChangeKind::PianoRoll))
+        }
+        Action::Edit(PianoRollEdit::MoveNote {
+            index,
+            start,
+            octave,
+            scale_degree,
+        }) => {
+            let position = NotePosition {
                 start,
                 octave,
-                scale_degree,
-            }) => {
-                let position = NotePosition {
-                    start,
-                    octave,
-                    degree: scale_degree,
-                };
-                let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
-                validate_move(piano, note, position)?;
-                swap_position(piano, index, position, action)
+                degree: scale_degree,
+            };
+            let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
+            validate_move(piano, note, position)?;
+            swap_position(piano, index, position, action)
+        }
+        Action::RestorePosition { index, position } => {
+            swap_position(piano, index, position, action)
+        }
+        Action::Edit(PianoRollEdit::ResizeNote {
+            index,
+            start,
+            duration,
+        }) => {
+            let span = NoteSpan { start, duration };
+            let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
+            if span == NoteSpan::from(note) {
+                return Ok(None);
             }
-            Action::RestorePosition { index, position } => {
-                swap_position(piano, index, position, action)
+            validate_resize(span)?;
+            swap_span(piano, index, span, action)
+        }
+        Action::RestoreSpan { index, span } => swap_span(piano, index, span, action),
+        Action::Edit(PianoRollEdit::AddNote {
+            start,
+            duration,
+            octave,
+            scale_degree,
+        }) => {
+            validate_resize(NoteSpan { start, duration })?;
+            if start < 0. {
+                return Err(EditError::InvalidPianoNoteStart);
             }
-            Action::Edit(PianoRollEdit::ResizeNote {
-                index,
-                start,
-                duration,
-            }) => {
-                let span = NoteSpan { start, duration };
-                let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
-                if span == NoteSpan::from(note) {
-                    return Ok(None);
-                }
-                validate_resize(span)?;
-                swap_span(piano, index, span, action)
-            }
-            Action::RestoreSpan { index, span } => swap_span(piano, index, span, action),
-            Action::Edit(PianoRollEdit::AddNote {
+            validate_pitch(piano, octave, scale_degree)?;
+            let event = Event {
                 start,
                 duration,
                 octave,
-                scale_degree,
-            }) => {
-                validate_resize(NoteSpan { start, duration })?;
-                if start < 0. {
-                    return Err(EditError::InvalidPianoNoteStart);
-                }
-                validate_pitch(piano, octave, scale_degree)?;
-                let event = Event {
-                    start,
-                    duration,
-                    octave,
-                    degree: scale_degree,
-                    template: None,
-                    values: piano
-                        .defs
-                        .iter()
-                        .enumerate()
-                        .map(|(index, field)| {
-                            field
-                                .convert(field.default_value)
-                                .map(|value| (index, value))
-                        })
-                        .collect::<Option<_>>()
-                        .ok_or(EditError::InvalidPianoNoteFieldDefault)?,
-                };
-                let key = identities.allocate_piano_note()?;
-                let index = piano.events.len();
-                attach_note(piano, identities, placement, index, key, event, action)
+                degree: scale_degree,
+                template: None,
+                values: piano
+                    .defs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        field
+                            .convert(field.default_value)
+                            .map(|value| (index, value))
+                    })
+                    .collect::<Option<_>>()
+                    .ok_or(EditError::InvalidPianoNoteFieldDefault)?,
+            };
+            let key = allocator.one()?;
+            let index = piano.events.len();
+            attach_note(piano, note_keys, index, key, event, action)
+        }
+        Action::Edit(PianoRollEdit::RemoveNote { index })
+        | Action::RemoveAttached { index, .. } => {
+            let key = *note_keys.get(index).ok_or(EditError::PianoNoteIndex)?;
+            if let Action::RemoveAttached { key: expected, .. } = action.0
+                && key != expected
+            {
+                return Err(EditError::HistoryStateMismatch);
             }
-            Action::Edit(PianoRollEdit::RemoveNote { index })
-            | Action::RemoveAttached { index, .. } => {
-                let key = *identities
-                    .piano_note_keys(placement)
-                    .get(index)
-                    .ok_or(EditError::PianoNoteIndex)?;
-                if let Action::RemoveAttached { key: expected, .. } = action.0
-                    && key != expected
-                {
-                    return Err(EditError::HistoryStateMismatch);
-                }
-                let event = piano.events.remove(index);
-                identities.remove_piano_note(placement, index);
-                action.0 = Action::RestoreNote { index, key, event };
-                Ok(Some(ChangeKind::PianoRoll))
-            }
-            Action::RestoreNote {
-                index,
-                key,
-                ref event,
-            } => {
-                let event = event.clone();
-                attach_note(piano, identities, placement, index, key, event, action)
-            }
+            let event = piano.events.remove(index);
+            note_keys.remove(index);
+            action.0 = Action::RestoreNote { index, key, event };
+            Ok(Some(ChangeKind::PianoRoll))
+        }
+        Action::RestoreNote {
+            index,
+            key,
+            ref event,
+        } => {
+            let event = event.clone();
+            attach_note(piano, note_keys, index, key, event, action)
         }
     }
 }
 
 fn attach_note(
     piano: &mut Piano,
-    identities: &mut IdentityIndex,
-    placement: NodeId,
+    note_keys: &mut Vec<NodeId>,
     index: usize,
     key: NodeId,
     event: Event,
@@ -743,7 +791,7 @@ fn attach_note(
         return Err(EditError::PianoNoteIndex);
     }
     piano.events.insert(index, event);
-    identities.insert_piano_note(placement, index, key);
+    note_keys.insert(index, key);
     action.0 = Action::RemoveAttached { index, key };
     Ok(Some(ChangeKind::PianoRoll))
 }

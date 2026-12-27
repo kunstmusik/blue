@@ -801,6 +801,102 @@ test(
 );
 
 test(
+  'Clips PianoRolls require both the captured slot and clip ID and publish only committed edits',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../fixtures/clip-source-piano-roll.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'clips.blue', 'bins').ok);
+    const { document, revision } = doc.clipsSnapshot();
+    const slot = { sceneId: 'second', groupId: 'group', trackId: 'music' };
+    const other = { ...slot, sceneId: 'first' };
+    const target = 'two';
+    const phrase = doc.clipsPianoRoll(slot, target);
+    phrase.notes[0].start = 2;
+    assert.equal(doc.clipsPianoRoll(slot, target).notes[0].start, 0.5);
+    assert.throws(() => doc.clipsPianoRoll(other, target));
+    assert.throws(() => doc.clipsPianoRoll({ ...other, trackId: 'other' }, 'text'));
+    assert.throws(() => doc.clipsPianoRoll(slot, 2), /Expected a clip ID/);
+    const before = doc.saveXml();
+    const op = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 0 };
+    const patch = { document, revision, slot, target, op };
+    const unchanged = doc.compile();
+    assert.equal(doc.applyClipsPianoRoll({ ...patch, op: { ...op, start: 0.5 } }), false);
+    assert.throws(() => doc.applyPianoRoll(patch));
+    assert.throws(() => doc.applyClipsPianoRoll({ document, revision, target, op }));
+    assert.throws(() => doc.applyClipsPianoRoll({ ...patch, slot: other }));
+    assert.throws(() => doc.applyClipsPianoRoll({ ...patch, target: 'one' }));
+    assert.throws(() => doc.applyClipsPianoRoll({ ...patch, row: 'foreign' }));
+    let calls = 0;
+    for (const invalid of [
+      { ...patch, row: undefined },
+      {
+        ...patch,
+        slot: {
+          ...other,
+          toJSON() {
+            calls++;
+            return slot;
+          },
+        },
+      },
+      {
+        ...patch,
+        slot: other,
+        toJSON() {
+          calls++;
+          return patch;
+        },
+      },
+      {
+        ...patch,
+        get target() {
+          calls++;
+          return target;
+        },
+      },
+    ]) {
+      assert.throws(() => doc.applyClipsPianoRoll(invalid), TypeError);
+    }
+    assert.equal(calls, 0);
+    assert.equal(doc.revision(), revision);
+    assert.throws(() => doc.applyClipsPianoRoll({ ...patch, op: { ...op, start: Infinity } }), {
+      name: 'TypeError',
+      message: /Piano roll edits require finite numbers/,
+    });
+    const note = { ...phrase.notes[0], fieldValues: [], noteTemplate: Object(Number.NaN) };
+    assert.throws(
+      () => doc.applyClipsPianoRoll({ ...patch, op: { type: 'pasteNotes', notes: [note] } }),
+      { name: 'TypeError', message: /Piano roll note template must be a string or null/ },
+    );
+    await unchanged;
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+
+    const pending = doc.compile();
+    assert.equal(doc.applyClipsPianoRoll(patch), true);
+    await assert.rejects(pending, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.throws(() => doc.applyClipsPianoRoll(patch), /stale/i);
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'clips.blue', 'reopened').ok);
+    assert.equal(doc.clipsPianoRoll(slot, target).notes[0].start, 1);
+    assert.equal(doc.clipsPianoRoll(other, 'one').notes[0].start, 0);
+    assert.equal(doc.saveXml(), saved);
+  },
+);
+
+test(
   'PatternObject sources require the owning row through reorder, deletion and reload',
   {
     skip:

@@ -628,6 +628,49 @@ function exercisePatternGrid(handle, edits, sourceRow) {
   return { before, steps, reopened: capture(reopened), diagnostics: report.diagnostics };
 }
 
+function exerciseClipRoll(handle, op) {
+  const first = { sceneId: 'first', groupId: 'group', trackId: 'music' };
+  const slot = { ...first, sceneId: 'second' };
+  const { document, revision } = JSON.parse(handle.clipsSnapshot());
+  const patch = { document, revision, slot, target: 'two', op };
+  const apply = (edit) => handle.applyClipsPianoRoll(JSON.stringify(edit));
+  function read(owner, target) {
+    const roll = JSON.parse(handle.clipsPianoRoll(JSON.stringify(owner), target));
+    if (roll.id !== target) throw new Error('Wrong Clips roll');
+    return { notes: roll.notes, noteDetails: roll.noteDetails };
+  }
+  function capture() {
+    return {
+      rolls: [read(first, 'one'), read(slot, 'two')],
+      xml: handle.saveXml(),
+      launcher: JSON.parse(handle.prepareClipScore()).clips,
+    };
+  }
+  const before = capture();
+  expectError(() => read(first, 'two'));
+  expectError(() => read({ ...first, trackId: 'other' }, 'text'));
+  expectError(() => apply({ ...patch, slot: first }));
+  expectError(() => apply({ ...patch, target: 'one' }));
+  expectError(() => apply({ ...patch, op: { ...op, index: 1 } }));
+  if (handle.revision() !== revision || handle.saveXml() !== before.xml)
+    throw new Error('Rejected Clips edit changed the project');
+
+  const changed = apply(patch);
+  expectError(() => apply(patch));
+  if (!changed || handle.revision() !== revision + 1) throw new Error('Wrong Clips roll revision');
+  const after = capture();
+  const report = JSON.parse(handle.loadXml(after.xml, 'saved.blue', 'reload'));
+  if (!report.ok || handle.saveXml() !== after.xml) throw new Error('Clips roll reload failed');
+  const foreign = expectError(() => apply({ ...patch, revision: handle.revision() }));
+  if (!/wrong document/i.test(foreign.message)) throw foreign;
+  return {
+    before,
+    steps: [{ changed, ...after }],
+    reopened: capture(),
+    diagnostics: report.diagnostics,
+  };
+}
+
 function exercisePianoRoll(handle, edits, sourceRow) {
   const save = () => handle.saveXml();
   const { document } = JSON.parse(handle.patch(undefined, '{}'));
@@ -2001,6 +2044,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         objectPropertySteps,
         patternGridSteps,
         patternSourceRow,
+        clipRollMove,
         pianoRollSteps,
         arrangementSteps,
         projectCode,
@@ -2074,6 +2118,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             report,
             patternGrid: exercisePatternGrid(handle, patternGridSteps, patternSourceRow),
           };
+        if (clipRollMove) return { report, pianoRoll: exerciseClipRoll(handle, clipRollMove) };
         if (pianoRollSteps)
           return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps, patternSourceRow) };
         if (arrangementSteps)

@@ -135,28 +135,30 @@ impl UndoOperation {
                 | ClipsEdit::CopyClip { .. }
                 | ClipsEdit::MoveClip { .. } => false,
             },
-            Self::PianoRoll { action, .. } => action.edit().is_some_and(|edit| match edit {
-                PianoRollEdit::SetSnap { .. }
-                | PianoRollEdit::SetRuler { .. }
-                | PianoRollEdit::Zoom { .. } => true,
-                PianoRollEdit::MoveNote { .. }
-                | PianoRollEdit::ResizeNote { .. }
-                | PianoRollEdit::AddNote { .. }
-                | PianoRollEdit::RemoveNote { .. }
-                | PianoRollEdit::MoveNotes { .. }
-                | PianoRollEdit::ResizeNotes { .. }
-                | PianoRollEdit::RemoveNotes { .. }
-                | PianoRollEdit::PasteNotes { .. }
-                | PianoRollEdit::SetProperties { .. }
-                | PianoRollEdit::ImportScale { .. }
-                | PianoRollEdit::ResetScale { .. }
-                | PianoRollEdit::AddField { .. }
-                | PianoRollEdit::UpdateField { .. }
-                | PianoRollEdit::RemoveField { .. }
-                | PianoRollEdit::MoveField { .. }
-                | PianoRollEdit::SetNoteTemplate { .. }
-                | PianoRollEdit::SetFieldValues { .. } => false,
-            }),
+            Self::PianoRoll { action, .. } | Self::ClipsPianoRoll { action, .. } => {
+                action.edit().is_some_and(|edit| match edit {
+                    PianoRollEdit::SetSnap { .. }
+                    | PianoRollEdit::SetRuler { .. }
+                    | PianoRollEdit::Zoom { .. } => true,
+                    PianoRollEdit::MoveNote { .. }
+                    | PianoRollEdit::ResizeNote { .. }
+                    | PianoRollEdit::AddNote { .. }
+                    | PianoRollEdit::RemoveNote { .. }
+                    | PianoRollEdit::MoveNotes { .. }
+                    | PianoRollEdit::ResizeNotes { .. }
+                    | PianoRollEdit::RemoveNotes { .. }
+                    | PianoRollEdit::PasteNotes { .. }
+                    | PianoRollEdit::SetProperties { .. }
+                    | PianoRollEdit::ImportScale { .. }
+                    | PianoRollEdit::ResetScale { .. }
+                    | PianoRollEdit::AddField { .. }
+                    | PianoRollEdit::UpdateField { .. }
+                    | PianoRollEdit::RemoveField { .. }
+                    | PianoRollEdit::MoveField { .. }
+                    | PianoRollEdit::SetNoteTemplate { .. }
+                    | PianoRollEdit::SetFieldValues { .. } => false,
+                })
+            }
             Self::PatternGrid { action, .. } => action.edit().is_some_and(|edit| match edit {
                 PatternGridEdit::SetRowName { .. } => true,
                 PatternGridEdit::SetSteps { .. }

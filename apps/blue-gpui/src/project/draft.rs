@@ -38,6 +38,7 @@ pub(crate) enum Target {
     Scores(Vec<String>),
     Object(blue_data::project::PlacementKey),
     PatternSource(String, blue_data::project::PlacementKey),
+    BinRoll(blue_data::project::ClipsSlot, String),
     TrackClip(String),
     Instrument(String),
 }
@@ -545,7 +546,7 @@ impl ProjectEditor {
         }
     }
 
-    fn matches_target(&self, target: &Target) -> bool {
+    pub(crate) fn matches_target(&self, target: &Target) -> bool {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
             Target::Object(key) => {
@@ -555,6 +556,7 @@ impl ProjectEditor {
                 self.inspected_object() == Some(key)
                     && self.inspected_source_row() == Some(row.as_str())
             }
+            Target::BinRoll(slot, id) => self.inspected_bin() == Some((slot, id.as_str())),
             Target::TrackClip(id) => {
                 self.session.selected.is_empty() && self.selected_track_clip() == Some(id.as_str())
             }
@@ -577,6 +579,9 @@ impl ProjectEditor {
             && !self.project_code_composing(cx)
             && self.draft.is_some()
             && match target {
+                Target::BinRoll(slot, id) => self
+                    .history()
+                    .is_some_and(|h| h.document().clips_piano_roll(slot, id).is_ok()),
                 Target::TrackClip(id) => self
                     .history()
                     .is_some_and(|h| h.document().audio_clip_path(id).is_some()),
@@ -640,7 +645,7 @@ impl ProjectEditor {
             return false;
         }
         if !self.score_selection().is_empty()
-            || self.inspected_object().is_some()
+            || self.inspection.is_some()
             || self.track_clip.is_some()
         {
             self.accept_selection(&Target::Scores(Vec::new()), window, cx);
@@ -674,13 +679,16 @@ impl ProjectEditor {
         if !matches!(target, Target::Instrument(_) | Target::Scores(_)) {
             self.track_clip = None;
         }
-        if let Target::PatternSource(row, key) = target {
+        let embedded = match target {
+            Target::PatternSource(row, key) => Some(self.inspect_source(key, row, None)),
+            Target::BinRoll(slot, id) => Some(self.inspect_bin(slot, id)),
+            _ => None,
+        };
+        if let Some(next) = embedded {
             if self.matches_target(target) {
                 return;
             }
-            let Some(inspection) = self.inspect_source(key, row, None) else {
-                return;
-            };
+            let Some(inspection) = next else { return };
             if self.pending(cx) {
                 self.reset_draft(window, cx);
             }

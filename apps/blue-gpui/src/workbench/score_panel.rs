@@ -756,9 +756,12 @@ impl Workbench {
             panel
                 .pattern
                 .update(cx, |editor, cx| editor.set_inspector_pending(pending, cx));
-            panel
-                .piano_roll
-                .update(cx, |editor, cx| editor.set_inspector_pending(pending, cx));
+            // A Clips form holds a project revision even when the roll is in
+            // another frame. Gate input before starting a second local draft.
+            let roll_pending = pending || self.clips_modal.active();
+            panel.piano_roll.update(cx, |editor, cx| {
+                editor.set_inspector_pending(roll_pending, cx)
+            });
             panel
                 .sound_object
                 .update(cx, |editor, cx| editor.set_inspector_pending(pending, cx));
@@ -919,7 +922,7 @@ impl Workbench {
             let editor = project.read(cx);
             if !editor.can_set_range(cx)
                 || !editor.inspected_piano_roll().is_some_and(|binding| {
-                    binding.source_row == change.source_row
+                    binding.owner == change.owner
                         && binding.document == change.patch.document
                         && binding.revision == change.patch.revision
                         && binding.roll.id == change.patch.target
@@ -928,7 +931,12 @@ impl Workbench {
                 return false;
             }
             let project = project.clone();
-            if !self.run_project_command(change.operation().into(), window, cx) {
+            let command = change.operation().into();
+            if let Some(message) = self.clips_form_conflict(&command) {
+                self.piano_property_error(message.into(), window, cx);
+                return false;
+            }
+            if !self.run_project_command(command, window, cx) {
                 let error = project.read(cx).message.clone();
                 self.piano_property_error(error, window, cx);
                 return false;

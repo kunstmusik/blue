@@ -224,6 +224,26 @@ impl Workbench {
         self.apply_project_command(cmd, window, cx);
     }
 
+    // Clips forms hold a revision across windows. Block bin edits before
+    // settling competing drafts and again at the prepared command boundary.
+    // The form's own Clips operation must still be able to publish.
+    pub(super) fn clips_form_conflict(&self, cmd: &Command<'_>) -> Option<&'static str> {
+        if !self.clips_modal.active() {
+            return None;
+        }
+        match cmd {
+            Command::Undo | Command::Redo => Some(
+                "Save or cancel the open Clips dialog before undoing or redoing a project edit.",
+            ),
+            Command::Operation(op, _)
+                if matches!(op.as_ref(), ProjectOperation::ClipsPianoRoll(_)) =>
+            {
+                Some("Save or cancel the open Clips dialog before editing this Piano Roll.")
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn apply_project_command(
         &mut self,
         cmd: Command<'_>,
@@ -231,6 +251,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.owns_project_window(window, cx) {
+            return false;
+        }
+        if let Some(message) = self.clips_form_conflict(&cmd) {
+            files::alert(message, window, cx);
             return false;
         }
         if self.warn_pending_manager_rename(window, cx) {
@@ -318,7 +342,7 @@ impl Workbench {
         if matches!(
             &cmd,
             Command::Operation(op, _) if matches!(op.as_ref(),
-                ProjectOperation::PatternGrid(_) | ProjectOperation::PatternSourceGrid(_) | ProjectOperation::PianoRoll(_) | ProjectOperation::PatternSourcePianoRoll(_)
+                ProjectOperation::PatternGrid(_) | ProjectOperation::PatternSourceGrid(_) | ProjectOperation::PianoRoll(_) | ProjectOperation::PatternSourcePianoRoll(_) | ProjectOperation::ClipsPianoRoll(_)
             )
         ) && self.timeline_renaming(cx)
         {

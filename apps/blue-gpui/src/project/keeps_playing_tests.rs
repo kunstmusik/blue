@@ -50,9 +50,10 @@ fn family(operation: &ProjectOperation) -> usize {
         Op::PatternSourceGrid(_) => 29,
         Op::ObjectiveDurations(_) => 30,
         Op::PatternSourcePianoRoll(_) => 31,
+        Op::ClipsPianoRoll(_) => 32,
     }
 }
-const FAMILIES: usize = 32;
+const FAMILIES: usize = 33;
 
 // Lookups by name, since identities are new on every load.
 
@@ -343,6 +344,16 @@ fn project(directory: &std::path::Path, mixer_enabled: bool, routed: bool) -> Pa
         };
         clips(d, edit)
     });
+    run(s, |d| {
+        clips(
+            d,
+            ClipsEdit::CreateClip {
+                slot: slot(d, 1),
+                expected: ClipsExpected::Keep,
+                object_type: ClipSoundType::PianoRoll,
+            },
+        )
+    });
     run(s, |d| opcodes(d, add_opcode()));
     let saved = directory.join(format!("rich-{mixer_enabled}-{routed}.blue"));
     std::fs::write(
@@ -439,6 +450,19 @@ fn rows() -> Vec<(&'static str, bool, bool, Make)> {
                 text: "i1 0 1 330".into(),
             };
             clips(d, edit)
+        }),
+        ("bin note", (false, true), |d| {
+            let cells = d.clips_snapshot().unwrap().scenes[1].cells.clone();
+            let ClipsCellContent::Clip { id, .. } = cells[0].content.clone() else {
+                panic!("missing bin roll");
+            };
+            let edit = PianoRollEdit::AddNote {
+                start: 0.,
+                duration: 0.5,
+                octave: 8,
+                scale_degree: 1,
+            };
+            ProjectOperation::ClipsPianoRoll(d.clips_piano_roll_patch(slot(d, 1), id, edit))
         }),
         ("audio clip move", waits, |d| {
             let edit = AudioClipEdit::Move { start_beat: 2. };

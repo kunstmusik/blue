@@ -51,6 +51,7 @@ impl Target {
 enum Action {
     Edit(ClipsEdit),
     Open(form::Seed),
+    EditRoll(ClipsSlot, String),
     AddTrack,
     Transfer(ClipsSlot, transfer::Source),
     Place(transfer::Placement),
@@ -66,9 +67,47 @@ impl ModalPresence {
         self.0.get().is_some()
     }
 
-    fn open(&self, host: AnyWindowHandle) -> ModalLease {
+    // Both metadata and Place in Score hold the revision across frames.
+    // Reconcile the gate again after the form and its lease have been dropped,
+    // including frame teardown without a Cancel or Apply callback.
+    fn open<T: 'static>(
+        &self,
+        owner: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut App,
+        build: impl FnOnce(ModalLease, &mut Context<T>) -> T,
+    ) -> Option<Entity<T>> {
+        if self.active() || window.has_active_dialog(cx) {
+            return None;
+        }
+        let shell = owner.read(cx);
+        if shell.picking
+            || shell.piano_property_draft(cx)
+            || shell
+                .score_panel()
+                .is_some_and(|panel| panel.piano_roll.read(cx).has_open_ruler())
+        {
+            files::alert(
+                "Finish the pending edit or file selection before opening a Clips dialog.",
+                window,
+                cx,
+            );
+            return None;
+        }
+        let host = window.window_handle();
         self.0.set(Some(host));
-        ModalLease(self.clone(), host)
+        let lease = ModalLease(self.clone(), host);
+        owner.update(cx, |owner, cx| owner.guard_score_editors(cx));
+        let owner = owner.downgrade();
+        Some(cx.new(|cx| {
+            cx.on_release(move |_, cx| {
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |owner, cx| owner.guard_score_editors(cx));
+                });
+            })
+            .detach();
+            build(lease, cx)
+        }))
     }
 }
 
@@ -450,6 +489,12 @@ impl Clips {
                 library_transfer::copy_clip(clip, value, cx);
                 return true;
             }
+            Action::EditRoll(slot, id) => {
+                self.project.update(cx, |project, cx| {
+                    project.request_switch(crate::project::Target::BinRoll(slot, id), window, cx)
+                });
+                return true;
+            }
             Action::Open(seed) => {
                 self.open_form(scope.clone(), seed, window, cx);
                 return true;
@@ -585,14 +630,11 @@ impl Clips {
             Target::Cell(slot) => match self.cell(slot) {
                 Some(ClipsCellContent::Clip {
                     id, object_type, ..
-                }) => {
-                    let object = if *object_type == "GenericScore" {
-                        form::Seed::Text(slot.clone(), id.clone())
-                    } else {
-                        form::Seed::Clip(slot.clone(), id.clone())
-                    };
-                    Action::Open(object)
-                }
+                }) => match object_type.as_str() {
+                    "PianoRoll" => Action::EditRoll(slot.clone(), id.clone()),
+                    "GenericScore" => Action::Open(form::Seed::Text(slot.clone(), id.clone())),
+                    _ => Action::Open(form::Seed::Clip(slot.clone(), id.clone())),
+                },
                 _ => Action::Edit(ClipsEdit::CreateClip {
                     slot: slot.clone(),
                     expected: self.expected(slot),

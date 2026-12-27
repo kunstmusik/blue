@@ -24,7 +24,7 @@ fn source_note_edit_keeps_the_owning_row_through_history_and_save(cx: &mut TestA
     let first = cx.read(bound);
     inspect(&mut view, ROW_TWO);
     let second = cx.read(bound);
-    assert_ne!(first.source_row, second.source_row);
+    assert_ne!(first.source_row(), second.source_row());
     assert_eq!(second.roll.notes[0].scale_degree, 4);
     cx.read(|cx| {
         let p = project.read(cx);
@@ -107,7 +107,10 @@ fn source_properties_release_the_trigger_and_settle_the_original_draft(cx: &mut 
             let row = &t.groups[1].layers[1];
             assert_eq!(t.focused_cell(&row.key, cx), None);
             assert_eq!(row.active_steps, [0, 2]);
-            assert_eq!(bound(cx).source_row, Some(row.key.to_opaque_id()));
+            assert_eq!(
+                bound(cx).source_row(),
+                Some(row.key.to_opaque_id().as_str())
+            );
             assert!(!project.read(cx).history().unwrap().dirty());
         });
     }
@@ -157,14 +160,14 @@ fn stale_note_request_cannot_follow_an_embedded_roll_after_switch_or_removal(
     click(&mut view, "score-header-Push Up");
     inspect(&mut view, ROW_ONE);
     let moved = cx.read(bound);
-    assert_eq!(moved.source_row, second.source_row);
+    assert_eq!(moved.source_row(), second.source_row());
     assert_eq!(moved.keys, second.keys);
     emit_edit(&mut view, &roll, late.clone());
     assert_eq!(cx.read(bound), moved);
     view.update(|w, cx| {
         let document = project.read(cx).history().unwrap().document();
         let remove = document.structure_patch(StructureEdit::RemoveLayer {
-            layer: second.source_row.clone().unwrap(),
+            layer: second.source_row().unwrap().to_owned(),
         });
         shell.update(cx, |s, cx| {
             assert!(s.apply_project_command(ProjectOperation::Structure(remove).into(), w, cx))
@@ -297,7 +300,7 @@ fn escape_cancels_a_source_note_drag_without_consuming_redo(cx: &mut TestAppCont
     release(&mut view, to);
     let moved = cx.read(bound);
     assert_ne!(moved.roll.notes, original.roll.notes);
-    assert_eq!(moved.source_row, original.source_row);
+    assert_eq!(moved.owner, original.owner);
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     let undone = cx.read(bound);

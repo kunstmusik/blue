@@ -1229,7 +1229,10 @@ impl Workbench {
         }
         if matches!(
             selection.target,
-            Target::Score(_) | Target::PatternSource(..) | Target::TrackClip(_)
+            Target::Score(_)
+                | Target::PatternSource(..)
+                | Target::BinRoll(..)
+                | Target::TrackClip(_)
         ) && let Some(panels) = &self.project_panels
             && let Some(editor) = &panels.score_editor
         {
@@ -1237,7 +1240,9 @@ impl Workbench {
         }
         let focused = self.detached_draft_editors(cx);
         let focus_target = match selection.target {
-            Target::Score(_) | Target::PatternSource(..) => PanelKey::ScoreEditor,
+            Target::Score(_) | Target::PatternSource(..) | Target::BinRoll(..) => {
+                PanelKey::ScoreEditor
+            }
             Target::Instrument(_) => PanelKey::Orchestra,
             Target::Scores(_) | Target::Object(_) | Target::TrackClip(_) => PanelKey::Score,
         };
@@ -1247,10 +1252,11 @@ impl Workbench {
                 p.accept_selection(&selection.target, window, cx)
             });
             let editor = project.read(cx);
-            if let Target::PatternSource(row, key) = &selection.target
+            if matches!(
+                selection.target,
+                Target::PatternSource(..) | Target::BinRoll(..)
+            ) && editor.matches_target(&selection.target)
                 && let Some(binding) = editor.inspected_piano_roll()
-                && binding.source_row.as_ref() == Some(row)
-                && editor.inspected_object() == Some(key)
             {
                 // The editor can be in a floating frame. Let the tab reveal and
                 // draft focus restoration finish before taking keyboard input.
@@ -1311,6 +1317,10 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
+        if let Some(message) = self.clips_form_conflict(&cmd) {
+            files::alert(message, window, cx);
+            return false;
+        }
         if matches!(cmd, Command::Operation(..))
             && (!preview.read(cx).can_set_range(cx) || !self.allow_publication(owner, window, cx))
         {
@@ -1326,9 +1336,9 @@ impl Workbench {
         let alert_on_error = match &cmd {
             Command::Apply | Command::ApplyTrack(_) | Command::Save | Command::SaveAs(_) => true,
             Command::Operation(operation, _) => match operation.as_ref() {
-                ProjectOperation::PianoRoll(_) | ProjectOperation::PatternSourcePianoRoll(_) => {
-                    !self.piano_property_draft(cx)
-                }
+                ProjectOperation::PianoRoll(_)
+                | ProjectOperation::PatternSourcePianoRoll(_)
+                | ProjectOperation::ClipsPianoRoll(_) => !self.piano_property_draft(cx),
                 ProjectOperation::Transport(_)
                 | ProjectOperation::ScoreTiming(_)
                 | ProjectOperation::NoteProcessors(_) => false,

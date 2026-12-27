@@ -97,6 +97,8 @@ export interface ProjectBindings {
     pianoRoll(target: string): string;
     patternSourcePianoRoll(row: string, target: string): string;
     applyPatternSourcePianoRoll(input: string): boolean;
+    clipsPianoRoll(slot: string, target: string): string;
+    applyClipsPianoRoll(input: string): boolean;
     pianoRollTargets(): string;
     applyPianoRoll(input: string): boolean;
     revision(): number;
@@ -1679,11 +1681,19 @@ interface RollPatchBase {
 
 export interface PianoRollPatch extends RollPatchBase {
   row?: never;
+  slot?: never;
 }
 
 /** Both keys must address the same direct Pattern layer source. */
 export interface PatternSourcePianoRollPatch extends RollPatchBase {
   row: string;
+  slot?: never;
+}
+
+/** The target is the clip ID occupying this exact scene, group and Track. */
+export interface ClipsPianoRollPatch extends RollPatchBase {
+  slot: ClipsSlot;
+  row?: never;
 }
 
 export interface LoadReport {
@@ -2230,6 +2240,8 @@ export class BlueProject {
   pianoRoll(target: string): PianoRollProjection;
   patternSourcePianoRoll(row: string, target: string): PianoRollProjection;
   applyPatternSourcePianoRoll(patch: PatternSourcePianoRollPatch): boolean;
+  clipsPianoRoll(slot: ClipsSlot, target: string): PianoRollProjection;
+  applyClipsPianoRoll(patch: ClipsPianoRollPatch): boolean;
   pianoRollTargets(): PianoRollTarget[];
   applyPianoRoll(patch: PianoRollPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;

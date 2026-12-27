@@ -673,6 +673,23 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Inspect the direct PianoRoll at this Clips slot and expected clip ID.
+    #[wasm_bindgen(js_name=clipsPianoRoll)]
+    pub fn clips_piano_roll(&self, slot: &str, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self
+                .0
+                .clips_piano_roll(&serde_json::from_str(slot)?, target)?,
+        )?)
+    }
+
+    #[wasm_bindgen(js_name=applyClipsPianoRoll)]
+    pub fn apply_clips_piano_roll(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ClipsPianoRoll(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// List placed PianoRolls in timeline order.
     #[wasm_bindgen(js_name=pianoRollTargets)]
     pub fn piano_roll_targets(&self) -> Result<String, JsError> {

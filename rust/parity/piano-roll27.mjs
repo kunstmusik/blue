@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { matchExampleParameterIds } from './example-parameter-ids.mjs';
+import { launcherReference } from './clips.mjs';
 import { compilePair } from './exercise.mjs';
 import { editReferenceFields, pianoRollFieldCases } from './piano-roll-fields34.mjs';
 import { pianoNoteValueCases } from './piano-roll-note-values35.mjs';
@@ -13,11 +14,18 @@ const { PianoNote, PianoRoll, Scale, parseScalaScale, readProjectXml, snapValueT
 const fixture = '../../examples/soundObjects/pianoRoll.blue';
 
 export function pianoRollCases({ add }) {
+  const sourceMove = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 4 };
+  const clips = readFileSync(
+    new URL('../fixtures/clip-source-piano-roll.blue', import.meta.url),
+    'utf8',
+  );
+  add('PianoRoll direct Clips bin source', clips, {
+    clipRollMove: sourceMove,
+  });
   const source = readFileSync(
     new URL('../fixtures/pattern-source-piano-roll.blue', import.meta.url),
     'utf8',
   );
-  const sourceMove = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 4 };
   add('PianoRoll repeated Pattern row source', source, {
     patternSourceRow: 1,
     pianoRollSteps: [
@@ -573,6 +581,62 @@ function copiedPianoNotes(xml, { indices, start, octave, scaleDegree }) {
         noteTemplate: note.getNoteTemplate(),
       };
     }),
+  };
+}
+
+export function clipRollReference(name, xml, move) {
+  const report = readProjectXml(xml, { kind: 'project', label: name });
+  assert.ok(report.ok, JSON.stringify(report.diagnostics));
+  function owners(current) {
+    const scenes = current.getClips().scenes;
+    return ['one', 'two'].map((id, index) => {
+      const cell = scenes[index].cells.find((c) => c.id === id);
+      assert.ok(cell.item instanceof PianoRoll);
+      return cell.item;
+    });
+  }
+  function capture(current) {
+    const rolls = owners(current).map((roll) => ({
+      notes: roll.getNotes().map(({ start, duration, octave, scaleDegree }) => ({
+        start,
+        duration,
+        octave,
+        scaleDegree,
+      })),
+      noteDetails: roll.getNotes().map((note) => ({
+        noteTemplate: note.getNoteTemplate() || null,
+        fieldValues: note.getFields().map((field) => field.getValue()),
+      })),
+    }));
+    return { rolls, xml: current.saveToString(), launcher: launcherReference(current) };
+  }
+
+  const before = capture(report.value);
+  const note = owners(report.value)[1].getNotes()[move.index];
+  note.setStart(move.start);
+  note.setOctave(move.octave);
+  note.setScaleDegree(move.scaleDegree);
+  const after = capture(report.value);
+  assert.deepEqual(after.rolls[0], before.rolls[0]);
+  assert.deepEqual(after.launcher.slice(0, 2), before.launcher.slice(0, 2));
+  assert.deepEqual(
+    before.launcher.map((clip) => clip.clipId),
+    ['one', 'text', 'two'],
+  );
+  assert.equal(before.launcher[2].events[0].startBeat, 0.5);
+  assert.equal(after.launcher[2].events[0].startBeat, move.start);
+  const reloaded = readProjectXml(after.xml, { kind: 'project', label: 'saved.blue' });
+  assert.ok(reloaded.ok, JSON.stringify(reloaded.diagnostics));
+  const reopened = capture(reloaded.value);
+  assert.deepEqual(reopened, after);
+  return {
+    report: { ok: report.ok, diagnostics: report.diagnostics },
+    pianoRoll: {
+      before,
+      steps: [{ changed: true, ...after }],
+      reopened,
+      diagnostics: reloaded.diagnostics,
+    },
   };
 }
 

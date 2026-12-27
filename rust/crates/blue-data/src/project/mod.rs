@@ -28,8 +28,8 @@ mod clips;
 pub use clips::{
     ClipCheckDiagnostic, ClipCheckKind, ClipLaunchMode, ClipLaunchQuantization, ClipLibrarySource,
     ClipMode, ClipSoundType, ClipsCell, ClipsCellContent, ClipsEdit, ClipsExpected, ClipsPatch,
-    ClipsPlacementPatch, ClipsPlacementPreview, ClipsPlacementRequest, ClipsPlacementRow,
-    ClipsScene, ClipsSlot, ClipsSnapshot, ClipsTrack,
+    ClipsPianoRollPatch, ClipsPlacementPatch, ClipsPlacementPreview, ClipsPlacementRequest,
+    ClipsPlacementRow, ClipsScene, ClipsSlot, ClipsSnapshot, ClipsTrack,
 };
 mod code;
 pub use code::{ProjectCodeField, ProjectCodePatch};
@@ -241,8 +241,8 @@ impl ProjectDocument {
     /// namespace per load (e.g. a UUID). Only missing parameter IDs use it.
     pub fn load_xml(&mut self, xml: &str, label: &str, id_prefix: &str) -> LoadReport {
         let mut issues = vec![];
-        let candidate = BlueData::read(xml, id_prefix, &mut issues).and_then(|project| {
-            let identities = IdentityIndex::build(&project).map_err(identity_issue)?;
+        let candidate = BlueData::read(xml, id_prefix, &mut issues).and_then(|mut project| {
+            let identities = IdentityIndex::build(&mut project).map_err(identity_issue)?;
             let document = editing::document_id(id_prefix).map_err(identity_issue)?;
             Ok((project, identities, document))
         });

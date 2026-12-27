@@ -1,3 +1,4 @@
+mod bins;
 mod clipboard;
 mod field_lane;
 mod field_stepper;

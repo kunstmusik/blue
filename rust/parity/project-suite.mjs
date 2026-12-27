@@ -28,7 +28,12 @@ import { layerCases, layerReference } from './layers21.mjs';
 import { selectionEditCases, selectionReference } from './selections22.mjs';
 import { objectPropertyCases, objectPropertiesReference } from './object-properties23.mjs';
 import { patternGridCases, patternGridReference, verifyPatternGrid } from './pattern-grid24.mjs';
-import { pianoRollCases, pianoRollReference, verifyPianoRoll } from './piano-roll27.mjs';
+import {
+  clipRollReference,
+  pianoRollCases,
+  pianoRollReference,
+  verifyPianoRoll,
+} from './piano-roll27.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import {
@@ -340,6 +345,10 @@ export function projectSuite(matches, prefixes = new Map()) {
       expected.push(
         patternGridReference(name, xml, options.patternGridSteps, options.patternSourceRow),
       );
+    } else if (options?.clipRollMove) {
+      const { clipRollMove } = options;
+      cases.push({ name, xml, edit: {}, prefix: prefixes.get(name) ?? randomUUID(), clipRollMove });
+      expected.push(clipRollReference(name, xml, clipRollMove));
     } else if (options?.pianoRollSteps) {
       cases.push({
         name,
@@ -1453,6 +1462,7 @@ function verifyProjects(host, results, cases, expected) {
     (test) =>
       test.compile ||
       test.patternGridSteps ||
+      test.clipRollMove ||
       test.pianoRollSteps ||
       test.arrangementSteps ||
       test.projectCode ||
