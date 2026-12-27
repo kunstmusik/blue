@@ -54,8 +54,48 @@ pub(in crate::engine) struct Startup {
     owners: Option<Box<LiveMixerRoutingOwners>>,
     mutes: Vec<bool>,
     post_site: usize,
+    // Only the saved shared delay starts outside Master Post. Its site
+    // remains fixed, unlike processors that started on Master.
+    initial_site: usize,
     initial: LiveMixerCandidate,
     delay_layout: Option<(u32, u32)>,
+}
+
+// One or two numeric sources, one enabled Post Send into the sole
+// Subchannel, and no other processor or Send at its Pre site. The graph
+// describes only Sends. The processor token comes from the rack receipt.
+fn saved_delay_site(
+    graph: &LiveMixerRoutingGraph,
+    owners: &LiveMixerRoutingOwners,
+    site: usize,
+) -> bool {
+    let [send] = graph.sends.as_slice() else {
+        return false;
+    };
+    let [target] = owners.controls() else {
+        return false;
+    };
+    if !(3..=4).contains(&graph.strips.len()) || !graph.valid_fixed_layout() {
+        return false;
+    }
+    let sub = graph.strips.len() - 2;
+    site == 2 * sub
+        && graph.strips[sub].role == 1
+        && graph.strips[..sub].iter().all(|s| s.role == 0)
+        && graph.strips[..=sub]
+            .iter()
+            .all(|s| usize::from(s.output) == sub + 1)
+        && graph.chains[..site]
+            .chunks_exact(2)
+            .any(|tap| tap[1] == [send.token])
+        && send.enabled
+        && usize::from(send.destination) == sub
+        && target.kind == DynamicMixerKind::Send
+        && target.token == send.token
+        && target.incarnation == send.incarnation
+        && target.amount == send.amount
+        && !target.owner.is_empty()
+        && !target.parameter_id.is_empty()
 }
 
 impl Startup {
@@ -71,28 +111,43 @@ impl Startup {
         } else {
             graph.valid_fixed_layout()
         };
-        // Exactly one enabled delay or bound gain at startup owns warm token
-        // zero. A fixed or ordinary dynamic rack never opts into relocation.
-        if let Some(position) = owners
-            .as_deref()
-            .and_then(LiveMixerRoutingOwners::warm_placement)
-            && (position != (startup.post_site, 0)
-                || !graph.sends.is_empty()
-                || graph.strips.iter().any(|strip| strip.role == 1)
-                || !matches!(startup.initial().processors.as_slice(), [p]
-                    if p.enabled && (p.stateful.is_some() != p.binding.is_some()))
+        let mut initial_site = startup.post_site;
+        if let Some(owners) = owners.as_deref()
+            && let Some((site, offset)) = owners.warm_placement()
+        {
+            let [processor] = startup.initial().processors.as_slice() else {
+                return Err(EngineError::InvalidInput(
+                    "Invalid retained Mixer processor.".into(),
+                ));
+            };
+            let supported = if site == startup.post_site {
+                graph.sends.is_empty()
+                    && !graph.strips.iter().any(|strip| strip.role == 1)
+                    && (processor.stateful.is_some() != processor.binding.is_some())
+            } else {
+                processor.stateful.is_some()
+                    && processor.binding.is_none()
+                    && !processor.key.is_empty()
+                    && saved_delay_site(graph, owners, site)
+            };
+            if offset != 0
+                || !processor.enabled
+                || !supported
                 || !startup
                     .initial()
-                    .matches_delay_layout(startup.cold_delay_layout()))
-        {
-            return Err(EngineError::InvalidInput(
-                "Invalid retained Mixer processor.".into(),
-            ));
+                    .matches_delay_layout(startup.cold_delay_layout())
+            {
+                return Err(EngineError::InvalidInput(
+                    "Invalid retained Mixer processor.".into(),
+                ));
+            }
+            initial_site = site;
         }
         if cold::placements(owners.as_deref()).is_some_and(|positions| {
             !positions.is_empty() || !startup.initial().processors.is_empty()
         }) || !wire::document_id(document)
             || startup.strip_mutes().len() != graph.strips.len()
+            || startup.is_dynamic() != owners.is_some()
             || !valid
             || startup.post_site != graph.strips.len() * 2 - 1
         {
@@ -108,6 +163,7 @@ impl Startup {
             owners,
             mutes: startup.strip_mutes().to_vec(),
             post_site: startup.post_site,
+            initial_site,
             initial: startup.initial().clone(),
             delay_layout: startup.cold_delay_layout(),
         })
@@ -121,6 +177,7 @@ impl Startup {
             revision: 1,
             mutes: vec![false; graph.strips.len()],
             post_site: graph.strips.len() * 2 - 1,
+            initial_site: graph.strips.len() * 2 - 1,
             graph,
             owners: None,
             controls: None,
@@ -205,7 +262,12 @@ impl Peer<'_> {
             if let (true, Some(snapshot)) = (observed.mixer.ready, observed.mixer.snapshot) {
                 if !observed.mixer.cold
                     || !snapshot.document.is_empty()
-                    || !matches_chains(&snapshot.chains, &startup.graph, startup.post_site, &tokens)
+                    || !matches_chains(
+                        &snapshot.chains,
+                        &startup.graph,
+                        startup.initial_site,
+                        &tokens,
+                    )
                     || f64::from(snapshot.rate) != state.sample_rate
                     || state.ksmps == 0
                 {
@@ -246,6 +308,11 @@ impl Peer<'_> {
                     );
                     returns.bind_returns(owners.fresh_returns());
                 }
+                let route_automation = if startup.initial_site != startup.post_site {
+                    crate::engine::unix::automation::RouteAutomation::Unavailable
+                } else {
+                    route_automation
+                };
                 self.routing = Some(Session {
                     scoped_numeric,
                     audible: startup.graph.clone(),
@@ -508,6 +575,23 @@ impl Session {
             .and_then(LiveMixerRoutingOwners::warm_placement);
         if placement.is_some() != confirmed.is_some() || (gates_only && placement != confirmed) {
             return Err(DeliveryError::Unsupported);
+        }
+        // A saved delay can drain after its Send moves to Master. Do not
+        // repurpose its site, the Send, or a compiled source during this pass.
+        if self.startup.initial_site != self.startup.post_site {
+            let expected = Some((self.startup.initial_site, 0));
+            if confirmed != expected
+                || placement != expected
+                || !self.accepts(&graph)
+                || graph.chains != self.startup.graph.chains
+                || graph
+                    .strips
+                    .iter()
+                    .zip(&self.startup.graph.strips)
+                    .any(|(now, old)| now.output != old.output)
+            {
+                return Err(DeliveryError::Unsupported);
+            }
         }
         // Master Post carries the entire ordinary rack. Leaving it or
         // returning to it is only a move of the original, sounding token.
@@ -1308,6 +1392,92 @@ mod tests {
         }
         graph.chains[14].push(0);
         assert!(warm_row(&graph, 14, 0, &[0]).is_err());
+    }
+
+    #[test]
+    fn a_saved_delay_receipt_needs_the_original_site_and_the_complete_send_row() {
+        let strip = |slot, role, output| LiveMixerRouteStrip {
+            slot,
+            role,
+            output,
+            incarnation: 1,
+            level_db: 0.,
+            pan: 0.,
+            gate: 1.,
+        };
+        let mut graph = LiveMixerRoutingGraph {
+            ingress_epoch: 1,
+            strips: vec![strip(0, 0, 2), strip(1, 1, 2), strip(2, 2, u16::MAX)],
+            sends: vec![LiveMixerRouteSend {
+                token: 1024,
+                destination: 1,
+                incarnation: 1,
+                enabled: true,
+                amount: 0.5,
+                gate: 1.,
+            }],
+            chains: vec![vec![]; 512],
+        };
+        graph.chains[1].push(1024);
+        assert!(graph.valid_fixed_layout());
+        let mut rows = graph.chains.clone();
+        rows[2] = warm_row(&graph, 2, 0, &[0]).unwrap();
+        assert!(matches_chains(&rows, &graph, 2, &[0]));
+        assert!(!matches_chains(&rows, &graph, 5, &[0]));
+        assert!(!matches_chains(&rows, &graph, 2, &[wire::BYPASS]));
+
+        // An uncertain retarget cannot be acknowledged by a receipt
+        // that moves the delay to Master or loses the saved Send.
+        graph.sends[0].destination = 2;
+        let fence = wire::Fence {
+            document: "delay",
+            generation: 7,
+            request: 2,
+            base: 0,
+            desired: 4,
+        };
+        let recovered = |chains| {
+            let observed = Status {
+                epoch: 1,
+                limits: Limits {
+                    entries: 2048,
+                    strips: 256,
+                    sends: 1024,
+                },
+                mixer: wire::Status {
+                    max_entries: 2048,
+                    ready: true,
+                    cold: true,
+                    scoped_numeric: false,
+                    generation: 7,
+                    audible: 1,
+                    snapshot: Some(wire::Snapshot {
+                        rate: 48000,
+                        document: "delay",
+                        chains,
+                        applied: wire::Applied {
+                            request: 2,
+                            desired: 4,
+                            frame: 6400,
+                            order: 0,
+                        },
+                    }),
+                },
+                strips: graph.strips.clone(),
+                sends: graph.sends.clone(),
+            };
+            exact_snapshot(observed, &fence, &graph, 48000, &rows)
+        };
+        assert!(recovered(rows.clone()).is_some());
+        let mut wrong = rows.clone();
+        wrong.swap(2, 5);
+        assert!(recovered(wrong).is_none());
+        let mut wrong = rows.clone();
+        wrong[1].clear();
+        assert!(recovered(wrong).is_none());
+        let mut wrong = rows.clone();
+        wrong[2][0] = wire::BYPASS;
+        assert!(recovered(wrong).is_none());
     }
 
     #[test]

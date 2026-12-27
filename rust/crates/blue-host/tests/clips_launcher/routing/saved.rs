@@ -1,6 +1,7 @@
 use super::*;
 
 mod automated;
+mod delay;
 
 // Use different non-unity gains on the source and Subchannel. A single
 // capture window then distinguishes Pre from Post and catches a double fader.
