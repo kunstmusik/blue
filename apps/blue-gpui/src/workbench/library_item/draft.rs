@@ -1,5 +1,6 @@
 //! A library draft owns only detached buffers. A hidden dirty item keeps its
 //! baseline and typed values, never a GPUI input tied to an obsolete window.
+mod private;
 use super::{Content, Item, Origin, publish::ConflictKind};
 use crate::csound::{self, completion};
 use blue_data::project::{
@@ -15,6 +16,8 @@ use gpui_kit::{
     },
     *,
 };
+pub(super) use private::Private;
+use private::Snapshot;
 use std::sync::Arc;
 
 pub(super) struct Model {
@@ -25,6 +28,7 @@ pub(super) struct Model {
 pub(super) struct Parked {
     pub content: Content,
     values: Values,
+    private: Snapshot,
     index: usize,
     roll: Option<ResourcePianoRoll>,
     roll_view: Option<super::roll_ui::RollView>,
@@ -39,9 +43,11 @@ pub(super) type Values = Vec<(Key, String)>;
 pub(super) struct Submission {
     pub(super) fields: Values,
     roll: Option<(String, u32)>,
+    private: Snapshot,
 }
 
 pub(super) struct Draft {
+    pub private: Option<Private>,
     pub roll: Option<ResourcePianoRoll>,
     pub roll_view: Option<super::roll_ui::RollView>,
     pub kind: LibraryType,
@@ -59,6 +65,7 @@ impl Draft {
     fn new(
         model: &Model,
         values: Values,
+        snapshot: Snapshot,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Item>,
@@ -66,6 +73,12 @@ impl Draft {
         let mut short = Vec::new();
         let mut long = Vec::new();
         let mut subscriptions = Vec::new();
+        let private = model
+            .node
+            .as_ref()
+            .filter(|node| node.library_type == LibraryType::Instrument)
+            .and_then(|_| model.resource.bsb_opcodes())
+            .map(|opcodes| Private::new(opcodes, snapshot, &mut subscriptions, window, cx));
         let baseline = model
             .resource
             .editor_fields()
@@ -95,10 +108,11 @@ impl Draft {
             } else if key.is_multiline() {
                 let item = cx.weak_entity();
                 let recursive = *key == Key::Code
-                    && model
-                        .node
-                        .as_ref()
-                        .is_some_and(|node| node.library_type == LibraryType::Udo);
+                    && (private.is_some()
+                        || model
+                            .node
+                            .as_ref()
+                            .is_some_and(|node| node.library_type == LibraryType::Udo));
                 let editor = cx.new(|cx| {
                     let mut editor = EditorState::new(window, cx)
                         .line_number(true)
@@ -139,6 +153,7 @@ impl Draft {
             }
         }
         Self {
+            private,
             roll: None,
             roll_view: None,
             kind: model
@@ -171,10 +186,29 @@ impl Draft {
                     .find(|(_, input)| input.read(cx).is_composing())
                     .map(|(_, input)| input.focus_handle(cx))
             })
+            .or_else(|| self.private.as_ref()?.composition_focus(cx))
+    }
+
+    fn private_snapshot(&self, cx: &App) -> Snapshot {
+        self.private
+            .as_ref()
+            .map(|p| p.snapshot(cx))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn private_edits(
+        &self,
+        submitted: &Submission,
+    ) -> Vec<blue_data::project::ResourceOpcodeEdit> {
+        self.private
+            .as_ref()
+            .map(|p| p.edits(&submitted.private))
+            .unwrap_or_default()
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.composing(cx)
+            || self.private.as_ref().is_some_and(|p| p.dirty(cx))
             || self.roll.as_ref().is_some_and(ResourcePianoRoll::dirty)
             || self.baseline.iter().any(|(key, v)| {
                 if *key == Key::SoundRepeat && !self.repeat_active(cx) {
@@ -232,6 +266,7 @@ impl Draft {
     pub(super) fn submission(&self, cx: &App) -> Submission {
         Submission {
             fields: self.values(cx),
+            private: self.private_snapshot(cx),
             roll: self
                 .roll
                 .as_ref()
@@ -249,7 +284,7 @@ fn bool_text(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-fn style_value(style: ProjectOpcodeStyle) -> &'static str {
+pub(super) fn style_value(style: ProjectOpcodeStyle) -> &'static str {
     match style {
         ProjectOpcodeStyle::Classic => "CLASSIC",
         ProjectOpcodeStyle::Modern => "MODERN",
@@ -300,7 +335,14 @@ impl Item {
                     .into_iter()
                     .map(|field| (field.key, field.value))
                     .collect();
-                self.draft = Some(Draft::new(model, values, draft.index, window, cx));
+                self.draft = Some(Draft::new(
+                    model,
+                    values,
+                    Snapshot::default(),
+                    draft.index,
+                    window,
+                    cx,
+                ));
                 self.invalidate();
                 self.notice = None;
             }
@@ -316,14 +358,21 @@ impl Item {
         cx: &App,
     ) -> Option<Vec<completion::Definition>> {
         let draft = self.draft.as_ref()?;
-        let (key, editor) = draft.long.get(draft.index)?;
-        if self.busy
-            || draft.host != window.window_handle()
-            || !self.active_udo_editor(cx)
-            || *key != Key::Code
-            || editor.entity_id() != source
-        {
+        if self.busy || draft.host != window.window_handle() || !self.active_udo_editor(cx) {
             return None;
+        }
+        if let Some(private) = &draft.private
+            && draft.index == draft.long.len()
+        {
+            return (!private.comments && private.editor()?.entity_id() == source)
+                .then(|| private.scope());
+        }
+        let (key, editor) = draft.long.get(draft.index)?;
+        if *key != Key::Code || editor.entity_id() != source {
+            return None;
+        }
+        if let Some(private) = &draft.private {
+            return Some(private.scope());
         }
         // The active library draft supplies its own signature for recursion.
         // It never borrows the open project's opcode list.
@@ -345,9 +394,13 @@ impl Item {
             return false;
         };
         let owner = owner.read(cx);
-        owner
-            .library_panels()
-            .is_some_and(|panels| owner.active_panel(panels.item_id, cx))
+        owner.library_panels().is_some_and(|panels| {
+            owner.active_panel(panels.item_id, cx)
+                && self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| owner.panel_window(panels.item_id, cx) == draft.host)
+        })
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {
@@ -481,6 +534,7 @@ impl Item {
             self.parked.push(Parked {
                 content,
                 values: draft.values(cx),
+                private: draft.private_snapshot(cx),
                 index: draft.index,
                 roll: draft.roll,
                 roll_view: draft.roll_view,
@@ -564,12 +618,22 @@ impl Item {
 
     pub(super) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.draft
+            && !self.busy
+            && d.host == window.window_handle()
             && !d.composing(cx)
-            && index <= d.long.len() + usize::from(d.roll.is_some())
+            && index <= d.long.len() + usize::from(d.roll.is_some() || d.private.is_some())
             && index != d.index
         {
             d.index = index;
-            if d.roll.is_some() {
+            if let Some(private) = &d.private {
+                let focus = if index == d.long.len() {
+                    private.editor().map(|e| e.focus_handle(cx))
+                } else {
+                    d.long.get(index).map(|(_, e)| e.focus_handle(cx))
+                };
+                self.invalidate();
+                window.focus(&focus.unwrap_or_else(|| self.focus.clone()), cx);
+            } else if d.roll.is_some() {
                 self.invalidate();
                 self.sync_roll_ui(window, cx);
                 if let Some(focus) = self.roll_focus(window, cx) {
@@ -613,6 +677,7 @@ impl Item {
                 values,
                 index,
                 roll,
+                private: Snapshot::default(),
                 roll_view: None,
                 conflict: None,
             },
@@ -628,6 +693,7 @@ impl Item {
             index,
             roll,
             roll_view,
+            private,
             conflict,
         } = parked;
         let focused = self
@@ -635,8 +701,9 @@ impl Item {
             .is_some_and(|editor| editor.read(cx).focus_handle().is_focused(window));
         self.cancel_roll_ui(cx);
         self.draft = content.model.as_ref().map(|m| {
-            let mut draft = Draft::new(m, values, index, window, cx);
-            draft.index = index.min(draft.long.len() + usize::from(roll.is_some()));
+            let mut draft = Draft::new(m, values, private, index, window, cx);
+            draft.index = index
+                .min(draft.long.len() + usize::from(roll.is_some() || draft.private.is_some()));
             draft.roll = roll;
             draft.roll_view = roll_view;
             draft
@@ -676,6 +743,7 @@ impl Item {
             let state = Parked {
                 content,
                 values,
+                private: draft.private_snapshot(cx),
                 index: draft.index,
                 roll: draft.roll,
                 roll_view: view.or(draft.roll_view),

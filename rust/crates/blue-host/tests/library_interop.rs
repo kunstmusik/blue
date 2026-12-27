@@ -51,7 +51,20 @@ fn check_instrument(client: &mut Client, index: u64, name: &str, search: &str) -
     let payload = client.get_item_payload(&node.id).unwrap();
     assert_eq!(node.display_name, name);
     assert_eq!(node.search_name, search);
-    assert_eq!(payload, bsb(index, &node.id));
+    let expected = bsb(index, &node.id);
+    assert_eq!(
+        payload.raw_hash,
+        expected.raw_hash,
+        "revision {} raw hash",
+        index + 1
+    );
+    assert_eq!(
+        payload.canonical_content_hash,
+        expected.canonical_content_hash,
+        "revision {} canonical hash",
+        index + 1
+    );
+    assert_eq!(payload, expected);
     node.id.clone()
 }
 
@@ -258,5 +271,81 @@ fn edit_electron_piano_roll() {
         .update_item(&id, node.revision, &node.display_name, &xml)
         .unwrap();
     assert_eq!(saved.revision, node.revision + 1);
+    client.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn edit_library_voice() {
+    use blue_data::project::{
+        ResourceFieldKey, ResourceOpcodeEdit, ResourceOrigin, ResourceSource, read_resource_xml,
+    };
+
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 1);
+    let name = "Nested Synth";
+    let id = check_instrument(&mut client, 0, name, "nested synth");
+    let source = ResourceSource {
+        kind: ResourceKind::Instrument,
+        origin: ResourceOrigin::Library,
+        label: name.into(),
+        id_prefix: "library".into(),
+    };
+    let edit = |xml: &str, fields: &[(ResourceFieldKey, String)], factor, comments: &str| {
+        let resource = read_resource_xml(xml, &source).value.unwrap();
+        let [target] = <[_; 1]>::try_from(resource.bsb_opcodes().unwrap()).unwrap();
+        let change = ResourceOpcodeEdit {
+            target,
+            code: format!(
+                "kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * {factor}\nxout aSig"
+            ),
+            comments: comments.into(),
+        };
+        let xml = resource.edited_xml_with_opcodes(fields, &[change]).unwrap();
+        assert_eq!(
+            read_resource_xml(&xml, &source).value.unwrap().save_xml(),
+            xml
+        );
+        xml
+    };
+    let original = client.get_item_payload(&id).unwrap();
+    let fields = [(ResourceFieldKey::Comments, "Library voice".into())];
+    let combined = edit(&original.payload_xml, &fields, 3, "Third harmonic");
+    let broken = combined.replace("</instrument>", "");
+    assert!(matches!(
+        client.update_item(&id, 1, "broken", &broken),
+        Err(Error::Rejected(_))
+    ));
+    assert_eq!(client.get_snapshot().unwrap().content_revision, 1);
+    assert_eq!(check_instrument(&mut client, 0, name, "nested synth"), id);
+
+    let saved = client.update_item(&id, 1, name, &combined).unwrap();
+    assert_eq!(saved, client.get_node(&id).unwrap());
+    assert_eq!(client.get_snapshot().unwrap().content_revision, 2);
+    assert_eq!(check_instrument(&mut client, 1, name, "nested synth"), id);
+    let stored = client.get_item_payload(&id).unwrap();
+    let private = edit(&stored.payload_xml, &[], 4, "Fourth harmonic");
+    assert!(matches!(
+        client.update_item(&id, 1, "stale", &private),
+        Err(Error::Rejected(message)) if message == "Stale revision"
+    ));
+    assert_eq!(client.get_snapshot().unwrap().content_revision, 2);
+    assert_eq!(client.get_item_payload(&id).unwrap(), stored);
+
+    // Discard the response and reconcile by reopening, never by retrying the write.
+    drop(client.update_item(&id, saved.revision, name, &private));
+    client.close().unwrap();
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 3);
+    assert_eq!(check_instrument(&mut client, 2, name, "nested synth"), id);
+    client.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
+fn reopen_library_voice() {
+    let (mut client, snapshot) = Client::open(&profile(), Arc::default()).unwrap();
+    assert_eq!(snapshot.content_revision, 4);
+    check_instrument(&mut client, 3, "Nested Synth", "nested synth");
     client.close().unwrap();
 }

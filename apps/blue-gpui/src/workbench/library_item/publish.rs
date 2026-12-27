@@ -67,6 +67,10 @@ impl Item {
         }
         let submitted = draft.submission(cx);
         let edits = submitted.fields.clone();
+        let private_edits = draft.private_edits(&submitted);
+        // A private address is meaningful only against this exact payload.
+        // Recheck bytes as well as revision before a user-initiated retry.
+        let private_original = draft.private.as_ref().map(|_| content.xml.clone());
         let baseline = model.resource.clone();
         let submitted_model = Arc::clone(&baseline);
         // Capture the exact note + scalar candidate, never a clone of the
@@ -132,9 +136,15 @@ impl Item {
                 }
                 return Ok(latest);
             }
+            let instrument = private_original.is_some();
             let (xml, original) = match roll_xml {
                 Some((xml, original)) => (xml, Some(original)),
-                None => (baseline.edited_xml(&edits).map_err(Error::Rejected)?, None),
+                None => (
+                    baseline
+                        .edited_xml_with_opcodes(&edits, &private_edits)
+                        .map_err(Error::Rejected)?,
+                    private_original,
+                ),
             };
             let load = read_resource_xml(
                 &xml,
@@ -148,7 +158,7 @@ impl Item {
             let resource = load
                 .value
                 .ok_or_else(|| Error::Rejected("Invalid library resource.".into()))?;
-            if original.is_some() && resource.save_xml() != xml {
+            if original.is_some() && !instrument && resource.save_xml() != xml {
                 return Err(Error::Rejected(
                     "The Piano Roll changed on XML reload.".into(),
                 ));
@@ -166,7 +176,12 @@ impl Item {
                 {
                     return Err(Error::Rejected("Stale revision".into()));
                 }
-                equivalent = xml == baseline.save_xml();
+                equivalent = if instrument {
+                    // The editor writer preserves tiny authored fonts.
+                    xml == baseline.edited_xml(&[]).map_err(Error::Rejected)?
+                } else {
+                    xml == baseline.save_xml()
+                };
             }
             let saved = if equivalent {
                 // Equivalent scalar text (e.g. 4.0) is a local reset.
@@ -233,11 +248,12 @@ impl Item {
                                 // model and submission. Accept that save in its new frame,
                                 // but only the original request can continue a close.
                                 let same_request = item.request == request;
+                                let structured = draft.roll.is_some() || draft.private.is_some();
                                 let same_model = item.content.as_ref().and_then(|c| c.model.as_ref())
                                     .is_some_and(|m| Arc::ptr_eq(&submitted_model, &m.resource));
                                 let unchanged = current == submitted && !draft.composing(cx);
                                 let acknowledged_mount = unchanged && same_request;
-                                if !reload && saved.origin == origin && draft.roll.is_some() {
+                                if !reload && saved.origin == origin && structured {
                                     if unchanged && same_model {
                                         item.rebind_fields(Vec::new(), window, cx);
                                     } else {
@@ -247,7 +263,7 @@ impl Item {
                                     return acknowledged_mount.then_some(item.request);
                                 }
                                 if (reload && !acknowledged_mount)
-                                    || (draft.roll.is_some() && (!unchanged || !same_model)) {
+                                    || (structured && (!unchanged || !same_model)) {
                                     item.notice = Some(
                                         "The editor changed during the library request. Your draft is still open."
                                             .into(),
@@ -265,7 +281,31 @@ impl Item {
                                     current.fields
                                 };
                                 item.notice = None;
+                                // A successful body edit cannot change declaration order.
+                                // A reload from another writer can, so reset its selection.
+                                let selection = draft.private.as_ref().map(|p| {
+                                    // A successful Save replaces the immutable resource. Only
+                                    // restore a caret still owned by the visible editor.
+                                    let caret = p.editor().filter(|editor| {
+                                        visible && window.is_window_active()
+                                            && editor.focus_handle(cx).is_focused(window)
+                                    }).map(|editor| editor.read(cx).selected_range());
+                                    (p.selected, p.comments, p.viewport.clone(), caret)
+                                });
                                 item.mount(saved, remaining, index, window, cx);
+                                if !reload && let Some((selected, comments, viewport, caret)) = selection
+                                    && let Some(private) = item.draft.as_mut().and_then(|d| d.private.as_mut())
+                                    && selected < private.rows.len()
+                                {
+                                    private.selected = selected;
+                                    private.comments = comments;
+                                    private.scroll.scroll_to_item(selected);
+                                    private.viewport = viewport;
+                                    if let Some(range) = caret && let Some(editor) = private.editor() {
+                                        editor.update(cx, |state, cx| state.set_selected_range(range, cx));
+                                        window.focus(&editor.focus_handle(cx), cx);
+                                    }
+                                }
                                 if acknowledged_mount { acknowledged = Some(item.request); }
                             }
                             Err(error) => {

@@ -1,7 +1,8 @@
 use blue_data::project::{
     ArrangementEdit, BsbEdit, BsbInterface, BsbKind, BsbWidget, EditError, InstrumentClipboard,
-    MixerEdit, MixerTap, ProjectDocument, ProjectOpcodeEdit, ProjectOperation, ResourceKind,
-    ResourceOrigin, ResourceSource, read_resource_xml,
+    MixerEdit, MixerTap, ProjectDocument, ProjectOpcodeEdit, ProjectOperation, Resource,
+    ResourceFieldKey, ResourceKind, ResourceOpcodeEdit, ResourceOrigin, ResourceSource,
+    read_resource_xml,
 };
 
 const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
@@ -31,7 +32,7 @@ fn save(document: &ProjectDocument) -> String {
     document.project().unwrap().checked_save_xml().unwrap()
 }
 
-fn standalone(kind: ResourceKind, xml: &str) {
+fn standalone(kind: ResourceKind, xml: &str) -> Resource {
     let loaded = read_resource_xml(
         xml,
         &ResourceSource {
@@ -42,6 +43,7 @@ fn standalone(kind: ResourceKind, xml: &str) {
         },
     );
     assert!(loaded.report.ok, "{:?}", loaded.report);
+    loaded.value.unwrap()
 }
 
 #[test]
@@ -711,6 +713,256 @@ fn structured_bsb_library_instrument_rejects_malformed_xml() {
     );
     assert!(InstrumentClipboard::from_library_xml(&malformed).is_err());
     assert!(InstrumentClipboard::from_library_xml("<instrument><broken").is_err());
+}
+
+// Phase 254a extends the Blue-authored Phase 161 Nested Synth study above.
+// The overload, exact duplicate and enabled curve are synthetic test data.
+// No new files, imported projects, external code or executable scripts.
+#[test]
+fn detached_bsb_selects_duplicate_occurrences_and_keeps_unedited_data() {
+    let xml = nested_bsb_library_xml();
+    let classic = extract_block(&xml, "<udo>", "</udo>");
+    let modern = r#"<udo><style>MODERN</style><opcodeName>VoiceTone</opcodeName>
+        <inputArguments>kFreq</inputArguments><outTypes>k</outTypes>
+        <codeBody>xout kFreq</codeBody><comments>Local voice oscillator</comments></udo>"#;
+    let xml = xml
+        .replace("</opcodeList>", &format!("{classic}{modern}</opcodeList>"))
+        .replace(
+            "<groupName>Controls</groupName>",
+            r#"<groupName>Controls</groupName>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" version="2" uniqueId="small">
+            <label>Quiet</label><font><name>Roboto</name><size>0.25</size><style>2</style></font>
+          </bsbObject>"#,
+        )
+        .replacen(
+            r#"automationEnabled="false"/>"#,
+            r#"automationEnabled="true">
+          <line version="2" min="200" max="1000" bdresolution="-1">
+            <linePoint x="0" y="440"/><linePoint x="2" y="660"/>
+          </line></parameter>"#,
+            1,
+        );
+    let original = standalone(ResourceKind::Instrument, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    for token in [
+        "<size>0.25</size>",
+        "lib-param-freq",
+        "id:opt-fifth",
+        r#"automationEnabled="true""#,
+        r#"y="660"#,
+    ] {
+        assert!(before.contains(token), "{token} missing in {before}");
+    }
+    let targets = original.bsb_opcodes().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert_eq!(targets[0].definition(), targets[1].definition());
+    let mut expected = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        assert_eq!(target.index(), index);
+        expected.push(target.definition().clone());
+    }
+    let mut second = ResourceOpcodeEdit {
+        target: targets[1].clone(),
+        code: expected[1].code.clone(),
+        comments: expected[1].comments.clone(),
+    };
+    assert_eq!(
+        original
+            .edited_xml_with_opcodes(&[], std::slice::from_ref(&second))
+            .unwrap(),
+        before
+    );
+    second.code = format!(" \t; <&>\r\n{NESTED_BSB_VOICE_EDITED}\n ");
+    second.comments = "  Second <&>\r\n\t".into();
+    let third = ResourceOpcodeEdit {
+        target: targets[2].clone(),
+        code: "xout kFreq * 3".into(),
+        comments: String::new(),
+    };
+    expected[1].code.clone_from(&second.code);
+    expected[1].comments.clone_from(&second.comments);
+    expected[2].code.clone_from(&third.code);
+    expected[2].comments.clear();
+    let edited = original
+        .clone()
+        .edited_xml_with_opcodes(
+            &[(ResourceFieldKey::Comments, "Instrument comment".into())],
+            &[third, second],
+        )
+        .unwrap();
+    let reopened = standalone(ResourceKind::Instrument, &edited);
+    let actual: Vec<_> = reopened
+        .bsb_opcodes()
+        .unwrap()
+        .iter()
+        .map(|target| target.definition().clone())
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(edited.contains("<comment>Instrument comment</comment>"));
+    assert_eq!(
+        edited.split_once("<opcodeList>").unwrap().0,
+        before
+            .replace("Structured library fixture", "Instrument comment")
+            .split_once("<opcodeList>")
+            .unwrap()
+            .0
+    );
+    assert_eq!(reopened.edited_xml(&[]).unwrap(), edited);
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+}
+
+#[test]
+fn detached_bsb_rejects_stale_repeated_and_invalid_edits_atomically() {
+    let xml = nested_bsb_library_xml().replace(
+        "</opcodeList>",
+        "<udo><opcodeName>Legacy</opcodeName><inTypes>?</inTypes></udo></opcodeList>",
+    );
+    let original = standalone(ResourceKind::Instrument, &xml);
+    let before = original.edited_xml(&[]).unwrap();
+    let targets = original.bsb_opcodes().unwrap();
+    let edit = ResourceOpcodeEdit {
+        target: targets[0].clone(),
+        code: NESTED_BSB_VOICE_EDITED.into(),
+        comments: "Revised".into(),
+    };
+    let root = [(ResourceFieldKey::Name, "New name".into())];
+    let one = std::slice::from_ref(&edit);
+    let valid = original.edited_xml_with_opcodes(&root, one).unwrap();
+    assert!(valid.contains("<inTypes>?</inTypes>"));
+    let empty = standalone(
+        ResourceKind::Instrument,
+        r#"<instrument type="blue.orchestra.BlueSynthBuilder"/>"#,
+    );
+    assert!(empty.bsb_opcodes().unwrap().is_empty());
+    let generic = standalone(
+        ResourceKind::Instrument,
+        &format!(r#"<instrument type="blue.orchestra.GenericInstrument">{UDO}</instrument>"#),
+    );
+    assert!(generic.bsb_opcodes().is_none());
+    for wrong in [
+        empty,
+        generic,
+        standalone(ResourceKind::Instrument, &xml),
+        standalone(ResourceKind::Instrument, &valid),
+    ] {
+        assert!(wrong.edited_xml_with_opcodes(&root, one).is_err());
+    }
+    let legacy = ResourceOpcodeEdit {
+        target: targets[1].clone(),
+        ..edit.clone()
+    };
+    for bad in [legacy, edit.clone()] {
+        assert!(
+            original
+                .edited_xml_with_opcodes(&root, &[edit.clone(), bad])
+                .is_err()
+        );
+    }
+    for bad in [
+        ResourceOpcodeEdit {
+            code: "bad\0".into(),
+            ..edit.clone()
+        },
+        ResourceOpcodeEdit {
+            comments: "\u{1}".into(),
+            ..edit.clone()
+        },
+    ] {
+        assert!(original.edited_xml_with_opcodes(&root, &[bad]).is_err());
+    }
+    for bad in [
+        (ResourceFieldKey::Name, "\0".into()),
+        (ResourceFieldKey::UdoInputs, "k".into()),
+    ] {
+        assert!(original.edited_xml_with_opcodes(&[bad], one).is_err());
+    }
+    assert_eq!(original.edited_xml(&[]).unwrap(), before);
+}
+
+#[test]
+fn detached_bsb_transfer_keeps_the_previous_voice_through_replay_and_reload() {
+    let library = standalone(ResourceKind::Instrument, &nested_bsb_library_xml());
+    let original = library.edited_xml(&[]).unwrap();
+    let mut document = load(&STUDY.replace(
+        "<score>i1 0 0.5</score>",
+        "<score>i2 0.25 0.5\ni3 1 0.5</score>",
+    ));
+    let paste = |document: &mut ProjectDocument, xml: &str| {
+        let insert_after = Some(document.instrument_targets().last().unwrap().id.clone());
+        let clipboard = InstrumentClipboard::from_library_xml(xml).unwrap();
+        document
+            .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+                ArrangementEdit::Paste {
+                    insert_after,
+                    clipboard,
+                },
+            )))
+            .unwrap()
+            .unwrap()
+    };
+    paste(&mut document, &original);
+    let one = save(&document);
+    let edited = library
+        .edited_xml_with_opcodes(
+            &[],
+            &[ResourceOpcodeEdit {
+                target: library.bsb_opcodes().unwrap().remove(0),
+                code: NESTED_BSB_VOICE_EDITED.into(),
+                comments: "New voice".into(),
+            }],
+        )
+        .unwrap();
+    let saved = standalone(ResourceKind::Instrument, &edited);
+    assert_eq!(saved.edited_xml(&[]).unwrap(), edited);
+    assert_eq!(save(&document), one);
+    let transfer = paste(&mut document, &edited);
+    let two = save(&document);
+    let redo = document.replay(&transfer.inverse).unwrap();
+    assert_eq!(save(&document), one);
+    assert_eq!(saved.edited_xml(&[]).unwrap(), edited);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&document), two);
+
+    let mut reopened = load(&two);
+    let first = reopened.instrument_targets()[1].id.clone();
+    let second = reopened.instrument_targets()[2].id.clone();
+    let (old_ids, ..) = nested_bsb_state(&reopened.bsb_interface(&first).unwrap());
+    let (new_ids, ..) = nested_bsb_state(&reopened.bsb_interface(&second).unwrap());
+    assert!(new_ids.iter().all(|id| !old_ids.contains(id)));
+    reopened
+        .submit(ProjectOperation::Arrangement(reopened.arrangement_patch(
+            ArrangementEdit::Bsb {
+                target: second.clone(),
+                edit: BsbEdit::Recall {
+                    preset: "preset-high".into(),
+                },
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        nested_bsb_state(&reopened.bsb_interface(&first).unwrap()),
+        (old_ids, 440.0, 0, 0.12)
+    );
+    assert_eq!(
+        nested_bsb_state(&reopened.bsb_interface(&second).unwrap()),
+        (new_ids, 300.0, 1, 0.16)
+    );
+    for csd in [
+        reopened.to_disk_csd().unwrap(),
+        reopened.to_realtime_playback_csd().unwrap().csd_text,
+    ] {
+        let old = extract_block(&csd, "opcode VoiceTone,a,kik", "endop");
+        let new = extract_block(&csd, "opcode uniqueUDO0,a,kik", "endop");
+        assert!(old.contains("poscil kAmp, kFreq * iMult\n"));
+        assert!(new.contains("poscil kAmp, kFreq * iMult * 2"));
+        assert!(
+            extract_block(&csd, "instr 2\t;Nested Synth", "endin").contains("aTone VoiceTone ")
+        );
+        assert!(
+            extract_block(&csd, "instr 3\t;Nested Synth", "endin").contains("aTone uniqueUDO0 ")
+        );
+    }
 }
 
 #[test]

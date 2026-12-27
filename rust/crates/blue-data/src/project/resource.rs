@@ -10,7 +10,7 @@ mod editing;
 mod piano_roll;
 mod preview;
 mod sound_editing;
-pub use editing::{ResourceField, ResourceFieldKey};
+pub use editing::{ResourceField, ResourceFieldKey, ResourceOpcode, ResourceOpcodeEdit};
 pub use piano_roll::ResourcePianoRoll;
 pub use preview::ResourcePreview;
 
@@ -52,7 +52,7 @@ struct SoundContext {
 
 #[derive(Clone, Debug)]
 enum Payload {
-    Instrument(Box<GenericInstrument>),
+    Instrument(std::sync::Arc<GenericInstrument>),
     Effect(Box<Effect>),
     Sound(Box<Object>, Option<Box<SoundContext>>),
     Udo(Opcode),
@@ -182,11 +182,9 @@ impl Resource {
             ));
         }
         Ok(Self(match source.kind {
-            ResourceKind::Instrument => Payload::Instrument(Box::new(GenericInstrument::read(
-                &node,
-                warnings,
-                &source.id_prefix,
-            )?)),
+            ResourceKind::Instrument => Payload::Instrument(std::sync::Arc::new(
+                GenericInstrument::read(&node, warnings, &source.id_prefix)?,
+            )),
             ResourceKind::Effect => {
                 Payload::Effect(Box::new(Effect::read(&node, warnings, &source.id_prefix)?))
             }

@@ -11,7 +11,7 @@ pub(super) use names::{InactiveSpan, active_code, active_code_with_spans, apply_
 mod references;
 mod signatures;
 use super::{
-    BlueData,
+    BlueData, EditError,
     instrument::Arrangement,
     xml::{Element, Issue, Result, Writer},
 };
@@ -67,6 +67,38 @@ pub(super) struct Opcode {
 }
 
 impl OpcodeList {
+    pub(super) fn definitions(&self) -> impl Iterator<Item = OpcodeDefinition> + '_ {
+        self.0.iter().cloned().map(OpcodeDefinition::from)
+    }
+
+    /// Edit only the selected body on a detached candidate. Retain the original
+    /// header spelling even for historical declarations with display aliases.
+    pub(super) fn edit_body(
+        &mut self,
+        index: usize,
+        expected: &OpcodeDefinition,
+        code: &str,
+        comments: &str,
+    ) -> std::result::Result<(), EditError> {
+        let opcode = self
+            .0
+            .get_mut(index)
+            .ok_or(EditError::MissingInstrumentOpcodeTarget)?;
+        let mut candidate = OpcodeDefinition::from(opcode.clone());
+        if &candidate != expected {
+            return Err(EditError::InvalidInstrumentOpcodeTarget);
+        }
+        if candidate.code == code && candidate.comments == comments {
+            return Ok(());
+        }
+        candidate.code = code.into();
+        candidate.comments = comments.into();
+        candidate.validate()?;
+        opcode.code = candidate.code;
+        opcode.comments = candidate.comments;
+        Ok(())
+    }
+
     pub(super) fn generated(name: &str, outputs: &str, inputs: &str, code: String) -> Self {
         Self(vec![Opcode {
             modern: false,

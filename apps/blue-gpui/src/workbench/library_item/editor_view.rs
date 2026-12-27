@@ -1,4 +1,5 @@
 //! Presentation for the active detached library draft.
+mod private_view;
 use super::{Content, Item, draft::Draft};
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
@@ -11,7 +12,7 @@ use gpui_kit::{
         Icon, IconName,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::{Editor, GutterStyle, Textarea},
+        input::{self, Editor, GutterStyle, Textarea},
         menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -77,6 +78,7 @@ impl Item {
                     .iter()
                     .map(|(key, _)| (field_id(*key), tab_label(content, draft.kind, *key))),
             )
+            .chain(draft.private.as_ref().map(|_| ("udo", "UDO")))
             .chain(xml.map(|_| ("xml", "XML")));
         let source = source_index
             .and_then(|index| draft.long.get(index))
@@ -89,8 +91,10 @@ impl Item {
                 )
             })
             .or_else(|| {
-                xml.filter(|_| source_index == Some(draft.long.len()))
-                    .map(|editor| ("xml", "XML", editor, true))
+                xml.filter(|_| {
+                    source_index == Some(draft.long.len() + usize::from(draft.private.is_some()))
+                })
+                .map(|editor| ("xml", "XML", editor, true))
             });
         let text = div()
             .debug_selector(|| "library-preview-text".into())
@@ -148,6 +152,13 @@ impl Item {
                                 }
                             }))
                     })),
+            )
+            .when_some(
+                draft
+                    .private
+                    .as_ref()
+                    .filter(|_| source_index == Some(draft.long.len())),
+                |body, private| body.child(self.private_view(private, lock_actions, cx)),
             )
             .when_some(self.roll_editor(), |body, editor| {
                 body.child(
@@ -215,6 +226,10 @@ impl Item {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                // Keep a usable declaration table and editor at high zoom.
+                .when(draft.private.is_some(), |body| {
+                    body.min_w(unit(432.)).min_h(unit(340.))
+                })
                 .child(self.editor_fields_view(draft, window, cx))
                 .child(text)
         };
@@ -228,7 +243,12 @@ impl Item {
             .overflow_hidden()
             .id(("library-editor-viewport", request))
             .debug_selector(|| "library-editor-viewport".into())
-            .when(roll, |viewport| viewport.overflow_scroll())
+            .when(roll || draft.private.is_some(), |viewport| {
+                viewport.overflow_scroll()
+            })
+            .when_some(draft.private.as_ref(), |viewport, p| {
+                viewport.track_scroll(&p.viewport)
+            })
             .child(
                 div()
                     .debug_selector(|| "library-breadcrumb".into())
@@ -261,7 +281,15 @@ impl Item {
                             .child(message.clone())
                     }),
             )
-            .when(roll, |root| {
+            // Focused inputs and Piano Rolls handle their own history first.
+            // Only a project definition can fall back to project history.
+            .when(content.user_id().is_some(), |root| {
+                root.on_action(|_: &input::Undo, _, cx| cx.stop_propagation())
+                    .on_action(|_: &input::Redo, _, cx| cx.stop_propagation())
+                    .on_action(|_: &crate::UndoProject, _, cx| cx.stop_propagation())
+                    .on_action(|_: &crate::RedoProject, _, cx| cx.stop_propagation())
+            })
+            .when(roll || draft.private.is_some(), |root| {
                 root.on_action(
                     cx.listener(move |item, _: &crate::SaveProject, window, cx| {
                         if item.editor_action_current(request, generation, window) {

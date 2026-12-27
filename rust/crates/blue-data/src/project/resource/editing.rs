@@ -2,10 +2,14 @@
 use super::{Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
 use crate::project::{
     EditError, OpcodeDefinition, ProjectOpcodeStyle,
-    instrument::BSB,
+    instrument::{BSB, GenericInstrument},
     xml::{MAX_NODES, valid_text},
 };
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    collections::BTreeSet,
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ResourceFieldKey {
@@ -73,6 +77,33 @@ pub struct ResourceField {
     pub value: String,
 }
 
+/// One private declaration in a particular immutable library instrument.
+/// Cloning a Resource keeps this address valid. Reloading it does not.
+#[derive(Clone, Debug)]
+pub struct ResourceOpcode {
+    owner: Weak<GenericInstrument>,
+    index: usize,
+    definition: OpcodeDefinition,
+}
+
+impl ResourceOpcode {
+    /// Zero-based position, including overloads and duplicate declarations.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn definition(&self) -> &OpcodeDefinition {
+        &self.definition
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ResourceOpcodeEdit {
+    pub target: ResourceOpcode,
+    pub code: String,
+    pub comments: String,
+}
+
 struct EditableField {
     field: ResourceField,
     tag: &'static str,
@@ -118,6 +149,77 @@ impl Resource {
                 context.as_ref().map(|ctx| ctx.clock.as_ref()),
             );
         }
+        self.edited_root_xml(edits, &[])
+    }
+
+    /// Ordered private UDOs, including an empty list for a BSB with no definitions.
+    pub fn bsb_opcodes(&self) -> Option<Vec<ResourceOpcode>> {
+        let instrument = self.bsb_instrument()?;
+        Some(
+            instrument
+                .opcodes
+                .definitions()
+                .enumerate()
+                .map(|(index, definition)| ResourceOpcode {
+                    owner: Arc::downgrade(instrument),
+                    index,
+                    definition,
+                })
+                .collect(),
+        )
+    }
+
+    fn bsb_instrument(&self) -> Option<&Arc<GenericInstrument>> {
+        match &self.0 {
+            Payload::Instrument(instrument) if instrument.kind == BSB => Some(instrument),
+            _ => None,
+        }
+    }
+
+    /// Prepare root fields and private bodies together against one saved item.
+    pub fn edited_xml_with_opcodes(
+        &self,
+        edits: &[(ResourceFieldKey, String)],
+        opcodes: &[ResourceOpcodeEdit],
+    ) -> Result<String, String> {
+        if opcodes.is_empty() {
+            return self.edited_xml(edits);
+        }
+        self.edited_root_xml(edits, opcodes)
+    }
+
+    fn edited_instrument_xml(&self, opcodes: &[ResourceOpcodeEdit]) -> Result<String, String> {
+        let instrument = self
+            .bsb_instrument()
+            .ok_or("Private UDO editing requires a BlueSynthBuilder instrument.")?;
+        let owner = Arc::downgrade(instrument);
+        let mut seen = BTreeSet::new();
+        let mut candidate = instrument.as_ref().clone();
+        for edit in opcodes {
+            let target = &edit.target;
+            if !owner.ptr_eq(&target.owner) {
+                return Err("The selected UDO belongs to another library draft.".into());
+            }
+            if !seen.insert(target.index) {
+                return Err(format!(
+                    "UDO {} was supplied more than once.",
+                    target.index + 1
+                ));
+            }
+            candidate
+                .opcodes
+                .edit_body(target.index, &target.definition, &edit.code, &edit.comments)
+                .map_err(|error| format!("UDO {}: {error}", target.index + 1))?;
+        }
+        let draft = Self(Payload::Instrument(Arc::new(candidate)));
+        Ok(draft.editor_xml())
+    }
+
+    fn edited_root_xml(
+        &self,
+        edits: &[(ResourceFieldKey, String)],
+        opcodes: &[ResourceOpcodeEdit],
+    ) -> Result<String, String> {
         let fields = self.editable_fields();
         let mut seen = BTreeSet::new();
         let mut changes = Vec::new();
@@ -137,15 +239,21 @@ impl Resource {
             }
         }
 
-        let mut xml = self.editor_xml();
-        if changes.is_empty() {
-            return Ok(xml);
+        if changes.is_empty() && opcodes.is_empty() {
+            return Ok(self.editor_xml());
         }
+        let mut xml = if opcodes.is_empty() {
+            self.editor_xml()
+        } else {
+            self.edited_instrument_xml(opcodes)?
+        };
 
         // Only replace root leaves. Nested opcodes, presets, or widgets can
         // have identically named fields.
-        for (range, replacement) in replacements(&xml, changes)? {
-            xml.replace_range(range, &replacement);
+        if !changes.is_empty() {
+            for (range, replacement) in replacements(&xml, changes)? {
+                xml.replace_range(range, &replacement);
+            }
         }
         let kind = match self.0 {
             Payload::Instrument(_) => ResourceKind::Instrument,
@@ -162,7 +270,11 @@ impl Resource {
         };
         let candidate = Self::read(&xml, &source, &mut Vec::new())
             .map_err(|issue| format!("{} {}", issue.path, issue.message))?;
-        Ok(candidate.editor_xml())
+        let saved = candidate.editor_xml();
+        if !opcodes.is_empty() && xml != saved {
+            return Err("The edited BlueSynthBuilder instrument would change on reload.".into());
+        }
+        Ok(saved)
     }
 
     /// Validate the current standalone UDO draft and prepare all fields for the

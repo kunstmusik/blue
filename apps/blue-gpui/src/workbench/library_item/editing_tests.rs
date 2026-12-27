@@ -774,6 +774,7 @@ fn blue_x7_library_item_restores_draft_by_identity(cx: &mut TestAppContext) {
     assert_eq!(doc.copy_library_instrument(&voice.id).unwrap().xml(), xml);
 }
 
+mod private_opcodes;
 mod sqlite_roll;
 
 fn sqlite_content(client: &mut blue_host::libraries::Client, id: &str) -> Content {

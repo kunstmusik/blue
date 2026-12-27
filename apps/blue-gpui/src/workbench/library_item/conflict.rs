@@ -28,6 +28,7 @@ pub(in crate::workbench::library_item) struct Conflict {
 }
 
 struct Prompt {
+    submitted: crate::workbench::library_item::draft::Submission,
     ticket: u64,
     host: AnyWindowHandle,
     id: DialogId,
@@ -112,6 +113,9 @@ impl Item {
             return;
         }
 
+        let Some(submitted) = self.draft.as_ref().map(|draft| draft.submission(cx)) else {
+            return;
+        };
         let ticket = self.invalidate();
         self.sync_roll_ui(window, cx);
         let close = cx.weak_entity();
@@ -199,7 +203,12 @@ impl Item {
                 )
         });
         if let Some(conflict) = &mut self.conflict {
-            conflict.prompt = Some(Prompt { ticket, host, id });
+            conflict.prompt = Some(Prompt {
+                submitted,
+                ticket,
+                host,
+                id,
+            });
         }
     }
 
@@ -237,8 +246,12 @@ impl Item {
                 .is_some_and(|prompt| prompt.ticket == ticket && prompt.host == host)
             && let Some(prompt) = conflict.prompt.take()
         {
+            let unchanged = self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.submission(cx) == prompt.submitted);
             prompt.close_later(cx);
-            if reload && current {
+            if reload && current && unchanged {
                 self.publish(true, window, cx);
             }
             cx.notify();

@@ -70,6 +70,7 @@ try {
     export { openUnifiedLibraryRepository } from './${library}/startup';
     export { UnifiedLibraryImportExportService } from './${library}/import-export-service';
     export { parseLegacyLibraryDocument, exportLegacyLibraryDocument } from '@blue/data';
+    export { stableTextHash } from './packages/blue-data/src/libraries/library-payload-adapters';
     export { classifyLibraryPayload, parseRawXmlDocument, readProjectXml, readResourceXml } from '@blue/data';
   `,
       resolveDir: root,
@@ -88,6 +89,7 @@ try {
   await nestedSoundObjects(electron);
   await historicalResources(electron);
   await libraryPianoRoll(electron);
+  await libraryVoice(electron);
   await migration(electron);
   await unknown(electron);
   console.log('Live Electron ↔ Rust SQLite comparison passed');
@@ -584,4 +586,71 @@ async function unknown(electron) {
     );
     assert.deepEqual(readFileSync(paths.databasePath), original);
   }
+}
+
+async function libraryVoice(electron) {
+  const paths = profile();
+  const client = await open(electron, paths);
+  const displayName = 'Nested Synth';
+  const read = (xml) => {
+    const loaded = electron.readResourceXml('instrument', xml, {
+      kind: 'library',
+      label: displayName,
+    });
+    assert.ok(loaded.ok, JSON.stringify(loaded.diagnostics));
+    return loaded.value;
+  };
+  const record = (index, xml, electronSave = false) => {
+    const expected = payload(electron, 'instrument', xml);
+    // A native write classifies the complete writer text, including its final
+    // newline. Electron's editor-session-service hashes the draft for both
+    // fields on resave. The original import retains the classifier's hashes.
+    if (electronSave) {
+      const hash = createHash('sha256').update(xml, 'utf8').digest('hex');
+      expected.rawHash = hash;
+      expected.canonicalContentHash = hash;
+    } else if (index > 0) {
+      expected.rawHash = electron.stableTextHash(xml);
+    }
+    writeFileSync(join(paths.home, `instrument-${index}.json`), JSON.stringify(expected));
+    return expected;
+  };
+  try {
+    const original = record(0, instruments[0]);
+    const item = await client.createItem({
+      libraryType: 'instrument',
+      parentId: (await client.getRoot('instrument')).id,
+      displayName,
+      payload: original,
+    });
+    const voice = read(original.payloadXml);
+    const opcode = voice.getOpcodeList().getOpcode(0);
+    assert.equal(opcode.getName(), 'VoiceTone');
+    voice.setComment('Library voice');
+    opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 3\nxout aSig');
+    opcode.setComments('Third harmonic');
+    record(1, voice.saveAsXML().toXml());
+    opcode.setCode('kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 4\nxout aSig');
+    opcode.setComments('Fourth harmonic');
+    const expected = record(2, voice.saveAsXML().toXml());
+
+    run(paths, 'edit_library_voice');
+    await assert.rejects(
+      client.updateItem(item.id, item.revision, 'stale', original),
+      /stale revision/i,
+    );
+    assert.equal((await client.getSnapshot()).contentRevision, 3);
+    const node = await client.getNode(item.id);
+    assert.equal(node.revision, 3);
+    const stored = await client.getItemPayload(item.id);
+    checkClassification(stored, expected);
+    const reopened = read(stored.payloadXml);
+    assert.equal(reopened.saveAsXML().toXml(), expected.payloadXml);
+    reopened.getOpcodeList().getOpcode(0).setComments('Reviewed in Electron');
+    const revised = record(3, reopened.saveAsXML().toXml(), true);
+    await client.updateItem(item.id, node.revision, displayName, revised);
+  } finally {
+    await client.close();
+  }
+  run(paths, 'reopen_library_voice');
 }
