@@ -603,3 +603,24 @@ Extracted the large inline modules to [Mixer tests](../../../apps/blue-gpui/src/
 On macOS the compiled desktop test binary at 3f9ae2263 and after extraction produced identical sorted output for `--list --format terse` and separately `--ignored --list --format terse`. All 2,767 names match, including 168 ignored cases. Of these, 100 are under `engine::live::mixer::tests::` (one ignored) and 49 under `engine::server::launcher::tests::` (eight ignored). The 28 relative fixture paths resolve to the original files. Filter names are unchanged. Ran the 140 ordinary and nine explicitly selected silent engine cases from both suites. No speakers or physical MIDI.
 
 The [Clips launcher fixture](../../../rust/crates/blue-host/tests/clips_launcher.rs) uses exclusive directory creation, retrying a collision with a fresh process-local sequence. The new ordinary test allocates two captures concurrently beside a pre-existing directory and verifies cleanup leaves its marker intact. Also ran the host routing captures, locked portable and desktop verification, workspace tests, lint, strict OpenSpec checks and whitespace checks.
+
+## Phase 298 Platform lint trial
+
+The trial follows [Phase 217](#phase-217-engineering-audit). From the repository root use `node rust/toolchain.mjs <workspace> clippy --locked <options> -- -D clippy::undocumented_unsafe_blocks -D clippy::dbg_macro`. No allow attributes or workspace lint policy were added. No physical device is opened by these checks.
+
+| Workspace | Options                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------ |
+| portable  | `--workspace --all-targets --features blue-host/code-repository,blue-host/local-control,blue-host/unified-library` |
+| portable  | `-p blue-data-wasm --target wasm32-unknown-unknown`                                                                |
+| portable  | `-p blue-host --all-targets --no-default-features --features physical-midi`                                        |
+| gpui      | `--all-targets`                                                                                                    |
+| gpui      | `--all-targets --features zoom-probe`                                                                              |
+| gpui      | `--all-targets --features physical-midi`                                                                           |
+
+All six configurations passed on Apple silicon at `5d200a0f8`, with the working source identical to the commit. The macOS-only `gpui clippy --locked --all-targets --features visual-audit` configuration also passed with both additional lints. Each run checked the exit status. The ordinary macOS debug test build separately reported an unused `rfd` dependency and a large compact unwind table. Neither warning came from the two trial lints.
+
+All six table entries also passed on the Ubuntu x86_64 host using its clean checkout of `e32039b50`. That Linux trial covers the pushed source only.
+
+[GitHub Actions on e32039b50](https://github.com/kunstmusik/blue/actions/runs/52154085712) used ordinary CI, without these two additional lint flags. The three host MIDI jobs, Linux headless checks, portable parity and the macOS and Windows installers passed. The macOS GPUI job was cancelled. The configuration still includes the macOS desktop suite and simulated MIDI coverage. Windows runs full headless tests in addition to its focused checks. It had 46 headless failures, including differences in short and long Windows temp paths, and Clippy failures in `recents/storage.rs`, `recovery/cleanup.rs` and `project/playback.rs`. The Linux installer failed its isolated profile check after the AppImage probe. Linux compatibility did not run.
+
+Keep those CI failures separate from the lint trial. A local Linux trial and ordinary `-D warnings` builds cannot qualify the extra lints on CI. Run both additional flags on Linux and Windows CI, including the platform-specific code, and resolve diagnostics before adopting a permanent policy. Hardware MIDI and native audio qualification remain separate. No product, workflow, licensing or runtime changes.
