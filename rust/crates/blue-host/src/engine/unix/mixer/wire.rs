@@ -3,7 +3,9 @@
 use crate::engine::{EngineError, MixerRouteControlKind};
 
 pub(super) const MAX_SITES: usize = 512;
-pub(super) const MAX_SLOTS: u16 = 1024;
+pub(super) const MAX_SLOTS: u16 = SEND_OFFSET;
+pub(super) const MAX_COLD_STAGES: u8 = 16;
+const _: () = assert!(MAX_SLOTS as usize == blue_data::project::MAX_LIVE_MIXER_PROCESSORS);
 pub(super) const SEND_OFFSET: u16 = 1024;
 pub(super) const MAX_STRIPS: u16 = 256;
 pub(super) const BYPASS: u16 = 0x8000;
@@ -82,6 +84,11 @@ pub(super) fn candidate<'a>(
     tokens: &[u16],
     cold: impl ExactSizeIterator<Item = Cold<'a>>,
 ) -> Result<Vec<u8>, EngineError> {
+    if post_site >= site_count || tokens.iter().any(|&token| (token & !BYPASS) >= MAX_SLOTS) {
+        return Err(EngineError::InvalidInput(
+            "Invalid Mixer effect site or token".into(),
+        ));
+    }
     let chains = (0..site_count).map(|site| if site == post_site { tokens } else { &[] });
     candidate_chains(fence, chains, tokens, cold)
 }
@@ -92,16 +99,23 @@ pub(super) fn candidate_chains<'a, 'b>(
     tokens: &[u16],
     cold: impl ExactSizeIterator<Item = Cold<'a>>,
 ) -> Result<Vec<u8>, EngineError> {
+    let overflow =
+        || EngineError::InvalidInput("Live Mixer candidate exceeds protocol limits".into());
+    if chains.len() > MAX_SITES || cold.len() > usize::from(MAX_COLD_STAGES) {
+        return Err(overflow());
+    }
     let mut bytes = fence.to_vec();
     bytes.extend_from_slice(&(chains.len() as u16).to_le_bytes());
+    let mut remaining = MAX_ENTRIES;
     for chain in chains {
+        remaining = remaining.checked_sub(chain.len()).ok_or_else(overflow)?;
         bytes.extend_from_slice(&(chain.len() as u16).to_le_bytes());
         for token in chain {
             bytes.extend_from_slice(&token.to_le_bytes());
         }
     }
     if cold.len() != 0 {
-        bytes.push(cold.len() as u8);
+        bytes.push(u8::try_from(cold.len()).map_err(|_| overflow())?);
     }
     for cold in cold {
         let opcode = cold.opcode.as_bytes();
@@ -368,7 +382,10 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         let owned = r.u16()?;
         let reserved = r.u16()?;
         let draining = r.u16()?;
-        if rate == 0 || u32::from(owned) + u32::from(reserved) > 16 || draining > MAX_SLOTS {
+        if rate == 0
+            || u32::from(owned) + u32::from(reserved) > u32::from(MAX_COLD_STAGES)
+            || draining > MAX_SLOTS
+        {
             return Err(invalid());
         }
         Some((frame, rate, single_cold_owner(owned, reserved, draining)))
@@ -387,7 +404,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         if active > high_water
             || active > resident
             || high_water > MAX_SLOTS
-            || resident > MAX_SLOTS + 16
+            || resident > MAX_SLOTS + u16::from(MAX_COLD_STAGES)
             || (!document.is_empty() && !document_id(document))
             || applied.frame > frame
             || count > max_sites
@@ -533,6 +550,37 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn oversized_installation_counts_cannot_wrap_the_wire() {
+        let encode = |count: u16| {
+            let tokens = (0..count).collect::<Vec<_>>();
+            let definitions = tokens.iter().map(|&slot| Cold {
+                slot,
+                initial_gain: None,
+                opcode: "test",
+                source: "fixture",
+            });
+            candidate(&[], 1, 0, &tokens, definitions)
+        };
+        assert!(encode(16).is_ok());
+        for count in [17, 255, 256, 257, 1024] {
+            assert!(encode(count).is_err());
+        }
+        assert!(candidate(&[], MAX_SITES + 1, 0, &[], std::iter::empty()).is_err());
+        assert!(candidate(&[], 1, 0, &[SEND_OFFSET], std::iter::empty()).is_err());
+        assert!(candidate(&[], 1, 0, &[MAX_SLOTS - 1], std::iter::empty()).is_ok());
+        let excess = vec![0; MAX_ENTRIES + 1];
+        assert!(
+            candidate_chains(
+                &[],
+                std::iter::once(excess.as_slice()),
+                &[],
+                std::iter::empty()
+            )
+            .is_err()
+        );
+    }
 
     fn test_fence() -> Fence<'static> {
         Fence {

@@ -1523,8 +1523,12 @@ aout2 = ain2 * 0.25
 ```
 
 Confirm the effect, then try bypass, Undo or Redo. Output reports the applied
-frame. This requires a Blue Engine with qualified live mixer startup. Up to four ordered stereo copy, swap, gain or grouped sum and difference
-processors qualify. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
+frame. This requires a Blue Engine with qualified live mixer startup. Blue can
+start with ordered stereo copy, swap, gain or grouped sum and difference
+processors. Startup effects and new installations have separate limits.
+Startup playback has been tested with 48 effects. Sixteen reusable positions
+serve new processors across the Mixer. A bypassed or fading processor can
+still hold a position, and the engine also limits cumulative compilation. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
 On a supported stereo Score that starts with an empty Mixer effect chain,

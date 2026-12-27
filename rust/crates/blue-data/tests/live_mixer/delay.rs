@@ -577,3 +577,61 @@ fn an_unpublished_or_initially_disabled_delay_does_not_freeze_its_definition() {
         assert!(!b.effect().preserves_stateful_owners(a.effect()));
     }
 }
+
+#[test]
+fn startup_capacity_includes_disabled_ordinals_and_a_late_delay() {
+    let xml = routed_xml();
+    let (header, rack) = xml.split_once("<effectsChain bin=\"post\">").unwrap();
+    let (inserts, tail) = rack.split_once("</effectsChain>").unwrap();
+    let mut bodies = inserts.split("<effect>").skip(1).map(|part| {
+        format!(
+            "<effect>{}</effect>",
+            part.split_once("</effect>").unwrap().0
+        )
+    });
+    let delay = bodies.next().unwrap();
+    let gain = bodies.next().unwrap();
+    let project = |entries: &str| {
+        load(
+            &format!("{header}<effectsChain bin=\"post\">{entries}</effectsChain>{tail}"),
+            "capacity",
+        )
+    };
+    let doc = project(&(gain.repeat(47) + &delay));
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    assert_eq!(fixed.initial(), routed.initial());
+    assert_eq!(fixed.initial().processors.len(), 48);
+    assert!(fixed.initial().processors[47].stateful.is_some());
+    assert!(
+        fixed
+            .initial()
+            .matches_delay_layout(fixed.cold_delay_layout())
+    );
+    assert!(!fixed.initial().matches_delay_layout(None));
+    for csd in [&fixed.csd_text, &routed.csd_text] {
+        assert_eq!(
+            csd.matches("blueWarm[47] create opcoderef(\"blueEffect47\")")
+                .count(),
+            1
+        );
+        assert_eq!(csd.matches("init blueWarm[47],").count(), 1);
+        assert_eq!(csd.matches("perf blueWarm[kMixEntry],").count(), 1);
+    }
+    let disabled = gain.replace("<enabled>true", "<enabled>false");
+    let limit = blue_data::project::MAX_LIVE_MIXER_PROCESSORS;
+    let entries = disabled.repeat(limit - 1) + &gain;
+    let doc = project(&entries);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    assert_eq!(fixed.initial().processors.len(), 1024);
+    assert!(fixed.csd_text.contains(";@blue-live-mixer-site 1023\n"));
+    assert!(
+        project(&(entries + &disabled))
+            .live_master_rack()
+            .unwrap_err()
+            .message
+            .contains("1024")
+    );
+}

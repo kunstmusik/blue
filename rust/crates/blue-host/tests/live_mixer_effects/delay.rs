@@ -1,6 +1,7 @@
 //! A sample-domain reference for the fixed Master Post order in live-delay.blue.
 //! No Csound, generated code, session slot numbers or receipt times in the model.
 mod cold;
+mod wide;
 use super::{capture_config, edit};
 use blue_data::project::{MixerEdit, MixerTap, ProjectDocument};
 use blue_host::engine::EngineSession;

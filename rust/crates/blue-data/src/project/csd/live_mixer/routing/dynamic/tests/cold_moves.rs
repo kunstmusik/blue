@@ -189,7 +189,7 @@ fn cold_delay_copy_has_a_distinct_key_and_restoration_needs_a_new_installation()
 }
 
 #[test]
-fn unknown_changed_and_excess_inserts_never_displace_the_confirmed_owner_through_a_gate() {
+fn unknown_and_changed_inserts_never_displace_the_confirmed_owner_through_a_gate() {
     let mut doc = load(STUDY);
     let pass = prepare(&doc);
     let initial = pass.dynamic_owners().unwrap();
@@ -239,7 +239,8 @@ fn unknown_changed_and_excess_inserts_never_displace_the_confirmed_owner_through
     assert_eq!(full.cold_placements().len(), 4);
     let room = bus(&doc, 0);
     insert(&mut doc, &room, MixerTap::Pre, GAIN);
-    assert!(doc.live_mixer_routing_update(&pass).is_err());
+    let (_, expanded) = resolve(&doc, &pass, &full);
+    assert_eq!(expanded.cold_placements().len(), 5);
 }
 
 #[test]

@@ -218,6 +218,10 @@ impl Startup {
         if cold::placements(owners.as_deref()).is_some_and(|positions| {
             !positions.is_empty() || !startup.initial().processors.is_empty()
         }) || !wire::document_id(document)
+            || startup.initial().processors.len() > super::MAX_LIVE_MIXER_PROCESSORS
+            || !startup
+                .initial()
+                .matches_delay_layout(startup.cold_delay_layout())
             || startup.strip_mutes().len() != graph.strips.len()
             || startup.is_dynamic() != owners.is_some()
             || !valid
@@ -348,6 +352,9 @@ impl Peer<'_> {
                 effect.delay_layout = startup
                     .delay_layout
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
+                if !startup.initial.matches_delay_layout(effect.delay_layout) {
+                    return Err(malformed());
+                }
                 let scoped_numeric = observed.mixer.scoped_numeric;
                 let (limits, generation, rate) =
                     (observed.limits, observed.mixer.generation, snapshot.rate);
@@ -501,8 +508,8 @@ impl RackCapacity {
         }
         match chain.propose_routed(rack.cloned()) {
             Ok(proposal) => Ok((proposal, false)),
-            // The only local Rejected outcome from EffectChain is permanent
-            // exhaustion of logical slots. Malformed input stays rejected.
+            // A logical limit or an oversized installation batch is final
+            // for this proposal. Malformed input stays rejected.
             Err(error @ DeliveryError::Rejected(_)) => {
                 self.0 = rack.cloned().map(|rack| (revision, rack));
                 Err(error)

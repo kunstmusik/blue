@@ -31,8 +31,9 @@ pub struct LiveMixerPrivateGainOwner(private_gain::Owner);
 const PATH: &str = "/blueData/mixer";
 const COLD_SLOTS: usize = 16;
 const MAX_SITES: usize = 512;
-/// Keep enough of the 16 private racks for simultaneous replacement and fades.
-pub const MAX_LIVE_MIXER_PROCESSORS: usize = 4;
+/// Logical effect ordinals end where Send tokens begin. Startup ordinals
+/// (including disabled gaps) do not consume the reusable installation bank.
+pub const MAX_LIVE_MIXER_PROCESSORS: usize = 1024;
 const MASTER_BUS: &str = "ga_bluesub_Master";
 const COLD_INSTRUMENT_OFFSET: isize = -(COLD_SLOTS as isize + 2);
 

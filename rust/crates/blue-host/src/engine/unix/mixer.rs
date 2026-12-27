@@ -66,7 +66,12 @@ impl Startup {
         initial: LiveMixerCandidate,
         delay_layout: Option<(u32, u32)>,
     ) -> Result<Self, EngineError> {
-        if !wire::document_id(document) || site_count > wire::MAX_SITES || post_site >= site_count {
+        if !wire::document_id(document)
+            || site_count > wire::MAX_SITES
+            || post_site >= site_count
+            || initial.processors.len() > MAX_LIVE_MIXER_PROCESSORS
+            || !initial.matches_delay_layout(delay_layout)
+        {
             return Err(EngineError::InvalidInput(
                 "Invalid compiled live mixer layout".into(),
             ));
@@ -91,6 +96,7 @@ pub(super) struct Session {
     audible: u64,
     request: u64,
     quantum: u32,
+    max_entries: usize,
     last_frame: Option<u64>,
     effect: EffectChain,
 }
@@ -241,27 +247,38 @@ impl EffectChain {
         let mut next = Vec::new();
         let mut definitions = Vec::new();
         for processor in candidate.processors {
-            let slot =
-                if let Some(current) = self.owners.iter().find(|owner| owner.matches(&processor)) {
-                    current.slot
-                } else if !processor.enabled && processor.binding.is_none() {
-                    continue;
-                } else {
-                    let (opcode, source) = processor.cold_definition().ok_or_else(|| {
-                        DeliveryError::InvalidInput(
-                            "A bound live gain must be present when playback starts.".into(),
-                        )
-                    })?;
-                    let slot = self.next_slot + definitions.len() as u16;
-                    if slot >= wire::MAX_SLOTS {
-                        return Err(DeliveryError::Rejected(
+            let slot = if let Some(current) =
+                self.owners.iter().find(|owner| owner.matches(&processor))
+            {
+                current.slot
+            } else if !processor.enabled && processor.binding.is_none() {
+                continue;
+            } else {
+                // A descriptor is needed only for a new installation.
+                // Native Prepare checks the remaining physical racks,
+                // including bypassed, reserved and draining instances,
+                // and owns the per-session compilation budget.
+                if definitions.len() == usize::from(wire::MAX_COLD_STAGES) {
+                    return Err(DeliveryError::Rejected(format!(
+                        "Install at most {} new Mixer processors at once, or replay the project.",
+                        wire::MAX_COLD_STAGES
+                    )));
+                }
+                let (opcode, source) = processor.cold_definition().ok_or_else(|| {
+                    DeliveryError::InvalidInput(
+                        "A bound live gain must be present when playback starts.".into(),
+                    )
+                })?;
+                let slot = self.next_slot + definitions.len() as u16;
+                if slot >= wire::MAX_SLOTS {
+                    return Err(DeliveryError::Rejected(
                         "This performance exhausted its live effect owners. Replay to continue."
                             .into(),
                     ));
-                    }
-                    definitions.push((slot, opcode, source));
-                    slot
-                };
+                }
+                definitions.push((slot, opcode, source));
+                slot
+            };
             next.push(Owner { processor, slot });
         }
         let tokens = next.iter().map(Owner::token).collect();
@@ -344,12 +361,16 @@ impl Peer<'_> {
                 effect.delay_layout = startup
                     .delay_layout
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
+                if !startup.initial.matches_delay_layout(effect.delay_layout) {
+                    return Err(inconsistent());
+                }
                 self.mixer = Some(Session {
                     startup,
                     generation: status.generation,
                     audible: 0,
                     request: 0,
                     quantum: state.ksmps,
+                    max_entries: status.max_entries,
                     last_frame: None,
                     effect,
                 });
@@ -488,14 +509,15 @@ impl Peer<'_> {
 }
 
 impl Session {
-    fn publish(
+    fn fixed_proposal(
         &mut self,
-        peer: &mut Peer<'_>,
         revision: u32,
         candidate: LiveMixerCandidate,
         desired: &AtomicU32,
-        deadline: Instant,
-    ) -> Result<Option<MixerApplied>, DeliveryError> {
+    ) -> Result<EffectProposal, DeliveryError> {
+        if desired.load(Ordering::Acquire) != revision {
+            return Err(DeliveryError::Fenced);
+        }
         if revision <= self.startup.revision {
             return Err(DeliveryError::InvalidInput(
                 "Stale project mixer revision".into(),
@@ -512,11 +534,35 @@ impl Session {
         }
         self.startup
             .validate_projection(revision, &candidate, &self.effect)?;
-        let proposal = self.effect.propose(candidate)?;
-        if self.effect.unchanged(&proposal) {
-            if desired.load(Ordering::Acquire) != revision {
-                return Err(DeliveryError::Fenced);
+        let result = self.effect.propose(candidate).and_then(|proposal| {
+            if proposal.tokens.len() > self.max_entries {
+                return Err(DeliveryError::Rejected(
+                    "The running engine cannot hold this many Mixer entries.".into(),
+                ));
             }
+            Ok(proposal)
+        });
+        if desired.load(Ordering::Acquire) != revision {
+            return Err(DeliveryError::Fenced);
+        }
+        if matches!(result, Err(DeliveryError::Rejected(_))) {
+            // A definitive refusal supersedes older authored images, but
+            // consumes neither an installation nor an audible revision.
+            self.startup.revision = revision;
+        }
+        result
+    }
+
+    fn publish(
+        &mut self,
+        peer: &mut Peer<'_>,
+        revision: u32,
+        candidate: LiveMixerCandidate,
+        desired: &AtomicU32,
+        deadline: Instant,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        let proposal = self.fixed_proposal(revision, candidate, desired)?;
+        if self.effect.unchanged(&proposal) {
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -539,6 +585,9 @@ impl Session {
             proposal.cold(),
         )
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        if desired.load(Ordering::Acquire) != revision {
+            return Err(DeliveryError::Fenced);
+        }
         self.effect.reserve(&proposal);
         self.request = request;
         self.startup.revision = revision;
@@ -604,6 +653,152 @@ mod tests {
                 },
             ],
         }
+    }
+
+    fn rack(count: usize) -> LiveMixerCandidate {
+        LiveMixerCandidate::from(
+            (0..count)
+                .map(|i| entry(&format!("effect-{i}"), true))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn fixed_capacity_refusal_fences_older_qualified_images_without_reserving() {
+        use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "capacity").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let startup = Startup::new(
+            &plan.document,
+            plan.revision,
+            fixed.site_count,
+            fixed.post_site,
+            None,
+            fixed.initial().clone(),
+            fixed.cold_delay_layout(),
+        )
+        .unwrap();
+        let mut effect = EffectChain::startup(fixed.initial());
+        effect.delay_layout = fixed.cold_delay_layout();
+        let mut session = Session {
+            startup,
+            generation: 1,
+            audible: 0,
+            request: 0,
+            quantum: 64,
+            max_entries: 2048,
+            last_frame: None,
+            effect,
+        };
+        let add = |doc: &mut ProjectDocument| {
+            let edit = MixerEdit::DuplicateEffect {
+                target: fixed.initial().processors[1].key.clone(),
+            };
+            doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+                .unwrap()
+                .unwrap()
+        };
+        add(&mut doc);
+        let old_rev = doc.revision();
+        let old = doc.live_mixer_candidate(&fixed).unwrap();
+        for _ in 1..16 {
+            add(&mut doc);
+        }
+        let desired = AtomicU32::new(doc.revision() + 1);
+        assert!(matches!(
+            session.fixed_proposal(
+                doc.revision(),
+                doc.live_mixer_candidate(&fixed).unwrap(),
+                &desired
+            ),
+            Err(DeliveryError::Fenced)
+        ));
+        let last = add(&mut doc);
+        let rejected = doc.revision();
+        assert!(matches!(
+            session.fixed_proposal(
+                rejected,
+                doc.live_mixer_candidate(&fixed).unwrap(),
+                &desired
+            ),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert_eq!(session.startup.revision, rejected);
+        assert_eq!(
+            (session.effect.next_slot, session.request, session.audible),
+            (3, 0, 0)
+        );
+        assert!(matches!(
+            session.fixed_proposal(old_rev, old, &AtomicU32::new(old_rev)),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        doc.replay(&last.inverse).unwrap();
+        let correction = session
+            .fixed_proposal(
+                doc.revision(),
+                doc.live_mixer_candidate(&fixed).unwrap(),
+                &AtomicU32::new(doc.revision()),
+            )
+            .unwrap();
+        assert_eq!(correction.definitions.len(), 16);
+        assert_eq!(correction.definitions[0].0, 3);
+    }
+
+    #[test]
+    fn logical_capacity_reserves_disabled_gaps_and_stops_before_send_tokens() {
+        let admission = |initial| Startup::new("capacity", 1, 2, 1, None, initial, None);
+        let mut full = rack(1024);
+        full.processors[0].enabled = false;
+        assert!(admission(full.clone()).is_ok());
+        assert!(admission(rack(1025)).is_err());
+        let chain = EffectChain::startup(&full);
+        assert_eq!(chain.next_slot, wire::SEND_OFFSET);
+        assert_eq!(chain.owners.last().unwrap().slot, 1023);
+        full.processors.reverse();
+        let reversed = chain.propose(full.clone()).unwrap();
+        assert_eq!(reversed.tokens[0], 1023);
+        assert!(reversed.definitions.is_empty());
+        full.processors.last_mut().unwrap().enabled = true;
+        assert!(matches!(
+            chain.propose(full),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert_eq!(chain.owners.len(), 1023);
+    }
+
+    #[test]
+    fn installation_capacity_counts_only_fresh_definitions() {
+        let initial = rack(48);
+        let mut chain = EffectChain::startup(&initial);
+        let mut oversized = rack(65);
+        oversized.processors[0].enabled = false;
+        assert!(matches!(
+            chain.propose(oversized),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert_eq!(chain.next_slot, 48);
+        assert_eq!(chain.owners.len(), 48);
+        let mut next = rack(64);
+        next.processors[0].enabled = false;
+        next.processors.reverse();
+        let proposal = chain.propose(next.clone()).unwrap();
+        assert_eq!(proposal.definitions.len(), 16);
+        assert_eq!(proposal.tokens.last(), Some(&wire::BYPASS));
+        wire::candidate(&[], 2, 1, &proposal.tokens, proposal.cold()).unwrap();
+        // Reserving a wire request never publishes its proposed rack.
+        chain.reserve(&proposal);
+        assert_eq!(chain.owners.len(), 48);
+        let retry = chain.propose(next.clone()).unwrap();
+        assert_eq!(retry.tokens[0], 64);
+        chain.reserve(&retry);
+        chain.adopt(retry);
+        next.processors[0].enabled = false;
+        let switched = chain.propose(next).unwrap();
+        assert_eq!(switched.tokens[0], wire::BYPASS | 64);
+        assert!(switched.definitions.is_empty());
     }
 
     fn bound_gain_doc() -> blue_data::project::ProjectDocument {
@@ -779,6 +974,18 @@ mod tests {
         let plan = doc.to_realtime_engine_plan().unwrap();
         let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
         let other = doc.prepare_live_mixer_startup(&plan).unwrap();
+        assert!(
+            Startup::new(
+                &plan.document,
+                plan.revision,
+                fixed.site_count,
+                fixed.post_site,
+                None,
+                fixed.initial().clone(),
+                None,
+            )
+            .is_err()
+        );
         let startup = Startup::new(
             &plan.document,
             plan.revision,

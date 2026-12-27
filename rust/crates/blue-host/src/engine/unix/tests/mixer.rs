@@ -248,16 +248,45 @@ fn live_mixer_recovery_uses_one_mutation_and_only_exact_proofs() {
     let (config, trace) = scripted(&private, "mixer-undo");
     let mut run = start(config).unwrap();
     let newer = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(3));
+    let additions = |count| {
+        LiveMixerCandidate::from(
+            (0..count)
+                .map(|index| {
+                    let mut processor = gain().processors.remove(0);
+                    processor.key = format!("processor-{index}");
+                    processor
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let old = additions(1);
+    for count in [16, 17] {
+        assert!(matches!(
+            run.publish_current_mixer(2, additions(count), newer.clone()),
+            Err(DeliveryError::Fenced)
+        ));
+    }
     assert!(matches!(
-        run.publish_current_mixer(2, gain(), newer),
-        Err(DeliveryError::Fenced)
+        run.publish_mixer(3, additions(17)),
+        Err(DeliveryError::Rejected(_))
     ));
+    assert!(matches!(
+        run.publish_mixer(2, old),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert_eq!(
+        run.publish_mixer(4, additions(16))
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        1
+    );
     let writes = fs::read(trace)
         .unwrap()
         .into_iter()
         .filter(|code| (0x41..=0x44).contains(code))
         .collect::<Vec<_>>();
-    assert_eq!(writes, [0x41, 0x43]);
+    assert_eq!(writes, [0x41, 0x42]);
     run.stop().unwrap();
 
     let (config, _) = scripted(&private, "mixer-reject");

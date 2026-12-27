@@ -82,6 +82,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Indexed startup](../csd-generation/evidence.md#phase-303a-indexed-startup-processing) uses one owner per enabled token and one ordered dispatch loop per participating site. The sounding delay keeps its memory when it moves. A retired processor restored later can acquire fresh memory. This change preserves the eligible site and control profiles.
 
+[Capacity checks](../host-execution/evidence.md#phase-303b-independent-processor-capacity) cover five and 48 startup effects, retained reordering, bypass and pressure from 16 simultaneous new processors. A seventeenth cannot replace live owners. Disabled ordinals and logical bounds have model checks. No 1,024-active or realtime deadline claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

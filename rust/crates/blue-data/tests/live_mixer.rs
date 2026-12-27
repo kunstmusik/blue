@@ -401,14 +401,16 @@ fn qualified_initial_chain_is_emitted_in_authored_order_with_only_enabled_owners
     for _ in 0..3 {
         add(&mut doc, MixerTap::Post, GAIN);
     }
-    assert!(
-        doc.live_mixer_candidate(&startup)
-            .unwrap_err()
-            .message
-            .contains("up to 4")
-    );
+    let five = doc.live_mixer_candidate(&startup).unwrap();
+    assert_eq!(five.processors.len(), 5);
     let plan = doc.to_realtime_engine_plan().unwrap();
-    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    let expanded = doc.prepare_live_mixer_startup(&plan).unwrap();
+    assert_eq!(expanded.initial(), &five);
+    assert!(
+        expanded
+            .csd_text
+            .contains(";@blue-live-mixer-site 0 1 2 3 4\n")
+    );
     assert!(plan.playback.csd_text.contains("blueEffect4("));
 }
 

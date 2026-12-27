@@ -262,6 +262,8 @@ The [shared Mixer architecture](roadmap.md#shared-mixer-architecture-before-addi
 
 [Startup effects](specs/csd-generation/evidence.md#phase-303a-indexed-startup-processing) use indexed storage in eligible fixed and routed playback. Real-engine captures cover stereo gain, delay, retained movement, bypass and Clips. Broader startup layouts and new installations have separate admission checks.
 
+[Processing limits](specs/host-execution/evidence.md#phase-303b-independent-processor-capacity) follow the verified protocol. Existing startup processors leave the installation bank available. A full bank refuses additional work without changing the sound. The largest active startup measured here has 48 processors.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
