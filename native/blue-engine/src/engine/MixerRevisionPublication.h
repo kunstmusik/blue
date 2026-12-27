@@ -172,6 +172,7 @@ private:
     mutable std::array<std::array<RouteLane, 2>, MixerMaxStrips> stripAutomation;
     mutable std::array<RouteLane, MixerSendOffset> sendAutomation;
     std::vector<std::pair<std::string, double *>> automationPorts;
+    void finishAutomationPorts();
     std::vector<std::vector<Operation>> sites;
     std::vector<FadeOut> fadeOuts;
     std::vector<uint16_t> detach;

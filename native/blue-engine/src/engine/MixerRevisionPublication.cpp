@@ -55,6 +55,7 @@ MixerRevisionPublication::MixerRevisionPublication(uint64_t generation, MixerSta
       }
     }
   }
+  committed_->finishAutomationPorts();
   active_ = committed_.get();
   automationPlan_.store(active_, std::memory_order_release);
   residentOwners_ = committed_->audibleOwners;
@@ -825,17 +826,24 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
       next->automationPorts.emplace_back("blue_route_level_" + suffix, &ports[0].value);
       next->automationPorts.emplace_back("blue_route_pan_" + suffix, &ports[1].value);
     }
-    for (const auto &send : next->routes->graph.sends) {
-      if (startupSite_[send.token] < 0)
-        next->automationPorts.emplace_back(
-            "blue_route_send_" + std::to_string(send.token) + "_" + std::to_string(send.incarnation),
-            &next->sendAutomation[send.token - MixerSendOffset].value);
-    }
   }
-  std::sort(next->automationPorts.begin(), next->automationPorts.end(),
-            [](const auto &a, const auto &b) { return a.first < b.first; });
+  next->finishAutomationPorts();
   failure = MixerOutcome::Prepared;
   return next;
+}
+
+// A routed Send always reads its amount from this plan, even at a compiled
+// tap. Build the lookup off the performer, using only validated route owners.
+// Rebinding on adoption must never carry a pointer into the previous plan.
+void MixerRevisionPublication::RenderPlan::finishAutomationPorts() {
+  if (routes) {
+    for (const auto &send : routes->graph.sends)
+      automationPorts.emplace_back(
+          "blue_route_send_" + std::to_string(send.token) + "_" + std::to_string(send.incarnation),
+          &sendAutomation[send.token - MixerSendOffset].value);
+  }
+  std::sort(automationPorts.begin(), automationPorts.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
 }
 
 bool MixerRevisionPublication::bind() noexcept {

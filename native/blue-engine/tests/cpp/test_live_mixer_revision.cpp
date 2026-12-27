@@ -601,6 +601,113 @@ void testRoutingBlockAndControlFences() {
           "unperformed routing adoption left candidate state or a successful receipt");
 }
 
+void testStartupSendAutomation() {
+  constexpr uint16_t pre = MixerSendOffset, post = MixerSendOffset + 1;
+  constexpr auto name = "blue_route_send_1025_1";
+  MixerStartup startup;
+  startup.chains.resize(MixerMaxSites);
+  startup.chains[0] = {pre};
+  startup.chains[1] = {post};
+  {
+    auto legacy = std::make_unique<MixerRevisionPublication>(91, startup);
+    require(!legacy->hasColdControls() && !legacy->findColdControl(name),
+            "a non-routing chain acquired a Send automation port");
+  }
+  startup.routeChannels = 2;
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
+  // Reverse declaration order to exercise both token lookup and the sorted port index.
+  startup.routes.sends = {{post, 1, 1, true, 0.375, 1}, {pre, 1, 1, true, 0.125, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(92, startup);
+  require(mixer->bindRouteAudio(2, 64) && mixer->start(48000, {}) && mixer->bind(),
+          "could not bind the startup Send mixer");
+  auto *initial = mixer->findColdControl(name);
+  auto *sibling = mixer->findColdControl("blue_route_send_1024_1");
+  require(mixer->hasColdControls() && initial && sibling && initial != sibling &&
+          !mixer->findColdControl("blue_route_send_1025_2") && !mixer->findColdControl("blue_route_level_0_1"),
+          "startup Send ports did not match the initial owners");
+  auto store = std::make_shared<AutomationStore>();
+  AutomationManager manager(store, {}, [&](const auto &channel) { return mixer->findColdControl(channel); },
+                            [&] { return mixer->bindingEpoch(); });
+  const auto write = [&](uint64_t base, uint64_t incarnation, uint64_t sequence, double value) {
+    return mixer->writeRoutingControl({{"mix", 92, 1, base, 1}, post, incarnation, sequence,
+                                       MixerRouteControl::Send, value}).outcome;
+  };
+  require(write(0, 1, 1, 0.25) == MixerOutcome::Unsupported, "manual write bypassed Mixer readiness");
+  require(store->createAutomations({
+      {name, AutomationCurve::LINEAR, {{0, 0.625}, {1, 0.875}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not stage the startup curve");
+  const auto perform = [&](double beat, double expected) {
+    manager.processAtProjectBeat(beat);
+    mixer->prepareControls();
+    mixer->routeBegin();
+    require(mixer->routeSend(pre).amount == 0.125, "a Post curve changed the manual Pre Send");
+    require(mixer->routeSend(post).amount == expected, "incorrect startup Post Send amount");
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  mixer->beginBlock(0);
+  perform(0, 0.625);
+  mixer->beginBlock(64);
+  // A manual restore may already be queued when the envelope completes.
+  require(write(0, 1, 1, 0.25) == MixerOutcome::Pending, "first manual restore was refused");
+  perform(1, 0.875);
+  mixer->beginBlock(128);
+  require(mixer->routeSend(post).amount == 0.25, "the queued restore did not reach its owner");
+  perform(1, 0.875);
+
+  MixerRoutingCandidate route{1, {{"mix", 92, 1, 0, 10}, startup.chains}, startup.routes};
+  route.graph.sends.front().destination = 0;
+  require(mixer->prepareRouting(route, "bad target").outcome == MixerOutcome::Unsupported &&
+          mixer->findColdControl(name) == initial, "invalid revision replaced the startup port");
+  mixer->beginBlock(192);
+  perform(1, 0.875);
+  const auto publish = [&](const char *payload) {
+    require(mixer->prepareRouting(route, payload).outcome == MixerOutcome::Prepared &&
+            mixer->publish(route.mixer.fence).outcome == MixerOutcome::Pending,
+            "could not publish the startup Send successor");
+  };
+  route.mixer.fence = {"mix", 92, 2, 0, 11};
+  route.graph = startup.routes;
+  route.graph.sends.front().amount = 0.5;
+  publish("retain");
+  require(mixer->findColdControl(name) == initial, "pending revision exposed a successor port");
+  mixer->beginBlock(256);
+  require(mixer->findColdControl(name) && mixer->findColdControl(name) != initial,
+          "successor reused the prior plan's Send storage");
+  require(perform(1, 0.875) == 2, "the retained Send revision was not applied");
+  require(store->deleteAutomation(name) && write(1, 1, 2, 0.5) == MixerOutcome::Pending,
+          "could not hand the startup Send back to its manual owner");
+  mixer->beginBlock(320);
+  perform(1, 0.5);
+
+  // Leave a definition installed through retirement. Reusing the numeric
+  // token must not bind that definition or revive a queued manual write.
+  require(store->createAutomations({
+      {name, AutomationCurve::LINEAR, {{0, 0.75}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not reassign the startup Send");
+  mixer->beginBlock(384);
+  perform(0, 0.75);
+  route.mixer.fence = {"mix", 92, 3, 1, 12};
+  route.mixer.chains[1].clear();
+  route.graph.sends.erase(route.graph.sends.begin());
+  publish("retire");
+  require(write(1, 1, 3, 0.25) == MixerOutcome::Pending, "could not queue old-owner write");
+  mixer->beginBlock(448);
+  require(!mixer->findColdControl(name) && perform(0, 0) == 3, "retired Send remained bound");
+  route.mixer.fence = {"mix", 92, 4, 2, 13};
+  route.mixer.chains = startup.chains;
+  route.graph = startup.routes;
+  route.graph.sends.front().incarnation = 2;
+  publish("replace");
+  mixer->beginBlock(512);
+  require(!mixer->findColdControl(name) && mixer->findColdControl("blue_route_send_1025_2") &&
+          perform(0, 0.375) == 4, "new Send inherited an obsolete curve or manual value");
+  require(write(3, 1, 4, 0.875) == MixerOutcome::Unsupported &&
+          write(3, 2, 1, 0.625) == MixerOutcome::Pending, "Send incarnation did not fence the old writer");
+  mixer->beginBlock(576);
+  perform(0, 0.625);
+}
+
 void testRoutingAutomationHandoff() {
   MixerStartup startup;
   startup.routeChannels = 2;
@@ -815,6 +922,7 @@ int main() {
   testWire();
   testRoutingDependencySchedule();
   testRoutingBlockAndControlFences();
+  testStartupSendAutomation();
   testRoutingAutomationHandoff();
   testRoutingReturnRemoval();
   testFirstEligibleStereoMove();

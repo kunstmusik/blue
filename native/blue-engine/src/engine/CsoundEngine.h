@@ -373,6 +373,9 @@ private:
   std::unique_ptr<MixerRevisionPublication> liveMixer_;
   std::shared_ptr<const StockMixerMacros> liveMixerMacros_;
   bool compiledOrchestra_ = false;
+  // A failed Score initialization can reset Csound without clearing the
+  // automation store. Keep this history until the instance is destroyed.
+  bool compiledRoutedMixer_ = false;
   size_t liveMixerOpcodes_ = 0;
   // Serializes stock source and cold mixer compilers with engine reset.
   // Performing blocks do not acquire it.

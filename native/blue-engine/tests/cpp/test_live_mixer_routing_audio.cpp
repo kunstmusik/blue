@@ -1,3 +1,5 @@
+#include "automation/AutomationStore.h"
+#include "engine/CsoundEngine.h"
 #include "csound/CsoundLoader.h"
 #include "csound/LiveMixerHost.h"
 #include "csound/RuntimeScoreHost.h"
@@ -293,9 +295,42 @@ std::vector<double> stockCoincidentRender(const CoincidentMedia &media, size_t r
   cs.reset();
   return readStockWave(output);
 }
+void checkRoutedRecompile() {
+  std::string first = std::string(audioSource) + scheduledMixer;
+  replaceMarker(first, ";@blue-live-mixer-site\n;@blue-live-mixer-site\n",
+                ";@blue-live-mixer-site\n;@blue-live-mixer-site 1024\n");
+  replaceMarker(first, "instr 100", ";@blue-live-mixer-route-send 1024 2 1 1 0.375 1\ninstr 100");
+  auto second = first;
+  replaceMarker(second, "1024 2 1 1 0.375", "1024 1 1 1 0.125");
+
+  CsoundEngine engine;
+  require(engine.create(), "Could not create the routed test engine");
+  if (!engine.compileOrc(first))
+    require(false, engine.getLastError());
+  const auto generation = engine.mixerRoutingStatus().mixer.engineGeneration;
+  const auto store = engine.getAutomationStore();
+  constexpr auto send = "blue_route_send_1024_1";
+  require(generation && store->createAutomations({
+      {send, AutomationCurve::LINEAR, {{0, 0.875}}, true, "-1"},
+      {"ordinary", AutomationCurve::LINEAR, {{0, 0.5}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "Could not stage the prior Mixer's automation");
+  require(!engine.compileOrc(second) && engine.getLastError().find("route automation") != std::string::npos &&
+          engine.mixerRoutingStatus().mixer.engineGeneration == generation,
+          "Recompilation replaced a routed Mixer with pending automation");
+  // Dropping the old publication cannot confer its names on a later Mixer.
+  require(store->setEnabled(send, false) && engine.compileOrc("instr 201\nendin\n"),
+          "A parked route definition obstructed an ordinary compilation");
+  require(!engine.compileOrc(second) && engine.getLastError().find("route automation") != std::string::npos,
+          "An intervening ordinary compile let a disabled route definition escape its generation");
+  require(store->deleteAutomation(send) && engine.compileOrc(second) &&
+          store->getList()->automations.count("ordinary") == 1 &&
+          engine.mixerRoutingStatus().mixer.engineGeneration != generation,
+          "Removing only the obsolete route must permit recompile and preserve global automation");
+}
 } // namespace
 
 void checkRoutingMixerAudio() {
+  checkRoutedRecompile();
   MixerStartup startup;
   require(readMixerStartup(scheduledMixer, startup) == MixerStartupResult::Valid,
           "The startup routing graph is invalid");

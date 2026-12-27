@@ -553,13 +553,19 @@ for new Send amounts and for the levels and balance of new Subchannels. Main sta
 before the route edit. The native automation manager resolves their names
 against the active graph and evaluates the current project beat on adoption.
 The slot and incarnation keep old curves away from replacements. Main retires
-removed bindings after confirmation. Startup controls keep their Csound channels.
+removed bindings after confirmation. Electron keeps its startup bindings on Csound channels.
 See the [port lifecycle](../specs/132-dynamic-mixer-routing/contracts/engine.md#runtime-automation).
 
 Electron uses the original route automation capability. Rust also requires
 `live-mixer-route-automation-handoff-v1` before enabling automation on a new
 route. This guarantees that a pending manual write cannot displace a held
 curve on the next block. Older engines can continue to accept manual edits.
+
+An engine with `live-mixer-startup-send-automation-v1` also exposes a
+routing port for each saved Send in the initial graph. Its token and
+incarnation address that Send only while the same attachment owns it.
+See the [engine contract](../native/blue-engine/README.md#automation-on-mixer-routes)
+for initial curve staging, readiness and the recompile guard.
 
 ### Routing order, controls and metering
 

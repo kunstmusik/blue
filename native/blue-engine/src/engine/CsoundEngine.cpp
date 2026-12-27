@@ -404,6 +404,7 @@ void CsoundEngine::destroyLocked(const std::string &startupError) {
   clearControlChannelCache();
   automationManager_.reset();
   automationStore_->clear();
+  compiledRoutedMixer_ = false;
   sampleNumber_.store(0);
   pendingChannelValues_.clear();
   runtimeChannelReceipts_.clear();
@@ -483,6 +484,17 @@ bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recom
     setLastError("Live mixer orchestras require a fresh performance");
     return false;
   }
+  // Route names contain a token and incarnation, but no engine generation.
+  // Reject replacement before retiring the current owner, even for disabled
+  // definitions that could be enabled later. Ordinary global curves survive.
+  if (mixerStartup.routeChannels && compiledRoutedMixer_) {
+    const auto list = automationStore_->getList();
+    if (list && std::any_of(list->automations.begin(), list->automations.end(),
+                            [](const auto &entry) { return entry.first.compare(0, 11, "blue_route_") == 0; })) {
+      setLastError("Clear Mixer route automation or create a fresh engine before recompiling a routed Mixer");
+      return false;
+    }
+  }
   if (performThread_.joinable()) {
     // Csound may replace control-channel storage during compilation. Stop
     // the perform thread at a k-cycle boundary before rebuilding pointers.
@@ -514,6 +526,7 @@ bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recom
     }
     if (mixer->hasColdBank() && !compiledOrchestra_)
       liveMixerMacros_ = readStockMixerMacros(csound_, orc);
+    compiledRoutedMixer_ |= mixer->hasRouting();
     liveMixer_ = std::move(mixer);
   }
   compiledOrchestra_ = true;

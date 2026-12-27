@@ -397,9 +397,9 @@ and [developer guide](../../docs/blue-engine.md#how-live-instrument-edits-reach-
 
 Check both the [negotiated feature](../../docs/blue-engine.md#negotiate-routing-at-startup)
 and the running instance. Require a ready routing status with the expected
-generation and audible revision before binding any controls. A Send is a
+generation and audible revision before sending manual control writes. A Send is a
 tap at an ordered processing site. A graph change takes effect at one
-control block boundary. Removed returns stop processing at that boundary
+control block boundary. Removed Subchannels stop processing at that boundary
 and Master smooths the output for 10 ms. Undo uses fresh processor state.
 Run `test_live_mixer_audio --routing` and the [routing tests](../../specs/132-dynamic-mixer-routing/quickstart.md)
 with a matching Csound CLI and library.
@@ -548,6 +548,24 @@ adds an ordering guarantee. When a queued manual write clears a previously
 held value, the performer refreshes active automation in that same block.
 A deleted definition stays deleted. This also covers reassigning a curve
 before the previous release drains. Commands and payloads are unchanged.
+
+An engine advertising `live-mixer-startup-send-automation-v1` also exposes
+`blue_route_send_<token>_<incarnation>` for Sends in the initial routed
+Mixer graph. For a fresh shared launch, a host can stage the definition in
+the automation store before starting performance. Check routing readiness,
+generation and revision before subsequent control writes. Qualified
+ordinary startup still accepts only its existing writable Csound targets.
+An accepted revision keeps the same target for a retained Send. Removing
+it retires the endpoint. A replacement uses its own incarnation. The same
+automation ownership and handoff rules apply. Hosts must check this feature
+and the existing automation and handoff capabilities before using a startup
+target. A shared session also needs its transport clock.
+
+Use a fresh instance when replacing a routed orchestra. Recompiling another
+routed Mixer on the same stopped instance requires deleting its route
+definitions first, including disabled ones. Otherwise the next graph might
+reuse a token still addressed by the previous curve. This restriction
+leaves ordinary global automation intact.
 
 ### Automation protocol version
 

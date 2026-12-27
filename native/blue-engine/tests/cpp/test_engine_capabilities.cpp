@@ -64,7 +64,8 @@ int main() {
                               blue::BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
                               blue::BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE,
                               blue::BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_FEATURE,
-                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_HANDOFF_FEATURE}) {
+                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_HANDOFF_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_MIXER_STARTUP_SEND_AUTOMATION_FEATURE}) {
     if ((json.find(feature) != std::string::npos) != blue::liveMixerHostBuilt()) {
       std::cerr << feature << " capability did not match the built mixer host\n";
       return 1;
