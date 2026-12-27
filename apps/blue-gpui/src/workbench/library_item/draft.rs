@@ -60,6 +60,12 @@ pub(super) struct Submission {
 }
 
 pub(super) struct Draft {
+    // A save changes the request and may remount the inputs. Keep the
+    // viewport with the draft so a focused field stays on screen.
+    pub viewport: ScrollHandle,
+    // Only user BlueX7 instruments have this list. Automated values are
+    // still part of the submitted baseline but have no manual edit path.
+    pub automated_voice_fields: Option<Vec<Key>>,
     pub private: Option<Private>,
     pub knobs: Option<Knobs>,
     knob_mount: Option<knobs::Mount>,
@@ -105,6 +111,23 @@ impl Draft {
             .into_iter()
             .map(|f| (f.key, f.value))
             .collect::<Values>();
+        let automated_voice_fields = model.resource.blue_x7().map(|voice| {
+            [
+                ("common.algorithm", Key::BlueX7Algorithm),
+                ("common.transpose", Key::BlueX7Transpose),
+                ("common.feedback", Key::BlueX7Feedback),
+            ]
+            .into_iter()
+            .filter_map(|(path, key)| {
+                voice
+                    .controls
+                    .iter()
+                    .find(|control| control.key == path)
+                    .is_none_or(|control| control.automated)
+                    .then_some(key)
+            })
+            .collect()
+        });
         let mut udo_style = None;
         let mut process_on_load = None;
         let object_type = model.resource.preview().object_type;
@@ -173,6 +196,8 @@ impl Draft {
             }
         }
         Self {
+            viewport: ScrollHandle::new(),
+            automated_voice_fields,
             private,
             knobs: None,
             knob_mount: None,
@@ -191,6 +216,49 @@ impl Draft {
             baseline,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn voice_focus(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Key, std::ops::Range<usize>)> {
+        self.short
+            .iter()
+            .find(|(_, input)| input.focus_handle(cx).is_focused(window))
+            .map(|(key, input)| (*key, input.read(cx).selected_range()))
+            .or_else(|| {
+                let editor = self.visible_text()?;
+                editor
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    .then(|| (Key::Comments, editor.read(cx).selected_range()))
+            })
+    }
+
+    pub(super) fn restore_voice_focus(
+        &self,
+        key: Key,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some((_, input)) = self.short.iter().find(|(field, _)| *field == key) {
+            input.update(cx, |state, cx| state.set_selected_range(range, cx));
+            window.focus(&input.focus_handle(cx), cx);
+        } else if key == Key::Comments
+            && let Some(editor) = self.visible_text()
+        {
+            editor.update(cx, |state, cx| state.set_selected_range(range, cx));
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+    }
+
+    pub(super) fn structured(&self) -> bool {
+        self.roll.is_some()
+            || self.private.is_some()
+            || self.knobs.is_some()
+            || self.automated_voice_fields.is_some()
     }
 
     /// A same-item save preserves the tab and private declaration order.
@@ -360,6 +428,41 @@ impl Content {
 }
 
 impl Item {
+    pub(super) fn choose_algorithm(
+        &mut self,
+        request: u64,
+        algorithm: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = &self.draft else { return };
+        let key = Key::BlueX7Algorithm;
+        if self.request != request
+            || self.busy
+            || draft.host != window.window_handle()
+            || window.has_active_prompt()
+            || window.has_active_dialog(cx)
+            || !self.active_item_editor(cx)
+            || draft.composing(cx)
+            || draft
+                .automated_voice_fields
+                .as_ref()
+                .is_none_or(|fields| fields.contains(&key))
+            || !(1..=32).contains(&algorithm)
+        {
+            return;
+        }
+        if let Some((_, input)) = draft.short.iter().find(|(field, _)| *field == key) {
+            input.update(cx, |state, cx| {
+                state.set_value(algorithm.to_string(), window, cx)
+            });
+            // The chooser has no visible input of its own. Do not leave
+            // Save or Undo routed to the tree that previewed this voice.
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn convert_udo_style(
         &mut self,
         request: u64,
@@ -620,7 +723,7 @@ impl Item {
                     }),
             )
         } else {
-            Some(SurfaceFocus::Roll)
+            self.roll_editor().map(|_| SurfaceFocus::Roll)
         }
     }
 
@@ -647,11 +750,16 @@ impl Item {
     pub(super) fn surface_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
         self.roll_focus(window, cx).or_else(|| {
             let draft = self.draft.as_ref()?;
-            (draft.host == window.window_handle() && draft.index == 0 && draft.knobs.is_some())
-                .then(|| {
-                    self.knob_focus(window, cx)
-                        .unwrap_or_else(|| self.focus.clone())
-                })
+            if draft.host != window.window_handle() {
+                return None;
+            }
+            if draft.automated_voice_fields.is_some() {
+                return Some(self.focus.clone());
+            }
+            (draft.index == 0 && draft.knobs.is_some()).then(|| {
+                self.knob_focus(window, cx)
+                    .unwrap_or_else(|| self.focus.clone())
+            })
         })
     }
 

@@ -1667,3 +1667,203 @@ fn detached_effect_knobs_reject_locked_foreign_and_duplicate_edits_atomically() 
     );
     assert_eq!(item.edited_xml(&[]).unwrap(), before);
 }
+
+fn library_blue_x7() -> Resource {
+    let mut document = load(STUDY);
+    let patch = document.arrangement_patch(ArrangementEdit::AddBlueX7 {});
+    document
+        .submit(ProjectOperation::Arrangement(patch))
+        .unwrap()
+        .unwrap();
+    let target = &document.instrument_targets()[1].id;
+    let xml = document.copy_library_instrument(target).unwrap();
+    standalone(ResourceKind::Instrument, xml.xml())
+}
+
+#[test]
+fn detached_blue_x7_rejects_invalid_batches_and_respects_automation() {
+    use ResourceFieldKey::*;
+    let library = library_blue_x7();
+    let original = library.save_xml();
+    assert_eq!(
+        library
+            .edited_xml(&[
+                (BlueX7Algorithm, "019".into()),
+                (BlueX7Feedback, "6".into()),
+                (BlueX7Transpose, "-0".into()),
+            ])
+            .unwrap(),
+        original
+    );
+    for (key, value) in [
+        (BlueX7Algorithm, "0"),
+        (BlueX7Algorithm, "33"),
+        (BlueX7Feedback, "-1"),
+        (BlueX7Feedback, "8"),
+        (BlueX7Feedback, "1.5"),
+        (BlueX7Transpose, "-25"),
+        (BlueX7Transpose, "25"),
+        (BlueX7Transpose, ""),
+        (BlueX7Transpose, "9223372036854775807"),
+        (Code, "out aout"),
+    ] {
+        assert!(
+            library
+                .edited_xml(&[(Name, "Reject".into()), (key, value.into())])
+                .is_err(),
+            "{key:?} {value}"
+        );
+    }
+    assert!(
+        library
+            .edited_xml(&[(BlueX7Transpose, "1".into()), (BlueX7Transpose, "2".into())])
+            .is_err()
+    );
+    assert_eq!(library.save_xml(), original);
+    let generic = load(STUDY);
+    let generic = generic
+        .copy_library_instrument(&generic.instrument_targets()[0].id)
+        .unwrap();
+    assert!(
+        standalone(ResourceKind::Instrument, generic.xml())
+            .edited_xml(&[(BlueX7Feedback, "1".into())])
+            .is_err()
+    );
+
+    let automated = original.replacen(
+        "automationEnabled=\"false\"",
+        "automationEnabled=\"true\"",
+        1,
+    );
+    let locked = standalone(ResourceKind::Instrument, &automated);
+    let view = locked.blue_x7().unwrap();
+    assert!(view.controls[0].automated);
+    assert_eq!(view.controls[0].key, "common.algorithm");
+    assert_eq!(
+        locked
+            .edited_xml(&[(BlueX7Algorithm, "19".into())])
+            .unwrap(),
+        automated
+    );
+    assert_eq!(
+        locked
+            .edited_xml(&[
+                (Name, "Reject".into()),
+                (BlueX7Feedback, "0".into()),
+                (BlueX7Algorithm, "1".into())
+            ])
+            .unwrap_err(),
+        EditError::AutomatedBlueX7Control.to_string()
+    );
+    assert_eq!(locked.save_xml(), automated);
+    let changed = locked
+        .edited_xml(&[
+            (BlueX7Algorithm, "19".into()),
+            (BlueX7Feedback, "0".into()),
+            (BlueX7Transpose, "-24".into()),
+        ])
+        .unwrap();
+    let mut expected = view;
+    expected.controls[1].value = 0;
+    expected.controls[2].value = 0;
+    let changed = standalone(ResourceKind::Instrument, &changed);
+    assert_eq!(changed.blue_x7().unwrap(), expected);
+    // Restoring fixed values must reproduce every line point and parameter ID.
+    assert_eq!(
+        changed
+            .edited_xml(&[(BlueX7Feedback, "6".into()), (BlueX7Transpose, "0".into())])
+            .unwrap(),
+        automated
+    );
+}
+
+#[test]
+fn detached_blue_x7_transfer_keeps_independent_voices_in_both_profiles() {
+    use ResourceFieldKey::*;
+    let library = library_blue_x7();
+    let original = library.save_xml();
+    let mut document = load(&STUDY.replace(
+        "<score>i1 0 0.5</score>",
+        "<score>i2 0.25 0.5 440 90\ni3 1 0.5 440 90</score>",
+    ));
+    paste_instrument(&mut document, &original);
+    let one = save(&document);
+    let savepoint = document.history_state();
+    let edited = library
+        .edited_xml(&[
+            (BlueX7Algorithm, "32".into()),
+            (BlueX7Feedback, "7".into()),
+            (BlueX7Transpose, "+24".into()),
+            (Comments, "New & bright".into()),
+        ])
+        .unwrap();
+    assert_eq!(library.save_xml(), original);
+    assert_eq!(save(&document), one);
+    assert_eq!(document.history_state(), savepoint);
+    let reopened = standalone(ResourceKind::Instrument, &edited);
+    assert_eq!(reopened.save_xml(), edited);
+    assert!(edited.contains("<keyTranspose>48</keyTranspose>"));
+    assert!(edited.contains("<comment>New &amp; bright</comment>"));
+    let mut expected = library.blue_x7().unwrap();
+    expected.controls[0].value = 32;
+    expected.controls[1].value = 7;
+    expected.controls[2].value = 48;
+    assert_eq!(reopened.blue_x7().unwrap(), expected);
+    assert!(
+        reopened
+            .editor_fields()
+            .iter()
+            .any(|f| f.key == BlueX7Transpose && f.value == "24")
+    );
+
+    let insertion = paste_instrument(&mut document, &edited);
+    let both = save(&document);
+    let targets = document.instrument_targets();
+    let old = document.blue_x7(&targets[1].id).unwrap();
+    let new = document.blue_x7(&targets[2].id).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for view in [&expected, &old, &new] {
+        for control in &view.controls {
+            assert!(ids.insert(&control.parameter_id));
+        }
+    }
+    let redo = document.replay(&insertion.inverse).unwrap();
+    assert_eq!(document.history_state(), savepoint);
+    assert_eq!(save(&document), one);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(document.instrument_targets()[2].id, targets[2].id);
+    let reloaded = load(&both);
+    for project in [&document, &reloaded] {
+        assert_eq!(save(project), both);
+        let targets = project.instrument_targets();
+        assert_eq!(project.blue_x7(&targets[1].id).unwrap(), old);
+        assert_eq!(project.blue_x7(&targets[2].id).unwrap(), new);
+        for csd in [
+            project.to_disk_csd().unwrap(),
+            project.to_realtime_playback_csd().unwrap().csd_text,
+        ] {
+            for (number, values) in [(2, [19, 6, 24]), (3, [32, 7, 48])] {
+                let voice = extract_block(&csd, &format!("instr {number}\t;BlueX7"), "endin");
+                let algorithm = values[0];
+                assert!(voice.contains(&format!("if iAlgo == {} then", algorithm - 1)));
+                assert!(voice.contains(&format!("aOut = dx7_algo_{algorithm:02}(")));
+                for (slot, fixed) in [134, 135, 144].into_iter().zip(values) {
+                    let assignment = format!("iBlueX7Voice[{slot}] = i(");
+                    let suffix = if slot == 134 { ") - 1" } else { ")" };
+                    let symbol = voice
+                        .lines()
+                        .find_map(|line| {
+                            line.trim().strip_prefix(&assignment)?.strip_suffix(suffix)
+                        })
+                        .unwrap();
+                    assert!(symbol.starts_with("gk_blue_auto"));
+                    assert!(
+                        csd.lines()
+                            .any(|line| line.trim() == format!("{symbol} init {fixed}")),
+                        "{symbol} init {fixed}"
+                    );
+                }
+            }
+        }
+    }
+}

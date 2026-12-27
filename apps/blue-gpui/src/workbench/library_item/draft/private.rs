@@ -10,7 +10,6 @@ use gpui_kit::{
 
 pub(in crate::workbench::library_item) struct Private {
     pub scroll: ScrollHandle,
-    pub viewport: ScrollHandle,
     pub rows: Vec<Row>,
     pub selected: usize,
     pub comments: bool,
@@ -108,7 +107,6 @@ impl Private {
         scroll.scroll_to_item(snapshot.selected);
         Self {
             scroll,
-            viewport: ScrollHandle::new(),
             rows,
             selected: snapshot.selected,
             comments: snapshot.comments,

@@ -69,9 +69,11 @@ impl Item {
         let edits = submitted.fields.clone();
         let private_edits = draft.private_edits(&submitted);
         let knob_edits = draft.knobs.as_ref().map(|k| k.edits()).unwrap_or_default();
-        // Knobs and private declarations belong to this exact payload.
+        // Private declarations, knobs and BlueX7 parameters belong to this exact payload.
         // Recheck bytes as well as revision before a user-initiated retry.
-        let private_original = draft.private.as_ref().map(|_| content.xml.clone());
+        let instrument_or_effect = (draft.private.is_some()
+            || draft.automated_voice_fields.is_some())
+        .then(|| content.xml.clone());
         let baseline = model.resource.clone();
         let submitted_model = Arc::clone(&baseline);
         // Capture the exact note + scalar candidate, never a clone of the
@@ -139,14 +141,14 @@ impl Item {
                 }
                 return Ok(latest);
             }
-            let has_private_editor = private_original.is_some();
+            let has_instrument_or_effect = instrument_or_effect.is_some();
             let (xml, original) = match roll_xml {
                 Some((xml, original)) => (xml, Some(original)),
                 None => (
                     baseline
                         .edited_xml_with_bsb(&edits, &private_edits, &knob_edits)
                         .map_err(Error::Rejected)?,
-                    private_original,
+                    instrument_or_effect,
                 ),
             };
             let load = read_resource_xml(
@@ -161,7 +163,7 @@ impl Item {
             let resource = load
                 .value
                 .ok_or_else(|| Error::Rejected("Invalid library resource.".into()))?;
-            if original.is_some() && !has_private_editor && resource.save_xml() != xml {
+            if original.is_some() && !has_instrument_or_effect && resource.save_xml() != xml {
                 return Err(Error::Rejected(
                     "The Piano Roll changed on XML reload.".into(),
                 ));
@@ -179,7 +181,7 @@ impl Item {
                 {
                     return Err(Error::Rejected("Stale revision".into()));
                 }
-                equivalent = if has_private_editor {
+                equivalent = if has_instrument_or_effect {
                     // The editor writer preserves tiny authored fonts.
                     xml == baseline.edited_xml(&[]).map_err(Error::Rejected)?
                 } else {
@@ -259,7 +261,7 @@ impl Item {
                                 // model and submission. Accept that save in its new frame,
                                 // but only the original request can continue a close.
                                 let same_request = item.request == request;
-                                let structured = draft.roll.is_some() || draft.private.is_some();
+                                let structured = draft.structured();
                                 let same_model = item.content.as_ref().and_then(|c| c.model.as_ref())
                                     .is_some_and(|m| Arc::ptr_eq(&submitted_model, &m.resource));
                                 let unchanged = current == submitted && !draft.composing(cx);
@@ -295,12 +297,16 @@ impl Item {
                                 item.notice = None;
                                 // Preserve the focused parent or private text field only
                                 // on a same-item save. A reload can reorder declarations.
+                                let saved_viewport = (!reload).then(|| draft.viewport.clone());
+                                let voice_focus = (!reload && draft.automated_voice_fields.is_some()
+                                    && visible && window.is_window_active())
+                                    .then(|| draft.voice_focus(window, cx)).flatten();
                                 let selection = draft.private.as_ref().map(|p| {
                                     let caret = draft.visible_text().filter(|editor| {
                                         visible && window.is_window_active()
                                             && editor.focus_handle(cx).is_focused(window)
                                     }).map(|editor| editor.read(cx).selected_range());
-                                    (p.selected, p.comments, p.viewport.clone(), caret)
+                                    (p.selected, p.comments, caret)
                                 });
                                 if equivalent {
                                     // Keep the original resource and its local history,
@@ -309,11 +315,16 @@ impl Item {
                                 } else {
                                     item.mount(saved, remaining, index, window, cx);
                                 }
-                                if !reload && let Some((selected, comments, viewport, caret)) = selection
+                                if let Some(viewport) = saved_viewport && let Some(draft) = &mut item.draft {
+                                    draft.viewport = viewport;
+                                }
+                                if let Some((key, range)) = voice_focus && let Some(draft) = &item.draft {
+                                    draft.restore_voice_focus(key, range, window, cx);
+                                }
+                                if !reload && let Some((selected, comments, caret)) = selection
                                     && let Some(draft) = item.draft.as_mut()
                                     && let Some(private) = &mut draft.private
                                 {
-                                    private.viewport = viewport;
                                     if selected < private.rows.len() {
                                         private.selected = selected;
                                         private.comments = comments;

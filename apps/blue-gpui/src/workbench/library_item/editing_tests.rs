@@ -791,6 +791,7 @@ fn blue_x7_library_item_restores_draft_by_identity(cx: &mut TestAppContext) {
     assert_eq!(doc.copy_library_instrument(&voice.id).unwrap().xml(), xml);
 }
 
+mod blue_x7;
 mod knobs;
 mod private_opcodes;
 mod score_test;
@@ -817,12 +818,8 @@ fn sqlite_content(client: &mut blue_host::libraries::Client, id: &str) -> Conten
     }
 }
 
-#[gpui::test]
-fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestAppContext) {
-    use blue_data::project::{
-        ArrangementEdit, ProjectDocument, ProjectOperation, ResourceFieldKey,
-    };
-    use blue_host::libraries::{Client, Profile};
+fn blue_x7_xml() -> String {
+    use blue_data::project::{ArrangementEdit, ProjectDocument, ProjectOperation};
     let mut project = ProjectDocument::default();
     assert!(project.load_xml(test_support::SINE, "source", "source").ok);
     let edit =
@@ -834,11 +831,18 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
         .find(|v| v.kind == "blue.orchestra.BlueX7")
         .unwrap()
         .id;
-    let xml = project
+    project
         .copy_library_instrument(&id)
         .unwrap()
         .xml()
-        .to_string();
+        .to_string()
+}
+
+#[gpui::test]
+fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestAppContext) {
+    use blue_data::project::ResourceFieldKey;
+    use blue_host::libraries::{Client, Profile};
+    let xml = blue_x7_xml();
     let dir = tempfile::tempdir().unwrap();
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
     let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();

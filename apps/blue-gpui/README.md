@@ -63,6 +63,8 @@ Use the user tree’s context menu to create a folder, rename, duplicate, move, 
 
 Select a PianoRoll in the user library to edit notes in the **Notes** tab. It uses its own beat grid. Undo and Redo stay local while you work in that grid, even with no more edits to undo. Save updates the library entry only. Earlier copies in projects stay independent. If another window saved first, you can keep your draft open or reload the saved revision. A conflict never triggers an automatic retry.
 
+In a user BlueX7, choose **Algorithm**, enter **Key Transpose** in semitones (−24 to +24) and set **Feedback** from 0 to 7. Automated values are read only. Save stores these values and comments together. Previously inserted instruments retain their own settings. At high zoom, scroll to the field, then use Cmd/Ctrl+S to save without leaving it.
+
 In a user GenericScore, choose **Test** or press Cmd/Ctrl+T in the code editor to inspect generated score text. Test uses your pending values in a temporary score at beat zero. It leaves the saved library item, project and playback alone. Use **Cancel Test** while it runs, or Escape to return from the result. The XML tab still shows the saved resource.
 
 In a user BlueSynthBuilder instrument or an effect with controls, open **Interface** to adjust a manually bound knob. Drag or use the keyboard. Escape cancels a drag. While the knob has focus, Undo and Redo stay with this item. Save writes the knob changes, item text and private opcode edits together. Revert reloads the saved item. Your current project and previously inserted copies keep their sound. Insert the saved item again to use the new values. Automated and unbound knobs and other control types are read-only here.

@@ -1,7 +1,8 @@
 //! Editable text and scalar fields of portable, detached library resources.
 use super::{Effect, Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
 use crate::project::{
-    BsbEdit, BsbInterface, EditError, OpcodeDefinition, ProjectOpcodeStyle,
+    BlueX7Control, BlueX7Edit, BlueX7View, BsbEdit, BsbInterface, EditError, OpcodeDefinition,
+    ProjectOpcodeStyle,
     instrument::{BSB, GenericInstrument},
     opcode::OpcodeList,
     xml::{MAX_NODES, valid_text},
@@ -20,6 +21,9 @@ pub enum ResourceFieldKey {
     GlobalOrc,
     GlobalSco,
     AlwaysOnCode,
+    BlueX7Algorithm,
+    BlueX7Feedback,
+    BlueX7Transpose,
     UdoStyle,
     UdoInputs,
     UdoOutputs,
@@ -46,6 +50,9 @@ impl ResourceFieldKey {
             Self::GlobalOrc => "Global Orc",
             Self::GlobalSco => "Global Sco",
             Self::AlwaysOnCode => "Always-On Code",
+            Self::BlueX7Algorithm => "Algorithm",
+            Self::BlueX7Feedback => "Feedback",
+            Self::BlueX7Transpose => "Key Transpose",
             Self::UdoStyle => "Style",
             Self::UdoInputs => "Inputs",
             Self::UdoOutputs => "Out Types",
@@ -189,7 +196,12 @@ impl ResourceKnobEdit {
 
 struct EditableField {
     field: ResourceField,
-    tag: &'static str,
+    target: FieldTarget,
+}
+
+enum FieldTarget {
+    Root(&'static str),
+    Voice { control: BlueX7Control, center: i64 },
 }
 
 impl EditableField {
@@ -199,12 +211,20 @@ impl EditableField {
                 key,
                 value: value.into(),
             },
-            tag,
+            target: FieldTarget::Root(tag),
         }
     }
 }
 
 impl Resource {
+    /// Stored BlueX7 values and automation ownership for a detached voice.
+    pub fn blue_x7(&self) -> Option<BlueX7View> {
+        let Payload::Instrument(instrument) = &self.0 else {
+            return None;
+        };
+        Some(instrument.blue_x7.as_ref()?.view())
+    }
+
     /// Project-independent authored fields, in display order.
     pub fn editor_fields(&self) -> Vec<ResourceField> {
         if let Payload::Udo(opcode) = &self.0 {
@@ -371,6 +391,28 @@ impl Resource {
         Ok(draft.editor_xml())
     }
 
+    fn edited_voice_xml(&self, edits: Vec<BlueX7Edit>) -> Result<String, String> {
+        // The voice and parameter list both encode each fixed value.
+        // Apply the project validator to a private copy and write both together.
+        let Payload::Instrument(instrument) = &self.0 else {
+            return Err(EditError::MissingBlueX7Instrument.to_string());
+        };
+        let mut candidate = instrument.as_ref().clone();
+        let voice = candidate
+            .blue_x7
+            .as_mut()
+            .ok_or_else(|| EditError::MissingBlueX7Instrument.to_string())?;
+        for edit in edits {
+            if let Some(mut change) = voice
+                .prepare_edit(&edit)
+                .map_err(|error| error.to_string())?
+            {
+                change.swap(voice);
+            }
+        }
+        Ok(Self(Payload::Instrument(Arc::new(candidate))).editor_xml())
+    }
+
     fn edited_root_xml(
         &self,
         edits: &[(ResourceFieldKey, String)],
@@ -380,6 +422,7 @@ impl Resource {
         let fields = self.editable_fields();
         let mut seen = BTreeSet::new();
         let mut changes = Vec::new();
+        let mut voice_edits = Vec::new();
         for (key, value) in edits {
             if !seen.insert(*key) {
                 return Err(format!("{} was supplied more than once.", key.label()));
@@ -388,20 +431,47 @@ impl Resource {
                 .iter()
                 .find(|field| field.field.key == *key)
                 .ok_or_else(|| format!("{} is unavailable for this library item.", key.label()))?;
-            if *value != field.field.value {
-                let value = self.prepare_field_value(*key, value)?;
-                if value != field.field.value {
-                    changes.push((field.tag, value));
+            if *value == field.field.value {
+                continue;
+            }
+            let value = self.prepare_field_value(*key, value)?;
+            match &field.target {
+                FieldTarget::Root(tag) if value != field.field.value => changes.push((*tag, value)),
+                FieldTarget::Root(_) => (),
+                FieldTarget::Voice { control, center } => {
+                    let value = value
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(|v| v.checked_add(*center))
+                        .filter(|v| (control.min..=control.max).contains(v))
+                        .ok_or_else(|| {
+                            format!(
+                                "{} must be an integer from {} to {}.",
+                                key.label(),
+                                control.min - center,
+                                control.max - center
+                            )
+                        })?;
+                    if value != control.value {
+                        voice_edits.push(BlueX7Edit::SetControl {
+                            key: control.key.clone(),
+                            value,
+                        });
+                    }
                 }
             }
         }
 
-        let structured = !opcodes.is_empty() || !knobs.is_empty();
+        let bsb = !opcodes.is_empty() || !knobs.is_empty();
+        let structured = bsb || !voice_edits.is_empty();
         if changes.is_empty() && !structured {
             return Ok(self.editor_xml());
         }
-        let mut xml = if structured {
+        let mut xml = if bsb {
             self.edited_bsb_xml(opcodes, knobs, &mut changes)?
+        } else if !voice_edits.is_empty() {
+            self.edited_voice_xml(voice_edits)?
         } else {
             self.editor_xml()
         };
@@ -511,10 +581,26 @@ impl Resource {
             }
             Payload::Instrument(instrument) if instrument.blue_x7.is_some() => {
                 let voice = instrument.blue_x7.as_ref().expect("checked above");
-                vec![
+                let mut fields = vec![
                     Field::new(Name, "name", &voice.name),
                     Field::new(Comments, "comment", &voice.comment),
-                ]
+                ];
+                for control in voice.view().controls {
+                    let (key, center) = match control.key.as_str() {
+                        "common.algorithm" => (BlueX7Algorithm, 0),
+                        "common.feedback" => (BlueX7Feedback, 0),
+                        "common.transpose" => (BlueX7Transpose, 24),
+                        _ => continue,
+                    };
+                    fields.push(Field {
+                        field: ResourceField {
+                            key,
+                            value: (control.value - center).to_string(),
+                        },
+                        target: FieldTarget::Voice { control, center },
+                    });
+                }
+                fields
             }
             Payload::Effect(effect) => vec![
                 Field::new(Name, "name", &effect.name),

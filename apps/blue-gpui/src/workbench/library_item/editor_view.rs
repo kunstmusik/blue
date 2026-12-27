@@ -1,4 +1,5 @@
 //! Presentation for the active detached library draft.
+mod blue_x7;
 mod private_view;
 use super::{Content, Item, draft::Draft};
 use crate::style::BlueButton;
@@ -69,7 +70,7 @@ impl Item {
         let roll = draft.roll.is_some();
         let score = draft.kind == LibraryType::SoundObject
             && content.preview.object_type == "blue.soundObject.GenericScore";
-        let structured = roll || score || draft.private.is_some() || draft.knobs.is_some();
+        let structured = score || draft.structured();
         let source_index = draft.source_index();
         let testable = self.library_test_source().is_some();
         let mut tabs = roll
@@ -265,6 +266,24 @@ impl Item {
                 )
             });
 
+        let diagnostics = || {
+            self.notice
+                .iter()
+                .chain(content.warning.iter())
+                .enumerate()
+                .map(|(index, message)| {
+                    div()
+                        .id(("library-editor-diagnostic", index))
+                        .role(Role::Status)
+                        .flex_none()
+                        .max_h(unit(64.))
+                        .overflow_y_scroll()
+                        .px(unit(8.))
+                        .py(unit(4.))
+                        .text_color(rgb(palette::WARNING))
+                        .child(message.clone())
+                })
+        };
         let body = if draft.kind == LibraryType::SoundObject {
             div()
                 .flex()
@@ -289,7 +308,17 @@ impl Item {
                 .when(draft.private.is_some(), |body| {
                     body.min_w(unit(432.)).min_h(unit(340.))
                 })
+                .when(draft.automated_voice_fields.is_some(), |body| {
+                    body.min_w(unit(230.)).min_h(unit(364.))
+                })
                 .child(self.editor_fields_view(draft, window, cx))
+                .when_some(draft.automated_voice_fields.as_ref(), |body, automated| {
+                    // Reserve the field positions while correcting a value.
+                    // Inserting a message above a scrolled field can move
+                    // the still-focused control out of the viewport.
+                    body.child(self.voice_fields(draft, automated, window, cx))
+                        .children(diagnostics())
+                })
                 .child(text)
         };
 
@@ -302,9 +331,11 @@ impl Item {
             .overflow_hidden()
             .id(("library-editor-viewport", request))
             .debug_selector(|| "library-editor-viewport".into())
-            .when(structured, |viewport| viewport.overflow_scroll())
-            .when_some(draft.private.as_ref(), |viewport, p| {
-                viewport.track_scroll(&p.viewport)
+            .when(structured, |viewport| {
+                viewport.overflow_scroll().track_scroll(&draft.viewport)
+            })
+            .when(draft.automated_voice_fields.is_some(), |viewport| {
+                viewport.track_focus(&self.focus)
             })
             .child(
                 div()
@@ -320,24 +351,9 @@ impl Item {
                     .child(div().truncate().child(content.breadcrumb.clone())),
             )
             .child(self.editor_toolbar(self.dirty(cx), lock_actions, cx))
-            .children(
-                self.notice
-                    .iter()
-                    .chain(content.warning.iter())
-                    .enumerate()
-                    .map(|(index, message)| {
-                        div()
-                            .id(("library-editor-diagnostic", index))
-                            .role(Role::Status)
-                            .flex_none()
-                            .max_h(unit(64.))
-                            .overflow_y_scroll()
-                            .px(unit(8.))
-                            .py(unit(4.))
-                            .text_color(rgb(palette::WARNING))
-                            .child(message.clone())
-                    }),
-            )
+            .when(draft.automated_voice_fields.is_none(), |root| {
+                root.children(diagnostics())
+            })
             // Focused inputs and Piano Rolls handle their own history first.
             // Only a project definition can fall back to project history.
             .when(content.user_id().is_some(), |root| {
@@ -915,6 +931,9 @@ fn tab_label(content: &Content, kind: LibraryType, key: ResourceFieldKey) -> &'s
 fn field_id(key: ResourceFieldKey) -> &'static str {
     match key {
         ResourceFieldKey::Name => "name",
+        ResourceFieldKey::BlueX7Algorithm => "blue-x7-algorithm",
+        ResourceFieldKey::BlueX7Feedback => "blue-x7-feedback",
+        ResourceFieldKey::BlueX7Transpose => "blue-x7-transpose",
         ResourceFieldKey::Code => "code",
         ResourceFieldKey::Comments => "comments",
         ResourceFieldKey::GlobalOrc => "global-orc",
