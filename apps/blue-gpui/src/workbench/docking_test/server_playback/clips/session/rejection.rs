@@ -67,17 +67,7 @@ fn powered_mixer_rejects_foreign_and_stale_live_batches_without_retiring_the_mix
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn disconnect_and_held_key_limit_release_only_the_device_voice(cx: &mut TestAppContext) {
-    // A three-degree scale puts key 69 exactly three octaves above 468.75 Hz.
-    // This keeps the real device mapping on its own phase-aligned probe tone.
-    let study = session_study().replace(
-        "</blueData>",
-        r#"<midiInputProcessor>
-        <keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping>
-        <ampConstant>0.07</ampConstant>
-        <scale><baseFrequency>468.75</baseFrequency><octave>2</octave>
-        <ratios><ratio>1</ratio><ratio>1.25</ratio><ratio>1.5</ratio></ratios>
-        </scale></midiInputProcessor></blueData>"#,
-    );
+    let study = device_mapping(&session_study());
     let (dir, _, input) = editable(&study);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("device.pcm");

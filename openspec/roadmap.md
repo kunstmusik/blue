@@ -578,6 +578,8 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 
   - **273f.** [Shared stereo inserts](specs/host-execution/evidence.md#phase-273f-shared-stereo-insert-transitions) can cross a Send, bypass and return through history while a Clip is held. Qualify real processor state and control dependencies separately.
 
+  - **273g.** [Shared voice checks](specs/desktop-workbench/evidence.md#phase-273g-shared-voices-across-mixer-edits) use simulated MIDI input, preview and Blue Live on the same pass with Clips. Check release, Undo, Redo, retirement and replay.
+
 - **273.5. Mixer and launcher test organization.** Immediately after the live Mixer work, extract substantial inline suites into `engine/live/mixer/tests.rs` and `engine/server/launcher/tests.rs`. Preserve existing child suites, shared fixtures, visibility and production behavior. Group by behavior where useful. Compare discovered tests, ignored audio cases, include paths and CI filters before and after. Isolate concurrent Clips capture folders after a test collision in Phase 270t. Record the convention in root AGENTS.md, run desktop verification and independently review the separate maintenance commit. See the [Phase 217 engineering audit](specs/rust-development/evidence.md).
 
 ### Parallel platform work

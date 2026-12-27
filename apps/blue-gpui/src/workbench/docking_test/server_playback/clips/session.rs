@@ -5,6 +5,7 @@ use crate::test_support::interleaved_pcm16;
 use blue_data::project::BlueLiveTrigger;
 
 mod rejection;
+mod routes;
 
 const RATE: usize = 48_000;
 const WINDOW: usize = RATE / 10;
@@ -13,16 +14,40 @@ const WINDOW: usize = RATE / 10;
 const TONES: [f64; 6] = [2250., 1560., 1500., 3000., 3750., 4500.];
 
 fn session_study() -> String {
-    study(64)
-        .replace("blueMixerOut aTone, aTone", "blueMixerOut aTone, aTone * 0.5")
+    let xml = study(64)
+        .replace(
+            "blueMixerOut aTone, aTone",
+            "blueMixerOut aTone, aTone * 0.5",
+        )
         .replace(" 1 440 0.12\n", " 1 1500 0.12\n")
-        .replace("<subjectiveDuration>4</subjectiveDuration>", "<subjectiveDuration>64</subjectiveDuration>")
+        .replace(
+            "<subjectiveDuration>4</subjectiveDuration>",
+            "<subjectiveDuration>64</subjectiveDuration>",
+        )
         .replace("i1 0 3.9 220 0.12", "i1 0 63.9 2250 0.12")
-        .replace("i1 0 3.9 440 0.12", "i1 0 63.9 780 0.12")
-        .replace("</blueData>", r#"<liveData><tempo>60</tempo><liveObjectBins columns="1" rows="1"><bin>
+        .replace("i1 0 3.9 440 0.12", "i1 0 63.9 780 0.12");
+    with_live_probe(&xml)
+}
+
+fn with_live_probe(xml: &str) -> String {
+    xml.replace("</blueData>", r#"<liveData><tempo>60</tempo><liveObjectBins columns="1" rows="1"><bin>
           <liveObject uniqueId="probe"><enabled>true</enabled><soundObject type="blue.soundObject.GenericScore">
             <name>Probe</name><score>i1 0 24 3000 0.09</score>
           </soundObject></liveObject></bin></liveObjectBins></liveData></blueData>"#)
+}
+
+fn device_mapping(xml: &str) -> String {
+    // A three-degree scale puts key 69 exactly three octaves above 468.75 Hz.
+    // This keeps the real device mapping on its own phase-aligned probe tone.
+    xml.replace(
+        "</blueData>",
+        r#"<midiInputProcessor>
+        <keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping>
+        <ampConstant>0.07</ampConstant>
+        <scale><baseFrequency>468.75</baseFrequency><octave>2</octave>
+        <ratios><ratio>1</ratio><ratio>1.25</ratio><ratio>1.5</ratio></ratios>
+        </scale></midiInputProcessor></blueData>"#,
+    )
 }
 
 fn check_levels(lanes: &[Vec<f64>; 2], expected: [f64; 6], label: &str) {
