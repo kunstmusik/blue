@@ -1,5 +1,6 @@
 //! Project-owned Render to Disk and CSD export. The worker owns the captured
 //! document, Csound process and unpublished files. The dialog owns presentation.
+mod freeze_progress;
 use super::{PanelKey, Playback, Workbench, files, freeze::PreparedFreeze};
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
@@ -211,6 +212,9 @@ type BeforeWavePublication = Box<dyn FnOnce(&Cancellation) -> io::Result<()> + S
 pub(super) struct Job {
     #[cfg(test)]
     before_wave_publication: std::sync::Mutex<Option<BeforeWavePublication>>,
+    #[cfg(test)]
+    pub(super) cancel_after_first_stage: AtomicBool,
+    freeze: std::sync::Mutex<Option<freeze_progress::Progress>>,
     cancel: Cancellation,
     skip_followup: AtomicBool,
     rendering: AtomicBool,
@@ -260,8 +264,7 @@ impl Job {
         destination: Destination,
         message_level: u8,
     ) -> io::Result<StagedWave> {
-        self.micros.store(0, Ordering::Relaxed);
-        self.rendering.store(true, Ordering::Release);
+        self.render_progress(0.);
         stage_wave(
             csd,
             cwd,
@@ -269,10 +272,7 @@ impl Job {
             message_level,
             &self.cancel,
             self.log.clone(),
-            |seconds| {
-                self.micros
-                    .store((seconds * 1_000_000.) as u64, Ordering::Relaxed);
-            },
+            |seconds| self.render_progress(seconds),
         )
     }
 
@@ -785,6 +785,7 @@ impl Workbench {
             restore,
             id: None,
             phase: "Generating disk CSD…".into(),
+            freeze: None,
             log: None,
             note: None,
             finished: false,
@@ -815,6 +816,7 @@ impl Workbench {
         });
         dialog.update(cx, |status, cx| {
             status.id = Some(id);
+            status.refresh(cx);
             status.focus.focus(window, cx);
         });
         let host_window = window.window_handle();
@@ -971,6 +973,7 @@ struct Status {
     restore: Option<FocusHandle>,
     id: Option<DialogId>,
     phase: SharedString,
+    freeze: Option<freeze_progress::Progress>,
     log: Option<SharedString>,
     /// A later problem with the completed file's external program.
     note: Option<SharedString>,
@@ -985,8 +988,16 @@ impl Status {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .snapshot();
+        self.freeze = self
+            .job
+            .freeze
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let phase: SharedString = if self.job.cancel.cancelled() {
             "Cancelling…".into()
+        } else if let Some(batch) = &self.freeze {
+            batch.summary().into()
         } else if self.job.rendering.load(Ordering::Acquire) {
             let micros = self.job.micros.load(Ordering::Relaxed);
             format!(
@@ -1014,6 +1025,9 @@ impl Status {
         }
         self.refresh(cx);
         self.finished = true;
+        if let Some(batch) = self.freeze.as_mut() {
+            batch.finish(result.is_ok(), self.job.cancel.cancelled());
+        }
         self.phase = match result {
             Ok(path) => {
                 self.path = path;
@@ -1097,6 +1111,7 @@ impl Render for Status {
                 "export-progress",
                 self.phase.clone(),
             ))
+            .when_some(self.freeze.clone(), |el, batch| el.child(batch.rows()))
             .when_some(self.note.clone(), |el, note| {
                 el.child(div().debug_selector(|| "offline-note".into()).child(note))
             })

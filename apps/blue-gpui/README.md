@@ -331,7 +331,7 @@ With recording access, a Frozen SoundObject shows the WAV waveform in its Score 
 
 Shift-click several supported objects, right-click the selection and choose
 **Freeze/Unfreeze ScoreObjects**. Each frozen object returns to its source
-and each unfrozen object gets a new WAV. Blue renders them one at a time.
+and each unfrozen object gets a new WAV. Blue renders them one at a time. The progress dialog shows each item in order and identifies the current object. **Staged** means the recording is ready, but the project still has to accept the whole batch.
 If a render fails or you cancel, the selection stays unchanged. One Undo
 restores the entire batch.
 

@@ -311,3 +311,62 @@ fn failed_cancelled_and_early_dismissed_renders_launch_nothing(cx: &mut TestAppC
     assert!(view.debug_bounds("offline-note").is_none());
     cx.read(|cx| assert!(cx.global::<Workers>().revealed_paths.is_empty()));
 }
+
+#[gpui::test]
+fn freeze_progress_cancel_waits_for_the_worker_before_dismissal(cx: &mut TestAppContext) {
+    use blue_data::project::FreezeMode;
+    let (dir, shell, mut view) = open_score(cx, SINE, true);
+    let mut doc = ProjectDocument::default();
+    let (_, rest) = SINE.split_once("<soundLayer name=\"Layer 1\">").unwrap();
+    let (phrase, _) = rest.split_once("</soundLayer>").unwrap();
+    let source = SINE.replace("</soundLayer>", &format!("{phrase}</soundLayer>"));
+    assert!(doc.load_xml(&source, "freeze.blue", "test").ok);
+    let items: Vec<_> = doc
+        .score_targets()
+        .into_iter()
+        .map(|target| (target.id, FreezeMode::Freeze))
+        .collect();
+    assert_eq!(items.len(), 2);
+    let job = Arc::new(Job::default());
+    job.start_freeze(&doc, &items);
+    job.staged_item(0);
+    job.render_progress(1.25);
+    let probe = crate::style::probe::Probe::start();
+    let (complete, result) = mpsc::channel();
+    let worker = thread::spawn(move || result.recv_timeout(Duration::from_secs(5)).unwrap());
+    let title = "Freeze/Unfreeze ScoreObjects";
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.show_offline(
+                Run {
+                    title,
+                    path: dir.path().to_owned(),
+                    job: job.clone(),
+                    worker,
+                },
+                |_, _, _, _| panic!("cancelled batch cannot publish"),
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, _| probe.assert_dialog(window, title, "freeze-item-status"));
+    click_transport(&mut view, "offline-dismiss");
+    assert!(job.cancellation().cancelled());
+    assert!(
+        job.cancellation()
+            .compilation()
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert!(view.debug_bounds("offline-status").is_some());
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("offline-status").is_some());
+    assert!(!finished(&mut view));
+    assert!(complete.send(Err("Cancelled".into())).is_ok());
+    wait(&mut view, finished);
+    assert!(view.debug_bounds("offline-status").is_some());
+    click_transport(&mut view, "offline-dismiss");
+    cx.read(|cx| assert!(shell.read(cx).offline.is_none()));
+}

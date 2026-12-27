@@ -291,10 +291,12 @@ fn prepare_freeze(
     let mut last = highest_freeze_number(&root, reserved).map_err(|error| error.to_string())?;
     let mut waves = Vec::new();
     let mut operations = Vec::with_capacity(items.len());
-    for (target, mode) in items {
+    job.start_freeze(snapshot, items);
+    for (index, (target, mode)) in items.iter().enumerate() {
         cancellation.check().map_err(|error| error.to_string())?;
         if *mode == FreezeMode::Unfreeze {
             operations.push(snapshot.unfreeze_operation(target.clone()));
+            job.staged_item(index);
             continue;
         }
         let number = next_freeze_number(last).map_err(|error| error.to_string())?;
@@ -308,6 +310,7 @@ fn prepare_freeze(
             .clone()
             .into_freeze_render_snapshot(target)
             .map_err(|error| error.to_string())?;
+        cancellation.check().map_err(|error| error.to_string())?;
         let csd = blue_host::compile_observed(&isolated, true, &host)
             .0
             .map_err(crate::script_permission::app_wording)
@@ -322,6 +325,7 @@ fn prepare_freeze(
                 .map_err(|error| error.to_string())?,
         );
         waves.push(staged);
+        job.staged_item(index);
     }
     cancellation.check().map_err(|error| error.to_string())?;
     let operation = freeze_operation(snapshot, operations)?;
@@ -607,6 +611,30 @@ mod tests {
             .unwrap();
         assert!(xml.contains("<frozenWaveFileName>freeze0.wav</frozenWaveFileName>"));
         assert!(xml.contains("<frozenWaveFileName>freeze1.wav</frozenWaveFileName>"));
+    }
+
+    #[test]
+    #[ignore = "requires Blue Engine and Csound 7; writes disposable WAVs"]
+    fn managed_freeze_batch_cancels_after_first_wave_before_broken_second_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("freeze0.wav"), b"already here").unwrap();
+        let doc = two_phrases("i1 invalid-time 2 660 0.2");
+        let original = doc.project().unwrap().checked_save_xml().unwrap();
+        let host = blue_host::Options {
+            audio_root: Some(root.clone()),
+            ..Default::default()
+        };
+        let job = Job::default();
+        job.cancel_after_first_stage
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let error = prepare_freeze(&doc, &all_sources(&doc), &root, None, host, &job)
+            .err()
+            .expect("cancellation must stop the batch");
+        assert_eq!(error, "Cancelled");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read(root.join("freeze0.wav")).unwrap(), b"already here");
+        assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), original);
     }
 
     #[test]
