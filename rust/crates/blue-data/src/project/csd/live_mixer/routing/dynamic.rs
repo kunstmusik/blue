@@ -1,0 +1,530 @@
+//! Dynamic routing keeps authored order separate from physical ownership.
+//! As in Electron's live-routing-reconciliation.ts, startup slots are reserved
+//! for the entire performance and current slots through the next receipt.
+use super::*;
+use crate::project::{BlueData, mixer::compiled_writer_targets};
+
+pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
+    if !mixer.enabled
+        || mixer.panning
+        || mixer.channels().any(|(slot, ch)| {
+            ch.automation.iter().any(|lane| lane.enabled)
+                || ch.chains.iter().flatten().any(|entry| match entry {
+                    Entry::Send(send) => {
+                        slot == MixerChannelSlot::Master || send.automation.enabled
+                    }
+                    Entry::Effect(effect) => {
+                        slot != MixerChannelSlot::Master
+                            || effect.parameters.iter().any(|p| p.automation.enabled)
+                    }
+                })
+        })
+    {
+        return Err(error(
+            "Dynamic routing requires an enabled Mixer without pan or automation, with effects only on Master Post and Sends only on sources and returns.",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(super) struct Startup {
+    graph: LiveMixerRoutingGraph,
+    switches: Vec<(bool, bool)>,
+    revision: u32,
+    pinned: Vec<(NodeId, String)>,
+}
+
+impl Startup {
+    pub(super) fn new(
+        doc: &ProjectDocument,
+        project: &BlueData,
+        strips: &Strips,
+        graph: &LiveMixerRoutingGraph,
+    ) -> Result<Self, CompileError> {
+        let mixer = &project.mixer;
+        // The compiled ingress outlives subsequent code edits. A dormant
+        // unresolved destination cannot become a new return by coincidence.
+        if strips.delay_layout.is_none()
+            || project
+                .audio_post_code()
+                .iter()
+                .any(|code| !code.trim().is_empty())
+        {
+            return Err(error(
+                "Dynamic routing requires independently verified Mixer input writers.",
+            ));
+        }
+        let targets = compiled_writer_targets(project)
+            .map_err(|_| error("The compiled Mixer input destination is ambiguous."))?;
+        let pinned = mixer
+            .subs
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| targets.contains(&ch.name))
+            .map(|(i, ch)| (strips.strip_keys[mixer.sources.len() + i], ch.name.clone()))
+            .collect();
+        Ok(Self {
+            graph: graph.clone(),
+            switches: switches(mixer),
+            revision: doc.revision,
+            pinned,
+        })
+    }
+
+    pub(super) fn matches(&self, startup: &LiveMixerRoutingStartup) -> bool {
+        self.graph == startup.graph && startup.post_site == self.graph.strips.len() * 2 - 1
+    }
+
+    pub(super) fn candidate(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+        project: &BlueData,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        let strips = &startup.strips;
+        let mixer = &project.mixer;
+        if doc.document != strips.document
+            || doc.revision < self.revision
+            || !self.matches(startup)
+            || startup.assignment_layout_changed(doc)
+        {
+            return Err(error(
+                "Dynamic routing belongs to a different Mixer compilation.",
+            ));
+        }
+        let graph = project_graph(mixer, true, true)?;
+        let keys = Keys::new(doc, mixer);
+        let sources = mixer.sources.len();
+        if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
+            || keys.strips[..sources] != strips.strip_keys[..sources]
+            || keys.strips.last() != strips.strip_keys.last()
+            || self.pinned.iter().any(|(key, name)| {
+                !keys.strips[sources..]
+                    .iter()
+                    .zip(&mixer.subs)
+                    .any(|(id, ch)| id == key && ch.name == *name)
+            })
+        {
+            return Err(error(
+                "A compiled Mixer input changed. Replay to update its destination.",
+            ));
+        }
+        let effect = doc.qualified_post_chain(project, strips.private_gain.as_ref())?;
+        strips.startup_rack.check_post_placement(doc)?;
+        if !effect.matches_delay_layout(strips.delay_layout)
+            || !effect.preserves_stateful_owners(&strips.startup_rack)
+            || !effect.retains_writers(&strips.startup_rack)
+        {
+            return Err(error(
+                "The Master Post dependencies changed. Replay to update the rack.",
+            ));
+        }
+        Ok(LiveMixerRoutingCandidate {
+            dynamic: Some(Box::new(Projection {
+                keys,
+                switches: switches(mixer),
+                resolved: false,
+            })),
+            fallback: None,
+            parked: false,
+            pinned_taps: Vec::new(),
+            outside_post: doc.effects_outside_post(project),
+            retained: None,
+            mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),
+            graph,
+            effect,
+            retain_effect: false,
+            revision: doc.revision,
+            binding_generation: startup.binding_generation.clone(),
+            binding: startup.binding.clone(),
+        })
+    }
+}
+
+fn switches(mixer: &Mixer) -> Vec<(bool, bool)> {
+    mixer
+        .channels()
+        .map(|(_, ch)| (ch.muted, ch.solo))
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+struct Keys {
+    strips: Vec<NodeId>,
+    sends: Vec<NodeId>,
+}
+
+impl Keys {
+    fn new(doc: &ProjectDocument, mixer: &Mixer) -> Self {
+        Self {
+            strips: mixer
+                .channels()
+                .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
+                .collect(),
+            sends: fixed_send_keys(doc, mixer).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Projection {
+    keys: Keys,
+    switches: Vec<(bool, bool)>,
+    resolved: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Owner {
+    slot: u16,
+    incarnation: u64,
+}
+
+type Bank = HashMap<NodeId, Owner>;
+
+/// Receipt state for one dynamic routing binding. Only the delivery owner
+/// replaces this value, after native status confirms the exact candidate.
+#[derive(Clone, Debug)]
+pub struct LiveMixerRoutingOwners {
+    binding: LiveMixerRoutingBinding,
+    startup: Arc<(Bank, Bank)>,
+    strips: Bank,
+    sends: Bank,
+    confirmed: Arc<Confirmed>,
+    revision: u32,
+    last_incarnation: u64,
+}
+
+impl LiveMixerRoutingStartup {
+    pub fn dynamic_owners(&self) -> Option<LiveMixerRoutingOwners> {
+        let profile = self.dynamic.as_ref()?;
+        if !profile.matches(self) {
+            return None;
+        }
+        let strips: Bank = self
+            .strips
+            .strip_keys
+            .iter()
+            .copied()
+            .zip(&self.graph.strips)
+            .map(|(id, strip)| {
+                (
+                    id,
+                    Owner {
+                        slot: strip.slot,
+                        incarnation: strip.incarnation,
+                    },
+                )
+            })
+            .collect();
+        let sends: Bank = self
+            .strips
+            .send_keys
+            .iter()
+            .copied()
+            .zip(&self.graph.sends)
+            .map(|(id, send)| {
+                (
+                    id,
+                    Owner {
+                        slot: send.token,
+                        incarnation: send.incarnation,
+                    },
+                )
+            })
+            .collect();
+        Some(LiveMixerRoutingOwners {
+            binding: self.binding.clone(),
+            startup: Arc::new((strips.clone(), sends.clone())),
+            strips,
+            sends,
+            confirmed: Arc::new(Confirmed {
+                graph: self.graph.clone(),
+                switches: profile.switches.clone(),
+            }),
+            revision: profile.revision,
+            last_incarnation: SLOT_EPOCH,
+        })
+    }
+}
+
+/// A removal is a specific transformation of the last acknowledged graph.
+/// Keep the authored switches too: different mute/solo combinations can
+/// produce identical gates. Neither a preview nor a proposal changes this.
+#[derive(Clone, Debug)]
+struct Confirmed {
+    graph: LiveMixerRoutingGraph,
+    switches: Vec<(bool, bool)>,
+}
+
+impl LiveMixerRoutingOwners {
+    fn check_removal(
+        &self,
+        strips: &Bank,
+        next: &LiveMixerRoutingGraph,
+        switches: &[(bool, bool)],
+    ) -> Result<(), CompileError> {
+        let mut removed = self
+            .strips
+            .iter()
+            .filter(|(key, _)| !strips.contains_key(*key));
+        let Some((_, owner)) = removed.next() else {
+            return Ok(());
+        };
+        let refusal = || {
+            error(
+                "Removing a return requires the confirmed routes and gates. Restore the return and apply other edits separately.",
+            )
+        };
+        if removed.next().is_some() || strips.len() + 1 != self.strips.len() {
+            return Err(refusal());
+        }
+        // Allocation preserves every surviving key and reserves every current
+        // physical address. An identical-looking replacement therefore cannot
+        // substitute for a surviving owner in this comparison.
+        let mut expected = self.confirmed.graph.clone();
+        let master = expected.strips.last().ok_or_else(refusal)?.slot;
+        let at = expected
+            .strips
+            .iter()
+            .position(|strip| strip.slot == owner.slot)
+            .ok_or_else(refusal)?;
+        let retired = expected.strips.remove(at);
+        let mut remaining = self.confirmed.switches.clone();
+        if retired.role != 1
+            || retired.output != master
+            || retired.gate == 0.
+            || remaining.remove(at) != (false, false)
+            || remaining != switches
+        {
+            return Err(refusal());
+        }
+        let site = usize::from(retired.slot) * 2;
+        let retired_tokens: HashSet<_> = expected.chains[site..site + 2]
+            .iter_mut()
+            .flat_map(|chain| chain.drain(..))
+            .collect();
+        expected
+            .sends
+            .retain(|send| !retired_tokens.contains(&send.token));
+        for send in &mut expected.sends {
+            if send.destination == retired.slot {
+                send.destination = master;
+            }
+        }
+        for (strip, candidate) in expected.strips.iter_mut().zip(&next.strips) {
+            if strip.output == retired.slot {
+                strip.output = master;
+            }
+            // Startup slots form a permanently reserved dense prefix.
+            // Compiled levels have their own writer. Dynamic return levels
+            // and every Send amount are part of the routed revision.
+            if usize::from(strip.slot) < self.startup.0.len() {
+                strip.level_db = candidate.level_db;
+            }
+        }
+        if expected != *next {
+            return Err(refusal());
+        }
+        Ok(())
+    }
+}
+
+fn allocate(
+    keys: &[NodeId],
+    startup: &Bank,
+    current: &Bank,
+    range: std::ops::Range<u16>,
+    last: &mut u64,
+) -> Result<Bank, CompileError> {
+    let used: HashSet<_> = startup
+        .values()
+        .chain(current.values())
+        .map(|owner| owner.slot)
+        .collect();
+    if used.iter().any(|slot| !range.contains(slot)) {
+        return Err(error(
+            "Mixer capacity no longer covers its installed owners.",
+        ));
+    }
+    let mut free = range.filter(|n| !used.contains(n));
+    let mut next = Bank::new();
+    for &key in keys {
+        let owner = if let Some(owner) = current.get(&key) {
+            *owner
+        } else {
+            let slot = startup
+                .get(&key)
+                .map(|owner| owner.slot)
+                .or_else(|| free.next())
+                .ok_or_else(|| error("Dynamic Mixer routing capacity is full."))?;
+            *last = last
+                .checked_add(1)
+                .ok_or_else(|| error("Mixer incarnation limit reached."))?;
+            Owner {
+                slot,
+                incarnation: *last,
+            }
+        };
+        if next.insert(key, owner).is_some() {
+            return Err(error("Duplicate Mixer routing identity."));
+        }
+    }
+    Ok(next)
+}
+
+impl LiveMixerRoutingCandidate {
+    pub fn is_dynamic(&self) -> bool {
+        self.dynamic.is_some()
+    }
+
+    /// Resolve exactly once, on a delivery copy. Keep both the candidate and
+    /// its predecessor intact on failure. Refusal discards the returned value.
+    pub fn resolve_dynamic(
+        &mut self,
+        owners: &LiveMixerRoutingOwners,
+        max_strips: usize,
+        max_sends: usize,
+    ) -> Result<LiveMixerRoutingOwners, CompileError> {
+        let Some(projection) = &self.dynamic else {
+            return Err(error("Expected a dynamic Mixer candidate."));
+        };
+        if projection.resolved
+            || !self.matches_binding(&owners.binding)
+            || self.revision < owners.revision
+            || max_strips > MAX_SITES / 2
+            || max_sends > usize::from(SEND_OFFSET)
+        {
+            return Err(error("Stale Mixer routing candidate or invalid capacity."));
+        }
+        let keys = &projection.keys;
+        let mut last = owners.last_incarnation;
+        let strips = allocate(
+            &keys.strips,
+            &owners.startup.0,
+            &owners.strips,
+            0..max_strips as u16,
+            &mut last,
+        )?;
+        let sends = allocate(
+            &keys.sends,
+            &owners.startup.1,
+            &owners.sends,
+            SEND_OFFSET..SEND_OFFSET + max_sends as u16,
+            &mut last,
+        )?;
+        let mut graph = self.graph.clone();
+        let slot = |index: u16| strips[&keys.strips[usize::from(index)]].slot;
+        graph.chains = vec![Vec::new(); MAX_SITES];
+        for (index, strip) in graph.strips.iter_mut().enumerate() {
+            let owner = strips[&keys.strips[index]];
+            strip.slot = owner.slot;
+            strip.incarnation = owner.incarnation;
+            if strip.role != 2 {
+                strip.output = slot(strip.output);
+            }
+            for tap in 0..2 {
+                graph.chains[usize::from(owner.slot) * 2 + tap] = self.graph.chains
+                    [index * 2 + tap]
+                    .iter()
+                    .map(|token| sends[&keys.sends[usize::from(*token - SEND_OFFSET)]].slot)
+                    .collect();
+            }
+        }
+        for (index, send) in graph.sends.iter_mut().enumerate() {
+            let owner = sends[&keys.sends[index]];
+            send.token = owner.slot;
+            send.incarnation = owner.incarnation;
+            send.destination = slot(send.destination);
+        }
+        if !graph.valid_dynamic_layout() {
+            return Err(error("Invalid physical Mixer routing layout."));
+        }
+        owners.check_removal(&strips, &graph, &projection.switches)?;
+        let confirmed = Arc::new(Confirmed {
+            graph: graph.clone(),
+            switches: projection.switches.clone(),
+        });
+        self.graph = graph;
+        self.dynamic.as_mut().unwrap().resolved = true;
+        Ok(LiveMixerRoutingOwners {
+            binding: owners.binding.clone(),
+            startup: owners.startup.clone(),
+            strips,
+            sends,
+            confirmed,
+            revision: self.revision,
+            last_incarnation: last,
+        })
+    }
+}
+
+impl LiveMixerRoutingGraph {
+    /// Validate the physical graph independently of allocation. Remap sparse
+    /// owners to authored ordinals so fixed and dynamic graphs share the same
+    /// numeric, uniqueness, destination and disabled-edge feedback checks.
+    pub fn valid_dynamic_layout(&self) -> bool {
+        self.dense()
+            .is_some_and(|graph| graph.valid_dense_layout(true))
+    }
+
+    fn dense(&self) -> Option<Self> {
+        if self.chains.len() != MAX_SITES
+            || self.strips.len() > MAX_SITES / 2
+            || self.sends.len() > usize::from(SEND_OFFSET)
+        {
+            return None;
+        }
+        let mut ordinals = HashMap::new();
+        for (i, strip) in self.strips.iter().enumerate() {
+            if usize::from(strip.slot) >= MAX_SITES / 2
+                || ordinals.insert(strip.slot, i as u16).is_some()
+            {
+                return None;
+            }
+        }
+        let mut tokens = HashMap::new();
+        for &send in &self.sends {
+            if !(SEND_OFFSET..SEND_OFFSET * 2).contains(&send.token)
+                || tokens.insert(send.token, send).is_some()
+            {
+                return None;
+            }
+        }
+        let mut result = Self {
+            ingress_epoch: self.ingress_epoch,
+            strips: self.strips.clone(),
+            sends: Vec::with_capacity(self.sends.len()),
+            chains: vec![Vec::new(); MAX_SITES],
+        };
+        for strip in &mut result.strips {
+            strip.slot = ordinals[&strip.slot];
+            if strip.output != NO_OUTPUT {
+                strip.output = *ordinals.get(&strip.output)?;
+            }
+        }
+        for (site, chain) in self.chains.iter().enumerate() {
+            if !chain.is_empty() && !ordinals.contains_key(&((site / 2) as u16)) {
+                return None;
+            }
+        }
+        for (index, strip) in self.strips.iter().enumerate() {
+            for tap in 0..2 {
+                for token in &self.chains[usize::from(strip.slot) * 2 + tap] {
+                    let mut send = tokens.remove(token)?;
+                    send.destination = *ordinals.get(&send.destination)?;
+                    send.token = SEND_OFFSET + result.sends.len() as u16;
+                    result.chains[index * 2 + tap].push(send.token);
+                    result.sends.push(send);
+                }
+            }
+        }
+        if !tokens.is_empty() {
+            return None;
+        }
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;

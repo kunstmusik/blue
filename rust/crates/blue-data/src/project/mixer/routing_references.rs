@@ -145,6 +145,14 @@ fn guard_writer_destination(
     Ok(())
 }
 
+/// Resolve all authored writers once while the compiled ingress is still
+/// available. A running graph must retain those exact named destinations.
+pub(in crate::project) fn compiled_writer_targets(
+    project: &BlueData,
+) -> Result<Vec<String>, EditError> {
+    project_writers(project, None).targets(&project.mixer)
+}
+
 pub(in crate::project) fn instrument_writer_targets(
     assignment: &Assignment,
     mixer: &Mixer,

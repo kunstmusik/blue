@@ -1235,3 +1235,19 @@ During eligible live return removal the managed Score SHALL preserve the pass an
 - **WHEN** a held source sends both direct and parallel signals into the same eligible return and that return is removed
 - **THEN** both contributions reach Master at one receipt with one 10 ms output correction
 - **AND** Undo and Redo change both paths together with no retrigger or duplicate signal
+
+### Requirement: Confirm dynamic route ownership at publication
+
+A managed routing worker SHALL allocate physical routes against the confirmed pass and Ready bounds, preserving the current graph until authenticated acknowledgement.
+
+#### Scenario: Superseded or refused topology
+
+- **WHEN** a projection is stale, rejected or unresolved
+- **THEN** no unconfirmed owner is treated as audible and uncertain delivery follows the existing fence
+- **AND** controls addressed to an earlier owner cannot be silently redirected
+
+#### Scenario: Capture parallel routes
+
+- **WHEN** a running held source is redirected through an added return and receives a parallel Send
+- **THEN** both channels reflect the expected direct and parallel contributions after the bounded transition without another performance
+- **AND** removal and restoration update the sound under the same pass

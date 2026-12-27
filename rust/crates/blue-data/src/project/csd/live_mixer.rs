@@ -16,7 +16,7 @@ pub use gain::LiveMixerGain;
 pub(in crate::project) use routing::Strips;
 pub use routing::{
     LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate,
-    LiveMixerRoutingGraph, LiveMixerRoutingStartup,
+    LiveMixerRoutingGraph, LiveMixerRoutingOwners, LiveMixerRoutingStartup,
 };
 use std::{fmt::Write, sync::Arc};
 
@@ -726,6 +726,7 @@ fn stereo_input(value: &str) -> Option<LiveMixerInput> {
 
 fn uses_reserved_names(csd: &str) -> bool {
     csd.contains(";@blue-live-mixer-")
+        || csd.contains("blueMixerRoute")
         || csd.contains("blueMixerCold")
         || csd.contains("gaBlueMixerCold")
 }

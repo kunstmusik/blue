@@ -920,15 +920,8 @@ impl EngineSession {
             }
             program.orchestra = engine_orchestra(plan, orchestra);
             let binding = startup.binding();
-            let preparation = unix::LiveRoutingPreparation::new(
-                &plan.document,
-                plan.revision,
-                startup.graph.clone(),
-                startup.strip_mutes().to_vec(),
-                startup.post_site,
-                startup.initial().clone(),
-                startup.cold_delay_layout(),
-            )?;
+            let preparation =
+                unix::LiveRoutingPreparation::new(&plan.document, plan.revision, startup)?;
             let mut session = Self::start_worker(
                 config,
                 Pass {
@@ -1746,6 +1739,8 @@ impl EngineSession {
     /// Write one transient routed mixer control against the audible revision.
     /// A `StaleBase` reply refreshes routing status and retries once.
     ///
+    /// Dynamic routing rejects these token-only writes. A slot may have
+    /// acquired a different owner while a preview was queued.
     /// The native engine lets this write replace the Send's automation, so
     /// callers must not use it for an automated Send.
     pub fn write_mixer_routing_control(

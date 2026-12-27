@@ -538,6 +538,17 @@ The goal is a **fully dynamic Mixer during playback**. Use the [gesture matrix](
 
 Use independently reviewed OpenSpec changes for each verifiable slice. Require keyboard and pointer tests, matched visual evidence when controls change and captured audio for each audible claim. Carry the same deterministic exercise through later phases. Keep platform, physical device and listening results separate from simulated or null-output measurements.
 
+#### Remaining dynamic Mixer work
+
+Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md) as the acceptance list. Treat a missing check and an unsupported command separately. Preserve the last acknowledged sound on refusal, distinguish edits waiting for Play from audible edits and keep history independent of admission. Split these phases by verified capability where needed.
+
+- **268. Runtime returns and Sends.** [Portable route ownership](specs/csd-generation/evidence.md#phase-268-dynamic-mixer-route-ownership) and [captured host audio](specs/host-execution/evidence.md#phase-268-runtime-returns-and-sends) cover new buses from direct Master, parallel Sends, duplicate, move between strips, gates, removal, Undo and restoration on a held stereo source. Separate desktop activation and previews follow.
+- **269. Score playback and Mixer commands.** Wire this topology into the desktop. Exercise actual add, retarget, duplicate, reorder, move, disable, remove and history commands. Verify control barriers, rapid edits, muted paths and safe fallback for incompatible compilations.
+- **270. Control and meter ownership.** Bind Send previews, faders and meters to the acknowledged owner for new and restored strips. Reject stale writes and readback. Compare routed pan modes and Solo, including linked Tracks, with saved output.
+- **271. Effects throughout the graph.** Move warm processors across Sends and strips with their private state intact. Qualify cold insertion, bypass, duplicate, retirement, UDO and automation changes separately. Measure the state of a ringing effect and each path, including refusal and recovery.
+- **272. Dynamic Orchestra and Track ingress.** Admit additions and removals for future notes independently of held voices. Protect named buses, assignment identities and same-number replacements. Cover automated and shared writers, live settings changes and conflicting references.
+- **273. Shared Project Audio.** Exercise these gestures in powered and on-demand sessions across Score, Clips, Blue Live, audition, managed MIDI and Render on Play choices. Test handoff, pending work, fault recovery, stop, retirement and re-entry. Keep device timing, platform checks and remaining processor families visible.
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.

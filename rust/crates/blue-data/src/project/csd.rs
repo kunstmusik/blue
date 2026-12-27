@@ -6,8 +6,8 @@ pub(in crate::project) use live_mixer::Strips;
 pub use live_mixer::{
     LiveMixerCandidate, LiveMixerDelay, LiveMixerGain, LiveMixerInput, LiveMixerLane,
     LiveMixerProcessor, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding,
-    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
-    MAX_LIVE_MIXER_PROCESSORS,
+    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingOwners,
+    LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
 };
 mod orchestra;
 mod playback;

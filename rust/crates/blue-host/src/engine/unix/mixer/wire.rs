@@ -298,6 +298,7 @@ fn terminal_order(outcome: Outcome, order: u32) -> bool {
 }
 
 pub(super) struct Status<'a> {
+    pub max_entries: usize,
     pub ready: bool,
     pub cold: bool,
     pub generation: u64,
@@ -428,6 +429,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
     };
     r.end()?;
     Ok(Status {
+        max_entries,
         ready,
         cold,
         generation,

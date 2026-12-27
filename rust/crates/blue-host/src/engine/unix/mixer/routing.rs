@@ -1,4 +1,4 @@
-//! Qualified routing for the ordinary host's fixed source, return and Master.
+//! Qualified routing for the ordinary host's fixed and dynamic Mixer passes.
 //! The route image follows blue-engine's MIT MixerRoutingProtocol contract.
 use super::{EffectChain, EffectProposal, RevisionRequests, wire};
 use crate::engine::{
@@ -7,6 +7,7 @@ use crate::engine::{
 };
 use blue_data::project::{
     LiveMixerCandidate, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingGraph,
+    LiveMixerRoutingOwners, LiveMixerRoutingStartup,
 };
 use std::{
     sync::atomic::{AtomicU32, Ordering},
@@ -30,6 +31,7 @@ pub(in crate::engine) struct Startup {
     document: String,
     revision: u32,
     graph: LiveMixerRoutingGraph,
+    owners: Option<Box<LiveMixerRoutingOwners>>,
     mutes: Vec<bool>,
     post_site: usize,
     initial: LiveMixerCandidate,
@@ -40,16 +42,19 @@ impl Startup {
     pub(in crate::engine) fn new(
         document: &str,
         revision: u32,
-        graph: LiveMixerRoutingGraph,
-        mutes: Vec<bool>,
-        post_site: usize,
-        initial: LiveMixerCandidate,
-        delay_layout: Option<(u32, u32)>,
+        startup: &LiveMixerRoutingStartup,
     ) -> Result<Self, EngineError> {
+        let owners = startup.dynamic_owners().map(Box::new);
+        let graph = &startup.graph;
+        let valid = if owners.is_some() {
+            graph.valid_dynamic_layout()
+        } else {
+            graph.valid_fixed_layout()
+        };
         if !wire::document_id(document)
-            || mutes.len() != graph.strips.len()
-            || !graph.valid_fixed_layout()
-            || post_site != graph.strips.len() * 2 - 1
+            || startup.strip_mutes().len() != graph.strips.len()
+            || !valid
+            || startup.post_site != graph.strips.len() * 2 - 1
         {
             return Err(EngineError::InvalidInput(
                 "Invalid compiled mixer routing layout".into(),
@@ -58,17 +63,51 @@ impl Startup {
         Ok(Self {
             document: document.into(),
             revision,
-            graph,
-            mutes,
-            post_site,
-            initial,
-            delay_layout,
+            graph: graph.clone(),
+            owners,
+            mutes: startup.strip_mutes().to_vec(),
+            post_site: startup.post_site,
+            initial: startup.initial().clone(),
+            delay_layout: startup.cold_delay_layout(),
         })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::engine) fn fixture(graph: LiveMixerRoutingGraph) -> Self {
+        assert!(graph.valid_fixed_layout());
+        Self {
+            document: "host-test".into(),
+            revision: 1,
+            mutes: vec![false; graph.strips.len()],
+            post_site: graph.strips.len() * 2 - 1,
+            graph,
+            owners: None,
+            initial: LiveMixerCandidate::default(),
+            delay_layout: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limits {
+    entries: usize,
+    strips: u16,
+    sends: u16,
+}
+
+impl Limits {
+    // Sparse graphs can exceed the negotiated bounds even with few owners.
+    fn contains(self, strips: &[LiveMixerRouteStrip], sends: &[LiveMixerRouteSend]) -> bool {
+        strips.iter().all(|strip| strip.slot < self.strips)
+            && sends.iter().all(|send| {
+                (wire::SEND_OFFSET..wire::SEND_OFFSET + self.sends).contains(&send.token)
+            })
     }
 }
 
 pub(in crate::engine::unix) struct Session {
     startup: Startup,
+    limits: Limits,
     generation: u64,
     base: u64,
     request: u64,
@@ -76,6 +115,7 @@ pub(in crate::engine::unix) struct Session {
     rate: u32,
     last_frame: Option<u64>,
     audible: LiveMixerRoutingGraph,
+    refused_routes: bool,
     return_transferred: bool,
     effect: EffectChain,
     capacity: RackCapacity,
@@ -114,8 +154,10 @@ impl Peer<'_> {
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
                 self.routing = Some(Session {
                     audible: startup.graph.clone(),
+                    refused_routes: false,
                     return_transferred: false,
                     startup,
+                    limits: observed.limits,
                     generation: observed.mixer.generation,
                     base: 0,
                     request: 0,
@@ -219,18 +261,35 @@ impl Session {
                 "Stale project routing revision".into(),
             ));
         }
-        let (graph, rack, mutes, transferred) = match edit {
+        // Allocation is speculative. A failed or fenced transaction must
+        // leave the worker's last confirmed owners intact.
+        let mut next_owners = None;
+        let (mut graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
                 candidate.retain_unavailable_effects(
                     self.effect.owners.iter().map(|owner| &owner.processor),
                 );
-                candidate
-                    .resolve_confirmed_routes(
-                        &self.audible,
-                        &self.startup.mutes,
-                        self.return_transferred,
-                    )
-                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                if candidate.is_dynamic() != self.startup.owners.is_some() {
+                    return Err(DeliveryError::Unsupported);
+                }
+                if let Some(owners) = &self.startup.owners {
+                    let proposed = candidate
+                        .resolve_dynamic(
+                            owners,
+                            usize::from(self.limits.strips),
+                            usize::from(self.limits.sends),
+                        )
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    next_owners = Some(Box::new(proposed));
+                } else {
+                    candidate
+                        .resolve_confirmed_routes(
+                            &self.audible,
+                            &self.startup.mutes,
+                            self.return_transferred,
+                        )
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                }
                 (
                     candidate.graph().clone(),
                     (!candidate.retain_effect()).then(|| candidate.effect().clone()),
@@ -243,11 +302,34 @@ impl Session {
                 (graph, effect, self.startup.mutes.clone(), false)
             }
         };
-        if !graph.valid_fixed_layout() || !self.accepts(&graph) {
+        let valid = if next_owners.is_some() {
+            graph.valid_dynamic_layout()
+                && graph.ingress_epoch == self.startup.graph.ingress_epoch
+                && self.limits.contains(&graph.strips, &graph.sends)
+                && mutes.len() == graph.strips.len()
+        } else {
+            self.startup.owners.is_none() && graph.valid_fixed_layout() && self.accepts(&graph)
+        };
+        if !valid {
             return Err(DeliveryError::Unsupported);
         }
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
+        }
+        if next_owners.is_some() {
+            // Compiled faders retain their Csound channels. Only the new
+            // returns read graph levels. Do not issue a receipt for a stock
+            // fader change or treat it as authorization to retry a refusal.
+            for strip in &mut graph.strips {
+                if let Some(compiled) = self.startup.graph.strips.get(usize::from(strip.slot)) {
+                    strip.level_db = compiled.level_db;
+                }
+            }
+            if self.refused_routes && graph != self.audible {
+                return Err(DeliveryError::Rejected(
+                    "Restore the last confirmed Mixer routes or restart playback before applying more route changes.".into(),
+                ));
+            }
         }
         let (effect, retained_rack) = self.capacity.prepare(
             &self.effect,
@@ -255,16 +337,38 @@ impl Session {
             graph != self.audible || mutes != self.startup.mutes,
             revision,
         )?;
-        if graph
-            .strips
-            .iter()
-            .zip(&self.audible.strips)
-            .all(|(next, current)| next.output == current.output && next.gate == current.gate)
-            && graph.chains == self.audible.chains
-            && graph.sends == self.audible.sends
-            && self.effect.unchanged(&effect)
+        if graph.sends.len() + effect.tokens.len() > self.limits.entries {
+            return Err(DeliveryError::InvalidInput(
+                "Mixer chain entry capacity exceeded.".into(),
+            ));
+        }
+        if next_owners.is_some()
+            && graph.strips.len() < self.audible.strips.len()
+            && !self.effect.unchanged(&effect)
         {
+            return Err(DeliveryError::Rejected(
+                "Return removal requires the confirmed Master chain.".into(),
+            ));
+        }
+        // Compiled strip levels use ordinary channel writes. New returns
+        // take their level from the graph, so compare the entire image.
+        let unchanged = if next_owners.is_some() {
+            graph == self.audible
+        } else {
+            graph
+                .strips
+                .iter()
+                .zip(&self.audible.strips)
+                .all(|(next, current)| next.output == current.output && next.gate == current.gate)
+                && graph.chains == self.audible.chains
+                && graph.sends == self.audible.sends
+        };
+        if unchanged && self.effect.unchanged(&effect) {
             // A Solo can mask an authored mute without changing any wire gate.
+            // Identical dynamic slots and incarnations are already confirmed.
+            // Keep their updated removal guards even without a native write.
+            self.refused_routes = false;
+            self.startup.owners = next_owners;
             self.startup.mutes = mutes;
             self.return_transferred = transferred;
             self.startup.revision = revision;
@@ -299,6 +403,9 @@ impl Session {
                     .send(Request::RouteStatus, &[], deadline)
                     .and_then(status)
                     .map_err(DeliveryError::Unresolved)?;
+                if observed.limits != self.limits {
+                    return Err(DeliveryError::Unresolved(malformed()));
+                }
                 exact_snapshot(observed, &fence, &graph, self.rate, site, &effect.tokens)
                     .ok_or(DeliveryError::Unresolved(malformed()))?
             }
@@ -311,6 +418,11 @@ impl Session {
                     && !effect.definitions.is_empty()
                 {
                     self.capacity.0 = rack.map(|rack| (revision, rack));
+                }
+                if next_owners.is_some() && graph != self.audible {
+                    // A later edit may still contain the entire declined
+                    // opening. Wait for a confirmed return to the safe graph.
+                    self.refused_routes = true;
                 }
                 let detail = if receipt.detail.is_empty() {
                     "The running mixer could not prepare or adopt the route.".into()
@@ -337,6 +449,8 @@ impl Session {
         self.last_frame = Some(applied.frame);
         self.startup.mutes = mutes;
         self.return_transferred = transferred;
+        self.startup.owners = next_owners;
+        self.refused_routes = false;
         self.audible = graph;
         self.effect.adopt(effect);
         if rack.is_some() && !retained_rack {
@@ -378,6 +492,9 @@ impl Session {
         value: f64,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
+        if self.startup.owners.is_some() {
+            return Err(DeliveryError::Unsupported);
+        }
         let incarnation = self
             .control_incarnation(token, kind)
             .ok_or(DeliveryError::Unsupported)?;
@@ -569,6 +686,7 @@ fn matches_chains(
 }
 
 struct Status<'a> {
+    limits: Limits,
     epoch: u64,
     mixer: wire::Status<'a>,
     strips: Vec<LiveMixerRouteStrip>,
@@ -625,7 +743,16 @@ fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         });
     }
     reader.end()?;
+    let limits = Limits {
+        entries: mixer.max_entries,
+        strips: capacity,
+        sends: send_capacity,
+    };
+    if !limits.contains(&strips, &sends) {
+        return Err(malformed());
+    }
     Ok(Status {
+        limits,
         epoch,
         mixer,
         strips,
@@ -711,6 +838,14 @@ mod tests {
         reply.extend_from_slice(&mixer);
         encode_graph(&mut reply, &graph);
         let decoded = status(&reply).unwrap();
+        assert_eq!(
+            decoded.limits,
+            Limits {
+                entries: 2048,
+                strips: 256,
+                sends: 1024
+            }
+        );
         assert_eq!(decoded.strips, graph.strips);
         assert_eq!(decoded.sends, graph.sends);
         assert_eq!(
@@ -718,6 +853,23 @@ mod tests {
             &[0, 4, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
         );
         assert!(status(&reply[..reply.len() - 1]).is_err());
+        // A sparse graph can fit by count but address an unavailable
+        // physical slot or token. Check both boundaries including offsets.
+        let mut sparse = reply.clone();
+        let body = 17 + mixer.len();
+        let second = body + 2 + 37;
+        let send = second + 37 + 2;
+        sparse[9..11].copy_from_slice(&4_u16.to_le_bytes());
+        sparse[11..13].copy_from_slice(&2_u16.to_le_bytes());
+        sparse[second..second + 2].copy_from_slice(&3_u16.to_le_bytes());
+        sparse[send..send + 2].copy_from_slice(&1025_u16.to_le_bytes());
+        assert!(status(&sparse).is_ok());
+        sparse[second..second + 2].copy_from_slice(&4_u16.to_le_bytes());
+        assert!(status(&sparse).is_err());
+        sparse[second..second + 2].copy_from_slice(&3_u16.to_le_bytes());
+        sparse[send..send + 2].copy_from_slice(&1026_u16.to_le_bytes());
+        assert!(status(&sparse).is_err());
+
         let enabled = reply.len() - 17;
         reply[enabled] = 2;
         assert!(status(&reply).is_err());

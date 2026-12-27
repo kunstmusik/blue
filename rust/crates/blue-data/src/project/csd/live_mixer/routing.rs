@@ -20,6 +20,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+mod dynamic;
+pub use dynamic::LiveMixerRoutingOwners;
 mod fallback;
 use fallback::{ReturnState, RouteEdit, Shape};
 
@@ -34,6 +36,7 @@ const SEND_OFFSET: u16 = 1024;
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
     startup_source: Option<u64>,
+    dynamic: Option<Arc<dynamic::Startup>>,
     pub graph: LiveMixerRoutingGraph,
     mutes: Vec<bool>,
     pub post_site: usize,
@@ -430,6 +433,10 @@ impl LiveMixerRoutingStartup {
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
             && super::valid_sources(plan, &self.csd_text, self.startup_source)
+            && self
+                .dynamic
+                .as_ref()
+                .is_none_or(|profile| profile.matches(self))
     }
 
     pub fn binding(&self) -> LiveMixerRoutingBinding {
@@ -480,6 +487,19 @@ impl LiveMixerRoutingStartup {
             .owner
             .lock()
             .map_err(|_| LiveControlError::StateUnavailable)?;
+        if let Some(profile) = &self.dynamic {
+            // This pass owns a separate receipt-driven allocation. Staging
+            // the fixed projection here could park freshly created edges or
+            // reject every control on a project without initial returns.
+            if strict {
+                profile
+                    .candidate(self, doc, project)
+                    .map_err(|_| LiveControlError::BindingChanged)?;
+            }
+            return Ok(plan
+                .validate_controls(doc, Some(&self.startup_sends), true)?
+                .with_native_routes(self.send_owners.clone(), HashSet::new()));
+        }
         let mut staged = self.strips.stage(doc)?;
         if strict {
             authored_graph(&project.mixer, true).map_err(|_| LiveControlError::BindingChanged)?;
@@ -526,6 +546,9 @@ impl LiveMixerRoutingStartup {
 
     fn qualified(&self, doc: &ProjectDocument) -> Result<LiveMixerRoutingCandidate, CompileError> {
         let project = doc.compilable()?;
+        if let Some(profile) = &self.dynamic {
+            return profile.candidate(self, doc, project);
+        }
         let _owner = self.owner.lock().map_err(|_| CompileError::unavailable())?;
         let mut staged = self.strips.stage(doc).map_err(|reason| match reason {
             LiveControlError::StateUnavailable => CompileError::unavailable(),
@@ -581,6 +604,7 @@ impl LiveMixerRoutingStartup {
             fallback::redirect_to_master(&mut staged.graph);
         }
         Ok(LiveMixerRoutingCandidate {
+            dynamic: None,
             fallback,
             parked: staged.return_state.parked(),
             pinned_taps: staged.projected.pinned_taps.clone(),
@@ -606,6 +630,7 @@ pub struct LiveMixerRoutingBinding(Arc<()>);
 /// specific qualified engine compilation.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingCandidate {
+    dynamic: Option<Box<dynamic::Projection>>,
     fallback: Option<LiveMixerRoutingGraph>,
     parked: bool,
     pinned_taps: Vec<usize>,
@@ -720,6 +745,9 @@ impl LiveMixerRoutingCandidate {
         mutes: &[bool],
         transferred: bool,
     ) -> Result<(), CompileError> {
+        if self.is_dynamic() {
+            return Err(error("Dynamic routing requires confirmed Mixer ownership."));
+        }
         if let Some(base) = &self.fallback {
             // Each delivery owner checks independently, including after
             // a status refresh. Neither graph may be a preview.
@@ -895,6 +923,10 @@ impl LiveMixerRoutingGraph {
     /// Validate the fixed profile before the native host accepts a graph.
     /// Every non-Master output must reach the terminal Master.
     pub fn valid_fixed_layout(&self) -> bool {
+        self.valid_dense_layout(false)
+    }
+
+    fn valid_dense_layout(&self, dynamic: bool) -> bool {
         let Some(master) = self.strips.len().checked_sub(1) else {
             return false;
         };
@@ -936,7 +968,8 @@ impl LiveMixerRoutingGraph {
             let owner = site / 2;
             if !row.is_empty()
                 && (owner >= master
-                    || (site % 2 == 0
+                    || (!dynamic
+                        && site % 2 == 0
                         && (self.strips[owner].role != 0
                             || row.len() > super::MAX_SOURCE_PRE_SENDS)))
             {
@@ -1014,6 +1047,23 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        self.prepare_routing(plan, false)
+    }
+
+    /// Opt in to a native schedule with reserved compiled slots, movable
+    /// Sends and a generic DSP path for returns created during this run.
+    pub fn prepare_dynamic_mixer_routing(
+        &self,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        self.prepare_routing(plan, true)
+    }
+
+    fn prepare_routing(
+        &self,
+        plan: &EnginePlan,
+        dynamic: bool,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let project = self.compilable()?;
         if !plan.matches_document(self) {
             return Err(error("Stale Mixer playback compilation."));
@@ -1021,7 +1071,7 @@ impl ProjectDocument {
         validate_sample_rate(project)?;
         let mixer = &project.mixer;
         validate_send_profile(self, mixer)?;
-        let graph = authored_graph(mixer, true)?;
+        let graph = project_graph(mixer, true, dynamic)?;
         let initial = self.startup_post_chain(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
@@ -1042,7 +1092,7 @@ impl ProjectDocument {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
         let post_site = layout.site_count - 1;
-        let csd_text = startup_csd(plan, layout, mixer, &graph, post_site, &initial)
+        let csd_text = startup_csd(plan, layout, mixer, &graph, post_site, &initial, dynamic)
             .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
         let send_keys: Vec<_> = fixed_send_keys(self, mixer).collect();
         let send_owners = send_keys
@@ -1075,12 +1125,16 @@ impl ProjectDocument {
                 .collect(),
             send_keys,
         });
+        let profile = dynamic
+            .then(|| dynamic::Startup::new(self, project, &strips, &graph))
+            .transpose()?;
         let startup = LiveMixerRoutingStartup {
+            dynamic: profile.map(Arc::new),
             startup_source: super::startup_source(
                 project,
                 plan,
                 &csd_text,
-                initial.has_delay() || strips.delay_layout.is_some(),
+                dynamic || initial.has_delay() || strips.delay_layout.is_some(),
             )?,
             csd_text,
             mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),
@@ -1117,7 +1171,11 @@ impl ProjectDocument {
         {
             return Err(CompileError::unavailable());
         }
-        *owner = Some(startup.strips.clone());
+        // Only a fixed companion projects speculative edits through the
+        // ordinary plan. A dynamic startup must leave that fallback usable.
+        if !dynamic {
+            *owner = Some(startup.strips.clone());
+        }
         Ok(startup)
     }
 
@@ -1180,13 +1238,21 @@ pub(super) fn authored_graph(
     mixer: &Mixer,
     startup: bool,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
+    project_graph(mixer, startup, false)
+}
+
+fn project_graph(
+    mixer: &Mixer,
+    startup: bool,
+    dynamic: bool,
+) -> Result<LiveMixerRoutingGraph, CompileError> {
     // Routed strips replace the stock gate bank. A stock Pre effect would
     // otherwise read a missing gate state and lose its bypass switch.
     if !mixer.master.chains[MixerTap::Pre.slot()].is_empty() {
         return Err(error("Live routing needs an empty Master Pre chain."));
     }
     let channels: Vec<_> = mixer.channels().collect();
-    if mixer.subs.is_empty() || channels.len() > MAX_SITES / 2 {
+    if (!dynamic && mixer.subs.is_empty()) || channels.len() > MAX_SITES / 2 {
         return Err(error(
             "Live routing needs existing returns within the engine strip capacity.",
         ));
@@ -1203,7 +1269,9 @@ pub(super) fn authored_graph(
             return Err(error("Live routing has ambiguous Mixer destination names."));
         }
     }
-    if (startup && (!mixer.enabled || mixer.panning))
+    if dynamic {
+        dynamic::qualify(mixer)?;
+    } else if (startup && (!mixer.enabled || mixer.panning))
         || channels.iter().any(|(slot, channel)| {
             (startup && channel.automation[LEVEL_INDEX].enabled)
                 || !super::fixed_taps(*slot, channel)
@@ -1285,7 +1353,7 @@ pub(super) fn authored_graph(
             gate: f64::from(gates.next().unwrap()),
         });
     }
-    if !graph.valid_fixed_layout() {
+    if !graph.valid_dense_layout(dynamic) {
         return Err(error(
             "Live routing has invalid faders, unmatched destinations or feedback.",
         ));
@@ -1346,6 +1414,100 @@ fn emit_sends(
     Some(())
 }
 
+// RouteBegin ramps fresh tokens in the native engine. Compiled tokens have
+// dense indices from SEND_OFFSET and keep their own ramp across tap moves.
+// RouteSend reports no destination for absent or disabled writers. Clear
+// their state so a restored writer never inherits the previous lifetime.
+fn emit_startup_send_gates(output: &mut String, graph: &LiveMixerRoutingGraph) {
+    if graph.sends.is_empty() {
+        return;
+    }
+    writeln!(output, "kBlueSendGates[] init {}", graph.sends.len()).unwrap();
+    for (index, send) in graph.sends.iter().enumerate() {
+        let token = send.token;
+        writeln!(
+            output,
+            "kBlueSendGate{token} init {}\n\
+            kBlueSendTarget, kBlueSendAmount, kBlueSendGate blueMixerRouteSend {token}\n\
+            if kBlueSendTarget < 0 then\n\
+            kBlueSendGate{token} = 0\n\
+            else\n\
+            kBlueSendGate{token} += limit(kBlueSendGate - kBlueSendGate{token}, -kMixGateStep, kMixGateStep)\n\
+            endif\n\
+            kBlueSendGates[{index}] = kBlueSendGate{token}",
+            send.gate
+        ).unwrap();
+    }
+}
+
+// Both sites of a non-Master strip are Send-only in this profile. Traverse
+// them even if empty at startup, sampling the bus on that side of the fader.
+fn emit_route_tap(output: &mut String, graph: &LiveMixerRoutingGraph, tap: MixerTap, bus: &str) {
+    writeln!(
+        output,
+        "kBlueSite = kBlueRouteSlot * 2 + {}\n\
+        kBlueCount blueMixerRouteChainCount kBlueSite\n\
+        kBlueIndex = 0\n\
+        while kBlueIndex < kBlueCount do\n\
+        kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain blueMixerRouteChainEntry kBlueSite, kBlueIndex\n\
+        kBlueSendTarget, kBlueSendAmount, kBlueSendGate blueMixerRouteSend kBlueToken\n\
+        if kBlueSendTarget >= 0 then",
+        tap.slot()
+    ).unwrap();
+    if !graph.sends.is_empty() {
+        writeln!(
+            output,
+            "if kBlueToken >= {SEND_OFFSET} && kBlueToken < {} then\n\
+            kBlueSendGate = kBlueSendGates[kBlueToken - {SEND_OFFSET}]\n\
+            endif",
+            usize::from(SEND_OFFSET) + graph.sends.len()
+        )
+        .unwrap();
+    }
+    for lane in 0..STEREO {
+        writeln!(output, "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate)").unwrap();
+    }
+    output.push_str("endif\nkBlueIndex += 1\nod\n");
+}
+
+// Only newly allocated returns can reach this branch. Scratch buses, gate
+// ramps and meter accumulation belong to the native slot and incarnation.
+fn emit_fresh_return(output: &mut String, graph: &LiveMixerRoutingGraph, meters: bool) {
+    output.push_str(
+        "else\n\
+        kBlueRouteRole, kBlueRouteLevel, kBlueRoutePan, kBlueRouteGate blueMixerRouteControls kBlueRouteSlot\n\
+        kBlueLevelGain = ampdb(kBlueRouteLevel)\n",
+    );
+    for lane in 0..STEREO {
+        writeln!(
+            output,
+            "aBlueReturn_{lane} blueMixerRouteRead kBlueRouteSlot, {lane}"
+        )
+        .unwrap();
+    }
+    emit_route_tap(output, graph, MixerTap::Pre, "aBlueReturn");
+    for lane in 0..STEREO {
+        writeln!(output, "aBlueReturn_{lane} *= kBlueLevelGain").unwrap();
+    }
+    emit_route_tap(output, graph, MixerTap::Post, "aBlueReturn");
+    output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
+    for lane in 0..STEREO {
+        writeln!(output, "aBlueReturn_{lane} *= kBlueRouteGate").unwrap();
+        if meters {
+            writeln!(
+                output,
+                "blueMixerRouteMeter kBlueRouteSlot, {lane}, aBlueReturn_{lane}, kMeterTrig"
+            )
+            .unwrap();
+        }
+        writeln!(
+            output,
+            "blueMixerRouteAdd kBlueRouteDestination, {lane}, aBlueReturn_{lane}"
+        )
+        .unwrap();
+    }
+}
+
 fn startup_csd(
     plan: &EnginePlan,
     layout: &Layout,
@@ -1353,6 +1515,7 @@ fn startup_csd(
     graph: &LiveMixerRoutingGraph,
     post_site: usize,
     initial: &LiveMixerCandidate,
+    dynamic: bool,
 ) -> Option<String> {
     let stock = &plan.playback.csd_text;
     let positions = layout.routing.as_ref()?;
@@ -1408,6 +1571,9 @@ fn startup_csd(
         kBlueSmoothTopology blueMixerTopologyChanged\n\
         kMixGateStep init ksmps / (0.005 * sr)\n",
     );
+    if dynamic {
+        emit_startup_send_gates(&mut output, graph);
+    }
     let buses: Vec<_> = mixer
         .channels()
         .map(|(slot, channel)| match slot {
@@ -1458,9 +1624,17 @@ fn startup_csd(
         } else {
             // Replace both static Send spans. Preserve the stock fader
             // between them and the output gate and meters after Post.
-            emit_sends(&mut output, graph, slot, MixerTap::Pre, bus)?;
+            if dynamic {
+                emit_route_tap(&mut output, graph, MixerTap::Pre, bus);
+            } else {
+                emit_sends(&mut output, graph, slot, MixerTap::Pre, bus)?;
+            }
             output.push_str(stock.get(pre_end..post_start)?);
-            emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
+            if dynamic {
+                emit_route_tap(&mut output, graph, MixerTap::Post, bus);
+            } else {
+                emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
+            }
             output.push_str(stock.get(post_end..end)?);
             output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
             for lane in 0..STEREO {
@@ -1471,6 +1645,13 @@ fn startup_csd(
                 .unwrap();
             }
         }
+    }
+    if dynamic {
+        emit_fresh_return(
+            &mut output,
+            graph,
+            plan.playback.meter_binding_map.is_some(),
+        );
     }
     output.push_str("endif\nkBlueRouteOrdinal += 1\nod\n");
     smooth_master(&mut output, buses.last()?);

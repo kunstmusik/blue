@@ -79,7 +79,19 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode.starts_with("routing-control-moved-") {
+            if mode == "routing-dynamic" {
+                // The new return is third in authored order but occupies
+                // the fourth physical slot. Master must remain at slot 2.
+                assert_eq!(proposed_graph.len(), 2 + 4 * 37 + 2);
+                assert_eq!(&proposed_graph[..2], &4_u16.to_le_bytes());
+                let added = &proposed_graph[2 + 2 * 37..][..37];
+                assert_eq!(&added[..5], &[3, 0, 1, 2, 0]);
+                assert!(u64::from_le_bytes(added[5..13].try_into().unwrap()) > 1);
+                if self.audible == 1 {
+                    assert_eq!(&added[13..21], &(-7.0_f64).to_le_bytes());
+                }
+                assert_eq!(&proposed_graph[2 + 3 * 37..][..5], &[2, 0, 2, 255, 255]);
+            } else if mode.starts_with("routing-control-moved-") {
                 assert_eq!(proposed_graph, graph_bytes(pre_graph()));
             } else if mode == "routing-pre-retry" {
                 let mut expected = pre_graph();
@@ -132,7 +144,13 @@ impl Script {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
-            0x48 if matches!(mode, "routing-reject" | "routing-pre-retry") && request == 1 => 7,
+            0x48 if matches!(
+                mode,
+                "routing-reject" | "routing-pre-retry" | "routing-dynamic"
+            ) && request == 1 =>
+            {
+                7
+            }
             0x48 if mode == "routing-cold-reject" => {
                 let mut body = receipt(7, base, request, revision);
                 body[41] = 1; // Native failed cold slot plus one.
@@ -234,7 +252,12 @@ impl Script {
 
         let mut bytes = vec![1];
         bytes.extend_from_slice(&1_u64.to_le_bytes());
-        bytes.extend_from_slice(&256_u16.to_le_bytes());
+        let slots = match mode {
+            "routing-dynamic" => 4_u16,
+            "routing-snapshot-limits" if self.audible != 0 => 255,
+            _ => 256,
+        };
+        bytes.extend_from_slice(&slots.to_le_bytes());
         bytes.extend_from_slice(&1024_u16.to_le_bytes());
         bytes.extend_from_slice(&(mixer.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&mixer);
@@ -389,18 +412,9 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
         pass(1),
         program(),
         None,
-        Some(Preparation::LiveRouting(
-            LiveRoutingPreparation::new(
-                "host-test",
-                1,
-                graph(2),
-                vec![false; 3],
-                5,
-                Default::default(),
-                None,
-            )
-            .unwrap(),
-        )),
+        Some(Preparation::LiveRouting(LiveRoutingPreparation::fixture(
+            graph(2),
+        ))),
     )
 }
 
@@ -472,6 +486,7 @@ fn routing_recovery_authenticates_adoption_and_retires_uncertain_performance() {
         ("routing-snapshot-not-ready", Some(0x47)),
         ("routing-snapshot-rate", Some(0x47)),
         ("routing-snapshot-chain", Some(0x47)),
+        ("routing-snapshot-limits", Some(0x47)),
     ] {
         let (config, trace) = scripted(&private, mode);
         let mut run = start(config).unwrap();
@@ -616,18 +631,9 @@ fn start_with_graph(
         pass(1),
         program(),
         None,
-        Some(Preparation::LiveRouting(
-            LiveRoutingPreparation::new(
-                "host-test",
-                1,
-                graph,
-                vec![false; 3],
-                5,
-                Default::default(),
-                None,
-            )
-            .unwrap(),
-        )),
+        Some(Preparation::LiveRouting(LiveRoutingPreparation::fixture(
+            graph,
+        ))),
     )
 }
 
@@ -815,5 +821,110 @@ fn stale_send_preview_checks_the_acknowledged_tap_after_a_move() {
             .collect();
         assert_eq!(ops, expected, "{mode}");
     }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_it() {
+    use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-dynamic");
+    let mut doc = ProjectDocument::default();
+    let xml = include_str!("../../../../../../fixtures/automation-gain.blue").replace(
+        "<channel>\n      <name>Master</name>",
+        "<channelList list=\"subChannels\"><channel><name>Room</name>\
+         <outChannel>Master</outChannel><level>-12</level></channel></channelList>\
+         <channel><name>Master</name>",
+    );
+    assert!(doc.load_xml(&xml, "study.blue", "host-test").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
+    let mut run = EngineSession::start_worker(
+        config,
+        pass(1),
+        program(),
+        None,
+        Some(Preparation::LiveRouting(preparation)),
+    )
+    .unwrap();
+    run.routing_binding = Some(startup.binding());
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+    };
+    let edit = |doc: &mut ProjectDocument, change| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(change)))
+            .unwrap()
+            .unwrap()
+    };
+    let first = edit(&mut doc, MixerEdit::AddSubchannel {});
+    assert!(matches!(
+        publish(&mut run, &doc),
+        Err(DeliveryError::Rejected(_))
+    ));
+    // An unrelated edit cannot retry the refused opening. A return
+    // to the acknowledged topology clears the fence without a wire write.
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let level = edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.clone(),
+            level: -3.0,
+        },
+    );
+    assert!(matches!(
+        publish(&mut run, &doc),
+        Err(DeliveryError::Rejected(_))
+    ));
+    doc.replay(&level.inverse).unwrap();
+    doc.replay(&first.inverse).unwrap();
+    assert!(publish(&mut run, &doc).unwrap().is_none());
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source,
+            level: -7.0,
+        },
+    );
+    assert!(publish(&mut run, &doc).unwrap().is_none());
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    assert_eq!(
+        publish(&mut run, &doc).unwrap().unwrap().audible_revision,
+        1
+    );
+    assert!(matches!(
+        run.write_mixer_routing_control(3, MixerRouteControlKind::Level, -7.0),
+        Err(DeliveryError::Unsupported)
+    ));
+    let target = doc.mixer_snapshot().channels[2].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target,
+            level: -7.0,
+        },
+    );
+    assert_eq!(
+        publish(&mut run, &doc).unwrap().unwrap().audible_revision,
+        2
+    );
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    assert!(matches!(
+        publish(&mut run, &doc),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(run.state().unwrap().running);
+    run.stop().unwrap();
+    let writes: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|code| (0x48..=0x4c).contains(code))
+        .collect();
+    assert_eq!(writes, [0x48, 0x48, 0x49, 0x48, 0x49]);
     fs::remove_dir_all(&private.dir).unwrap();
 }

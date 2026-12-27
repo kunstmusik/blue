@@ -17,7 +17,7 @@ mod routing;
 mod routing_editing;
 pub(super) use routing_editing::check_return_removal;
 mod routing_references;
-pub(super) use routing_references::instrument_writer_targets;
+pub(super) use routing_references::{compiled_writer_targets, instrument_writer_targets};
 mod send_editing;
 pub use automation::AutomationCurve;
 pub(super) use automation::{Automation, Control, Curve, Parameter};
