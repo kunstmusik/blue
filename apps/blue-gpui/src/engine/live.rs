@@ -903,13 +903,17 @@ impl Player {
             None => {}
         }
         // Edits that may touch a shared library object, Track note processor,
-        // instrument identity, or tempo still trigger a background clip refresh
-        // so unrelated waiting edits elsewhere never block clip updates.
+        // instrument identity, or tempo still trigger a background clip refresh.
+        // A mixed run qualifies the entire graph. Even a ManagedInput edit
+        // can add or remove a Blue Live cell. Supersede pending preparation
+        // for every mixed revision (Clips and Stored were queued above).
         if live_clips
-            && matches!(
-                kind,
-                LiveEdit::Compiled | LiveEdit::Orchestra | LiveEdit::ScheduledNoteMove
-            )
+            && kind != LiveEdit::Stored
+            && (self.audio_bin_active()
+                || matches!(
+                    kind,
+                    LiveEdit::Compiled | LiveEdit::Orchestra | LiveEdit::ScheduledNoteMove
+                ))
         {
             self.queue_clip_refresh(document);
         }

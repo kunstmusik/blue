@@ -852,3 +852,12 @@ Clips SHALL assign each eligible direct Audio Machine its own finite private not
 - **WHEN** an enabled mixer or an exhausted instrument range prevents a private Machine claim, including a disabled assignment with more digits than the parser accepts
 - **THEN** the private bin reports a blocker, the complete launch fails and an unrelated literal Machine can still pass its selected check and refresh
 - **AND** no private target exceeds 2147483647
+
+### Requirement: Mixed loop update qualification
+
+Blue SHALL derive changed numeric loops for a fixed mixed scene without scripts, media requests or project mutations.
+
+#### Scenario: Incompatible edit
+
+- **WHEN** a recording, layout or required instrument identity differs from the installed mixed graph
+- **THEN** qualification refuses the update and undo can restore eligibility

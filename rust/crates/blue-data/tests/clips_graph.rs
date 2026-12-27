@@ -1414,7 +1414,7 @@ fn mixed_scene_separates_authored_notes_and_private_reader_targets() {
         assert_eq!(score.tracks, [1, 2, 3]);
         assert_eq!(readers.events.len(), 2);
         assert_eq!(score.clips.len(), 3);
-        assert!(score.events.is_empty() && score.compiled_graph.is_none());
+        assert!(score.events.is_empty() && score.compiled_graph.is_some());
         let csd = &score.startup.csd_text;
         assert!(csd.contains(";@blue-clip-targets 1 2 3 4\n"));
         assert!(csd.contains(";@blue-shared-prepared-readers 2 3 4\n"));
@@ -1468,4 +1468,74 @@ fn mixed_scene_rejects_invalid_siblings_before_requesting_any_recording() {
             assert_eq!(diagnostics[0].message, error.message);
         }
     }
+}
+
+#[test]
+fn mixed_refresh_preserves_recordings_and_requalifies_after_undo() {
+    use blue_data::project::{ClipsEdit, ClipsExpected, ClipsSlot};
+    let mut doc = load(MIXED_SCENE);
+    let (score, _) = doc
+        .prepare_audio_bin(false, &mut |_| {
+            Ok(HostReply::Audio {
+                path: "/audio.wav".into(),
+                channels: 2,
+                sample_rate: 48000,
+                frames: 48000,
+            })
+        })
+        .unwrap();
+    let graph = score.compiled_graph.unwrap();
+    let slot = |track: &str| ClipsSlot {
+        scene_id: "hit".into(),
+        group_id: "launcher".into(),
+        track_id: track.into(),
+    };
+    let notes = |document: &ProjectDocument| {
+        let batch = document.prepare_clip_updates(&graph, None).unwrap();
+        assert_eq!(batch.present_clip_ids.len(), 3);
+        assert!(batch.unchanged_clip_ids.contains("take"));
+        assert!(batch.unchanged_clip_ids.contains("echo"));
+        assert_eq!(batch.updates.len(), 1);
+        let update = &batch.updates[0];
+        assert_eq!(update.clip_id, "pulse");
+        assert_eq!(update.track_key, 2);
+        update.events[0].pfields[3]
+    };
+    let text = |value: &str| ClipsEdit::SetClipText {
+        slot: slot("keys"),
+        clip_id: "pulse".into(),
+        text: value.into(),
+    };
+    let before = doc.history_state();
+    let edit = doc
+        .submit(ProjectOperation::Clips(
+            doc.clips_patch(text("i1 0 0.375 1500 0.125")),
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(notes(&doc), 1500.);
+    let redo = doc.replay(&edit.inverse).unwrap();
+    assert_eq!(notes(&doc), 750.);
+    assert_eq!(doc.history_state(), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(notes(&doc), 1500.);
+    for change in [
+        text("i2 0 0.375 1500 0.125"),
+        ClipsEdit::ClearCell {
+            slot: slot("first"),
+            expected: ClipsExpected::Clip {
+                clip_id: "take".into(),
+            },
+        },
+    ] {
+        let edit = doc
+            .submit(ProjectOperation::Clips(doc.clips_patch(change)))
+            .unwrap()
+            .unwrap();
+        assert!(doc.prepare_clip_updates(&graph, None).is_err());
+        doc.replay(&edit.inverse).unwrap();
+        assert_eq!(notes(&doc), 1500.);
+    }
+    let other = load(MIXED_SCENE);
+    assert!(other.prepare_clip_updates(&graph, None).is_err());
 }

@@ -41,6 +41,7 @@ pub struct CompiledTrackInstrument {
 pub struct CompiledClipGraph {
     /// Even removing a script cannot change what the active pass ran.
     scripted: bool,
+    mixed: Option<Box<MixedLayout>>,
     pub document: String,
     pub tempo_bpm: f64,
     pub sample_rate: f64,
@@ -183,6 +184,7 @@ impl CompiledClipGraph {
             .collect();
         Ok(Self {
             scripted,
+            mixed: None,
             document: document.document_id().to_owned(),
             tempo_bpm,
             sample_rate,
@@ -275,7 +277,7 @@ impl PreparedClipScore {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedClip {
     pub clip_id: String,
@@ -735,6 +737,135 @@ struct AudioGraph<'a> {
     arrangement: Arrangement,
 }
 
+/// The editable part of a mixed run is just the notes and length of
+/// existing numeric loops. Qualification is host-free, including on Undo.
+#[derive(Clone, Debug, PartialEq)]
+struct MixedLayout {
+    grid: Vec<(f64, f64)>,
+    slots: Vec<(String, String, u32, bool)>,
+    readers: Vec<(String, PreparedClipEvent)>,
+    one_shots: Vec<PreparedClip>,
+}
+
+impl AudioGraph<'_> {
+    fn refresh_base(
+        &self,
+        doc: &ProjectDocument,
+        data: &BlueData,
+    ) -> Result<Option<CompiledClipGraph>, CompileError> {
+        if !self.notes.iter().any(|clip| clip.looping) {
+            return Ok(None);
+        }
+        let keys = data
+            .score
+            .clip_track_labels()
+            .enumerate()
+            .map(|(i, (group, track, group_name, track_name))| {
+                ((group, track), (i as u32 + 1, group_name, track_name))
+            })
+            .collect();
+        let mut base = CompiledClipGraph::from_compiled(
+            doc,
+            data,
+            self.tempo[0].bpm,
+            &keys,
+            &self.arrangement,
+            &HashSet::from([1]),
+            0,
+            &self.notes,
+            false,
+        )?;
+        let slots = data
+            .clips
+            .iter()
+            .flat_map(|clips| clips.launch_items_detailed())
+            .map(|(group, track, scene, _, id, _, mode, _)| {
+                (
+                    scene.to_owned(),
+                    id.to_owned(),
+                    keys[&(group, track)].0,
+                    mode == ClipMode::Loop,
+                )
+            })
+            .collect();
+        base.mixed = Some(Box::new(MixedLayout {
+            grid: self.grid.clone(),
+            slots,
+            readers: self
+                .bins
+                .iter()
+                .map(|bin| (bin.file.to_owned(), bin.event.clone()))
+                .collect(),
+            one_shots: self
+                .notes
+                .iter()
+                .filter(|clip| !clip.looping)
+                .cloned()
+                .collect(),
+        }));
+        Ok(Some(base))
+    }
+}
+
+fn mixed_updates(
+    doc: &ProjectDocument,
+    data: &BlueData,
+    base: &CompiledClipGraph,
+    filter: Option<&BTreeSet<String>>,
+) -> Result<ClipUpdateBatch, CompileError> {
+    let restart = || {
+        CompileError::new(
+            "/blueData/clips",
+            "Mixed scene bindings changed. Stop and launch again.",
+        )
+    };
+    let data = on_launch_clock(data, clips_tempo(data)?[0].bpm)?;
+    let graph = audio_graph(&data)?;
+    let current = graph.refresh_base(doc, &data)?.ok_or_else(restart)?;
+    if current.mixed != base.mixed
+        || current.tracks != base.tracks
+        || current.tempo_bpm != base.tempo_bpm
+        || current.sample_rate != base.sample_rate
+        || current.ksmps != base.ksmps
+        || current.instruments != base.instruments
+        || !current.instruments.contains_key(&1)
+    {
+        return Err(restart());
+    }
+    let mut batch = ClipUpdateBatch::default();
+    for (_, _, scene, _, id, name, _, _) in data
+        .clips
+        .as_ref()
+        .ok_or_else(restart)?
+        .launch_items_detailed()
+    {
+        batch.present_clip_ids.insert(id.to_owned());
+        if filter.is_some_and(|ids| !ids.contains(id)) {
+            continue;
+        }
+        if let Some(clip) = graph
+            .notes
+            .iter()
+            .find(|clip| clip.clip_id == id && clip.looping)
+        {
+            // Always offer the complete loop. The acknowledged graph compares
+            // exact events, even if an Undo arrived during publication.
+            batch.updates.push(PreparedClipUpdate {
+                clip_id: id.to_owned(),
+                scene_id: scene.to_owned(),
+                clip_name: name.to_owned(),
+                track_key: clip.track_key,
+                length_beats: clip.length_beats,
+                looping: true,
+                events: clip.events.clone(),
+            });
+        } else {
+            batch.unchanged_clip_ids.insert(id.to_owned());
+        }
+    }
+    Ok(batch)
+}
+
 struct AudioBin<'a> {
     looping: bool,
     id: &'a str,
@@ -1041,6 +1172,18 @@ impl ProjectDocument {
             .is_some_and(|c| c.audio().next().is_some())
     }
 
+    /// A mixed pass needs a preparation worker only when a SoundObject loops.
+    pub fn has_sound_object_loops(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|p| p.clips.as_ref())
+            .is_some_and(|clips| {
+                clips
+                    .launch_items()
+                    .any(|(_, _, _, _, mode, sound)| mode == ClipMode::Loop && sound.is_some())
+            })
+    }
+
     /// Prepare all reader bindings together. Only authorized audio metadata
     /// is requested here. Neither plan starts a performer.
     pub fn prepare_audio_bin(
@@ -1051,6 +1194,8 @@ impl ProjectDocument {
         let data = self.compilable()?;
         let tempo = clips_tempo(data)?;
         let data = &on_launch_clock(data, tempo[0].bpm)?;
+        let graph = audio_graph(data)?;
+        let compiled_graph = graph.refresh_base(self, data)?;
         let AudioGraph {
             grid,
             tempo,
@@ -1058,7 +1203,7 @@ impl ProjectDocument {
             bins,
             notes: mut clips,
             arrangement,
-        } = audio_graph(data)?;
+        } = graph;
         let (header, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
         let mut startup = super::track_media::startup(
             data,
@@ -1143,7 +1288,7 @@ impl ProjectDocument {
                 bounded: false,
                 tail_seconds: 0.,
                 grid,
-                compiled_graph: None,
+                compiled_graph,
             },
             reader,
         ))
@@ -1580,6 +1725,9 @@ impl ProjectDocument {
             ));
         }
         let data = self.compilable()?;
+        if graph.mixed.is_some() {
+            return mixed_updates(self, data, graph, clip_ids);
+        }
         let Some(clips) = data.clips.as_ref() else {
             return Ok(ClipUpdateBatch::default());
         };

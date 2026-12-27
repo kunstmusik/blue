@@ -443,6 +443,90 @@ fn graph_with_score() -> PreparedClipScore {
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn synth_refresh_waits_for_partial_relaunch_and_return_to_score() {
+    let root = Capture::new();
+    let mut graph = graph_with_score();
+    let mut session = EngineSession::prepare_clips(root.config("pending.pcm"), &graph, 1).unwrap();
+    let play = session.play_shared_score().unwrap();
+    frame(&applied(&mut session, play));
+    let scene = [1, 2].map(|track_key| ClipLaunch {
+        track_key,
+        instance_id: u64::from(track_key) + 9,
+        entry: ClipEntry::FromStart,
+    });
+    let start = session
+        .reserve_clips(&scene, ClipGrid::Immediate, true)
+        .unwrap();
+    frame(&applied(&mut session, start));
+    let mut revision = session.clips_state().unwrap().applied_wire_revision;
+
+    // Track 2 continues looping while Track 1 waits for a new source.
+    for source in [ClipSource::Clip(10), ClipSource::Score] {
+        let ticket = if source == ClipSource::Score {
+            session.return_tracks(&[1], ClipGrid::Bar).unwrap()
+        } else {
+            let queued = session.reserve_clips(&scene, ClipGrid::Bar, false).unwrap();
+            wait(&mut session, |state| {
+                state
+                    .tracks
+                    .iter()
+                    .all(|track| track.pending.is_some_and(|p| p.command_id == queued.id()))
+                    .then_some(())
+            });
+            session.cancel_clip_track(&queued, 2).unwrap();
+            wait(&mut session, |state| {
+                (state.tracks[1].pending.is_none() && state.tracks[0].pending.is_some())
+                    .then_some(())
+            });
+            session.ready_clips(&queued).unwrap();
+            queued
+        };
+        wait(&mut session, |state| {
+            (!state.commands_in_flight
+                && state.tracks[1].pending.is_none()
+                && state.tracks[0]
+                    .pending
+                    .is_some_and(|p| p.command_id == ticket.id() && p.source == source))
+            .then_some(())
+        });
+        graph.clips[1].events[0].pfields[3] += 110.;
+        assert!(matches!(
+            session.publish_clips_revision(graph.clone(), None),
+            Err(DeliveryError::Fenced)
+        ));
+        let effect = applied(&mut session, ticket);
+        assert_eq!(frame(&effect), ticket.crossing().unwrap().frame);
+        assert_eq!(effect.receipt.members.len(), 1);
+        assert_eq!(effect.receipt.members[0].track_key, 1);
+        assert_eq!(effect.receipt.members[0].source, source);
+        assert_eq!(
+            session.clips_state().unwrap().applied_wire_revision,
+            revision
+        );
+        revision += 1;
+        assert_eq!(
+            session.publish_clips_revision(graph.clone(), None).unwrap(),
+            revision
+        );
+        let state = session.clips_state().unwrap();
+        assert_eq!(state.applied_wire_revision, revision);
+        assert_eq!(state.tracks[0].source, source);
+        assert_eq!(state.tracks[1].source, ClipSource::Clip(11));
+        assert!(state.score_participating);
+    }
+    // A pre-publication read must not steal an immediate Stop's effect
+    // from the next observation, even when it has already crossed.
+    let stop = session.stop_all_clips(ClipGrid::Immediate).unwrap();
+    assert!(matches!(
+        session.publish_clips_revision(graph, None),
+        Err(DeliveryError::Fenced)
+    ));
+    frame(&applied(&mut session, stop));
+    session.stop().unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn launcher_handoff_score_return_clips_first_join_and_live_timing() {
     check_score_return(graph_with_score());
 }
@@ -1768,5 +1852,189 @@ fn observed_stop_releases_the_playing_clip_and_preserves_its_pending_relaunch() 
     let state = state_after(&mut session, frame(&stopped) + BLOCK * 3);
     assert_eq!(state.tracks[0].source, ClipSource::Stopped);
     assert_eq!(state.tracks[0].pending.unwrap().command_id, next.id());
+    session.stop().unwrap();
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn mixed_note_edit_and_undo_keep_both_readers_until_stop() {
+    use blue_data::project::{ClipsEdit, ClipsSlot, ProjectOperation};
+    let root = Capture::new();
+    let mut doc = audio_document(MIXED_SCENE);
+    for name in ["take.wav", "echo.wav"] {
+        fs::write(root.0.join(name), stereo_take()).unwrap();
+    }
+    let options = audio_options(&root);
+    let (graph, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+    let mut session =
+        EngineSession::prepare_audio_clip(root.config("refresh.pcm"), &media.unwrap(), 1).unwrap();
+    let launches = graph
+        .clips
+        .iter()
+        .map(|clip| ClipLaunch {
+            track_key: clip.track_key,
+            instance_id: clip.instance_id,
+            entry: ClipEntry::FromStart,
+        })
+        .collect::<Vec<_>>();
+    let launch = session
+        .reserve_clips(&launches, ClipGrid::Immediate, true)
+        .unwrap();
+    let start = frame(&applied(&mut session, launch));
+    let publish = |session: &mut EngineSession, doc: &ProjectDocument| {
+        let mut candidate = graph.clone();
+        candidate.startup.csd_text.clear();
+        let batch = doc
+            .prepare_clip_updates(graph.compiled_graph.as_ref().unwrap(), None)
+            .unwrap();
+        let pulse = candidate
+            .clips
+            .iter_mut()
+            .find(|c| c.clip_id == "pulse")
+            .unwrap();
+        pulse.events.clone_from(&batch.updates[0].events);
+        session.publish_clips_revision(candidate, None).unwrap()
+    };
+    state_after(&mut session, start + 4096);
+    // The installation owns private bytes. Editing notes must never need to
+    // resolve the original files, even if they disappeared during playback.
+    fs::remove_file(root.0.join("echo.wav")).unwrap();
+    let edit = doc
+        .submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot: ClipsSlot {
+                    scene_id: "hit".into(),
+                    group_id: "launcher".into(),
+                    track_id: "keys".into(),
+                },
+                clip_id: "pulse".into(),
+                text: "i1 0 0.375 1500 0.125".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let revision = publish(&mut session, &doc);
+    state_after(&mut session, start + 24000 + 4096);
+    let mut forged = graph.clone();
+    forged
+        .clips
+        .iter_mut()
+        .find(|c| c.clip_id == "take")
+        .unwrap()
+        .looping = false;
+    assert!(matches!(
+        session.publish_clips_revision(forged, None),
+        Err(DeliveryError::Rejected(_))
+    ));
+    doc.replay(&edit.inverse).unwrap();
+    assert!(publish(&mut session, &doc) > revision);
+    state_after(&mut session, start + 48000 + 18000);
+    options
+        .audio_revoked
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(matches!(
+        session.publish_clips_revision(graph, None),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let stop = session.stop_all_clips(ClipGrid::Immediate).unwrap();
+    let end = frame(&applied(&mut session, stop));
+    state_after(&mut session, end + 4096);
+    session.stop().unwrap();
+    let left = mono(&root.0.join("refresh.pcm"));
+    // The shorter reader contributes +0.125 throughout. The longer reader
+    // contributes -0.5 outside its middle half, +0.125 inside it.
+    for (cycle, pitch) in [750., 1500., 750.].into_iter().enumerate() {
+        let first = start + cycle as u64 * 24000;
+        for offset in [0, 8192, 15040] {
+            assert!((gain_over(&left, first + offset, pitch, 640) - 0.125).abs() < 0.001);
+        }
+    }
+    for offset in (0..48000).step_by(64) {
+        let base = if (12000..36000).contains(&offset) {
+            0.25
+        } else {
+            -0.375
+        };
+        let at = start as usize + offset;
+        // Average whole oscillator periods, avoiding a source discontinuity.
+        if offset + 64 <= 12000 || (offset >= 12000 && offset + 64 <= 36000) || offset >= 36000 {
+            let mean = left[at..at + 64].iter().sum::<f64>() / 64.;
+            assert!((mean - base).abs() < 0.001, "offset {offset}: {mean}");
+        }
+    }
+    assert!(
+        left[(end + BLOCK) as usize..(end + 4096) as usize]
+            .iter()
+            .all(|sample| *sample == 0.)
+    );
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn mixed_publication_waits_for_ready_retrigger_and_quantized_stop_all() {
+    let root = Capture::new();
+    let doc = audio_document(MIXED_SCENE);
+    for name in ["take.wav", "echo.wav"] {
+        fs::write(root.0.join(name), stereo_take()).unwrap();
+    }
+    let (graph, _, media) =
+        blue_host::prepare_launcher(&doc, false, &audio_options(&root)).unwrap();
+    let mut session =
+        EngineSession::prepare_audio_clip(root.config("pending.pcm"), &media.unwrap(), 1).unwrap();
+    let scene = graph
+        .clips
+        .iter()
+        .map(|clip| ClipLaunch {
+            track_key: clip.track_key,
+            instance_id: clip.instance_id,
+            entry: ClipEntry::FromStart,
+        })
+        .collect::<Vec<_>>();
+    let launch = session
+        .reserve_clips(&scene, ClipGrid::Immediate, true)
+        .unwrap();
+    frame(&applied(&mut session, launch));
+    let mut edited = graph.clone();
+    edited
+        .clips
+        .iter_mut()
+        .find(|clip| clip.clip_id == "pulse")
+        .unwrap()
+        .events[0]
+        .pfields[3] = 1500.;
+    let fenced =
+        |session: &mut EngineSession, ticket: &ClipTicket, candidate: &PreparedClipScore| {
+            wait(session, |state| {
+                (!state.commands_in_flight
+                    && state.tracks.iter().all(|track| {
+                        track
+                            .pending
+                            .is_some_and(|entry| entry.command_id == ticket.id())
+                    }))
+                .then_some(())
+            });
+            assert!(matches!(
+                session.publish_clips_revision(candidate.clone(), None),
+                Err(DeliveryError::Fenced)
+            ));
+        };
+    let retrigger = session
+        .reserve_clips(&scene, ClipGrid::Beat, false)
+        .unwrap();
+    fenced(&mut session, &retrigger, &edited);
+    session.ready_clips(&retrigger).unwrap();
+    fenced(&mut session, &retrigger, &edited);
+    frame(&applied(&mut session, retrigger));
+    session.publish_clips_revision(edited, None).unwrap();
+    let stop = session.stop_all_clips(ClipGrid::Beat).unwrap();
+    fenced(&mut session, &stop, &graph);
+    let end = frame(&applied(&mut session, stop));
+    let state = state_after(&mut session, end + BLOCK * 3);
+    assert!(
+        state
+            .tracks
+            .iter()
+            .all(|track| track.source == ClipSource::Stopped && track.pending.is_none())
+    );
     session.stop().unwrap();
 }

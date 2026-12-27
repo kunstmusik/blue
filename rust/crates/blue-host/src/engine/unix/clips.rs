@@ -23,6 +23,7 @@ use std::{
 };
 
 pub(super) struct Session {
+    mixed: Option<Box<PreparedClipScore>>,
     media: Option<Box<crate::PreparedTrackMedia>>,
     owner: Owner,
     revision: u32,
@@ -85,6 +86,68 @@ fn clip_limits(limits: Limits) -> ClipLimits {
         clips: limits.clips,
         tracks: limits.tracks,
     }
+}
+
+// Only the event list and duration of an installed synth loop may vary.
+// Rebuild from the host-owned score so an edit cannot supply a new reader,
+// clock, startup, private path or launch mode.
+fn mixed_revision(
+    installed: &PreparedClipScore,
+    edited: &PreparedClipScore,
+    media: &crate::PreparedTrackMedia,
+) -> Result<PreparedClipScore, DeliveryError> {
+    let restart =
+        || DeliveryError::Rejected("Stop and start a fresh audio bin pass to hear edits.".into());
+    if !media.grant_current()
+        || installed.document != edited.document
+        || installed.revision != edited.revision
+        || installed.grid != edited.grid
+        || installed.tempo != edited.tempo
+        || installed.tracks != edited.tracks
+        || installed.clips.len() != edited.clips.len()
+        || !edited.events.is_empty()
+        || installed.start_beat != edited.start_beat
+        || installed.end_beat != edited.end_beat
+        || installed.bounded != edited.bounded
+        || installed.tail_seconds != edited.tail_seconds
+        || !edited.score_track_keys.is_empty()
+        || (!edited.startup.csd_text.is_empty()
+            && edited.startup.csd_text != installed.startup.csd_text)
+    {
+        return Err(restart());
+    }
+    let mut next = installed.clone();
+    for (bin, change) in next.clips.iter_mut().zip(&edited.clips) {
+        if !bin.looping
+            || media
+                .score
+                .events
+                .iter()
+                .any(|event| event.media_id == bin.instance_id)
+        {
+            if bin != change {
+                return Err(restart());
+            }
+        } else {
+            if bin.instance_id != change.instance_id
+                || bin.track_key != change.track_key
+                || bin.clip_id != change.clip_id
+                || !change.looping
+                || change.events.is_empty()
+                || change.events.iter().any(|event| {
+                    !event
+                        .pfields
+                        .first()
+                        .is_some_and(|p1| (1.0..2.0).contains(p1))
+                })
+            {
+                return Err(restart());
+            }
+            bin.length_beats = change.length_beats;
+            bin.events.clone_from(&change.events);
+        }
+    }
+    Ok(next)
 }
 
 impl Peer<'_> {
@@ -212,9 +275,15 @@ impl Peer<'_> {
         )?;
         let writer = self.private.writer;
         protocol::ack(self.send(Request::StartShared, &writer, deadline)?)?;
+        let mixed = (media.is_some() && score.compiled_graph.is_some()).then(|| {
+            let mut base = score.clone();
+            base.compiled_graph = None;
+            Box::new(base)
+        });
         let mut tracks = score.tracks;
         tracks.sort_unstable();
         let mut session = Session {
+            mixed,
             media,
             owner,
             revision: score.revision,
@@ -820,7 +889,7 @@ impl Peer<'_> {
         loop_range: Option<(f64, f64)>,
         deadline: Instant,
     ) -> Result<u64, DeliveryError> {
-        if session.media.is_some() {
+        if session.media.is_some() && (session.mixed.is_none() || loop_range.is_some()) {
             return Err(DeliveryError::Rejected(
                 "Stop and start a fresh audio bin pass to hear edits.".into(),
             ));
@@ -845,39 +914,41 @@ impl Peer<'_> {
                 .ok_or(DeliveryError::Unresolved(EngineError::Protocol(
                     "Clip wire revisions exhausted",
                 )))?;
-        let payload = wire::publish_clips_revision(
-            session.owner,
-            revision,
-            old_revision,
-            &score,
-            loop_range,
-            session.limits,
-        )
+        let payload = if let Some(media) = session.media.as_deref() {
+            let base = session.mixed.as_deref().ok_or(DeliveryError::Unsupported)?;
+            let next = mixed_revision(base, &score, media)?;
+            wire::publish_audio_revision(
+                session.owner,
+                wire::AudioRevision {
+                    revision,
+                    expected_applied: old_revision,
+                    media: wire_revision(session.revision),
+                },
+                &next,
+                session.limits,
+                session.quantum,
+                &media.score.events,
+                &self.recording_paths(media),
+            )
+        } else {
+            wire::publish_clips_revision(
+                session.owner,
+                revision,
+                old_revision,
+                &score,
+                loop_range,
+                session.limits,
+            )
+        }
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
 
         let before = self
             .read_clips(session.owner, session.record, deadline)
             .map_err(DeliveryError::Unresolved)?;
-        session.clock = session
-            .verify_snapshot(&before)
-            .map_err(DeliveryError::Unresolved)?;
+        session.clock = session.publication_clock(&before)?;
         session.prune(&before);
         session.frame = before.frame;
         session.retained_clips = before.retained_clips.clone();
-        if let Some((record, _)) = before.records.last() {
-            session.record = *record;
-        }
-        // Defer publication while any control command is still unconsumed in
-        // the engine's queue so we never race against a pending launch/stop.
-        if before
-            .clip_retirement
-            .is_none_or(|fence| fence < before.last_command)
-        {
-            return Err(DeliveryError::Fenced);
-        }
-        if before.accepted != old_revision || before.applied != old_revision {
-            return Err(DeliveryError::Fenced);
-        }
 
         // Reserve this wire revision before sending so even a rejected or
         // uncertain reply never reuses it (Blue Engine records highestRevision_).
@@ -885,9 +956,20 @@ impl Peer<'_> {
         session.tx.next_candidate = session.tx.next_candidate.max(next_after);
 
         let send_deadline = self.recovery_deadline(deadline);
-        let response = self
-            .send(Request::SharedPublish, &payload, send_deadline)
-            .and_then(wire::clip_receipt);
+        let response = match self.send_clip_request(
+            Request::SharedPublish,
+            &payload,
+            send_deadline,
+            session.media.as_deref(),
+        ) {
+            Ok(Some(receipt)) => wire::clip_receipt(receipt),
+            Ok(None) => {
+                return Err(DeliveryError::Rejected(
+                    "Audio folder access has been withdrawn.".into(),
+                ));
+            }
+            Err(error) => Err(error),
+        };
         let mut admission = match classify_publish_reply(revision, response) {
             PublishReplyOutcome::Proceed(state) => state,
             PublishReplyOutcome::Rejected(message) => return Err(DeliveryError::Rejected(message)),
@@ -1197,6 +1279,28 @@ impl Session {
 
     fn verify_snapshot(&self, snapshot: &Snapshot) -> Result<ObservedClock, EngineError> {
         self.verify_snapshot_for(snapshot, self.wire_revision, self.wire_revision)
+    }
+
+    fn publication_clock(&self, before: &Snapshot) -> Result<ObservedClock, DeliveryError> {
+        let clock = self
+            .verify_snapshot(before)
+            .map_err(DeliveryError::Unresolved)?;
+        // A consumed reservation still needs the revision that accepted it,
+        // even after Ready or a partial cancellation. If the crossing raced
+        // this read, leave the clock and record cursor for clips_state so the
+        // caller sees its effect before retrying the update.
+        if before
+            .clip_retirement
+            .is_none_or(|fence| fence < before.last_command)
+            || before
+                .clip_tracks
+                .iter()
+                .any(|track| track.pending.is_some())
+            || !before.records.is_empty()
+        {
+            return Err(DeliveryError::Fenced);
+        }
+        Ok(clock)
     }
 
     fn verify_snapshot_for(
@@ -1784,6 +1888,7 @@ mod tests {
 
     fn base_session() -> Session {
         Session {
+            mixed: None,
             media: None,
             owner: Owner {
                 session: 1,
@@ -2151,6 +2256,46 @@ mod tests {
             ],
         };
         assert!(session.verify_snapshot(&snapshot).is_ok());
+        // Valid receipts that arrived between observations still belong to
+        // the caller. Preserve the cursor even when no Track is pending.
+        assert!(matches!(
+            session.publication_clock(&snapshot),
+            Err(DeliveryError::Fenced)
+        ));
+        let mut observed = snapshot;
+        observed.clip_records.clear();
+        observed.records.clear();
+        assert!(session.publication_clock(&observed).is_ok());
+        // Retained results alone do not fence refresh, but a rewritten
+        // crossing proof must never be accepted on the current revision.
+        observed.clip_commands[0].proof.revision = session.wire_revision;
+        assert!(matches!(
+            session.publication_clock(&observed),
+            Err(DeliveryError::Unresolved(_))
+        ));
+
+        // Recreate the earlier, consumed Stop All before it crossed.
+        session.wire_revision = 2;
+        observed.accepted = 2;
+        observed.applied = 2;
+        observed.clip_commands.clear();
+        observed.commands.clear();
+        observed.clip_tracks.push(crate::engine::ClipTrackState {
+            track_key: 1,
+            source: ClipSource::Clip(1),
+            pending: Some(crate::engine::ClipPending {
+                command_id: 1,
+                source: ClipSource::Stopped,
+                crossing: None,
+            }),
+            phase_frames: None,
+        });
+        assert!(matches!(
+            session.publication_clock(&observed),
+            Err(DeliveryError::Fenced)
+        ));
+        observed.clip_tracks[0].pending = None;
+        assert!(session.publication_clock(&observed).is_ok());
     }
 
     #[test]

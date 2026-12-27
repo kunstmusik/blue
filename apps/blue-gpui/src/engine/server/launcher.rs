@@ -388,8 +388,8 @@ pub(super) struct Handle {
     ran: Arc<AtomicBool>,
     /// Background single-clip preparation worker for this session.
     refresher: Option<ClipRefresher>,
-    // Frozen at admission. Media sessions never acquire synth targets or
-    // accept refreshed bins, even after an edit removes the last recording.
+    // Frozen at admission. Only already installed numeric loops may refresh.
+    // An edit can never grant a fresh launch or new media access.
     audio_bin: bool,
     audio_revoked: Arc<AtomicBool>,
     /// Last clip notice echoed into the Player log (for deduplication).
@@ -836,6 +836,11 @@ impl Player {
             return false;
         };
         let status = &mut handle.latest;
+        // Media runs have no managed input. Send even Blue Live edits
+        // through normal graph reconciliation instead of advancing only input.
+        if handle.audio_bin {
+            return false;
+        }
         if !status.ordinary
             && status.input.ready()
             && status.document == document.document_id()
@@ -951,6 +956,7 @@ impl Player {
         let waiting = self.live.as_ref().is_none_or(|live| !live.live_input);
         if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
             if waiting
+                && !handle.audio_bin
                 && !handle.latest.ordinary
                 && let Ok(mut unheard) = handle.unheard.lock()
             {
@@ -1369,7 +1375,7 @@ impl Startup {
         let cancelled = Arc::<AtomicBool>::default();
         let token = cancelled.clone();
         let refresh_channel = ClipRefreshChannel::new(cancelled.clone());
-        if !self.document.has_audio_bins() {
+        if !self.document.has_audio_bins() || self.document.has_sound_object_loops() {
             handle.refresher = Some(ClipRefresher::spawn(refresh_channel.clone())?);
         }
         let current = Arc::<Mutex<Observation>>::default();
@@ -2062,6 +2068,14 @@ type Performance = (
     Option<blue_host::PreparedClipMedia>,
 );
 
+// Consumption retires the control packet, not its quantized reservation.
+// Even a different Track's loop update advances the entire graph revision.
+fn can_refresh_clips(state: &ClipSessionState) -> bool {
+    !state.audition_active
+        && !state.commands_in_flight
+        && state.tracks.iter().all(|track| track.pending.is_none())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform(
     (score, saved_loop, mut meters, controls, media): Performance,
@@ -2133,7 +2147,8 @@ fn perform(
         }
         Err(error) => return Err(error.to_string().into()),
     };
-    let refresh_channel = refresh_channel.filter(|_| media.is_none());
+    let refresh_channel =
+        refresh_channel.filter(|_| media.is_none() || score.compiled_graph.is_some());
     status.supports_shared_audition =
         media.is_none() && session.supports_shared_audition().unwrap_or(false);
     let mut input = if media.is_none()
@@ -2222,14 +2237,12 @@ fn perform(
             });
             channel.check()?;
         }
-        // Defer publishing while any control command is still unconsumed in
-        // the engine queue so we never race against a pending launch or stop.
-        // A publication can consume effects and invalidates the poll even
-        // on refusal. Always service the inbox on the following fresh poll.
+        // Publication consumes the observation, even on refusal. On the
+        // next poll, or while a Track is pending, keep the candidate
+        // queued and let Stop and cancellation reach the engine below.
         if !std::mem::take(&mut repoll_after_publish)
             && confirmation.is_none()
-            && !state.audition_active
-            && !state.commands_in_flight
+            && can_refresh_clips(&state)
             && let Some(graph) = &mut graph_state
             && let Some(channel) = &refresh_channel
             && let Some(prepared) = pending_refresh.take()
@@ -3460,6 +3473,39 @@ mod tests {
         assert!(matches!(next(), Dispatch::Deferred));
         assert!(matches!(next(), Dispatch::Ready(job) if job.id == scoped));
         assert_eq!(reports.back().unwrap().result.request, escape);
+    }
+
+    #[test]
+    fn synth_refresh_waits_for_every_remaining_track_after_consumption() {
+        use blue_host::engine::{ClipPending, ClipTrackState};
+
+        let (mut handle, _rx, _) = channel(&document(), LauncherCommand::Power);
+        observe_run(&mut handle, 4);
+        let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+        state.transport = ScheduledTransport::Playing;
+        state.tracks = [1, 2]
+            .into_iter()
+            .map(|track_key| ClipTrackState {
+                track_key,
+                source: ClipSource::Clip(u64::from(track_key)),
+                pending: None,
+                phase_frames: None,
+            })
+            .collect();
+        for source in [ClipSource::Clip(2), ClipSource::Score, ClipSource::Stopped] {
+            state.commands_in_flight = true;
+            assert!(!can_refresh_clips(state));
+            state.commands_in_flight = false;
+            // Track 1 was cancelled. Track 2 still owns the crossing.
+            state.tracks[1].pending = Some(ClipPending {
+                command_id: 8,
+                source,
+                crossing: None,
+            });
+            assert!(!can_refresh_clips(state));
+            state.tracks[1].pending = None;
+            assert!(can_refresh_clips(state));
+        }
     }
 
     #[test]
@@ -4781,6 +4827,400 @@ mod tests {
         assert!(matches!(
             replayed.consume(),
             crate::engine::MeterObservation::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
+    fn mixed_worker_refresh_waits_for_the_queued_scene_and_processes_stop() {
+        check_mixed_worker_refresh(false);
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
+    fn mixed_worker_dispatches_cancel_and_scoped_stop_while_refresh_is_blocked() {
+        check_mixed_worker_refresh(true);
+    }
+
+    fn check_mixed_worker_refresh(interrupt: bool) {
+        use blue_data::project::{ClipsEdit, ClipsSlot, ProjectOperation};
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!(
+                    "../../../../../rust/crates/blue-host/tests/fixtures/mixed-scene.blue"
+                ),
+                "mixed.blue",
+                "mixed-worker"
+            )
+            .ok
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["take.wav", "echo.wav"] {
+            crate::test_support::write_track_wave(&dir.path().join(name), 2048, -2048);
+        }
+        let options = blue_host::Options {
+            audio_root: Some(dir.path().canonicalize().unwrap()),
+            ..Default::default()
+        };
+        let (score, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        assert!(media.is_some());
+        let scene = |grid| LauncherCommand::Scene {
+            changes: ["take", "pulse", "echo"]
+                .into_iter()
+                .map(|id| LauncherChange::Play {
+                    clip_id: id.into(),
+                    entry: ClipEntry::FromStart,
+                })
+                .collect(),
+            grid,
+        };
+        let (mut handle, pending, first) = channel(&doc, scene(ClipGrid::Immediate));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let token = cancelled.clone();
+        let refresh = ClipRefreshChannel::new(cancelled.clone());
+        handle.refresher = Some(ClipRefresher::spawn(refresh.clone()).unwrap());
+        let config = Endpoint::open(&Runtime::default(), &token, true)
+            .unwrap()
+            .configure(token.clone(), None, None);
+        let config = capture_config(config, Some(dir.path().join("mixed.pcm")));
+        let published = handle.published.clone();
+        let run = handle.latest.run;
+        let requested = refresh.clone();
+        let worker = spawn_worker("mixed-refresh", Arc::default(), move || {
+            perform(
+                (score, None, None, None, media),
+                config,
+                (run, false),
+                &pending,
+                &published,
+                &cancelled,
+                &Log::default(),
+                Some(refresh),
+            )
+            .map_err(LauncherError::message)
+        })
+        .unwrap();
+        let wait = |handle: &mut Handle, ready: &dyn Fn(&LauncherStatus) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                handle.refresh();
+                if ready(&handle.latest) {
+                    break;
+                }
+                assert!(
+                    !worker.is_finished() && Instant::now() < deadline,
+                    "{:?}",
+                    handle.latest
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let applied = |s: &LauncherStatus, id| {
+            s.results
+                .iter()
+                .any(|entry| entry.request == id && entry.code == ClipResultCode::Applied)
+        };
+        wait(&mut handle, &|s| applied(s, first));
+        let before = handle.latest.state.as_ref().unwrap().applied_wire_revision;
+        let grid = if interrupt {
+            ClipGrid::Bar
+        } else {
+            ClipGrid::Beat
+        };
+        let queued = handle.queue(&doc, scene(grid)).unwrap();
+        wait(&mut handle, &|s| {
+            s.state
+                .as_ref()
+                .is_some_and(|state| state.tracks.iter().any(|track| track.pending.is_some()))
+        });
+        handle.compiling.store(false, Ordering::Release);
+        let mut player = Player::default();
+        player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled: token.clone(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        let change = doc
+            .submit(ProjectOperation::Clips(doc.clips_patch(
+                ClipsEdit::SetClipText {
+                    slot: ClipsSlot {
+                        scene_id: "hit".into(),
+                        group_id: "launcher".into(),
+                        track_id: "keys".into(),
+                    },
+                    clip_id: "pulse".into(),
+                    text: "i1 0 0.375 1500 0.125".into(),
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        assert!(
+            player
+                .reconcile(Some((&doc, change.inverse.live_edit().unwrap())))
+                .is_none()
+        );
+        let handle = player.server.as_mut().unwrap().launcher.as_mut().unwrap();
+        if interrupt {
+            let frame = handle.latest.state.as_ref().unwrap().frame;
+            let echo = handle
+                .latest
+                .bindings
+                .iter()
+                .find(|b| b.clip_id == "echo")
+                .unwrap()
+                .track_key;
+            let blocked = |s: &LauncherStatus, count| {
+                let state = s.state.as_ref().unwrap();
+                !state.commands_in_flight
+                    && state.frame > frame
+                    && state.tracks.iter().filter(|t| t.pending.is_some()).count() == count
+                    && !can_refresh_clips(state)
+                    && state.applied_wire_revision == before
+                    && s.clip_refresh_revision < doc.revision()
+                    && requested.current(doc.revision())
+                    && !requested.has_waiting()
+            };
+            // The refresh worker has taken the edit. The audio thread has
+            // consumed the scene, but all three Tracks await the next bar.
+            wait(handle, &|s| blocked(s, 3));
+            let cancel = handle
+                .queue(&doc, LauncherCommand::CancelTrack(queued, echo))
+                .unwrap();
+            wait(handle, &|s| {
+                blocked(s, 2)
+                    && s.results.iter().any(|r| {
+                        r.request == cancel
+                            && r.native_id.is_some()
+                            && r.code == ClipResultCode::Cancelled
+                    })
+                    && s.state.as_ref().unwrap().tracks.iter().any(|t| {
+                        t.track_key == echo
+                            && t.pending.is_none()
+                            && matches!(t.source, ClipSource::Clip(_))
+                    })
+            });
+            // Stop the still-sounding recording without cancelling the two
+            // surviving reservations or consuming the deferred edit.
+            let stop = handle
+                .queue(&doc, LauncherCommand::StopClip("echo".into()))
+                .unwrap();
+            wait(handle, &|s| {
+                blocked(s, 2)
+                    && applied(s, stop)
+                    && s.state.as_ref().unwrap().tracks.iter().any(|t| {
+                        t.track_key == echo
+                            && t.pending.is_none()
+                            && t.source == ClipSource::Stopped
+                    })
+            });
+        }
+        wait(handle, &|s| {
+            let state = s.state.as_ref().unwrap();
+            if state.tracks.iter().any(|track| track.pending.is_some()) {
+                assert_eq!(state.applied_wire_revision, before);
+                assert!(s.clip_refresh_revision < doc.revision());
+            }
+            applied(s, queued)
+                && state.applied_wire_revision > before
+                && s.clip_refresh_revision == doc.revision()
+        });
+        assert!(
+            !handle.latest.clips_waiting,
+            "{:?}",
+            handle.latest.clip_notice
+        );
+        let stop = handle
+            .queue(&doc, LauncherCommand::StopAll(ClipGrid::Immediate))
+            .unwrap();
+        wait(handle, &|s| applied(s, stop));
+        token.store(true, Ordering::Release);
+        worker.thread().unpark();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn mixed_loop_refresh_ignores_stale_work_and_never_unlocks_a_fresh_launch() {
+        use blue_data::project::{
+            BlueLiveEdit, BlueLiveSlot, ClipsEdit, ClipsSlot, HostReply, LiveEdit, ProjectOperation,
+        };
+        let xml =
+            include_str!("../../../../../rust/crates/blue-host/tests/fixtures/mixed-scene.blue");
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "mixed.blue", "mixed-refresh").ok);
+        assert!(doc.has_sound_object_loops());
+        let (initial, _) = doc
+            .prepare_audio_bin(false, &mut |_| {
+                Ok(HostReply::Audio {
+                    path: "/audio.wav".into(),
+                    channels: 2,
+                    sample_rate: 48000,
+                    frames: 48000,
+                })
+            })
+            .unwrap();
+        let play = || LauncherCommand::Scene {
+            changes: vec![LauncherChange::Play {
+                clip_id: "pulse".into(),
+                entry: ClipEntry::FromStart,
+            }],
+            grid: ClipGrid::Immediate,
+        };
+        let (mut handle, pending, _) = channel(&doc, play());
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 1);
+        let owner = handle.latest.run;
+        handle.compiling.store(false, Ordering::Release);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let refresh = ClipRefreshChannel::new(cancelled.clone());
+        refresh.install_base(Arc::new(ClipGraphBase::from_prepared(&initial).unwrap()));
+        handle.refresher = Some(ClipRefresher::spawn(refresh.clone()).unwrap());
+        let mut player = Player::default();
+        player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled,
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        let prepare = |player: &mut Player, doc: &ProjectDocument, kind: LiveEdit| {
+            assert!(player.reconcile(Some((doc, kind))).is_none());
+            assert!(!player.drop_held_live_edits());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(item) = refresh.take_prepared() {
+                    assert_eq!(item.document_revision, doc.revision());
+                    break item;
+                }
+                assert!(Instant::now() < deadline, "mixed refresh never prepared");
+                thread::yield_now();
+            }
+        };
+        let edit = doc
+            .submit(ProjectOperation::Clips(doc.clips_patch(
+                ClipsEdit::SetClipText {
+                    slot: ClipsSlot {
+                        scene_id: "hit".into(),
+                        group_id: "launcher".into(),
+                        track_id: "keys".into(),
+                    },
+                    clip_id: "pulse".into(),
+                    text: "i1 0 0.375 1500 0.125".into(),
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        let changed = prepare(&mut player, &doc, edit.inverse.live_edit().unwrap());
+        assert_eq!(changed.batch.updates[0].events[0].pfields[3], 1500.);
+        let mut graph = ClipGraphState::from_initial(&initial);
+        let state = player.clips_status().unwrap().state.as_deref().unwrap();
+        let candidate = graph.plan_batch(&changed.batch, state).candidate.unwrap();
+        assert_eq!(candidate.score.clips.len(), initial.clips.len());
+        for (before, after) in initial.clips.iter().zip(&candidate.score.clips) {
+            if before.clip_id == "pulse" {
+                assert_eq!(before.instance_id, after.instance_id);
+                assert_eq!(after.events[0].pfields[3], 1500.);
+            } else {
+                assert_eq!(before, after);
+            }
+        }
+        assert!(player.command_clips_for(&doc, owner, play()).is_err());
+        let undo = doc.replay(&edit.inverse).unwrap();
+        let restored = prepare(&mut player, &doc, undo.inverse.live_edit().unwrap());
+        assert_eq!(restored.batch.updates[0].events[0].pfields[3], 750.);
+        assert!(matches!(
+            refresh
+                .try_publish(&changed, || panic!("stale edit"))
+                .unwrap(),
+            refresh::Publication::Superseded
+        ));
+        // Adding and undoing a Live cell are both ManagedInput operations.
+        // Neither may leave an older successful or refused snapshot current.
+        let live = doc
+            .submit(ProjectOperation::BlueLive(doc.blue_live_patch(
+                BlueLiveEdit::Create {
+                    slot: BlueLiveSlot { column: 0, row: 0 },
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.inverse.live_edit(), Some(LiveEdit::ManagedInput));
+        assert!(
+            prepare(&mut player, &doc, live.inverse.live_edit().unwrap())
+                .failure
+                .is_some()
+        );
+        assert!(matches!(
+            refresh
+                .try_publish(&restored, || panic!("pre-Live snapshot"))
+                .unwrap(),
+            refresh::Publication::Superseded
+        ));
+        let note = doc
+            .submit(ProjectOperation::Clips(doc.clips_patch(
+                ClipsEdit::SetClipText {
+                    slot: ClipsSlot {
+                        scene_id: "hit".into(),
+                        group_id: "launcher".into(),
+                        track_id: "keys".into(),
+                    },
+                    clip_id: "pulse".into(),
+                    text: "i1 0 0.375 1500 0.125".into(),
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        assert!(
+            prepare(&mut player, &doc, note.inverse.live_edit().unwrap())
+                .failure
+                .is_some()
+        );
+        let undo_note = doc.replay(&note.inverse).unwrap();
+        let refused = prepare(&mut player, &doc, undo_note.inverse.live_edit().unwrap());
+        graph.record_publish_failure(
+            refused.failure.unwrap(),
+            refused.batch,
+            refused.document_revision,
+        );
+        assert!(graph.waiting());
+        assert!(graph.clip_notice().is_some());
+        let undo_live = doc.replay(&live.inverse).unwrap();
+        assert_eq!(undo_live.inverse.live_edit(), Some(LiveEdit::ManagedInput));
+        let restored = prepare(&mut player, &doc, undo_live.inverse.live_edit().unwrap());
+        assert!(restored.failure.is_none());
+        assert_eq!(restored.batch.updates[0].events[0].pfields[3], 750.);
+        assert!(!refresh.current(refused.document_revision));
+        let plan = graph.plan_batch(
+            &restored.batch,
+            player.clips_status().unwrap().state.as_deref().unwrap(),
+        );
+        assert!(plan.candidate.is_none() && plan.over_limit.is_none());
+        graph.set_refusals(plan.refusals, restored.document_revision);
+        assert!(!graph.waiting());
+        assert!(graph.clip_notice().is_none());
+        player
+            .command_clips_for(&doc, owner, LauncherCommand::StopAll(ClipGrid::Immediate))
+            .unwrap();
+        assert!(matches!(
+            pending.try_recv().unwrap().command,
+            LauncherCommand::StopAll(_)
+        ));
+        drop(player);
+        assert!(matches!(
+            refresh
+                .try_publish(&restored, || panic!("retired session"))
+                .unwrap(),
+            refresh::Publication::Superseded
         ));
     }
 

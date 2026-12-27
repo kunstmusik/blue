@@ -188,7 +188,7 @@ pub(crate) fn publish_clips_revision(
         score,
         loop_range,
         limits,
-        &BTreeMap::new(),
+        (&BTreeMap::new(), 0),
     )
 }
 
@@ -292,6 +292,36 @@ pub(crate) fn publish_audio_clip(
     readers: &[PreparedTrackEvent],
     paths: &BTreeMap<u64, PathBuf>,
 ) -> Result<Vec<u8>, EngineError> {
+    publish_audio_revision(
+        owner,
+        AudioRevision {
+            revision,
+            expected_applied: 0,
+            media: revision,
+        },
+        score,
+        limits,
+        quantum,
+        readers,
+        paths,
+    )
+}
+
+pub(crate) struct AudioRevision {
+    pub revision: u64,
+    pub expected_applied: u64,
+    pub media: u64,
+}
+
+pub(crate) fn publish_audio_revision(
+    owner: Owner,
+    generation: AudioRevision,
+    score: &PreparedClipScore,
+    limits: Limits,
+    quantum: u32,
+    readers: &[PreparedTrackEvent],
+    paths: &BTreeMap<u64, PathBuf>,
+) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
     if readers.len() > limits.readers {
         return Err(EngineError::UnsupportedCapability(
@@ -357,8 +387,18 @@ pub(crate) fn publish_audio_clip(
     if bindings.next().is_some() {
         return Err(invalid());
     }
-    encode_clips(owner, revision, 0, score, None, limits, &audio)
+    encode_clips(
+        owner,
+        generation.revision,
+        generation.expected_applied,
+        score,
+        None,
+        limits,
+        (&audio, generation.media),
+    )
 }
+
+type ReaderBindings<'a> = BTreeMap<u64, (&'a PreparedTrackEvent, Vec<f64>)>;
 
 fn encode_clips(
     owner: Owner,
@@ -367,7 +407,7 @@ fn encode_clips(
     score: &PreparedClipScore,
     loop_range: Option<(f64, f64)>,
     limits: Limits,
-    audio: &BTreeMap<u64, (&PreparedTrackEvent, Vec<f64>)>,
+    (audio, media_revision): (&ReaderBindings<'_>, u64),
 ) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
     let allow_empty_clips = expected_applied > 0;
@@ -560,7 +600,7 @@ fn encode_clips(
             instance_id,
             event.key,
             event.media_id,
-            revision,
+            media_revision,
             event.rendered_start,
             event.rendered_end,
             event.entry_frame,
@@ -1576,6 +1616,32 @@ mod tests {
             ..audio_limits(3)
         };
         let payload = encode(&score, &track.events, limits).unwrap();
+        let paths = track
+            .events
+            .iter()
+            .map(|e| (e.media_id, PathBuf::from(format!("/m{}.wav", e.media_id))))
+            .collect();
+        let next = publish_audio_revision(
+            Owner {
+                session: 1,
+                generation: 2,
+            },
+            AudioRevision {
+                revision: 7,
+                expected_applied: 5,
+                media: 3,
+            },
+            &score,
+            limits,
+            64,
+            &track.events,
+            &paths,
+        )
+        .unwrap();
+        // Graph and expected revisions advance. Binding keys and private
+        // reader revisions stay byte-identical to the installed payload.
+        assert_ne!(next, payload);
+        assert_eq!(next[next.len() - 114..], payload[payload.len() - 114..]);
         let tail = &payload[payload.len() - (2 + 2 * 56)..];
         assert_eq!(&tail[..2], &2u16.to_le_bytes());
         for (row, event) in tail[2..].chunks_exact(56).zip(&track.events) {

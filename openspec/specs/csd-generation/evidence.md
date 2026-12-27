@@ -469,3 +469,7 @@ Like [Electron](../../../packages/blue-data/src/clips/clip-playback.ts), [the ge
 The [opt-in capture](../../../rust/crates/blue-host/tests/clips_launcher.rs) passed on macOS arm64 with a local release engine. In 100 ms windows the first loop measured above 0.11 at 220 Hz on the first run and 330 Hz after re-preparation, with less than 0.005 at the other frequency. The second 440 Hz voice continued after stopping the first. Stop All restored silence. The test checks fresh owners and excludes the first two blocks of the observation. There were 32 ordinary model cases and five ordinary launcher integration passes.
 
 Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,447 tests and skipped 135 opt-in tests.
+
+## Phase 258e Mixed loop refresh
+
+The [launcher](../../../rust/crates/blue-data/src/project/csd/playback/runtime/launcher.rs) compares the mixed layout, clock, assignments, recordings and non-loop notes with the installation before publishing. [Graph tests](../../../rust/crates/blue-data/tests/clips_graph.rs) cover unchanged recordings, rejection of incompatible changes and eligibility after undo. No script invocation or new file lookup enters this preparation. [Playback observations](../host-execution/evidence.md#phase-258e-mixed-loop-refresh) cover the bounded profile.

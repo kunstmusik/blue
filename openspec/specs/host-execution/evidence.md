@@ -530,3 +530,13 @@ The native capability, protocol and reconciliation suites cover older packets, o
 Ran the three C++ suites on macOS arm64 and rebuilt the release engine. All three selected Rust guard checks and five ordinary Clip integration cases passed. In the new [paced-null round trip](../../../rust/crates/blue-host/tests/clips_launcher.rs), a guarded Stop released the sounding instance, a second use of the same observation was refused and the Track retained its queued relaunch. The test stops globally before that future bar. It does not measure playback at the subsequent crossing. The two audio scene and two desktop bin captures passed with this engine. The native tests put the crossing on either side of consumption. No physical audio or other platforms were exercised.
 
 Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,449 tests and skipped 135 opt-in tests.
+
+## Phase 258e Mixed loop refresh
+
+Electron [shared project playback](../../../packages/blue-app/src/main/shared-project-playback.ts) updates a repeating clip at wrap. The Rust [host](../../../rust/crates/blue-host/src/engine/unix/clips.rs) reuses the installed reader identity, private file and media revision for every recording. Only a qualified synth loop changes. Dispatch checks current authorization, skips new media access and refuses a changed binding. Stop and cancellation stay available.
+
+Code review exposed a revision race on synth-only graphs too. Consumption of a launch command can precede its quantized crossing. Publishing another revision between them could invalidate the later receipt. Publication now waits for every pending Track. A preflight observation that encounters a new effect leaves it for the next poll. The host and desktop test partial cancellation, Ready, scoped Stop, retriggering, Stop All and Return to Score, including a refresh after a surviving reservation completes.
+
+In [paced-null tests](../../../rust/crates/blue-host/tests/clips_launcher.rs) on macOS arm64, the synthetic loop sounded at 750, 1,500 and 750 Hz over edit and undo. Sample windows retained both reader contributions even after removing one disposable source file. The tests check retained audio, not permission to relaunch a missing source. See the [model checks](../csd-generation/evidence.md#phase-258e-mixed-loop-refresh) and [desktop checks](../desktop-workbench/evidence.md#phase-258e-mixed-loop-refresh). No physical output or cross-platform playback measurement.
+
+Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,451 tests and skipped 137 opt-in tests.
