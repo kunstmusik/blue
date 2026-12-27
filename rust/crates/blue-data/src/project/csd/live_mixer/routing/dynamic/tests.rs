@@ -92,6 +92,16 @@ fn fresh_return_uses_a_spare_slot_and_undo_starts_a_new_lifetime() {
     assert_eq!(added.strips[1].output, 1);
     assert_eq!(added.strips[2], startup.graph.strips[1]);
     assert_eq!(added.sends[0].destination, 2);
+    assert!(initial.controls().is_empty());
+    let level = target(&owners, &destination);
+    assert!(!level.send);
+    assert_eq!(
+        level.parameter_id,
+        doc.mixer_control_parameter_id(&destination, None).unwrap()
+    );
+    assert_eq!(level.token, added.strips[1].slot);
+    assert_eq!(level.incarnation, added.strips[1].incarnation);
+    assert_eq!(level.amount, added.strips[1].level_db);
     let removal = edit(
         &mut doc,
         MixerEdit::RemoveSubchannel {
@@ -100,11 +110,17 @@ fn fresh_return_uses_a_spare_slot_and_undo_starts_a_new_lifetime() {
     );
     let (removed, retired) = resolve(&doc, &startup, &owners);
     assert_eq!(removed.strips, startup.graph.strips);
+    assert_eq!(retired.controls().len(), 1);
+    assert!(retired.controls()[0].send);
     assert_eq!(removed.sends[0].destination, 1);
     assert_eq!(removed.sends[0].incarnation, added.sends[0].incarnation);
     let redo = doc.replay(&removal.inverse).unwrap();
     let (restored, active) = resolve(&doc, &startup, &retired);
     assert_eq!(restored.sends, added.sends);
+    let revived = target(&active, &level.owner);
+    assert_eq!(revived.parameter_id, level.parameter_id);
+    assert_eq!(revived.incarnation, restored.strips[1].incarnation);
+    assert_ne!(revived.incarnation, level.incarnation);
     assert!(restored.strips[1].incarnation > added.strips[1].incarnation);
     doc.replay(&redo.inverse).unwrap();
     assert_eq!(resolve(&doc, &startup, &active).0, removed);
@@ -117,6 +133,14 @@ fn independent_duplicates_reorder_and_move_between_taps_and_strips() {
     let owners = startup.dynamic_owners().unwrap();
     let source = &doc.mixer_snapshot().channels[0];
     let original = source.post[0].id.clone();
+    assert_eq!(owners.controls().len(), 2);
+    assert!(owners.controls().iter().all(|t| t.send));
+    let compiled = target(&owners, &original).clone();
+    assert_eq!(compiled.token, 1024);
+    assert_eq!(
+        compiled.parameter_id,
+        source.post[0].send.as_ref().unwrap().parameter_id
+    );
     edit(
         &mut doc,
         MixerEdit::DuplicateSend {
@@ -126,6 +150,9 @@ fn independent_duplicates_reorder_and_move_between_taps_and_strips() {
     let copy = doc.mixer_snapshot().channels[0].post[1].id.clone();
     let (added, owners) = resolve(&doc, &startup, &owners);
     assert_eq!(added.chains[1], [1024, 1026]);
+    let duplicate = target(&owners, &copy).clone();
+    assert_eq!(duplicate.token, 1026);
+    assert_ne!(duplicate.parameter_id, compiled.parameter_id);
     edit(
         &mut doc,
         MixerEdit::MoveEntry {
@@ -136,6 +163,8 @@ fn independent_duplicates_reorder_and_move_between_taps_and_strips() {
     );
     let (moved, owners) = resolve(&doc, &startup, &owners);
     assert_eq!(moved.chains[1], [1026, 1024]);
+    assert_eq!(target(&owners, &copy), &duplicate);
+    assert_eq!(target(&owners, &original), &compiled);
     let delay = bus(&doc, 1);
     edit(
         &mut doc,
@@ -147,12 +176,18 @@ fn independent_duplicates_reorder_and_move_between_taps_and_strips() {
     );
     let (across, owners) = resolve(&doc, &startup, &owners);
     assert_eq!(across.chains[4], [1026]);
+    assert_eq!(target(&owners, &duplicate.owner), &duplicate);
     assert_eq!(across.sends[2], added.sends[1]);
     let change = edit(&mut doc, MixerEdit::RemoveEntry { target: original });
     let (removed, owners) = resolve(&doc, &startup, &owners);
     assert!(removed.chains[1].is_empty());
     doc.replay(&change.inverse).unwrap();
-    let restored = resolve(&doc, &startup, &owners).0;
+    assert!(owners.controls().iter().all(|t| t.owner != compiled.owner));
+    let (restored, active) = resolve(&doc, &startup, &owners);
+    let current = target(&active, &compiled.owner);
+    assert_eq!(current.token, compiled.token);
+    assert_eq!(current.parameter_id, compiled.parameter_id);
+    assert_ne!(current.incarnation, compiled.incarnation);
     assert_eq!(restored.chains, across.chains);
     assert_eq!(restored.sends[0].token, 1024);
     assert!(restored.sends[0].incarnation > 1);
@@ -340,4 +375,89 @@ fn authored_route_opcodes_cannot_advance_the_companion_gate_twice() {
     let plan = doc.to_realtime_engine_plan().unwrap();
     let failure = doc.prepare_dynamic_mixer_routing(&plan).unwrap_err();
     assert!(failure.to_string().contains("reserved"), "{failure}");
+}
+
+fn target<'a>(owners: &'a LiveMixerRoutingOwners, owner: &str) -> &'a DynamicMixerTarget {
+    owners
+        .controls()
+        .iter()
+        .find(|control| control.owner == owner)
+        .unwrap()
+}
+
+#[test]
+fn gate_only_preserves_confirmed_amount_and_reusing_a_slot_rebinds_it() {
+    let mut doc = load(STUDY);
+    let startup = startup(&doc);
+    let initial = startup.dynamic_owners().unwrap();
+    let source = doc.mixer_snapshot().channels[0].clone();
+    let add = MixerEdit::DuplicateSend {
+        target: source.post[0].id.clone(),
+    };
+    edit(&mut doc, add.clone());
+    let copy = doc.mixer_snapshot().channels[0].post[1].id.clone();
+    let (_, added) = resolve(&doc, &startup, &initial);
+    let old = target(&added, &copy);
+    edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: copy.clone(),
+            amount: 0.6,
+        },
+    );
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source.id,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let mut gates = doc.live_mixer_routing_gates(&startup).unwrap();
+    let muted = gates.resolve_dynamic(&added, 256, 1024).unwrap();
+    assert_eq!(muted.controls(), added.controls());
+    let (_, updated) = resolve(&doc, &startup, &muted);
+    assert_eq!(target(&updated, &copy).amount, 0.6);
+    assert_eq!(old.amount, 0.25);
+    edit(&mut doc, MixerEdit::RemoveEntry { target: copy });
+    let (_, removed) = resolve(&doc, &startup, &updated);
+    edit(&mut doc, add);
+    let (_, fresh) = resolve(&doc, &startup, &removed);
+    let new = target(&fresh, &doc.mixer_snapshot().channels[0].post[1].id);
+    assert_eq!(new.token, old.token);
+    assert_ne!(new.owner, old.owner);
+    assert_ne!(new.incarnation, old.incarnation);
+}
+
+#[test]
+fn restored_legacy_returns_only_offer_previews_that_can_be_cancelled() {
+    for (level, eligible) in [(13., false), (-97., false), (12., true), (-96., true)] {
+        let mut doc =
+            load(&STUDY.replace("<level>-12</level>", &format!("<level>{level}</level>")));
+        let target = bus(&doc, 1);
+        let removal = edit(
+            &mut doc,
+            MixerEdit::RemoveSubchannel {
+                target: target.clone(),
+            },
+        );
+        let layout = startup(&doc);
+        let start = layout.dynamic_owners().unwrap();
+        doc.replay(&removal.inverse).unwrap();
+        let (graph, restored) = resolve(&doc, &layout, &start);
+        assert!(
+            graph
+                .strips
+                .iter()
+                .any(|s| s.role == 1 && s.level_db == level)
+        );
+        assert_eq!(
+            restored
+                .controls()
+                .iter()
+                .any(|c| c.owner == target && c.amount == level),
+            eligible,
+            "{level} dB"
+        );
+    }
 }

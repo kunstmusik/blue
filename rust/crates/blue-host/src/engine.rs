@@ -556,6 +556,25 @@ enum Action {
     Replace(Box<blue_data::project::MachineReplacement>),
 }
 
+/// One confirmed control in one audible routing graph. A clone keeps its
+/// authority only while this exact binding remains installed on the worker.
+#[derive(Debug, Clone)]
+pub struct DynamicMixerControl(Arc<blue_data::project::DynamicMixerTarget>);
+
+impl DynamicMixerControl {
+    pub fn target(&self) -> &blue_data::project::DynamicMixerTarget {
+        &self.0
+    }
+}
+
+type DynamicControls = Option<Arc<[DynamicMixerControl]>>;
+type RoutingReply = (Option<MixerApplied>, DynamicControls);
+
+enum RouteControl {
+    Fixed(u16, MixerRouteControlKind),
+    Dynamic(DynamicMixerControl),
+}
+
 enum RoutedMixerEdit {
     Qualified(Box<blue_data::project::LiveMixerRoutingCandidate>),
     #[cfg(test)]
@@ -617,14 +636,9 @@ enum Command {
         u32,
         Arc<AtomicU32>,
         RoutedMixerEdit,
-        SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
+        SyncSender<Result<RoutingReply, DeliveryError>>,
     ),
-    WriteMixerRoutingControl(
-        u16,
-        MixerRouteControlKind,
-        f64,
-        SyncSender<Result<(), DeliveryError>>,
-    ),
+    WriteMixerRoutingControl(RouteControl, f64, SyncSender<Result<(), DeliveryError>>),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
         SyncSender<Result<ScheduledApplied, DeliveryError>>,
@@ -665,6 +679,7 @@ pub struct EngineSession {
     writable_controls: HashSet<String>,
     manual_panners: std::collections::HashMap<String, &'static [f64]>,
     routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
+    dynamic_controls: DynamicControls,
     /// Routed Sends take graph snapshots and never a channel write.
     routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
@@ -726,6 +741,7 @@ fn test_engine_session(commands: SyncSender<Command>) -> EngineSession {
         writable_controls: Default::default(),
         manual_panners: Default::default(),
         routing_binding: None,
+        dynamic_controls: None,
         routed_channels: Default::default(),
         worker: None,
         dropped: Arc::default(),
@@ -922,6 +938,7 @@ impl EngineSession {
             let binding = startup.binding();
             let preparation =
                 unix::LiveRoutingPreparation::new(&plan.document, plan.revision, startup)?;
+            let controls = preparation.controls.clone();
             let mut session = Self::start_worker(
                 config,
                 Pass {
@@ -942,6 +959,7 @@ impl EngineSession {
                 }
             }
             session.routing_binding = Some(binding);
+            session.dynamic_controls = controls;
             Ok(session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -1377,6 +1395,7 @@ impl EngineSession {
             writable_controls,
             manual_panners: Default::default(),
             routing_binding: None,
+            dynamic_controls: None,
             routed_channels: HashSet::new(),
             dropped,
             latest_clip_poll: None,
@@ -1736,6 +1755,22 @@ impl EngineSession {
         )
     }
 
+    /// The last acknowledged dynamic targets, including committed values.
+    /// A fixed pass has no such targets. A dynamic pass can start empty.
+    pub fn confirmed_dynamic_routes(&self) -> Option<Arc<[DynamicMixerControl]>> {
+        self.dynamic_controls.clone()
+    }
+
+    /// Preview an acknowledged Send amount or newly installed return level.
+    /// Restore with the binding's committed amount. Never rebase a stale handle.
+    pub fn write_dynamic_mixer_control(
+        &mut self,
+        control: &DynamicMixerControl,
+        value: f64,
+    ) -> Result<(), DeliveryError> {
+        self.write_route_control(RouteControl::Dynamic(control.clone()), value)
+    }
+
     /// Write one transient routed mixer control against the audible revision.
     /// A `StaleBase` reply refreshes routing status and retries once.
     ///
@@ -1749,10 +1784,18 @@ impl EngineSession {
         kind: MixerRouteControlKind,
         value: f64,
     ) -> Result<(), DeliveryError> {
+        self.write_route_control(RouteControl::Fixed(token, kind), value)
+    }
+
+    fn write_route_control(
+        &mut self,
+        control: RouteControl,
+        value: f64,
+    ) -> Result<(), DeliveryError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
-            .send(Command::WriteMixerRoutingControl(token, kind, value, send))
+            .send(Command::WriteMixerRoutingControl(control, value, send))
             .is_err()
         {
             return Err(DeliveryError::Unresolved(
@@ -1786,7 +1829,9 @@ impl EngineSession {
         if matches!(result, Err(DeliveryError::Unresolved(_))) {
             let _ = self.join();
         }
-        result
+        let (applied, controls) = result?;
+        self.dynamic_controls = controls;
+        Ok(applied)
     }
 
     /// Publish one verified future note move and wait for its application
@@ -2131,6 +2176,7 @@ impl EngineSession {
     }
 
     fn join(&mut self) -> Result<(), EngineError> {
+        self.dynamic_controls = None;
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| EngineError::Worker)??;
         }

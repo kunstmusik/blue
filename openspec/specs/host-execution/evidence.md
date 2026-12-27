@@ -588,3 +588,15 @@ The [controlled captures](../../../rust/crates/blue-host/tests/live_mixer_routin
 - For each change, receipt order, 64-frame alignment, pass identity, stereo RMS and 2,205 settled samples per lane are checked against independent levels and the held oscillator phase. Review added checks for the first five blocks of new Send and restored startup writer ramps. The measured 5 ms rise occurs once. The existing Phase 265b test independently covers a terminal switch correction. No general deadline, meter or click-free claim.
 
 The six opt-in `engine::unix::tests::routing` cases passed using a scripted peer. Ready bounds cover sparse strip and Send addresses and chain entry count. Review corrected false receipts for compiled faders and a retry path on unrelated edits. After a definitive native route refusal the worker requires the last confirmed graph or a fresh pass before opening new routes. The scripted test checks unchanged wire traffic on blocked edits, restoration and a compiled fader, then proves fresh return allocation and gain delivery. The token-only preview API is refused for this profile. Actual new-owner controls follow separately.
+
+## Phase 270a confirmed dynamic Mixer controls
+
+Electron's `packages/blue-app/src/main/live-routing-reconciliation.ts` builds control mappings after adoption. In Rust the worker owns a separate set of immutable handles for each admitted or adopted image. A caller must possess the current issued handle for the target. Reusing a physical address, even on identical playback, is insufficient. Bare token writes remain limited to fixed passes. A refusal exposes no new handle.
+
+- In the `live_mixer_routing::dynamic` integration suite five paced captures passed with macOS arm64, Csound 7 and libzmq 4.3.5. `dynamic_previews_restore_both_lanes_and_fence_reincarnated_targets` measured the level and Send overrides independently and together, restored both, and rejected invalid and retired handles. `startup_send_handle_cannot_cross_an_identical_replay` verifies pass identity on a compiled Send.
+- Eight scripted routing cases passed. The dynamic preview peer confirms a write, denies the next, accepts explicit restoration and returns stale for a subsequent write. Its trace contains exactly four control requests and no blind retry or status refresh. The separate rejected graph never exports the refused return.
+- Independent review identified the need for real refusal coverage and an un-restorable legacy level. Both now have regression tests. See [portable binding checks](../csd-generation/evidence.md#phase-270a-dynamic-mixer-targets). The work introduces no dependency, grant, file format or wire change.
+
+These are host API and silent engine checks. Interactive gesture handling, readback, shared owners and physical endpoints require separate evidence.
+
+Full Rust desktop (2,528 passed, 154 opted out), portable native, Node and Chromium validation, and workspace lint passed. Workspace tests passed in the preceding batch with unchanged JS and TS sources. No desktop gesture change in this batch.

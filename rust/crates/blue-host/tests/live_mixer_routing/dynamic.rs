@@ -385,3 +385,5 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
     audio.adopt(&doc, "new return alongside Master Post", 1.25 * gain);
     audio.verify();
 }
+
+mod controls;

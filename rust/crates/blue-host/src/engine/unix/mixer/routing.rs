@@ -2,7 +2,8 @@
 //! The route image follows blue-engine's MIT MixerRoutingProtocol contract.
 use super::{EffectChain, EffectProposal, RevisionRequests, wire};
 use crate::engine::{
-    DeliveryError, EngineError, EngineState, MixerApplied, MixerRouteControlKind, RoutedMixerEdit,
+    DeliveryError, DynamicControls, DynamicMixerControl, EngineError, EngineState, MixerApplied,
+    MixerRouteControlKind, RouteControl, RoutedMixerEdit, RoutingReply,
     unix::{Peer, Request, TICK},
 };
 use blue_data::project::{
@@ -10,7 +11,10 @@ use blue_data::project::{
     LiveMixerRoutingOwners, LiveMixerRoutingStartup,
 };
 use std::{
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::Instant,
 };
@@ -27,7 +31,19 @@ fn malformed() -> EngineError {
     EngineError::Protocol("invalid or inconsistent live mixer routing")
 }
 
+fn bind_controls(owners: Option<&LiveMixerRoutingOwners>) -> DynamicControls {
+    owners.map(|owners| {
+        owners
+            .controls()
+            .iter()
+            .cloned()
+            .map(|target| DynamicMixerControl(Arc::new(target)))
+            .collect()
+    })
+}
+
 pub(in crate::engine) struct Startup {
+    pub(in crate::engine) controls: DynamicControls,
     document: String,
     revision: u32,
     graph: LiveMixerRoutingGraph,
@@ -64,6 +80,7 @@ impl Startup {
             document: document.into(),
             revision,
             graph: graph.clone(),
+            controls: bind_controls(owners.as_deref()),
             owners,
             mutes: startup.strip_mutes().to_vec(),
             post_site: startup.post_site,
@@ -82,6 +99,7 @@ impl Startup {
             post_site: graph.strips.len() * 2 - 1,
             graph,
             owners: None,
+            controls: None,
             initial: LiveMixerCandidate::default(),
             delay_layout: None,
         }
@@ -192,22 +210,23 @@ impl Peer<'_> {
         edit: RoutedMixerEdit,
         desired: &AtomicU32,
         deadline: Instant,
-    ) -> Result<Option<MixerApplied>, DeliveryError> {
+    ) -> Result<RoutingReply, DeliveryError> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
-        let result = session.publish(self, revision, edit, desired, deadline);
+        let result = session
+            .publish(self, revision, edit, desired, deadline)
+            .map(|applied| (applied, session.startup.controls.clone()));
         self.routing = Some(session);
         result
     }
 
     pub(in crate::engine::unix) fn write_mixer_routing_control(
         &mut self,
-        token: u16,
-        kind: MixerRouteControlKind,
+        control: RouteControl,
         value: f64,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
-        let result = session.write_control(self, token, kind, value, deadline);
+        let result = session.write_control(self, control, value, deadline);
         self.routing = Some(session);
         result
     }
@@ -477,6 +496,8 @@ impl Session {
         self.last_frame = Some(applied.frame);
         self.startup.mutes = mutes;
         self.return_transferred = transferred;
+        // The native revision supersedes all outstanding transient writes.
+        self.startup.controls = bind_controls(next_owners.as_deref());
         self.startup.owners = next_owners;
         if !gates_only {
             self.refusal = Refusal::None;
@@ -517,17 +538,43 @@ impl Session {
     fn write_control(
         &mut self,
         peer: &mut Peer<'_>,
-        token: u16,
-        kind: MixerRouteControlKind,
+        control: RouteControl,
         value: f64,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        if self.startup.owners.is_some() {
-            return Err(DeliveryError::Unsupported);
-        }
-        let incarnation = self
-            .control_incarnation(token, kind)
-            .ok_or(DeliveryError::Unsupported)?;
+        let (token, kind, incarnation) = match control {
+            RouteControl::Fixed(token, kind) => {
+                if self.startup.owners.is_some() {
+                    return Err(DeliveryError::Unsupported);
+                }
+                let incarnation = self
+                    .control_incarnation(token, kind)
+                    .ok_or(DeliveryError::Unsupported)?;
+                (token, kind, incarnation)
+            }
+            RouteControl::Dynamic(control) => {
+                if !self.startup.controls.as_ref().is_some_and(|controls| {
+                    controls
+                        .iter()
+                        .any(|current| Arc::ptr_eq(&current.0, &control.0))
+                }) {
+                    return Err(DeliveryError::Fenced);
+                }
+                let target = control.target();
+                let kind = if target.send {
+                    MixerRouteControlKind::Send
+                } else {
+                    if !(-96.0..=12.0).contains(&value) {
+                        return Err(DeliveryError::InvalidInput("Invalid return level".into()));
+                    }
+                    MixerRouteControlKind::Level
+                };
+                if self.control_incarnation(target.token, kind) != Some(target.incarnation) {
+                    return Err(DeliveryError::Fenced);
+                }
+                (target.token, kind, target.incarnation)
+            }
+        };
         for attempt in 0..2 {
             let request = self
                 .request
@@ -558,7 +605,7 @@ impl Session {
             match receipt.outcome {
                 wire::Outcome::Pending | wire::Outcome::Applied => return Ok(()),
                 wire::Outcome::Stale => {
-                    if attempt == 1 {
+                    if self.startup.owners.is_some() || attempt == 1 {
                         return Err(DeliveryError::Fenced);
                     }
                     let observed = peer

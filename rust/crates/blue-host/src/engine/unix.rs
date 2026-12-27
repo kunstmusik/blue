@@ -1617,8 +1617,8 @@ impl<'a> Peer<'a> {
                     }
                     continue;
                 }
-                Command::WriteMixerRoutingControl(token, kind, value, answer) => {
-                    let result = self.write_mixer_routing_control(token, kind, value, deadline);
+                Command::WriteMixerRoutingControl(control, value, answer) => {
+                    let result = self.write_mixer_routing_control(control, value, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {

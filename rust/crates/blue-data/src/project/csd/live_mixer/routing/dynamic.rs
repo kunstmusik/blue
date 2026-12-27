@@ -36,6 +36,7 @@ pub(super) struct Startup {
     switches: Vec<(bool, bool)>,
     revision: u32,
     pinned: Vec<(NodeId, String)>,
+    bindings: Vec<Binding>,
 }
 
 impl Startup {
@@ -72,6 +73,7 @@ impl Startup {
             switches: switches(mixer),
             revision: doc.revision,
             pinned,
+            bindings: bindings(doc, mixer, strips),
         })
     }
 
@@ -107,6 +109,7 @@ impl Startup {
                 },
                 switches: switches(mixer),
                 gates: GatePolicy::Only,
+                bindings: Vec::new(),
                 resolved: false,
             })),
             fallback: None,
@@ -173,6 +176,7 @@ impl Startup {
                 keys,
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
+                bindings: bindings(doc, mixer, strips),
                 resolved: false,
             })),
             fallback: None,
@@ -228,6 +232,7 @@ pub(super) struct Projection {
     keys: Keys,
     switches: Vec<(bool, bool)>,
     gates: GatePolicy,
+    bindings: Vec<Binding>,
     resolved: bool,
 }
 
@@ -239,6 +244,101 @@ struct Owner {
 
 type Bank = HashMap<NodeId, Owner>;
 
+/// An immutable manual control in one resolved graph. The host still
+/// validates the same owner, parameter, kind and lifetime before writing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DynamicMixerTarget {
+    pub owner: String,
+    pub parameter_id: String,
+    /// Send token or physical return slot.
+    pub token: u16,
+    pub incarnation: u64,
+    /// Confirmed Send amount or return fader value in dB.
+    pub amount: f64,
+    pub send: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Binding {
+    key: NodeId,
+    owner: String,
+    parameter_id: String,
+    amount: f64,
+    send: bool,
+}
+
+fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Binding> {
+    // Inventory also excludes ambiguous parameter identities, even if their
+    // physical slots are distinct. Disabled Sends retain their amount.
+    let eligible: HashMap<_, _> = doc
+        .automation_parameters()
+        .into_iter()
+        .filter(|p| p.kind == "mixer" && p.eligible && !p.enabled && !p.id.is_empty())
+        .map(|p| (p.id, p.owner))
+        .collect();
+    let mut bindings = Vec::new();
+    let mut add = |key, owner: String, id: &str, amount, send| {
+        // Old XML can carry a wider level range than the live fader.
+        // Never start a preview whose original value cannot be restored.
+        let restorable = if send {
+            (0.0..=1.0).contains(&amount)
+        } else {
+            (-96.0..=12.0).contains(&amount)
+        };
+        if restorable && eligible.get(id) == Some(&owner) {
+            bindings.push(Binding {
+                key,
+                owner,
+                parameter_id: id.to_owned(),
+                amount,
+                send,
+            });
+        }
+    };
+    for (slot, ch) in mixer.channels() {
+        let key = doc.identities.mixer_channel_key(slot);
+        if matches!(slot, MixerChannelSlot::Submix(_)) && !startup.strip_keys.contains(&key) {
+            add(
+                key,
+                doc.mixer_channel_id(key),
+                &ch.ids[LEVEL_INDEX],
+                ch.values[LEVEL_INDEX],
+                false,
+            );
+        }
+        for tap in [MixerTap::Pre, MixerTap::Post] {
+            let keys = doc.identities.mixer_entry_keys(slot, tap);
+            for (&key, entry) in keys.iter().zip(&ch.chains[tap.slot()]) {
+                if let Entry::Send(send) = entry {
+                    add(key, doc.mixer_entry_id(key), &send.id, send.level, true);
+                }
+            }
+        }
+    }
+    bindings
+}
+
+fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMixerTarget]> {
+    bindings
+        .iter()
+        .map(|b| {
+            let owner = if b.send {
+                sends[&b.key]
+            } else {
+                strips[&b.key]
+            };
+            DynamicMixerTarget {
+                owner: b.owner.clone(),
+                parameter_id: b.parameter_id.clone(),
+                token: owner.slot,
+                incarnation: owner.incarnation,
+                amount: b.amount,
+                send: b.send,
+            }
+        })
+        .collect()
+}
+
 /// Receipt state for one dynamic routing binding. Only the delivery owner
 /// replaces this value, after native status confirms the exact candidate.
 #[derive(Clone, Debug)]
@@ -248,6 +348,7 @@ pub struct LiveMixerRoutingOwners {
     strips: Bank,
     sends: Bank,
     confirmed: Arc<Confirmed>,
+    controls: Arc<[DynamicMixerTarget]>,
     revision: u32,
     last_incarnation: u64,
 }
@@ -293,6 +394,7 @@ impl LiveMixerRoutingStartup {
         Some(LiveMixerRoutingOwners {
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
+            controls: controls(&profile.bindings, &strips, &sends),
             strips,
             sends,
             confirmed: Arc::new(Confirmed {
@@ -320,6 +422,12 @@ impl LiveMixerRoutingOwners {
     pub fn same_switches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.binding.0, &other.binding.0)
             && self.confirmed.switches == other.confirmed.switches
+    }
+
+    /// The manual controls backed by this ownership receipt. A gate-only
+    /// update keeps the same targets and committed amounts.
+    pub fn controls(&self) -> &[DynamicMixerTarget] {
+        &self.controls
     }
 
     fn check_removal(
@@ -632,6 +740,7 @@ impl LiveMixerRoutingCandidate {
             return Err(error("Invalid physical Mixer routing layout."));
         }
         owners.check_removal(&strips, &graph, &projection.switches)?;
+        let controls = controls(&projection.bindings, &strips, &sends);
         let confirmed = Arc::new(Confirmed {
             graph: graph.clone(),
             switches: projection.switches.clone(),
@@ -641,6 +750,7 @@ impl LiveMixerRoutingCandidate {
         Ok(LiveMixerRoutingOwners {
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),
+            controls,
             strips,
             sends,
             confirmed,

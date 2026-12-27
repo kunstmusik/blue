@@ -85,7 +85,7 @@ impl Script {
                     expected.strips[0].gate = 0.0;
                 }
                 assert_eq!(proposed_graph, graph_bytes(expected));
-            } else if mode == "routing-dynamic" {
+            } else if matches!(mode, "routing-dynamic" | "routing-dynamic-preview") {
                 // The new return is third in authored order but occupies
                 // the fourth physical slot. Master must remain at slot 2.
                 assert_eq!(proposed_graph.len(), 2 + 4 * 37 + 2);
@@ -306,6 +306,22 @@ impl Script {
         let request = u64_at(8);
         let base = u64_at(16);
         let desired = u64_at(24);
+        if mode == "routing-dynamic-preview" {
+            let fields = &rest[32..];
+            assert_eq!((base, self.audible, desired), (1, 1, 1));
+            assert_eq!(fields.len(), 27);
+            assert_eq!(u16::from_le_bytes(fields[..2].try_into().unwrap()), 3);
+            assert!(u64::from_le_bytes(fields[2..10].try_into().unwrap()) > 1);
+            assert_eq!(
+                u64::from_le_bytes(fields[10..18].try_into().unwrap()),
+                request
+            );
+            assert_eq!(fields[18], MixerRouteControlKind::Level as u8);
+            let amount = f64::from_le_bytes(fields[19..27].try_into().unwrap());
+            assert_eq!(amount, [-3., -9., 0., -6.][self.controls - 1]);
+            let outcome = [3, 8, 3, 5][self.controls - 1];
+            return control_receipt(outcome, if outcome == 5 { 2 } else { 1 }, request, desired);
+        }
         // The tap move has already committed revision 2. Its preview
         // must use that revision even when refreshing a stale base.
         let expected_revision = if mode.starts_with("routing-control-moved-") {
@@ -853,6 +869,7 @@ fn dynamic_session(
     let plan = doc.to_realtime_engine_plan().unwrap();
     let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
     let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
+    let controls = preparation.controls.clone();
     let mut run = EngineSession::start_worker(
         config,
         pass(1),
@@ -862,6 +879,7 @@ fn dynamic_session(
     )
     .unwrap();
     run.routing_binding = Some(startup.binding());
+    run.dynamic_controls = controls;
     (run, doc, startup, trace)
 }
 
@@ -931,6 +949,7 @@ fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_i
         publish(&mut run, &doc),
         Err(DeliveryError::Rejected(_))
     ));
+    assert!(run.confirmed_dynamic_routes().unwrap().is_empty());
     // An unrelated edit cannot retry the refused opening. A return
     // to the acknowledged topology clears the fence without a wire write.
     let source = doc.mixer_snapshot().channels[0].id.clone();
@@ -1002,5 +1021,49 @@ fn dynamic_refusal_preserves_the_last_slot_and_only_confirmed_owners_can_reuse_i
         .filter(|code| (0x48..=0x4c).contains(code))
         .collect();
     assert_eq!(writes, [0x48, 0x48, 0x49, 0x48, 0x49]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn dynamic_denial_preserves_restore_handle_and_stale_response_never_retries() {
+    use blue_data::project::{MixerEdit, ProjectOperation};
+    let private = Private::new().unwrap();
+    let (mut run, mut doc, startup, trace) = dynamic_session(&private, "routing-dynamic-preview");
+    assert!(run.confirmed_dynamic_routes().unwrap().is_empty());
+    doc.submit(ProjectOperation::Mixer(
+        doc.mixer_patch(MixerEdit::AddSubchannel {}),
+    ))
+    .unwrap()
+    .unwrap();
+    run.publish_current_routing_and_effect(
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        Arc::new(AtomicU32::new(doc.revision())),
+    )
+    .unwrap()
+    .unwrap();
+    let controls = run.confirmed_dynamic_routes().unwrap();
+    let [level] = &*controls else {
+        panic!("expected a single return")
+    };
+    run.write_dynamic_mixer_control(level, -3.).unwrap();
+    assert!(matches!(
+        run.write_dynamic_mixer_control(level, -9.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    run.write_dynamic_mixer_control(level, level.target().amount)
+        .unwrap();
+    assert!(matches!(
+        run.write_dynamic_mixer_control(level, -6.),
+        Err(DeliveryError::Fenced)
+    ));
+    run.stop().unwrap();
+    let ops: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .skip_while(|code| *code != 0x4c)
+        .filter(|c| matches!(c, 0x47 | 0x4c))
+        .collect();
+    assert_eq!(ops, [0x4c; 4]);
     fs::remove_dir_all(&private.dir).unwrap();
 }

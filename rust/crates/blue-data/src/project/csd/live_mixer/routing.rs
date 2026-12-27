@@ -21,7 +21,7 @@ use std::{
 };
 
 mod dynamic;
-pub use dynamic::LiveMixerRoutingOwners;
+pub use dynamic::{DynamicMixerTarget, LiveMixerRoutingOwners};
 mod fallback;
 use fallback::{ReturnState, RouteEdit, Shape};
 
