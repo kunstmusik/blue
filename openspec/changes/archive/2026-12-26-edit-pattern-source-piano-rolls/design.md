@@ -1,0 +1,26 @@
+## Context
+
+Source inspection at 92d8cc222 on codex/rust-gpui. Phase 202a already edits embedded PatternObject grids. GenericScore has a text route and PolyObject has navigation. In apps/blue-gpui/src/workbench/timeline/section.rs a PianoRoll falls through SourceKind::Other. structure/headers.rs reports unsupported. project/draft.rs validates Target::PatternSource exclusively via pattern_source_grid and project/inspection.rs refreshes it only as PatternBinding. The placed roll address intentionally rejects Pattern groups. Keep that rejection.
+
+## Electron UI reference
+
+Source at 92d8cc222 under packages/blue-app/src/renderer/components/workbench/panels/ includes score/PatternLayerHeader.tsx (select source then reveal editor), score/layer-groups/PatternsLayerGroupCanvas.tsx (cell Properties), ScoreObjectEditorPanel.tsx (fresh target, guarded document refresh, family dispatch) and score-object/editor-registry.tsx (PianoRollEditor). Check packages/blue-app/src/renderer/styles/index.css.
+
+Captured the baseline at 66a37645b on macOS in dark mode with a 2× display. Used two rows named Same with direct PianoRoll sources named Phrase, different scale degrees and triggers at steps zero and two. In the isolated Electron application, Edit Sound Object on the second header, then the first, and the second cell’s Properties all revealed the appropriate source in Score Object Editor. At 1200×768 and 100% both rows were visible. At 900×650 and 120% the lower dock covered the second row after opening the editor, so scroll to it before invoking Properties. The GPUI pre-change visual harness found both commands and no Piano Roll grid after dispatch at either size. This identifies a missing editor route. See the desktop evidence for the after comparison, remaining platform and physical focus checks.
+
+Reuse existing roll geometry, scroll, selection and zoom. Follow DESIGN.md and docs/typography.md for shared controls, Body 13/16, semantic colors, two-unit focus and scalable sizing. Keep authored colors. Explain any placement-only actions unavailable because the source lacks a unique playback position.
+
+## Decisions
+
+1. In rust/crates/blue-data/src/project/score/nodes.rs reuse the direct owner check from pattern_source_path. Validate the document, current revision for writes, live row and source keys, direct parent relationship and concrete roll type. Preserve grid diagnostics. Derive the source node identity for note keys. Never infer a target by name, occurrence or list index. Do not relax placed_object_address or piano_roll_targets.
+2. In score/piano/editing.rs factor projection, identity, clipboard extraction and swap logic after resolution. Add a sibling PatternSourcePianoRoll patch with document, revision, row, target and existing PianoRollEdit op. Use operation.rs and private replay with the original owner pair, compact inverses, labels and retained-size accounting. Reuse the placed mutation rules including per-note keys. Keep score/piano/audition.rs placed-only. Compare with the existing PatternSourceGrid adapter. Expose additive WASM and JS APIs, retain strict decoding, finite-number and noteTemplate checks, and invalidate active compilation only on change.
+3. In apps/blue-gpui/src route both commands through the current source event. Extend inspection, draft validation, projection refresh and navigation restoration. Bind an immutable owner to the roll at inspection and carry it through gestures, clipboard, note details, settings, scale imports and delayed completions. In workbench/score_panel.rs cover both ordinary submissions and property settlement. Guard document, revision, row, source, current selection, frame and input before publication. Never attach the currently selected row to an old patch. Reuse existing draft settlement and local undo. Refused transitions retain drafts. Render reads cached committed projections.
+4. On reveal retire the outer cell command target, clear occurrence selection and focus the existing editor in its actual frame. On owner loss cancel previews and detach stale controls. Reordering the same row preserves its identity while invalidating old gestures. Workbench coordinates one project history entry per accepted edit and reconciles running playback under the existing policy. No automatic launch or new audition. Keep Score creation, transforms and outer Pattern edits on their existing paths.
+
+## Risks and rollback
+
+A stale row may still point to a valid roll in another document. A pending property field or clipboard completion may bypass the main gesture path. Test both. Roll back the UI and additive source operation together before release if identity or generation checks fail. Existing project XML remains readable.
+
+## Constitution and license review
+
+Original Rust and test work within existing GPL-3.0-or-later scopes. Electron is a behavioral and visual reference. Use Blue-owned fixture material with its existing notices. No copied third-party code, assets, dependencies, native services, runtime, build or packaging additions. No Node requirement or helper expansion. Keep portable native and WASM behavior together and GPUI separate. Preserve the canonical document and history, typed APIs, host grants, and engine lifetime. Recheck actual changes and notices before delivery.

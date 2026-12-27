@@ -712,6 +712,95 @@ test(
 );
 
 test(
+  'Pattern PianoRolls require the owning row and only cancel compilation for committed edits',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../fixtures/pattern-source-piano-roll.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'source.blue', 'first').ok);
+    const [neighbor, source] = doc.keyedScoreTimeline()[1].layers;
+    const row = source.key;
+    const target = source.objects[0].key;
+    const { document, revision } = doc.patch(null, {});
+    const op = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 4 };
+    const change = { document, revision, row, target, op };
+    const projection = doc.patternSourcePianoRoll(row, target);
+    projection.notes[0].start = 2;
+    assert.equal(doc.patternSourcePianoRoll(row, target).notes[0].start, 0);
+    const unchanged = doc.compile();
+    assert.equal(doc.applyPatternSourcePianoRoll({ ...change, op: { ...op, start: 0 } }), false);
+    assert.throws(() => doc.applyPianoRoll(change));
+    assert.throws(() => doc.applyPatternSourcePianoRoll({ document, revision, target, op }));
+    assert.throws(() => doc.applyPatternSourcePianoRoll({ ...change, row: neighbor.key }));
+    let calls = 0;
+    const redirect = () => {
+      calls++;
+      return change;
+    };
+    const before = doc.saveXml();
+    for (const invalid of [
+      { ...change, row: neighbor.key, toJSON: redirect },
+      {
+        ...change,
+        op: {
+          toJSON: () => {
+            calls++;
+            return op;
+          },
+        },
+      },
+      {
+        ...change,
+        get row() {
+          calls++;
+          return row;
+        },
+      },
+      { ...change, slot: undefined },
+    ]) {
+      assert.throws(() => doc.applyPatternSourcePianoRoll(invalid), TypeError);
+    }
+    assert.equal(calls, 0);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    assert.throws(() =>
+      doc.applyPatternSourcePianoRoll({ ...change, op: { ...op, start: Infinity } }),
+    );
+    assert.throws(
+      () =>
+        doc.applyPatternSourcePianoRoll({
+          ...change,
+          op: {
+            type: 'pasteNotes',
+            notes: [{ ...projection.notes[0], fieldValues: [0.25], noteTemplate: Object(NaN) }],
+          },
+        }),
+      { name: 'TypeError', message: /template must be a string or null/ },
+    );
+    await unchanged;
+    const pending = doc.compile();
+    assert.equal(doc.applyPatternSourcePianoRoll(change), true);
+    await assert.rejects(pending, aborted);
+    assert.throws(() => doc.applyPatternSourcePianoRoll(change), /stale/i);
+    assert.equal(doc.patternSourcePianoRoll(row, target).notes[0].start, 1);
+    assert.equal(
+      doc.patternSourcePianoRoll(neighbor.key, neighbor.objects[0].key).notes[0].start,
+      0,
+    );
+  },
+);
+
+test(
   'PatternObject sources require the owning row through reorder, deletion and reload',
   {
     skip:

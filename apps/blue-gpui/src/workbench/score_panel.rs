@@ -15,6 +15,7 @@ use super::{
 };
 use blue_data::project::PatternGridPatch;
 use gpui_kit::{
+    component::WindowExt,
     component::dock::{DockArea, DockPlacement, NodeId, PaneNode, PaneRef, PanelId},
     *,
 };
@@ -240,8 +241,8 @@ impl ScorePanel {
                 }) else {
                     return;
                 };
-                let revision = submission.patch.revision;
-                let op = ProjectOperation::PianoRoll(submission.patch);
+                let revision = submission.change.patch.revision;
+                let op = submission.change.operation();
                 if let Some(clipboard) = submission.cut {
                     if this.apply_project_command(
                         Command::Operation(Box::new(op), "Cut Piano Roll Notes"),
@@ -872,13 +873,20 @@ impl Workbench {
         };
         // The draft can outlive the tab. A blocked command must take the
         // composer back to the field even if Output is currently in front.
+        let reveal = window.is_window_active() && !self.project_has_modal(window, cx);
         if !self.score_panel_visible(cx) {
             self.show_panel(panel.id, window, cx);
         }
         self.in_panel_window(panel.id, window, cx, |window, cx| {
+            // A floating tab can already be visible behind the initiating
+            // frame. Native activation may complete after this update.
+            let focus = reveal && !window.has_active_dialog(cx);
+            if focus && !window.is_window_active() {
+                window.activate_window();
+            }
             panel
                 .piano_roll
-                .update(cx, |v, cx| v.show_property_error(error, window, cx));
+                .update(cx, |v, cx| v.show_property_error(error, focus, window, cx));
         });
     }
 
@@ -904,22 +912,23 @@ impl Workbench {
                 return false;
             }
         };
-        if let Some(patch) = patch {
+        if let Some(change) = patch {
             let Playback::Project(project) = &self.playback else {
                 return false;
             };
             let editor = project.read(cx);
             if !editor.can_set_range(cx)
                 || !editor.inspected_piano_roll().is_some_and(|binding| {
-                    binding.document == patch.document
-                        && binding.revision == patch.revision
-                        && binding.roll.id == patch.target
+                    binding.source_row == change.source_row
+                        && binding.document == change.patch.document
+                        && binding.revision == change.patch.revision
+                        && binding.roll.id == change.patch.target
                 })
             {
                 return false;
             }
             let project = project.clone();
-            if !self.run_project_command(ProjectOperation::PianoRoll(patch).into(), window, cx) {
+            if !self.run_project_command(change.operation().into(), window, cx) {
                 let error = project.read(cx).message.clone();
                 self.piano_property_error(error, window, cx);
                 return false;

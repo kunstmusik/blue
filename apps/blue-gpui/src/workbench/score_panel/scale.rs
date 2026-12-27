@@ -1,7 +1,7 @@
 //! The chooser belongs to this workbench. The request retains only the
 //! original roll binding and must still be current after both awaits.
 use super::super::{
-    ProjectOperation, Workbench, files,
+    Workbench, files,
     piano_roll::{PianoRollEditor, PianoScaleCompletion, PianoScaleRequest},
 };
 use blue_data::project::PianoRollEdit;
@@ -54,7 +54,7 @@ impl Workbench {
         };
         if request.reset() {
             let patch = token.binding().patch(PianoRollEdit::ResetScale {});
-            self.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
+            self.project_command(patch.operation().into(), window, cx);
             return;
         }
         self.picking = true;
@@ -117,7 +117,7 @@ impl Workbench {
         match result {
             Ok(text) => {
                 let patch = token.binding().patch(PianoRollEdit::ImportScale { text });
-                self.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
+                self.project_command(patch.operation().into(), window, cx);
             }
             Err(error) => files::alert(&error, window, cx),
         }

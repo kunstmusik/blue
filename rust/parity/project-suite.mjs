@@ -347,8 +347,11 @@ export function projectSuite(matches, prefixes = new Map()) {
         edit: {},
         prefix: prefixes.get(name) ?? randomUUID(),
         pianoRollSteps: options.pianoRollSteps,
+        patternSourceRow: options.patternSourceRow,
       });
-      expected.push(pianoRollReference(name, xml, options.pianoRollSteps));
+      expected.push(
+        pianoRollReference(name, xml, options.pianoRollSteps, options.patternSourceRow),
+      );
     } else if (options?.arrangementSteps) {
       const { arrangementSteps } = options;
       cases.push({

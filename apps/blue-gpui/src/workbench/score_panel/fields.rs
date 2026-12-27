@@ -1,7 +1,7 @@
 //! Field controls may follow a valid pending edit. Only retarget across
 //! synchronous text settlement on the same bound roll.
 use super::super::{
-    ProjectOperation, Workbench,
+    Workbench,
     piano_roll::{PianoFieldRequest, PianoRollEditor},
 };
 use gpui_kit::*;
@@ -31,7 +31,7 @@ impl Workbench {
                 v.step_field_after_settlement(request, window, cx)
             });
         } else if let Some(patch) = view.read(cx).field_patch_after_settlement(request, cx) {
-            self.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
+            self.project_command(patch.operation().into(), window, cx);
         }
     }
 }

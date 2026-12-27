@@ -628,18 +628,36 @@ function exercisePatternGrid(handle, edits, sourceRow) {
   return { before, steps, reopened: capture(reopened), diagnostics: report.diagnostics };
 }
 
-function exercisePianoRoll(handle, edits) {
+function exercisePianoRoll(handle, edits, sourceRow) {
   const save = () => handle.saveXml();
   const { document } = JSON.parse(handle.patch(undefined, '{}'));
-  const targets = () => JSON.parse(handle.pianoRollTargets());
+  const source = sourceRow !== undefined;
+  const rows = () => JSON.parse(handle.keyedScoreTimeline())[1].layers;
+  function targets() {
+    const placed = JSON.parse(handle.pianoRollTargets());
+    if (!source) return placed;
+    const row = rows()[sourceRow];
+    const id = row.objects[0].key;
+    if (placed.length !== 1 || placed[0].id === id)
+      throw new Error('Wrong placed PianoRoll targets for Pattern fixture');
+    return [{ row: row.key, id }];
+  }
   const originalTargets = targets();
   const [target] = originalTargets;
   const ids = originalTargets.map(({ id }) => id);
-  if (ids.length !== 3 || new Set(ids).size !== ids.length)
+  if (ids.length !== (source ? 1 : 3) || new Set(ids).size !== ids.length)
     throw new Error('Unexpected PianoRoll targets');
-  const apply = (patch) => handle.applyPianoRoll(JSON.stringify(patch));
+  const apply = (patch) =>
+    source
+      ? handle.applyPatternSourcePianoRoll(JSON.stringify(patch))
+      : handle.applyPianoRoll(JSON.stringify(patch));
   const capture = (currentTargets) => {
-    const rolls = currentTargets.map(({ id, name }, index) => {
+    const rolls = currentTargets.map(({ id, name, row }, index) => {
+      if (source) {
+        const { id: reported, ...roll } = JSON.parse(handle.patternSourcePianoRoll(row, id));
+        if (reported !== id) throw new Error('Wrong PianoRoll source');
+        return roll;
+      }
       const { id: reported, ...roll } = JSON.parse(handle.pianoRoll(id));
       const props = JSON.parse(handle.scoreObjectProperties(id));
       if (
@@ -654,6 +672,20 @@ function exercisePianoRoll(handle, edits) {
     return { rolls, xml: save(), csd: compilePair(handle, save) };
   };
   const before = capture(originalTargets);
+  if (source) {
+    const revision = handle.revision();
+    const op = edits[0].op;
+    const patch = { document, revision, target: target.id, op };
+    const sibling = rows()[0];
+    expectError(() => handle.pianoRoll(target.id));
+    expectError(() => handle.applyPianoRoll(JSON.stringify(patch)));
+    expectError(() => handle.patternSourcePianoRoll(sibling.key, target.id));
+    expectError(() => apply(patch));
+    expectError(() => apply({ ...patch, row: sibling.key }));
+    expectError(() => apply({ ...patch, row: target.row, target: sibling.objects[0].key }));
+    if (handle.revision() !== revision || save() !== before.xml)
+      throw new Error('Rejected Pattern PianoRoll edit changed the project');
+  }
   const messages = {
     empty: 'No piano roll notes selected',
     duplicate: 'Piano roll note index appears more than once',
@@ -688,7 +720,7 @@ function exercisePianoRoll(handle, edits) {
   let lastPatch;
   const steps = edits.map(({ op, invalid }) => {
     const revision = handle.revision();
-    const patch = { document, revision, target: target.id, op };
+    const patch = { document, revision, row: target.row, target: target.id, op };
     let changed = false;
     if (invalid) {
       const error = expectError(() => apply(patch));
@@ -716,6 +748,7 @@ function exercisePianoRoll(handle, edits) {
   if (reopenedTargets.length !== ids.length || reopenedTargets.some(({ id }) => ids.includes(id)))
     throw new Error('PianoRoll targets survived document replacement');
   for (const id of ids) expectError(() => handle.pianoRoll(id));
+  if (source) expectError(() => handle.patternSourcePianoRoll(target.row, target.id));
   const foreign = expectError(() => apply(lastPatch));
   if (!/wrong document/i.test(foreign.message)) throw foreign;
   return { before, steps, reopened: capture(reopenedTargets), diagnostics: report.diagnostics };
@@ -2041,7 +2074,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             report,
             patternGrid: exercisePatternGrid(handle, patternGridSteps, patternSourceRow),
           };
-        if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
+        if (pianoRollSteps)
+          return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps, patternSourceRow) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
         if (clipsSteps) return { report, clips: exerciseClips(handle, clipsSteps, name, prefix) };

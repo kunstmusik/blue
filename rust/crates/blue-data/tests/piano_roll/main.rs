@@ -5,6 +5,7 @@ mod note_details;
 mod note_groups;
 mod note_placement;
 mod note_structure;
+mod pattern_source;
 mod roll_settings;
 mod scale;
 mod timing;

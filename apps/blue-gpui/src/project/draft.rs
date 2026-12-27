@@ -585,9 +585,10 @@ impl ProjectEditor {
                     .history()
                     .is_some_and(|h| h.document().object_properties(&key.to_opaque_id()).is_ok()),
                 Target::PatternSource(row, key) => self.history().is_some_and(|h| {
-                    h.document()
-                        .pattern_source_grid(row, &key.to_opaque_id())
-                        .is_ok()
+                    let doc = h.document();
+                    let id = key.to_opaque_id();
+                    doc.pattern_source_grid(row, &id).is_ok()
+                        || doc.pattern_source_piano_roll(row, &id).is_ok()
                 }),
                 Target::Scores(ids) => {
                     let mut seen = std::collections::HashSet::new();
@@ -677,7 +678,7 @@ impl ProjectEditor {
             if self.matches_target(target) {
                 return;
             }
-            let Some(inspection) = self.inspect_pattern(key, Some(row), None) else {
+            let Some(inspection) = self.inspect_source(key, row, None) else {
                 return;
             };
             if self.pending(cx) {

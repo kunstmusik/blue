@@ -3,7 +3,8 @@ mod file;
 mod history_reset;
 mod inspection;
 pub(crate) use inspection::{
-    MachineBinding, PatternBinding, PianoRollBinding, PolyBinding, SoundObjectBinding,
+    MachineBinding, PatternBinding, PianoRollBinding, PianoRollChange, PolyBinding,
+    SoundObjectBinding,
 };
 mod media;
 pub(crate) use media::WaveformPreview;
@@ -76,6 +77,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::PatternGrid(p) => p.op.label(),
             ProjectOperation::PatternSourceGrid(p) => p.op.label(),
             ProjectOperation::PianoRoll(p) => p.op.label(),
+            ProjectOperation::PatternSourcePianoRoll(p) => p.op.label(),
             ProjectOperation::SoundObject(p) => p.op.label(),
             ProjectOperation::NoteProcessors(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),

@@ -345,11 +345,11 @@ impl ProjectDocument {
 
     /// A Pattern row owns exactly one direct source. Nested objects inside
     /// that source and ordinary layer placements cannot use this address.
-    pub(super) fn pattern_source_path(
+    pub(super) fn pattern_source_address(
         &self,
         row: &str,
         target: &str,
-    ) -> Result<Vec<usize>, EditError> {
+    ) -> Result<(NodeId, Vec<usize>), EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         let resolve = |value: &str, prefix: &str, kind| {
             let key = value
@@ -358,10 +358,11 @@ impl ProjectDocument {
                 .ok_or(EditError::InvalidPatternGridTarget)?;
             self.identities
                 .score_path(key, kind)
+                .map(|path| (key, path))
                 .ok_or(EditError::MissingPatternGridTarget)
         };
-        let owner = resolve(row, "layer:", Kind::Layer)?;
-        let path = resolve(target, "placement:", Kind::Placement)?;
+        let (_, owner) = resolve(row, "layer:", Kind::Layer)?;
+        let (placement, path) = resolve(target, "placement:", Kind::Placement)?;
         if path.split_last() != Some((&0, owner.as_slice()))
             || !matches!(
                 project.score.node(&owner),
@@ -370,7 +371,16 @@ impl ProjectDocument {
         {
             return Err(EditError::UnsupportedPatternGridTarget);
         }
-        Ok(path)
+        Ok((placement, path))
+    }
+
+    pub(super) fn pattern_source_path(
+        &self,
+        row: &str,
+        target: &str,
+    ) -> Result<Vec<usize>, EditError> {
+        self.pattern_source_address(row, target)
+            .map(|(_, path)| path)
     }
 
     /// Resolve a placed editor target outside pattern source groups. Each

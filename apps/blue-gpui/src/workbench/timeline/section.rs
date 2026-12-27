@@ -78,6 +78,7 @@ impl<'a> Section<'a> {
 pub(super) enum SourceKind {
     Poly,
     Pattern,
+    PianoRoll,
     Other,
 }
 
@@ -86,6 +87,7 @@ impl SourceKind {
         match class {
             "blue.soundObject.PolyObject" => Self::Poly,
             "blue.soundObject.PatternObject" => Self::Pattern,
+            "blue.soundObject.PianoRoll" => Self::PianoRoll,
             _ => Self::Other,
         }
     }
@@ -132,7 +134,12 @@ mod tests {
             SourceKind::from_class("blue.soundObject.PatternObject"),
             SourceKind::Pattern
         );
+        assert_eq!(
+            SourceKind::from_class("blue.soundObject.PianoRoll"),
+            SourceKind::PianoRoll
+        );
         for class in [
+            "another.PianoRoll",
             "blue.soundObject.FrozenSoundObject",
             "blue.soundObject.ZakLineObject",
             "CSDSoundObject",

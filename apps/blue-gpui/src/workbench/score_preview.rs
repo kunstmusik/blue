@@ -7,9 +7,9 @@ use crate::{
     style::{palette, unit},
 };
 use blue_data::project::{
-    MachineLanguage, MachineOutput, MachineScoreMode, PatternGridPatch, PianoRollPatch,
-    ProjectDocument, ProjectEdit, ProjectOperation, ScoreScriptLanguage, ScriptKind,
-    SoundObjectContent, SoundObjectPatch,
+    MachineLanguage, MachineOutput, MachineScoreMode, PatternGridPatch, ProjectDocument,
+    ProjectEdit, ProjectOperation, ScoreScriptLanguage, ScriptKind, SoundObjectContent,
+    SoundObjectPatch,
 };
 use gpui_kit::{
     component::{
@@ -104,7 +104,7 @@ pub(super) fn test_action(id: &'static str, target: &str, revision: u32, running
 enum Draft {
     Text(String),
     Pattern(PatternGridPatch),
-    PianoRoll(PianoRollPatch),
+    PianoRoll(crate::project::PianoRollChange),
     SoundObject(SoundObjectPatch),
 }
 
@@ -119,7 +119,7 @@ impl Draft {
                 },
             )),
             Self::Pattern(patch) => ProjectOperation::PatternGrid(patch),
-            Self::PianoRoll(patch) => ProjectOperation::PianoRoll(patch),
+            Self::PianoRoll(change) => change.operation(),
             Self::SoundObject(patch) => ProjectOperation::SoundObject(patch),
         }
     }
@@ -310,9 +310,9 @@ impl Workbench {
             EditorKind::Pattern => project.inspected_pattern().is_some_and(|binding| {
                 binding.source_row.is_none() && binding.grid.id == request.target
             }),
-            EditorKind::PianoRoll => project
-                .inspected_piano_roll()
-                .is_some_and(|binding| binding.roll.id == request.target),
+            EditorKind::PianoRoll => project.inspected_piano_roll().is_some_and(|binding| {
+                binding.source_row.is_none() && binding.roll.id == request.target
+            }),
             EditorKind::SoundObject => {
                 self.score_panel()
                     .zip(request.scope.as_ref())

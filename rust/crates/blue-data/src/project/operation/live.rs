@@ -355,9 +355,13 @@ impl UndoOperation {
                     })
                     .then_some(LiveEdit::Clips)
             }
-            Self::PianoRoll { action, .. } if action.is_single_note_move() => {
-                Some(LiveEdit::ScheduledNoteMove)
-            }
+            // Scheduled note replacement addresses one placed voice. A Pattern
+            // source can generate many occurrences of the same authored note.
+            Self::PianoRoll {
+                source_row: None,
+                action,
+                ..
+            } if action.is_single_note_move() => Some(LiveEdit::ScheduledNoteMove),
             _ => None,
         };
         kind.map_or(Candidate::Incompatible, Candidate::Classified)

@@ -13,6 +13,19 @@ const { PianoNote, PianoRoll, Scale, parseScalaScale, readProjectXml, snapValueT
 const fixture = '../../examples/soundObjects/pianoRoll.blue';
 
 export function pianoRollCases({ add }) {
+  const source = readFileSync(
+    new URL('../fixtures/pattern-source-piano-roll.blue', import.meta.url),
+    'utf8',
+  );
+  const sourceMove = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 4 };
+  add('PianoRoll repeated Pattern row source', source, {
+    patternSourceRow: 1,
+    pianoRollSteps: [
+      { op: sourceMove, sourceStarts: [0, 1, 8, 9] },
+      { op: sourceMove },
+      { op: { ...sourceMove, index: 1 }, invalid: 'index' },
+    ],
+  });
   const xml = readFileSync(new URL(fixture, import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(xml).digest('hex'),
@@ -506,7 +519,12 @@ function pianoRollScaleCases(add, xml) {
   });
 }
 
-function pianoRolls(project) {
+function pianoRolls(project, sourceRow) {
+  if (sourceRow !== undefined) {
+    const roll = project.getScore()[1][sourceRow].getSoundObject();
+    assert.ok(roll instanceof PianoRoll);
+    return [roll];
+  }
   const rolls = [];
   for (const group of project.getScore()) {
     for (const layer of group) {
@@ -558,13 +576,13 @@ function copiedPianoNotes(xml, { indices, start, octave, scaleDegree }) {
   };
 }
 
-export function pianoRollReference(name, xml, edits) {
+export function pianoRollReference(name, xml, edits, sourceRow) {
   const report = readProjectXml(xml, { kind: 'project', label: name });
   assert.ok(report.ok, JSON.stringify(report.diagnostics));
   const project = report.value;
   function capture(current) {
     const context = current.getScore().getTimeContext();
-    const rolls = pianoRolls(current).map((roll) => {
+    const rolls = pianoRolls(current, sourceRow).map((roll) => {
       const pchGenerationMethod = roll.getPchGenerationMethod();
       const midi = pchGenerationMethod === 2;
       const scale = roll.getScale();
@@ -635,8 +653,19 @@ export function pianoRollReference(name, xml, edits) {
   }
 
   const before = capture(project);
-  const [roll] = pianoRolls(project);
-  assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
+  const [roll] = pianoRolls(project, sourceRow);
+  const starts = (csd) =>
+    Array.from(csd.matchAll(/^i1\t([^\t]+)\t0\.5\t/gm), (m) => Number(m[1])).sort((a, b) => a - b);
+  if (sourceRow !== undefined) {
+    for (const score of Object.values(before.csd)) assert.deepEqual(starts(score), [0, 0, 8, 8]);
+  } else {
+    assert.deepEqual(before.rolls[0].notes[0], {
+      start: 0,
+      duration: 4,
+      octave: 8,
+      scaleDegree: 0,
+    });
+  }
   let previous = before;
   const steps = edits.map((step) => {
     const {
@@ -647,6 +676,7 @@ export function pianoRollReference(name, xml, edits) {
       added,
       removed,
       eventChanges,
+      sourceStarts,
       pasted,
       propertyEvents,
       scaleChanged,
@@ -763,6 +793,7 @@ export function pianoRollReference(name, xml, edits) {
       Boolean(
         replaces ||
         eventChanges ||
+        sourceStarts ||
         extendsRoll ||
         added ||
         removed ||
@@ -773,7 +804,11 @@ export function pianoRollReference(name, xml, edits) {
         timingChanged,
       ),
     );
-    if (replaces || eventChanges) {
+    if (sourceStarts) {
+      for (const score of Object.values(snapshot.csd)) {
+        assert.deepEqual(starts(score), sourceStarts);
+      }
+    } else if (replaces || eventChanges) {
       const changes = eventChanges ?? [replaces];
       const removedEvents = changes.map(([oldEvent]) => oldEvent);
       const addedEvents = changes.flatMap(([, newEvent]) =>

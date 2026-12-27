@@ -1241,10 +1241,38 @@ impl Workbench {
             Target::Instrument(_) => PanelKey::Orchestra,
             Target::Scores(_) | Target::Object(_) | Target::TrackClip(_) => PanelKey::Score,
         };
+        let owner = cx.weak_entity();
         self.in_view_window(focus_target, window, cx, |window, cx| {
             project.update(cx, |p, cx| {
                 p.accept_selection(&selection.target, window, cx)
-            })
+            });
+            let editor = project.read(cx);
+            if let Target::PatternSource(row, key) = &selection.target
+                && let Some(binding) = editor.inspected_piano_roll()
+                && binding.source_row.as_ref() == Some(row)
+                && editor.inspected_object() == Some(key)
+            {
+                // The editor can be in a floating frame. Let the tab reveal and
+                // draft focus restoration finish before taking keyboard input.
+                window.defer(cx, move |window, cx| {
+                    let Some(owner) = owner.upgrade() else { return };
+                    if window.has_active_dialog(cx) {
+                        return;
+                    }
+                    let shell = owner.read(cx);
+                    if shell.score_panel_in(window, cx)
+                        && let Playback::Project(current) = &shell.playback
+                        && current
+                            .read(cx)
+                            .inspected_piano_roll()
+                            .is_some_and(|b| std::rc::Rc::ptr_eq(&b, &binding))
+                        && let Some(roll) =
+                            shell.score_panel().map(|panel| panel.piano_roll.clone())
+                    {
+                        roll.update(cx, |roll, cx| roll.focus_revealed_tab(window, cx));
+                    }
+                });
+            }
         });
         self.restore_draft_focus(focused, window, cx);
         if matches!(selection.target, Target::Instrument(_)) {
@@ -1298,7 +1326,9 @@ impl Workbench {
         let alert_on_error = match &cmd {
             Command::Apply | Command::ApplyTrack(_) | Command::Save | Command::SaveAs(_) => true,
             Command::Operation(operation, _) => match operation.as_ref() {
-                ProjectOperation::PianoRoll(_) => !self.piano_property_draft(cx),
+                ProjectOperation::PianoRoll(_) | ProjectOperation::PatternSourcePianoRoll(_) => {
+                    !self.piano_property_draft(cx)
+                }
                 ProjectOperation::Transport(_)
                 | ProjectOperation::ScoreTiming(_)
                 | ProjectOperation::NoteProcessors(_) => false,

@@ -3,9 +3,9 @@
 use super::ProjectEditor;
 use blue_data::project::{
     ChangeKind, MachineEdit, MachineSound, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch,
-    PatternGridProjection, PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch,
-    PianoRollProjection, PlacementKey, PolyObjectChild, ProjectDocument, SoundObjectContent,
-    SoundObjectEdit, SoundObjectPatch,
+    PatternGridProjection, PatternRowChange, PatternSourcePianoRollPatch, PianoNoteKey,
+    PianoRollEdit, PianoRollPatch, PianoRollProjection, PlacementKey, PolyObjectChild,
+    ProjectDocument, ProjectOperation, SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
 };
 use std::rc::Rc;
 
@@ -54,18 +54,45 @@ impl PatternBinding {
 pub(crate) struct PianoRollBinding {
     pub(crate) document: String,
     pub(crate) revision: u32,
+    pub(crate) source_row: Option<String>,
     pub(crate) roll: PianoRollProjection,
     /// Same authored order as roll.notes, including visually identical notes.
     pub(crate) keys: Vec<PianoNoteKey>,
 }
 
+/// Capture the owner when preparing the edit, including drafts settled on blur.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PianoRollChange {
+    pub(crate) source_row: Option<String>,
+    pub(crate) patch: PianoRollPatch,
+}
+
+impl PianoRollChange {
+    pub(crate) fn operation(self) -> ProjectOperation {
+        let patch = self.patch;
+        match self.source_row {
+            None => ProjectOperation::PianoRoll(patch),
+            Some(row) => ProjectOperation::PatternSourcePianoRoll(PatternSourcePianoRollPatch {
+                document: patch.document,
+                revision: patch.revision,
+                row,
+                target: patch.target,
+                op: patch.op,
+            }),
+        }
+    }
+}
+
 impl PianoRollBinding {
-    pub(crate) fn patch(&self, op: PianoRollEdit) -> PianoRollPatch {
-        PianoRollPatch {
-            document: self.document.clone(),
-            revision: self.revision,
-            target: self.roll.id.clone(),
-            op,
+    pub(crate) fn patch(&self, op: PianoRollEdit) -> PianoRollChange {
+        PianoRollChange {
+            source_row: self.source_row.clone(),
+            patch: PianoRollPatch {
+                document: self.document.clone(),
+                revision: self.revision,
+                target: self.roll.id.clone(),
+                op,
+            },
         }
     }
 }
@@ -118,11 +145,44 @@ impl ProjectEditor {
     pub(crate) fn inspected_source_row(&self) -> Option<&str> {
         match &self.inspection.as_ref()?.editor {
             ObjectEditor::Pattern(binding) => binding.source_row.as_deref(),
+            ObjectEditor::PianoRoll(binding) => binding.source_row.as_deref(),
             _ => None,
         }
     }
 
-    pub(super) fn inspect_pattern(
+    pub(super) fn inspect_source(
+        &self,
+        key: &PlacementKey,
+        row: &str,
+        change: Option<&ChangeKind>,
+    ) -> Option<Inspection> {
+        self.inspect_pattern(key, Some(row), change)
+            .or_else(|| self.inspect_roll(key, Some(row)))
+    }
+
+    fn inspect_roll(&self, key: &PlacementKey, row: Option<&str>) -> Option<Inspection> {
+        let doc = self.history()?.document();
+        let id = key.to_opaque_id();
+        let (roll, keys) = match row {
+            Some(row) => (
+                doc.pattern_source_piano_roll(row, &id).ok()?,
+                doc.pattern_source_piano_note_keys(row, &id).ok()?,
+            ),
+            None => (doc.piano_roll(&id).ok()?, doc.piano_note_keys(&id).ok()?),
+        };
+        Some(Inspection {
+            key: key.clone(),
+            editor: ObjectEditor::PianoRoll(Rc::new(PianoRollBinding {
+                document: self.draft.as_ref()?.base.document.clone(),
+                revision: doc.revision(),
+                source_row: row.map(str::to_owned),
+                roll,
+                keys,
+            })),
+        })
+    }
+
+    fn inspect_pattern(
         &self,
         key: &PlacementKey,
         row: Option<&str>,
@@ -191,12 +251,7 @@ impl ProjectEditor {
                     target: id,
                 }))
             }
-            ObjectPropertiesKind::PianoRoll => ObjectEditor::PianoRoll(Rc::new(PianoRollBinding {
-                document: self.draft.as_ref()?.base.document.clone(),
-                revision: doc.revision(),
-                roll: doc.piano_roll(&id).ok()?,
-                keys: doc.piano_note_keys(&id).ok()?,
-            })),
+            ObjectPropertiesKind::PianoRoll => return self.inspect_roll(key, None),
             ObjectPropertiesKind::PatternObject => return self.inspect_pattern(key, None, change),
         };
         Some(Inspection {
@@ -221,7 +276,7 @@ impl ProjectEditor {
                 ))
         {
             self.inspection = match self.inspected_source_row() {
-                Some(row) => self.inspect_pattern(&inspection.key, Some(row), change),
+                Some(row) => self.inspect_source(&inspection.key, row, change),
                 None => self.inspect(&inspection.key, change),
             };
         }

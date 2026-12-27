@@ -34,6 +34,7 @@ import {
   type OpcodeTransferBindings,
   type PatternGridPatch,
   type PatternSourceGridPatch,
+  type PatternSourcePianoRollPatch,
   type PianoFieldDefinition,
   type PianoFieldValue,
   type PianoNoteDetails,
@@ -1463,6 +1464,19 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         key: row,
         objects: [source],
       } of layers) {
+        if (source?.kind === 'blue.soundObject.PianoRoll') {
+          const target = source.key;
+          const { document, revision } = project.patch(null, {});
+          const { snapEnabled, snapValue } = project.patternSourcePianoRoll(row, target);
+          const op = { type: 'setSnap', enabled: snapEnabled, value: snapValue } as const;
+          const edit: PatternSourcePianoRollPatch = { document, revision, row, target, op };
+          const changed: boolean = project.applyPatternSourcePianoRoll(edit);
+          void changed;
+          // @ts-expect-error Placed edits reject a Pattern source address
+          project.applyPianoRoll(edit);
+          // @ts-expect-error Embedded rolls require their owning row
+          project.applyPatternSourcePianoRoll({ document, revision, target, op });
+        }
         if (source?.kind !== 'blue.soundObject.PatternObject') continue;
         const target = source.key;
         const { document, revision } = project.patch(null, {});

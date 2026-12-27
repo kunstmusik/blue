@@ -318,7 +318,7 @@ impl Workbench {
         if matches!(
             &cmd,
             Command::Operation(op, _) if matches!(op.as_ref(),
-                ProjectOperation::PatternGrid(_) | ProjectOperation::PatternSourceGrid(_) | ProjectOperation::PianoRoll(_)
+                ProjectOperation::PatternGrid(_) | ProjectOperation::PatternSourceGrid(_) | ProjectOperation::PianoRoll(_) | ProjectOperation::PatternSourcePianoRoll(_)
             )
         ) && self.timeline_renaming(cx)
         {

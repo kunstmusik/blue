@@ -117,10 +117,10 @@ pub use score::pattern_grid::{
 };
 pub use score::patterns::{MAX_PATTERN_CELL_INDEX, MAX_PATTERN_CELL_WRITES, PatternCellUpdate};
 pub use score::piano::{
-    PianoAuditionField, PianoAuditionNote, PianoAuditionPitch, PianoFieldDefinition,
-    PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails, PianoNoteMove,
-    PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit, PianoRollPatch,
-    PianoRollProjection, PianoRollTarget, PianoRollZoom,
+    PatternSourcePianoRollPatch, PianoAuditionField, PianoAuditionNote, PianoAuditionPitch,
+    PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
+    PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
+    PianoRollPatch, PianoRollProjection, PianoRollTarget, PianoRollZoom,
 };
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::processors::editing::{

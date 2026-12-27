@@ -71,7 +71,25 @@ impl ProjectDocument {
         target: &str,
         indices: &[usize],
     ) -> Result<PianoNoteClipboard, EditError> {
-        let (_, _, piano) = self.placed_piano_roll(target)?;
+        self.copy_roll_notes(None, target, indices)
+    }
+
+    pub fn copy_pattern_source_piano_notes(
+        &self,
+        row: &str,
+        target: &str,
+        indices: &[usize],
+    ) -> Result<PianoNoteClipboard, EditError> {
+        self.copy_roll_notes(Some(row), target, indices)
+    }
+
+    fn copy_roll_notes(
+        &self,
+        source_row: Option<&str>,
+        target: &str,
+        indices: &[usize],
+    ) -> Result<PianoNoteClipboard, EditError> {
+        let (_, _, piano) = self.resolve_piano_roll(source_row, target)?;
         validate_indices(piano.events.len(), indices.iter().copied())?;
         let notes: Vec<_> = indices
             .iter()

@@ -64,6 +64,7 @@ fn typed_request(op: &ProjectOperation) -> Option<String> {
         PatternGrid(p) => serde_json::to_vec(&("patternGrid", p)),
         PatternSourceGrid(p) => serde_json::to_vec(&("sourceGrid", p)),
         PianoRoll(p) => serde_json::to_vec(&("piano", p)),
+        PatternSourcePianoRoll(p) => serde_json::to_vec(&("sourcePiano", p)),
         Freeze(_) | AudioRepair(_) | ObjectiveDurations(_) => return None,
     }
     .ok()?;
@@ -123,6 +124,10 @@ impl ProjectHistory {
         let fixed = match operation {
             ProjectOperation::Placement(_) | ProjectOperation::Transport(_) => true,
             ProjectOperation::PianoRoll(p) => matches!(
+                p.op,
+                PianoRollEdit::MoveNote { .. } | PianoRollEdit::ResizeNote { .. }
+            ),
+            ProjectOperation::PatternSourcePianoRoll(p) => matches!(
                 p.op,
                 PianoRollEdit::MoveNote { .. } | PianoRollEdit::ResizeNote { .. }
             ),

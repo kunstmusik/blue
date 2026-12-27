@@ -9,7 +9,6 @@ pub(super) use scales::ScalePress;
 pub(crate) use scales::{PianoScaleCompletion, PianoScaleRequest};
 
 use super::*;
-use blue_data::project::PianoRollPatch;
 use draft_input::{DraftInput, DraftState};
 use fields::{FieldColumn, FieldTable};
 use gpui_kit::component::input::{InputEvent, InputState, Rope};
@@ -338,7 +337,7 @@ impl PianoRollEditor {
                 .is_some_and(|draft| draft.pending(cx))
     }
 
-    pub(crate) fn prepare_properties(&self, cx: &App) -> Result<Option<PianoRollPatch>, String> {
+    pub(crate) fn prepare_properties(&self, cx: &App) -> Result<Option<PianoRollChange>, String> {
         if self.template_pending(cx) {
             return self.prepare_template(cx);
         }
@@ -366,11 +365,12 @@ impl PianoRollEditor {
     pub(crate) fn show_property_error(
         &mut self,
         error: String,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.template_pending(cx) {
-            self.show_template_error(error, window, cx);
+            self.show_template_error(error, focus, window, cx);
             return;
         }
         if let Some(draft) = self.properties.as_mut() {
@@ -396,7 +396,7 @@ impl PianoRollEditor {
                         .map(|(row, column)| PropertyInput::Additional(row, column))
                 });
             draft.error = Some(error);
-            if self.tab == RollTab::Properties && window.is_window_active() {
+            if self.tab == RollTab::Properties && focus {
                 if let Some(field) = field
                     && let Some(input) = draft.input(field)
                 {
@@ -550,6 +550,31 @@ impl PianoRollEditor {
         });
     }
 
+    /// A direct switch between rolls keeps the active tab. Reconcile the new
+    /// projection here too in case its observer runs after the panel reveal.
+    pub(crate) fn focus_revealed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host != window.window_handle() {
+            return;
+        }
+        self.sync_project(window, cx);
+        self.rehost_inputs(window, cx);
+        if let Some(focus) = self.visible_tab_focus(cx) {
+            window.activate_window();
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn visible_tab_focus(&self, cx: &App) -> Option<FocusHandle> {
+        match self.tab {
+            RollTab::Notes => Some(self.focus.clone()),
+            RollTab::Properties => {
+                let draft = self.properties.as_ref()?;
+                self.properties_editable(&draft.binding, cx)
+                    .then(|| draft.inputs[Field::Instrument as usize].focus_handle(cx))
+            }
+        }
+    }
+
     pub(crate) fn show_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.template_pending(cx) {
             self.request_template(true, cx);
@@ -558,16 +583,12 @@ impl PianoRollEditor {
         if self.tab != RollTab::Properties {
             self.cancel(cx);
             self.tab = RollTab::Properties;
-            if let Some(binding) = self.binding.clone() {
+            if self.binding.is_some() {
                 self.sync_properties(true, false, window, cx);
                 if self.focus.is_focused(window)
-                    && let Some(draft) = self.properties.as_ref()
-                    && self.properties_editable(&binding, cx)
+                    && let Some(focus) = self.visible_tab_focus(cx)
                 {
-                    window.focus(
-                        &draft.inputs[Field::Instrument as usize].focus_handle(cx),
-                        cx,
-                    );
+                    window.focus(&focus, cx);
                 }
             }
             cx.notify();

@@ -76,7 +76,9 @@ impl Audition {
 impl PianoRollEditor {
     fn audition_document<'a>(&self, cx: &'a App) -> Option<&'a ProjectDocument> {
         let editor = self.project.read(cx);
-        editor.can_read_piano_notes().then_some(())?;
+        if !editor.can_read_piano_notes() || editor.inspected_source_row().is_some() {
+            return None;
+        }
         Some(editor.history()?.document())
     }
 

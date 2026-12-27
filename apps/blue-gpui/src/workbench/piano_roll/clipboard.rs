@@ -1,10 +1,10 @@
 //! Focused commands for the project window's detached piano note clipboard.
 use super::{
-    EditGeometry, NoteEditRequest, NoteSelection, PendingEdit, PianoRollBinding, PianoRollEditor,
-    Space,
+    EditGeometry, NoteEditRequest, NoteSelection, PendingEdit, PianoRollBinding, PianoRollChange,
+    PianoRollEditor, Space,
 };
 use crate::workbench::files;
-use blue_data::project::{PianoNoteClipboard, PianoRollEdit, PianoRollPatch};
+use blue_data::project::{PianoNoteClipboard, PianoRollEdit};
 use gpui_kit::*;
 use std::rc::Rc;
 
@@ -70,7 +70,7 @@ impl NoteEdit {
 }
 
 pub(in crate::workbench) struct NoteSubmission {
-    pub(in crate::workbench) patch: PianoRollPatch,
+    pub(in crate::workbench) change: PianoRollChange,
     pub(in crate::workbench) cut: Option<PianoNoteClipboard>,
 }
 
@@ -272,7 +272,14 @@ impl PianoRollEditor {
             NoteEdit::Copy | NoteEdit::Cut(_) => {
                 let contents = {
                     let document = self.project.read(cx).history()?.document();
-                    document.copy_piano_notes(&pending.binding.roll.id, &pending.selection.order)
+                    let binding = &pending.binding;
+                    let notes = &pending.selection.order;
+                    match &binding.source_row {
+                        Some(row) => {
+                            document.copy_pattern_source_piano_notes(row, &binding.roll.id, notes)
+                        }
+                        None => document.copy_piano_notes(&binding.roll.id, notes),
+                    }
                 };
                 let contents = match contents {
                     Ok(contents) => contents,
@@ -308,7 +315,7 @@ impl PianoRollEditor {
             }
         };
         Some(NoteSubmission {
-            patch: pending.binding.patch(op),
+            change: pending.binding.patch(op),
             cut,
         })
     }

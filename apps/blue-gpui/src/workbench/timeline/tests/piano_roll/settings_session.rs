@@ -6,7 +6,7 @@ const PROPERTIES: &str = "piano-roll-tab-properties";
 const INSTRUMENT: &str = "piano-roll-instrument-id";
 const FREQUENCY: &str = "piano-roll-base-frequency";
 
-fn open_tall_form(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
+pub(super) fn open_tall_form(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
     let area = view.read(|cx| shell.read(cx).area.clone());
     view.update(|window, cx| {
         area.update(cx, |area, cx| {

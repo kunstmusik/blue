@@ -3,7 +3,7 @@ use blue_data::project::PianoRollEdit;
 use gpui::ClipboardItem;
 use gpui_kit::component::input;
 
-fn press_note(
+pub(super) fn press_note(
     view: &mut VisualTestContext,
     roll: &Entity<PianoRollEditor>,
     index: usize,
@@ -16,7 +16,7 @@ fn press_note(
     pos
 }
 
-fn shortcut(view: &mut VisualTestContext, key: &str) {
+pub(super) fn shortcut(view: &mut VisualTestContext, key: &str) {
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {

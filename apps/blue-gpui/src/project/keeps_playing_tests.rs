@@ -49,9 +49,10 @@ fn family(operation: &ProjectOperation) -> usize {
         Op::PianoRoll(_) => 28,
         Op::PatternSourceGrid(_) => 29,
         Op::ObjectiveDurations(_) => 30,
+        Op::PatternSourcePianoRoll(_) => 31,
     }
 }
-const FAMILIES: usize = 31;
+const FAMILIES: usize = 32;
 
 // Lookups by name, since identities are new on every load.
 
@@ -226,6 +227,12 @@ fn project(directory: &std::path::Path, mixer_enabled: bool, routed: bool) -> Pa
               <beats>4</beats><subDivisions>4</subDivisions><patterns><pattern>
                 <patternName>One</patternName><patternScore>i1 0 .25 330 .1</patternScore>
                 <values>1000000000000000</values></pattern></patterns>
+            </soundObject><patternData>1</patternData>
+          </patternLayer><patternLayer name="Phrase">
+            <soundObject type="blue.soundObject.PianoRoll"><name>Embedded Roll</name>
+              <subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+              <instrumentId>1</instrumentId>
+              <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; 0.1</noteTemplate>
             </soundObject><patternData>1</patternData>
           </patternLayer></patternLayers></patternsLayerGroup></score>"#,
         )
@@ -709,6 +716,21 @@ fn rows() -> Vec<(&'static str, bool, bool, Make)> {
                 scale_degree: 4,
             };
             ProjectOperation::PianoRoll(d.piano_roll_patch(roll(d), edit))
+        }),
+        ("embedded roll note", waits, |d| {
+            let rows = group(d, "patterns");
+            let row = &rows.layers[1];
+            let edit = PianoRollEdit::AddNote {
+                start: 0.,
+                duration: 0.5,
+                octave: 8,
+                scale_degree: 1,
+            };
+            ProjectOperation::PatternSourcePianoRoll(d.pattern_source_piano_roll_patch(
+                row.key.to_opaque_id(),
+                row.objects[0].key.to_opaque_id(),
+                edit,
+            ))
         }),
         ("added note", waits, |d| {
             let edit = PianoRollEdit::AddNote {

@@ -658,6 +658,21 @@ impl Project {
         Ok(serde_json::to_string(&self.0.piano_roll(target)?)?)
     }
 
+    /// Inspect the PianoRoll directly owned by this Pattern row.
+    #[wasm_bindgen(js_name=patternSourcePianoRoll)]
+    pub fn pattern_source_piano_roll(&self, row: &str, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self.0.pattern_source_piano_roll(row, target)?,
+        )?)
+    }
+
+    #[wasm_bindgen(js_name=applyPatternSourcePianoRoll)]
+    pub fn apply_pattern_source_piano_roll(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::PatternSourcePianoRoll(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// List placed PianoRolls in timeline order.
     #[wasm_bindgen(js_name=pianoRollTargets)]
     pub fn piano_roll_targets(&self) -> Result<String, JsError> {

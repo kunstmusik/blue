@@ -469,7 +469,7 @@ impl PianoRollEditor {
         &self,
         request: &PianoFieldRequest,
         cx: &App,
-    ) -> Option<PianoRollPatch> {
+    ) -> Option<PianoRollChange> {
         let binding = self.field_binding_after_settlement(request, cx)?;
         let fields = &binding.roll.field_definitions;
         let op = match &request.action {

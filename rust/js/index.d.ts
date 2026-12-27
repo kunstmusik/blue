@@ -95,6 +95,8 @@ export interface ProjectBindings {
     patternGridTargets(): string;
     applyPatternGrid(input: string): boolean;
     pianoRoll(target: string): string;
+    patternSourcePianoRoll(row: string, target: string): string;
+    applyPatternSourcePianoRoll(input: string): boolean;
     pianoRollTargets(): string;
     applyPianoRoll(input: string): boolean;
     revision(): number;
@@ -1668,11 +1670,20 @@ export type PianoRollEdit =
       index: number;
     };
 
-export interface PianoRollPatch {
+interface RollPatchBase {
   document: string;
   revision: number;
   target: string;
   op: PianoRollEdit;
+}
+
+export interface PianoRollPatch extends RollPatchBase {
+  row?: never;
+}
+
+/** Both keys must address the same direct Pattern layer source. */
+export interface PatternSourcePianoRollPatch extends RollPatchBase {
+  row: string;
 }
 
 export interface LoadReport {
@@ -2217,6 +2228,8 @@ export class BlueProject {
   patternGridTargets(): PatternGridTarget[];
   applyPatternGrid(patch: PatternGridPatch): boolean;
   pianoRoll(target: string): PianoRollProjection;
+  patternSourcePianoRoll(row: string, target: string): PianoRollProjection;
+  applyPatternSourcePianoRoll(patch: PatternSourcePianoRollPatch): boolean;
   pianoRollTargets(): PianoRollTarget[];
   applyPianoRoll(patch: PianoRollPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;

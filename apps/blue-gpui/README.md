@@ -1103,6 +1103,13 @@ All triggers on this row use that grid. Changing it leaves the outer
 triggers in place. Use project playback to hear the result. Standalone
 Test is unavailable for an embedded grid.
 
+For a row with a **PianoRoll** source, **Edit Sound Object** on its header
+or **Properties** on any cell opens the Piano Roll in Score Object Editor.
+Note and property changes apply to every trigger on that row. They leave
+the on/off pattern and other rows alone. Use Undo to revert one edit or
+Escape to cancel a drag. Use project playback to hear the phrase in context.
+Standalone Test and note audition are unavailable for the embedded source.
+
 Right-click a cell for **Cut**, **Copy**, **Paste**, **Delete** and
 **Properties**. Properties opens the row source, even on an empty cell.
 Copying a step copies its active flag. Pasting on a different row uses

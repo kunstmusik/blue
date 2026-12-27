@@ -13,6 +13,7 @@ mod scale_session;
 mod scales;
 mod settings;
 mod settings_session;
+mod sources;
 mod structure;
 mod timing;
 

@@ -225,6 +225,18 @@ async function withSession(
   }
 }
 
+function validatePianoEdit(key, value) {
+  if (value === null && key !== 'noteTemplate') throw new TypeError('Unexpected null piano field');
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new TypeError('Piano roll edits require finite numbers');
+  }
+  // JSON can also coerce boxed values. Inheritance requires an explicit null.
+  if (key === 'noteTemplate' && value !== null && typeof value !== 'string') {
+    throw new TypeError('Piano roll note template must be a string or null');
+  }
+  return value;
+}
+
 // JSON coerces non-finite numbers to null, which would silently omit these fields.
 function validateOptionalEditString(key, value) {
   if (
@@ -245,8 +257,11 @@ function validateOptionalEditString(key, value) {
 
 // Copy plain command data before JSON serialization. A getter or toJSON hook
 // must never turn a rejected change into a partial project settings update.
-function projectEditData(input, depth = 0) {
+function projectEditData(input, depth = 0, validate, field = '') {
   if (depth > 5) throw new TypeError('Invalid project edit nesting');
+  // A command-specific validator may permit an explicit null, such as
+  // a pasted note that inherits its template. Other commands reject null.
+  if (validate && validate(field, input) === null) return null;
   if (typeof input === 'string' || typeof input === 'boolean' || Number.isFinite(input))
     return input;
   if (!input || typeof input !== 'object') throw new TypeError('Expected project edit data');
@@ -254,13 +269,13 @@ function projectEditData(input, depth = 0) {
     if (Reflect.ownKeys(input).length !== input.length + 1)
       throw new TypeError('Expected a dense edit list');
     return Array.from({ length: input.length }, (_, i) =>
-      projectEditData(commandDataField(input, i), depth + 1),
+      projectEditData(commandDataField(input, i), depth + 1, validate, i),
     );
   }
   const record = Object.create(null);
   for (const key of Reflect.ownKeys(input)) {
     if (typeof key !== 'string') throw new TypeError('Expected named edit fields');
-    record[key] = projectEditData(commandDataField(input, key), depth + 1);
+    record[key] = projectEditData(commandDataField(input, key), depth + 1, validate, key);
   }
   return record;
 }
@@ -789,22 +804,25 @@ export class BlueProject {
     return JSON.parse(this.#current().pianoRoll(target));
   }
 
+  patternSourcePianoRoll(row, target) {
+    return JSON.parse(this.#current().patternSourcePianoRoll(row, target));
+  }
+
+  applyPatternSourcePianoRoll(patch) {
+    const handle = this.#current();
+    const input = JSON.stringify(projectEditData(patch, 0, validatePianoEdit));
+    const changed = handle.applyPatternSourcePianoRoll(input);
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   pianoRollTargets() {
     return JSON.parse(this.#current().pianoRollTargets());
   }
 
   applyPianoRoll(patch) {
     const handle = this.#current();
-    const input = JSON.stringify(patch, (key, value) => {
-      if (typeof value === 'number' && !Number.isFinite(value)) {
-        throw new TypeError('Piano roll edits require finite numbers');
-      }
-      // JSON can also coerce boxed values. Inheritance requires an explicit null.
-      if (key === 'noteTemplate' && value !== null && typeof value !== 'string') {
-        throw new TypeError('Piano roll note template must be a string or null');
-      }
-      return value;
-    });
+    const input = JSON.stringify(projectEditData(patch, 0, validatePianoEdit));
     const changed = handle.applyPianoRoll(input);
     if (changed) this.#active?.abort();
     return changed;

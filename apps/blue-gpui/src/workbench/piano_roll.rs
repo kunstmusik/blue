@@ -19,7 +19,7 @@ pub(crate) use timing::PianoTimingRequest;
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
-    project::{PianoRollBinding, ProjectEditor},
+    project::{PianoRollBinding, PianoRollChange, ProjectEditor},
     style::{palette, scale, unit},
 };
 use blue_data::project::{PianoNoteProjection, PianoRollEdit, PianoRollProjection};
@@ -28,11 +28,12 @@ use field_lane::{FieldLane, LaneFrame};
 use geometry::{Domain, NotePart, ResizeEdge, RollScroll, SCROLLBAR_WIDTH, Scroll, Space, pixels};
 use gesture::{Gesture, GestureMode, Preview};
 use gpui_kit::{
-    base::ElementExt,
+    base::{Disableable, ElementExt},
     component::{
         ActiveTheme, input,
         scroll::{Scrollbar, ScrollbarMode},
     },
+    prelude::FluentBuilder,
     *,
 };
 use settings::{RollTab, ScalePress, SettingsDraft};
@@ -183,7 +184,7 @@ fn is_resize_hit(space: Space, notes: &[PianoNoteProjection], point: Point<Pixel
 }
 
 fn same_target(a: &PianoRollBinding, b: &PianoRollBinding) -> bool {
-    a.document == b.document && a.roll.id == b.roll.id
+    a.document == b.document && a.source_row == b.source_row && a.roll.id == b.roll.id
 }
 
 impl PianoRollEditor {
@@ -1063,8 +1064,13 @@ fn details(
         .child(editor.template_controls(roll, cx))
         .child(editor.timing_controls(roll, cx))
         .child(
-            score_preview::button("piano-roll-score-test", &target, revision).on_click(
-                cx.listener(move |_, _, window, cx| {
+            score_preview::button("piano-roll-score-test", &target, revision)
+                .when(binding.source_row.is_some(), |button| {
+                    button
+                        .disabled(true)
+                        .tooltip("Test requires a placed PianoRoll")
+                })
+                .on_click(cx.listener(move |_, _, window, cx| {
                     score_preview::Request::emit(
                         score_preview::EditorKind::PianoRoll,
                         &target,
@@ -1072,8 +1078,7 @@ fn details(
                         window,
                         cx,
                     );
-                }),
-            ),
+                })),
         )
 }
 

@@ -1,5 +1,9 @@
 # Rust project fixtures
 
+[pattern-source-piano-roll.blue](pattern-source-piano-roll.blue) is an original
+GPL-3.0-or-later model fixture for direct PianoRoll sources, repeated triggers,
+crossed row identities and the placement-only editor boundary.
+
 [score-layer-context.blue](score-layer-context.blue) combines the sine study
 and the mixer Track fixture listed below under Blue’s existing terms. It
 uses two same-name nested PolyObjects, an empty group, linked Tracks without

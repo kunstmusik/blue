@@ -3,7 +3,7 @@ mod controls;
 mod ruler;
 
 use super::*;
-use blue_data::project::{PianoRollPatch, PianoRollZoom};
+use blue_data::project::PianoRollZoom;
 use gpui_kit::component::{WindowExt, dialog::DialogId, menu::PopupMenu};
 use ruler::RulerForm;
 
@@ -239,7 +239,7 @@ impl PianoRollEditor {
         request: &PianoTimingRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<PianoRollPatch> {
+    ) -> Option<PianoRollChange> {
         // Only the synchronous Workbench handler which checked the exact
         // request may rebase across a successful text-draft settlement.
         let binding = self.timing_binding(cx)?;

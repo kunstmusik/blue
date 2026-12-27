@@ -1,6 +1,6 @@
 //! Timing commands may follow a valid note-template or Properties draft.
 use super::super::{
-    ProjectOperation, Workbench,
+    Workbench,
     piano_roll::{PianoRollEditor, PianoTimingRequest},
 };
 use gpui_kit::*;
@@ -33,7 +33,7 @@ impl Workbench {
         if let Some(patch) = view.update(cx, |editor, cx| {
             editor.prepare_timing_request(request, window, cx)
         }) {
-            self.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
+            self.project_command(patch.operation().into(), window, cx);
         }
     }
 }

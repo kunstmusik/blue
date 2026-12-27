@@ -108,7 +108,7 @@ pub enum PianoRollEdit {
         start: f64,
         duration: f64,
     },
-    /// Append a note using the placed roll's template and custom-field defaults.
+    /// Append a note using the roll's template and custom-field defaults.
     AddNote {
         start: f64,
         duration: f64,
@@ -209,6 +209,23 @@ pub struct PianoRollPatch {
 }
 
 named_patch! { PianoRollPatch {
+    target: String,
+    #[serde(deserialize_with = "named")]
+    op: PianoRollEdit,
+} }
+
+/// A direct PianoRoll source is addressed by its owning Pattern row and source key.
+#[derive(Retained, Clone, Debug, PartialEq, Serialize)]
+pub struct PatternSourcePianoRollPatch {
+    pub document: String,
+    pub revision: u32,
+    pub row: String,
+    pub target: String,
+    pub op: PianoRollEdit,
+}
+
+named_patch! { PatternSourcePianoRollPatch {
+    row: String,
     target: String,
     #[serde(deserialize_with = "named")]
     op: PianoRollEdit,
@@ -324,7 +341,37 @@ impl ProjectDocument {
     }
 
     pub fn piano_roll(&self, target: &str) -> Result<PianoRollProjection, EditError> {
-        let (_, object, piano) = self.placed_piano_roll(target)?;
+        self.roll_projection(target, self.placed_piano_roll(target)?)
+    }
+
+    pub fn pattern_source_piano_roll_patch(
+        &self,
+        row: String,
+        target: String,
+        op: PianoRollEdit,
+    ) -> PatternSourcePianoRollPatch {
+        PatternSourcePianoRollPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            row,
+            target,
+            op,
+        }
+    }
+
+    pub fn pattern_source_piano_roll(
+        &self,
+        row: &str,
+        target: &str,
+    ) -> Result<PianoRollProjection, EditError> {
+        self.roll_projection(target, self.resolve_piano_roll(Some(row), target)?)
+    }
+
+    fn roll_projection(
+        &self,
+        target: &str,
+        (_, object, piano): (NodeId, &Object, &Piano),
+    ) -> Result<PianoRollProjection, EditError> {
         let (notes, note_details) = piano
             .events
             .iter()
@@ -402,20 +449,40 @@ impl ProjectDocument {
     /// Native runtime keys in the same authored order as the note projection.
     pub fn piano_note_keys(&self, target: &str) -> Result<Vec<PianoNoteKey>, EditError> {
         let (placement, _, _) = self.placed_piano_roll(target)?;
+        Ok(self.roll_note_keys(placement))
+    }
+
+    pub fn pattern_source_piano_note_keys(
+        &self,
+        row: &str,
+        target: &str,
+    ) -> Result<Vec<PianoNoteKey>, EditError> {
+        let (placement, _, _) = self.resolve_piano_roll(Some(row), target)?;
+        Ok(self.roll_note_keys(placement))
+    }
+
+    fn roll_note_keys(&self, placement: NodeId) -> Vec<PianoNoteKey> {
         let document = Arc::from(self.document.as_str());
-        Ok(self
-            .identities
+        self.identities
             .piano_note_keys(placement)
             .iter()
             .map(|&key| PianoNoteKey::new(&document, key))
-            .collect())
+            .collect()
     }
 
     pub(super) fn placed_piano_roll(
         &self,
         target: &str,
     ) -> Result<(NodeId, &Object, &Piano), EditError> {
-        let (placement, path) = self.piano_roll_address(target)?;
+        self.resolve_piano_roll(None, target)
+    }
+
+    fn resolve_piano_roll(
+        &self,
+        source_row: Option<&str>,
+        target: &str,
+    ) -> Result<(NodeId, &Object, &Piano), EditError> {
+        let (placement, path) = self.roll_address(source_row, target)?;
         let object = self
             .current
             .as_ref()
@@ -441,12 +508,24 @@ impl ProjectDocument {
         )
     }
 
+    fn roll_address(
+        &self,
+        source_row: Option<&str>,
+        target: &str,
+    ) -> Result<(NodeId, Vec<usize>), EditError> {
+        match source_row {
+            Some(row) => self.pattern_source_address(row, target),
+            None => self.piano_roll_address(target),
+        }
+    }
+
     pub(in crate::project) fn swap_piano_roll(
         &mut self,
+        source_row: Option<&str>,
         target: &str,
         action: &mut PianoRollAction,
     ) -> Result<Option<ChangeKind>, EditError> {
-        let (placement, path) = self.piano_roll_address(target)?;
+        let (placement, path) = self.roll_address(source_row, target)?;
         let identities = &mut self.identities;
         let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {

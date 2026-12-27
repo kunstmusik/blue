@@ -6,9 +6,10 @@ use crate::project::format::is_ecmascript_whitespace;
 pub use audition::{PianoAuditionField, PianoAuditionNote, PianoAuditionPitch};
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
-    PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
-    PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
-    PianoRollPatch, PianoRollProjection, PianoRollTarget, PianoRollZoom,
+    PatternSourcePianoRollPatch, PianoFieldDefinition, PianoFieldType, PianoFieldValue,
+    PianoNoteClipboard, PianoNoteDetails, PianoNoteMove, PianoNotePaste, PianoNoteProjection,
+    PianoNoteResize, PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
+    PianoRollZoom,
 };
 use tuning::octave_factor;
 

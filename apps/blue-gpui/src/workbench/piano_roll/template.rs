@@ -3,7 +3,6 @@
 use super::*;
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
-use blue_data::project::PianoRollPatch;
 use gpui_kit::{
     base::Disableable,
     component::{
@@ -174,7 +173,7 @@ impl PianoRollEditor {
             })
     }
 
-    pub(super) fn prepare_template(&self, cx: &App) -> Result<Option<PianoRollPatch>, String> {
+    pub(super) fn prepare_template(&self, cx: &App) -> Result<Option<PianoRollChange>, String> {
         let Some(draft) = self.template.as_ref().filter(|d| d.pending(cx)) else {
             return Ok(None);
         };
@@ -229,6 +228,7 @@ impl PianoRollEditor {
     pub(super) fn show_template_error(
         &mut self,
         error: String,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -240,7 +240,7 @@ impl PianoRollEditor {
                 self.selected = NoteSelection::new(vec![draft.index], binding, domain);
             }
             draft.error = Some(error);
-            if window.is_window_active() {
+            if focus {
                 window.focus(&draft.input.focus_handle(cx), cx);
             }
             cx.notify();

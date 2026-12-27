@@ -220,7 +220,7 @@ impl Menu {
                         return;
                     }
                     match SourceKind::from_class(kind) {
-                        SourceKind::Pattern => {
+                        SourceKind::Pattern | SourceKind::PianoRoll => {
                             // A reveal of the same source can leave focus on the
                             // outer lane. Delete must no longer target its trigger.
                             s.cells.forget_target();
