@@ -533,29 +533,66 @@ impl super::Desired {
         edits: &mut Vec<Pending>,
         switches: bool,
         candidate: LiveMixerRoutingCandidate,
-        previous: Option<&LiveMixerRoutingGraph>,
+        live: &Live,
     ) -> Result<LiveMixerRoutingGraph, String> {
-        // A pure opening waits for the folded attenuation. A preceding
+        // Even an atomic gate swap must wait for attenuation. A preceding
         // mute may still be in flight, so compare with the queued image.
         // The worker resolves again against confirmed owners at delivery.
         let owners = self
             .gate_owners
             .as_ref()
             .ok_or("Missing shared Mixer owners.")?;
-        let old = previous
+        let old = live
+            .handover_graph
+            .as_ref()
             .or(self.audible_graph.as_ref())
             .ok_or("Missing shared Mixer graph.")?;
         let mut resolved = candidate.clone();
         resolved
             .resolve_dynamic(owners, 256, 1024)
             .map_err(|e| e.to_string())?;
-        if switches && opens_gate(old, resolved.graph()) && !opens_gate(resolved.graph(), old) {
-            self.pending.extend(edits.drain(..));
+        let opening = opens_gate(old, resolved.graph())
+            || resolved.graph().sends.iter().any(|send| {
+                old.sends
+                    .iter()
+                    .find(|prior| prior.token == send.token)
+                    .is_none_or(|prior| send.amount > prior.amount)
+            });
+        // Split only compiled strip cuts out of this snapshot. Leave other
+        // control groups intact and keep boosts behind the route receipt.
+        let mut cuts = Vec::new();
+        let mut boost = false;
+        if let Some(Pending::Controls(update)) = edits.last_mut() {
+            update.values.retain(|value| {
+                let cut = live.conveyed.is_mixer_attenuation(value);
+                if opening && cut {
+                    cuts.push(value.clone());
+                    false
+                } else {
+                    boost |= value.level && !cut;
+                    true
+                }
+            });
+            if update.values.is_empty() && update.gates.is_none() && update.curved.is_empty() {
+                edits.pop();
+            }
+        }
+        if self.pending.len() + edits.len() + 1 + usize::from(!cuts.is_empty()) > 128 {
+            return Err("Too many pending live controls.".into());
+        }
+        if !cuts.is_empty() {
+            self.pending
+                .push_back(Pending::Controls(super::EngineLiveUpdate {
+                    values: cuts,
+                    gates: None,
+                    deferred: None,
+                    curved: vec![],
+                }));
         }
         self.queue_route(
             layout.clone(),
             Box::new(doc.clone()),
-            switches,
+            switches || boost,
             true,
             Some(Box::new(candidate)),
         )?;
@@ -769,8 +806,10 @@ impl Live {
             let previous = self.handover_graph.as_ref().unwrap_or(&layout.graph);
             match self.queue.compiled(doc.live_mixer_routing_update(layout)) {
                 Ok(candidate)
-                    if candidate.graph().sends.first().map(|s| s.amount)
-                        != previous.sends.first().map(|s| s.amount) =>
+                    // Startup layout matching has checked every attachment.
+                    // Compare the whole ordered image, including Post-only edits.
+                    if candidate.graph().sends.iter().map(|s| (s.token, s.amount))
+                        .ne(previous.sends.iter().map(|s| (s.token, s.amount))) =>
                 {
                     return Ok(Some(candidate));
                 }

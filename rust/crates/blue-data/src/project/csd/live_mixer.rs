@@ -713,8 +713,8 @@ impl ProjectDocument {
     }
 }
 
-// A shared startup is either dry or has exactly one source Send to one
-// empty Subchannel. Keep this narrower than the running dynamic graph.
+// The single shared source may start with one manual Send per tap.
+// Every Subchannel must be empty and addressed by at least one Send.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
     let [source] = mixer.sources.as_slice() else {
         return false;
@@ -730,14 +730,23 @@ pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
     {
         return false;
     }
-    let mut entries = source.chains.iter().flatten();
-    match (mixer.subs.as_slice(), entries.next()) {
-        ([], None) => true,
-        ([sub], Some(Entry::Send(send))) => {
-            entries.next().is_none() && send.target == sub.name && !send.automation.enabled
-        }
-        _ => false,
+    if mixer.subs.len() > 2 || source.chains.iter().any(|chain| chain.len() > 1) {
+        return false;
     }
+    let mut addressed = [false; 2];
+    for entry in source.chains.iter().flatten() {
+        let Entry::Send(send) = entry else {
+            return false;
+        };
+        let Some(destination) = mixer.subs.iter().position(|sub| sub.name == send.target) else {
+            return false;
+        };
+        if send.automation.enabled {
+            return false;
+        }
+        addressed[destination] = true;
+    }
+    addressed[..mixer.subs.len()].iter().all(|used| *used)
 }
 
 fn bare_panned_mixer(mixer: &Mixer) -> bool {

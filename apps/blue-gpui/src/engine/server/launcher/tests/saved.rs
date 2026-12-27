@@ -1,4 +1,5 @@
 //! Exercise the real shared writer admission and delayed launch queue without audio.
+mod pair;
 use super::*;
 use crate::test_support::saved_shared_send;
 use blue_data::project::{MixerEdit, MixerTap, ProjectOperation};

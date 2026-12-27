@@ -1365,12 +1365,13 @@ defers a level change, undo that change or restore the last confirmed levels
 before changing the routes. A group edit affecting several automation lines
 can also require the next Play.
 
-For shared Project Audio, you can reopen a project with one manual Pre or
-Post Send to an empty Subchannel. Use one numeric stereo instrument routed
-directly to its strip, send both strips to Master and leave panning and
-effects off. You can preview the saved Send amount, cancel the preview,
-edit the amount and add a parallel path while a Clip plays. Wait for
-playback to start before changing the Send’s routing or enabled state.
+For shared Project Audio, you can reopen a project with one manual Pre
+Send, one Post Send or both. Use one numbered stereo instrument routed
+directly to its strip. The Sends can feed the same empty Subchannel or
+two different empty Subchannels. Route all strips to Master, leave panning
+and effects off and use no other Subchannels at startup. Preview a saved
+amount, cancel the preview or edit either Send while a Clip plays. Wait
+for playback to start before changing the Send’s routing or enabled state.
 
 During supported shared playback you can assign automation to a Send or
 Subchannel level added during that run. Wait for the new path to become
@@ -1676,7 +1677,8 @@ project. For Score, start at the beginning with no end marker or extra
 render time. Unsupported layouts keep ordinary Score playback. Start with one numbered instrument
 feeding its own dry Mixer strip, no panning or automation, and an empty
 path to Master. Add a Subchannel and a Post Send while a Clip is held.
-Undo removes the Send without restarting the Clip. You can join Score and
+Undo removes the Send without restarting the Clip. You can also reopen a
+saved Pre and Post pair on one or two empty Subchannels. Join Score and
 keep editing the same mix. If Output reports that an edit could not be
 applied, the previous mix keeps playing. Undo the edit, or stop playback,
 turn Project Audio off and start playback again to use the current

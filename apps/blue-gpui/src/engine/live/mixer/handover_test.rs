@@ -51,6 +51,29 @@ impl Live {
                                 }
                                 events.push(format!("gate {} send {}", source.gate, send.amount));
                             }
+                            ([source, ..], [pre, post]) => {
+                                assert_eq!(source.role, 0);
+                                assert_eq!(graph.chains[0], [pre.token]);
+                                assert_eq!(graph.chains[1], [post.token]);
+                                assert_ne!(pre.token, post.token);
+                                events.push(format!("gate {}", source.gate));
+                                for send in [pre, post] {
+                                    assert!(send.enabled);
+                                    let target = graph
+                                        .strips
+                                        .iter()
+                                        .find(|s| s.slot == send.destination)
+                                        .unwrap();
+                                    assert_eq!(target.role, 1);
+                                    if target.gate == 0. {
+                                        events.push(format!("slot {} muted", target.slot));
+                                    }
+                                    events.push(format!(
+                                        "send {} amount {} to slot {}",
+                                        send.token, send.amount, target.slot
+                                    ));
+                                }
+                            }
                             _ => panic!("unexpected saved graph {graph:?}"),
                         }
                         if reject_route {

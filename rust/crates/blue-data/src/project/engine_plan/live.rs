@@ -813,6 +813,26 @@ impl EngineLiveState {
         })
     }
 
+    /// Only a verified decrease on the same compiled manual strip can
+    /// precede an atomic gate change. Pan, Sends and unknown owners stay back.
+    pub fn is_mixer_attenuation(&self, value: &EngineManualValue) -> bool {
+        value.level
+            && Arc::ptr_eq(&self.generation, &value.generation)
+            && self.switches.contains_key(&value.parameter_id)
+            && self.parameters.iter().any(|previous| {
+                previous.kind == "mixer"
+                    && previous.mixer_entry_index.is_none()
+                    && !previous.enabled
+                    && previous.owner == value.owner
+                    && previous.id == value.parameter_id
+                    && previous.manual.unwrap_or(previous.fixed) > value.value
+                    // An absent compiled strip keeps this comparison value
+                    // across Undo, but has no writable channel until restored.
+                    && self.writable.get(&(value.owner.clone(), value.parameter_id.clone()))
+                        .is_none_or(|bound| bound.channel == value.channel)
+            })
+    }
+
     /// A folded edit may change a strip switch while its new routing
     /// cannot be installed. Only switches on surviving owners qualify.
     pub fn mixer_switches_changed(&self, after: &Self) -> bool {

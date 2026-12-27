@@ -928,18 +928,11 @@ impl Live {
             return Err("Too many pending live controls.".into());
         }
         if let (Some(layout), Some(candidate)) = (&routing, startup_route) {
-            let previous = self
-                .handover_graph
-                .take()
-                .filter(|_| self.catching_up || restoring && desired.dynamic_pending);
-            let projected = desired.handover_routes(
-                layout,
-                doc,
-                &mut edits,
-                switches,
-                candidate,
-                previous.as_ref(),
-            )?;
+            if !(self.catching_up || restoring && desired.dynamic_pending) {
+                self.handover_graph = None;
+            }
+            let projected =
+                desired.handover_routes(layout, doc, &mut edits, switches, candidate, self)?;
             if self.catching_up {
                 self.handover_graph = Some(projected);
             }
@@ -1381,7 +1374,11 @@ impl Player {
         if let Some(unheard) = unheard {
             live.catch_up(unheard);
         }
-        if live.layout_ready {
+        // A switch can normally cross startup as a control. Only admission
+        // can tell whether it changed a saved attachment and needs replay.
+        if live.held_layout {
+            self.mark_layout_waiting();
+        } else if live.layout_ready {
             self.settle_layout();
         }
         self.live = Some(live);

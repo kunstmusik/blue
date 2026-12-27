@@ -713,15 +713,30 @@ impl LiveMixerRoutingStartup {
         if keys.strips != self.strips.strip_keys || keys.sends != self.strips.send_keys {
             return false;
         }
-        // The only permitted destination is the same keyed Subchannel.
-        // Compare the source tap and switch even when its gate is closed.
+        // The ordered keys fix strip slots and Send owners but not their
+        // attachments. Compare every tap even when its gate is closed.
+        let mut compiled = self.graph.sends.iter();
         for (tap, chain) in mixer.sources[0].chains.iter().enumerate() {
-            if let [Entry::Send(send)] = chain.as_slice() {
-                return self.graph.chains[tap] == [SEND_OFFSET]
-                    && self.startup_sends.get(&send.id) == Some(&send.enabled);
+            let [Entry::Send(send)] = chain.as_slice() else {
+                if !self.graph.chains[tap].is_empty() {
+                    return false;
+                }
+                continue;
+            };
+            let Some(route) = compiled.next() else {
+                return false;
+            };
+            if self.graph.chains[tap] != [route.token]
+                || self.startup_sends.get(&send.id) != Some(&send.enabled)
+                || mixer
+                    .channels()
+                    .nth(usize::from(route.destination))
+                    .is_none_or(|(_, channel)| channel.name != send.target)
+            {
+                return false;
             }
         }
-        self.graph.sends.is_empty()
+        compiled.next().is_none()
     }
 
     pub fn dynamic_owners(&self) -> Option<LiveMixerRoutingOwners> {

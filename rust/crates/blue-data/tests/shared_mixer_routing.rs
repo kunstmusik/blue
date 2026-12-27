@@ -602,7 +602,8 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
         MixerEdit::SetPanningEnabled { enabled: true },
         MixerEdit::AddSend {
             channel: source.id.clone(),
-            tap: MixerTap::Pre,
+            // A second Send on the same tap remains unsupported.
+            tap: MixerTap::Post,
             destination: sub.id.clone(),
         },
     ] {
@@ -634,6 +635,8 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
     );
     assert!(!startup.matches_shared_startup_layout(&doc));
 }
+
+mod paired;
 
 mod route_curves {
     use super::*;
@@ -1003,6 +1006,13 @@ fn held_compiled_strip_keeps_values_without_lending_a_writer_to_an_absent_owner(
     let absent = layout.installed_controls(&plan, &doc).unwrap();
     let (_, held) = start.advance_held_mixer_to(&absent, &plan).unwrap();
     assert!(held.manual_preview(&room, &id, -3.).is_err());
+    let mut cut = start.manual_preview(&room, &id, -18.).unwrap();
+    assert!(start.is_mixer_attenuation(&cut));
+    assert!(held.is_mixer_attenuation(&cut));
+    assert!(!absent.is_mixer_attenuation(&cut));
+    assert!(!start.is_mixer_attenuation(&start.manual_preview(&room, &id, -3.).unwrap()));
+    cut.owner.push_str("-other");
+    assert!(!start.is_mixer_attenuation(&cut));
     let (_, other) = doc.prepare_clips(false, Default::default()).unwrap();
     assert!(start.advance_held_mixer_to(&absent, &other).is_err());
     doc.replay(&removed.inverse).unwrap();

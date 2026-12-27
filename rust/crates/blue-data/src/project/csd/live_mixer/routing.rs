@@ -1280,7 +1280,7 @@ impl ProjectDocument {
                 .any(|control| control.manual_locked || control.automation.is_some())
         {
             return Err(error(
-                "Shared routing requires the original stereo launcher with manual controls and either dry strips or one source Send to an empty Subchannel.",
+                "Shared routing requires the original stereo launcher with manual controls and at most one source Send per tap to empty Subchannels.",
             ));
         }
         self.prepare_routing(plan, true, cold, true)

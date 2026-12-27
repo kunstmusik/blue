@@ -52,6 +52,10 @@ fn saved_mix(tap: MixerTap) -> ProjectDocument {
             amount: 0.375,
         },
     );
+    reopen(&doc)
+}
+
+fn reopen(doc: &ProjectDocument) -> ProjectDocument {
     let xml = doc.project().unwrap().checked_save_xml().unwrap();
     let mut copy = ProjectDocument::default();
     assert!(copy.load_xml(&xml, "restored.blue", "restored").ok);
@@ -62,42 +66,9 @@ fn saved_mix(tap: MixerTap) -> ProjectDocument {
 fn check_saved_mix(tap: MixerTap) {
     let mut doc = saved_mix(tap);
     let metered = tap == MixerTap::Pre;
-    let (score, plan) = doc.prepare_clips(metered, Default::default()).unwrap();
-    let startup = if metered {
-        doc.prepare_shared_mixer_routing(&score, &plan)
-    } else {
-        doc.prepare_shared_cold_mixer_routing(&score, &plan)
-    }
-    .unwrap();
     let root = Capture::new();
     let path = "saved.pcm";
-    let mut config = root.config(path);
-    if metered {
-        let map = score.startup.meter_binding_map.as_ref().unwrap();
-        let keys = map
-            .entries
-            .iter()
-            .map(|e| e.csd_key.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(keys.len(), 3);
-        config.shared_meters = Some(format!("1:2:{}", keys.join(",")));
-    }
-    let mut session =
-        EngineSession::prepare_clips_with_routing(config, &score, &plan, &startup, 1, None)
-            .unwrap();
-    let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
-    let ticket = session
-        .reserve_clips(
-            &[ClipLaunch {
-                track_key: low.track_key,
-                instance_id: low.instance_id,
-                entry: ClipEntry::FromStart,
-            }],
-            ClipGrid::Immediate,
-            true,
-        )
-        .unwrap();
-    let initial = applied(&mut session, ticket);
+    let (mut session, startup, low, initial) = start_saved(&doc, &root, path, metered.then_some(3));
     let first = frame(&initial);
     state_after(&mut session, first + 12_000);
     apply_edit(&mut doc, MixerEdit::AddSubchannel {});
@@ -184,16 +155,7 @@ fn check_saved_mix(tap: MixerTap) {
     } else {
         None
     };
-    assert_eq!(still.run_token, initial.receipt.run_token);
-    let track = still
-        .tracks
-        .iter()
-        .find(|t| t.track_key == low.track_key)
-        .unwrap();
-    assert_eq!(track.source, ClipSource::Clip(low.instance_id));
-    let (phase, period) = track.phase_frames.unwrap();
-    let elapsed = (still.frame - first) as f64;
-    assert!(elapsed < period && (phase - elapsed).abs() <= BLOCK as f64);
+    check_held(&still, &initial, &low);
     session.stop().unwrap();
     let pcm = mono(&root.0.join(path));
     let db = |volume: f64| 10_f64.powf(volume / 20.);
@@ -226,5 +188,174 @@ fn check_saved_mix(tap: MixerTap) {
             (measured - gain_factor).abs() < 1e-4,
             "{tap:?} at {at}, measured {measured}, expected {gain_factor}"
         );
+    }
+}
+
+fn start_saved(
+    doc: &ProjectDocument,
+    root: &Capture,
+    path: &str,
+    meters: Option<usize>,
+) -> (
+    EngineSession,
+    blue_data::project::LiveMixerRoutingStartup,
+    PreparedClip,
+    ClipEffect,
+) {
+    let metered = meters.is_some();
+    let (score, plan) = doc.prepare_clips(metered, Default::default()).unwrap();
+    let startup = if metered {
+        doc.prepare_shared_mixer_routing(&score, &plan)
+    } else {
+        doc.prepare_shared_cold_mixer_routing(&score, &plan)
+    }
+    .unwrap();
+    let mut config = root.config(path);
+    if let Some(strips) = meters {
+        let map = score.startup.meter_binding_map.as_ref().unwrap();
+        let keys = map
+            .entries
+            .iter()
+            .map(|e| e.csd_key.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(keys.len(), strips);
+        config.shared_meters = Some(format!("1:2:{}", keys.join(",")));
+    }
+    let mut session =
+        EngineSession::prepare_clips_with_routing(config, &score, &plan, &startup, 1, None)
+            .unwrap();
+    let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let ticket = session
+        .reserve_clips(
+            &[ClipLaunch {
+                track_key: low.track_key,
+                instance_id: low.instance_id,
+                entry: ClipEntry::FromStart,
+            }],
+            ClipGrid::Immediate,
+            true,
+        )
+        .unwrap();
+    let initial = applied(&mut session, ticket);
+    (session, startup, low.clone(), initial)
+}
+
+fn check_held(still: &ClipSessionState, initial: &ClipEffect, low: &PreparedClip) {
+    let first = frame(initial);
+    assert_eq!(still.run_token, initial.receipt.run_token);
+    let track = still
+        .tracks
+        .iter()
+        .find(|t| t.track_key == low.track_key)
+        .unwrap();
+    assert_eq!(track.source, ClipSource::Clip(low.instance_id));
+    let (phase, period) = track.phase_frames.unwrap();
+    let elapsed = (still.frame - first) as f64;
+    assert!(elapsed < period && (phase - elapsed).abs() <= BLOCK as f64);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn reopened_pair_preserves_each_tap_and_destination_when_editing_the_second_send() {
+    for separate in [false, true] {
+        let mut doc = saved_mix(MixerTap::Post);
+        if separate {
+            apply_edit(&mut doc, MixerEdit::AddSubchannel {});
+            let second = doc.mixer_snapshot().channels[2].id.clone();
+            apply_edit(
+                &mut doc,
+                MixerEdit::SetChannelLevel {
+                    target: second,
+                    level: -12.,
+                },
+            );
+        }
+        // Pre feeds the last Subchannel. In the two-destination case the
+        // first Send therefore does not feed the first Subchannel.
+        add_path(&mut doc, MixerTap::Pre);
+        let pre = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+        apply_edit(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: pre,
+                amount: 0.625,
+            },
+        );
+        let mut doc = reopen(&doc);
+        let source = &doc.mixer_snapshot().channels[0];
+        let ids = [&source.pre[0].id, &source.post[0].id];
+        let root = Capture::new();
+        let strips = if separate { 4 } else { 3 };
+        let (mut session, startup, low, initial) =
+            start_saved(&doc, &root, "pair.pcm", Some(strips));
+        let mut points = vec![(frame(&initial), 0.625, 0.375)];
+        let still = state_after(&mut session, frame(&initial) + 12_000);
+        check_held(&still, &initial, &low);
+        let window = wait(&mut session, |state| state.meters);
+        assert_eq!(window.lanes.len(), 2 * strips);
+        assert!(window.lanes.iter().all(|lane| lane[1] > 0.));
+        let owners = startup.dynamic_owners().unwrap();
+        let saved = ids.map(|id| owners.controls().iter().find(|t| &t.owner == id).unwrap());
+        assert_eq!(saved.map(|t| t.amount), [0.625, 0.375]);
+        assert_ne!(saved[0].token, saved[1].token);
+        let mut publish = |doc: &ProjectDocument, pre: f64, post: f64| {
+            let at = adopt(
+                &mut session,
+                doc,
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                points.len() as u64,
+            );
+            let still = state_after(&mut session, at + 12_000);
+            check_held(&still, &initial, &low);
+            let routes = session.confirmed_dynamic_routes().unwrap();
+            let targets = ids.map(|id| {
+                routes
+                    .iter()
+                    .map(|route| route.target())
+                    .find(|target| &target.owner == id)
+                    .unwrap()
+            });
+            assert_eq!(targets.map(|t| t.amount), [pre, post]);
+            // The very first publication must retain the startup controls.
+            for (target, original) in targets.into_iter().zip(saved) {
+                assert_eq!(target.token, original.token);
+                assert_eq!(target.incarnation, original.incarnation);
+                assert_eq!(target.parameter_id, original.parameter_id);
+            }
+            points.push((at, pre, post));
+        };
+        let post = apply_edit(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: ids[1].clone(),
+                amount: 0.125,
+            },
+        );
+        publish(&doc, 0.625, 0.125);
+        let pre = apply_edit(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: ids[0].clone(),
+                amount: 0.25,
+            },
+        );
+        publish(&doc, 0.25, 0.125);
+        doc.replay(&pre.inverse).unwrap();
+        publish(&doc, 0.625, 0.125);
+        doc.replay(&post.inverse).unwrap();
+        publish(&doc, 0.625, 0.375);
+        session.stop().unwrap();
+
+        let pcm = mono(&root.0.join("pair.pcm"));
+        let db = |volume: f64| 10_f64.powf(volume / 20.);
+        for (at, pre, post) in points {
+            let expected =
+                db(-3.) * (1. + post * db(-6.)) + pre * db(if separate { -12. } else { -6. });
+            let measured = gain(&pcm, at + 4800, 220.) / (0.12 * db(-6.));
+            assert!(
+                (expected - measured).abs() < 1e-4,
+                "{strips} strips at {at}, measured {measured}, expected {expected}"
+            );
+        }
     }
 }
