@@ -2,6 +2,7 @@
 //! library drafts; repository operations own transactional validation.
 mod form;
 mod mutation;
+use std::rc::Rc;
 
 use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
@@ -31,37 +32,66 @@ pub(super) struct Organization {
     dialog: Option<form::Prompt>,
     cut: Option<Node>,
     cut_generation: u64,
-    prefetch: Option<String>,
+    prefetch: Option<Rc<str>>,
+    drag_scope: Rc<()>,
+    pub(super) copying: Option<u64>,
     cached: Option<(String, u64, Transfer)>,
     issue: Option<String>,
 }
 
+pub(super) enum TransferRead {
+    Hover(Rc<str>),
+    Copy(u64),
+}
+
 impl Organization {
+    pub(super) fn has_transfers(&self) -> bool {
+        self.prefetch.is_some()
+            || self.cached.is_some()
+            || self.copying.is_some()
+            || Rc::weak_count(&self.drag_scope) > 0
+    }
+
+    pub(super) fn retire_transfers(&mut self) {
+        self.invalidate_transfer();
+        self.copying = None;
+    }
+
+    // A query change retires a drag, but an explicit Copy of a saved row
+    // survives browsing elsewhere in the same visible store.
     pub(super) fn invalidate_transfer(&mut self) {
+        self.drag_scope = Rc::new(());
         self.cached = None;
         self.prefetch = None;
     }
     pub(super) fn preview(&mut self, preview: &Preview) {
+        if self
+            .prefetch
+            .as_deref()
+            .is_some_and(|id| id != preview.node.id)
+        {
+            return;
+        }
+        self.cached = Self::transfer(preview)
+            .map(|value| (preview.node.id.clone(), preview.node.revision, value));
+    }
+    fn transfer(preview: &Preview) -> Option<Transfer> {
         let node = &preview.node;
         let dependencies = &preview.payload.dependencies;
         let unresolved = dependencies
             .get("unresolvedExternal")
             .or_else(|| dependencies.get("unresolved"))
             .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|items| !items.is_empty()));
-        self.cached = (preview.payload.support_status
-            == blue_host::libraries::SupportStatus::Supported
+        (preview.payload.support_status == blue_host::libraries::SupportStatus::Supported
+            && !preview.payload.payload_xml.is_empty()
             && !unresolved)
             .then(|| {
-                (
-                    node.id.clone(),
-                    node.revision,
-                    Transfer::detached(
-                        node.library_type,
-                        node.display_name.clone(),
-                        preview.payload.payload_xml.clone(),
-                    ),
+                Transfer::detached(
+                    node.library_type,
+                    node.display_name.clone(),
+                    preview.payload.payload_xml.clone(),
                 )
-            });
+            })
     }
     pub(super) fn cached(&self, node: &Node) -> Option<&Transfer> {
         let (id, revision, value) = self.cached.as_ref()?;
@@ -159,6 +189,71 @@ impl Libraries {
             .and_then(|v| v.upgrade())
             .is_some_and(|i| i.read(cx).holds(id, cx))
     }
+    fn drag_source(
+        &self,
+        target: &Target,
+        window: &Window,
+        cx: &App,
+    ) -> Result<Transfer, &'static str> {
+        if !target.current(self, window)
+            || self.exchange_pending()
+            || self.organization.pending.is_some()
+        {
+            return Err("Library changed. Retry drag.");
+        }
+        let id = target.node.id.clone();
+        if self.draft_pending(&id, cx) {
+            return Err("Save or revert before dragging.");
+        }
+        let Some(value) = self.organization.cached(&target.node) else {
+            return Err(
+                if self.organization.prefetch.as_deref() == Some(id.as_str()) {
+                    "Loading. Retry drag or use Copy."
+                } else {
+                    "Drag unavailable. Try Copy."
+                },
+            );
+        };
+        // The destination may be this pane, already borrowed for update.
+        // Check a weak lifetime and the draft owner without reading it again.
+        let scope = Rc::downgrade(&self.organization.drag_scope);
+        let editor = self.item.clone();
+        Ok(value.clone().guarded(move |cx| {
+            scope.upgrade().is_some()
+                && editor.as_ref().is_none_or(|weak| {
+                    weak.upgrade()
+                        .is_some_and(|item| !item.read(cx).holds(&id, cx))
+                })
+        }))
+    }
+
+    pub(super) fn item_drag(&self, node: &Node, source: WeakEntity<Self>) -> ProjectDrag {
+        let origin = self.organization_target_for_host(&node.id);
+        ProjectDrag::from_library(
+            node.library_type,
+            node.display_name.clone(),
+            move |window, cx| {
+                let panel = source.upgrade().ok_or("Library closed")?;
+                let target = origin.as_ref().ok_or("Drag unavailable. Try Copy.")?;
+                panel.read(cx).drag_source(target, window, cx)
+            },
+        )
+    }
+
+    pub(super) fn hover_item(&mut self, node: &Node, cx: &mut Context<Self>) {
+        if self.worker.is_none() || self.organization.prefetch.as_deref() == Some(node.id.as_str())
+        {
+            return;
+        }
+        // Supersede the last request even when this row is already warm.
+        self.organization.prefetch = None;
+        if self.organization.cached(node).is_none() {
+            let ticket = Rc::<str>::from(node.id.as_str());
+            self.organization.prefetch = Some(ticket.clone());
+            self.fetch_transfer(node, TransferRead::Hover(ticket), cx);
+        }
+    }
+
     pub(super) fn organization_row(
         &self,
         row: Stateful<Div>,
@@ -171,8 +266,6 @@ impl Libraries {
         let node_is_item = node.node_kind == NodeKind::Item;
         let destination = self.organization_target_for_host(&id);
         let kind = node.library_type;
-        let source = owner.clone();
-        let origin = destination.clone();
         let apply = move |this: &mut Self,
                           value: &Transfer,
                           window: &mut Window,
@@ -184,27 +277,12 @@ impl Libraries {
         let dropped = apply.clone();
         let hover = node_is_item.then(|| node.clone());
         row.on_hover(cx.listener(move |panel, hovering: &bool, _, cx| {
-            if *hovering
-                && let Some(node) = &hover
-                && panel.organization.cached(node).is_none()
-                && panel.organization.prefetch.as_deref() != Some(node.id.as_str())
-            {
-                panel.fetch_transfer(node, None, cx);
+            if *hovering && let Some(node) = &hover {
+                panel.hover_item(node, cx);
             }
         }))
         .when(node_is_item, |row| {
-            row.on_drag(
-                ProjectDrag::new(kind, node.display_name.clone(), move |window, cx| {
-                    let panel = source.upgrade()?;
-                    let panel = panel.read(cx);
-                    let target = origin.as_ref()?;
-                    if !target.current(panel, window) || panel.draft_pending(&target.node.id, cx) {
-                        return None;
-                    }
-                    Some(panel.organization.cached(&target.node)?.clone())
-                }),
-                ProjectDrag::start,
-            )
+            row.on_drag(self.item_drag(node, owner.clone()), ProjectDrag::start)
         })
         .can_drop(move |data, _, cx| {
             transfers::drag_value(data, cx).is_some_and(|v| v.kind == kind && !v.xml.is_empty())
@@ -335,16 +413,41 @@ impl Libraries {
     }
 
     pub(super) fn cancel_host_fields(&mut self, cx: &mut Context<Self>) {
+        self.organization.retire_transfers();
         self.organization.rename = None;
         self.organization_retire_prompt(cx);
     }
     pub(super) fn retire_organization(&mut self, cx: &mut Context<Self>) {
         self.organization.pending = None;
-        self.organization.cached = None;
+        self.organization.retire_transfers();
         self.organization.rename = None;
         self.organization.cut = None;
         self.organization.issue = None;
         self.organization_retire_prompt(cx);
+    }
+
+    pub(super) fn store_changed(&mut self, cx: &mut Context<Self>) {
+        if self.copy_status(cx).is_some() {
+            self.organization.issue = Some("Library changed. Refresh and copy again.".into());
+        }
+        self.organization.retire_transfers();
+        // Refresh only the browser. A stale mounted editor must retain its
+        // own baseline, draft and revision for explicit conflict resolution.
+        if self.revision.is_some()
+            && self.failure.is_none()
+            && !self.organization_busy()
+            && !self.exchange_pending()
+        {
+            self.refresh_after_save(cx);
+        } else {
+            self.cancel_preview();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn copy_status(&self, cx: &App) -> Option<&'static str> {
+        (self.organization.copying == Some(transfers::generation(cx)))
+            .then_some("Copying library item…")
     }
 
     pub(super) fn organization_status(&self) -> Option<&str> {
@@ -386,6 +489,13 @@ impl Libraries {
             "c" if command && !modifiers.shift && !modifiers.alt => Action::Copy,
             "x" if command && !modifiers.shift && !modifiers.alt => Action::Cut,
             "v" if command && !modifiers.shift && !modifiers.alt => Action::Paste,
+            "escape" if modifiers == Modifiers::default() && self.copy_status(cx).is_some() => {
+                self.organization.copying = None;
+                // Keep the previous local clip masked after cancellation.
+                transfers::reserve(cx);
+                cx.notify();
+                return true;
+            }
             "escape"
                 if modifiers == Modifiers::default()
                     && self.organization.pending.is_none()
@@ -405,6 +515,12 @@ impl Libraries {
                 _ => None,
             });
         if let Some(target) = target {
+            if matches!(action, Action::Copy) && self.draft_pending(&target.node.id, cx) {
+                self.organization.issue =
+                    Some("Finish saving or revert this draft before copying.".into());
+                cx.notify();
+                return true;
+            }
             self.organization_action(target, action, window, cx);
         }
         true
@@ -491,14 +607,15 @@ impl Libraries {
     }
 
     /// Loading a copy is independent of the item preview and survives navigation.
-    fn fetch_transfer(&mut self, node: &Node, copy: Option<u64>, cx: &mut Context<Self>) {
-        let Some(worker) = &self.worker else { return };
+    fn fetch_transfer(&mut self, node: &Node, read: TransferRead, cx: &mut Context<Self>) {
+        let Some(worker) = &mut self.worker else {
+            self.organization.copying = None;
+            self.organization.issue = Some("Library unavailable. Refresh and try again.".into());
+            return;
+        };
         let revision = self.revision;
         let store_identity = self.store_identity.clone();
         let id = node.id.clone();
-        if copy.is_none() {
-            self.organization.prefetch = Some(id.clone());
-        }
         let task = worker.run(
             super::Job::Preview {
                 node_id: id.clone(),
@@ -508,10 +625,16 @@ impl Libraries {
             },
             revision,
         );
+        #[cfg(test)]
+        let gate = worker.gate.take();
         cx.spawn(async move |panel, cx| {
             let result = task.await;
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             _ = panel.update(cx, |p, cx| {
-                p.complete_transfer(store_identity, revision, &id, copy, result, cx);
+                p.complete_transfer(store_identity, revision, &id, read, result, cx);
             });
         })
         .detach();
@@ -522,7 +645,7 @@ impl Libraries {
         store_identity: std::rc::Rc<()>,
         revision: Option<u64>,
         id: &str,
-        copy: Option<u64>,
+        read: TransferRead,
         result: super::Outcome,
         cx: &mut Context<Self>,
     ) {
@@ -532,34 +655,67 @@ impl Libraries {
         {
             return;
         }
-        if copy.is_none() {
-            if self.organization.prefetch.as_deref() != Some(id) {
-                return;
+        // A changed snapshot disqualifies every pending read and warm drag
+        // from that store, even when the reporting hover was superseded.
+        if matches!(result, super::Outcome::Changed) {
+            self.organization.retire_transfers();
+            self.organization.issue = Some("Library changed. Please try again.".into());
+            if let Some(store) = self.source() {
+                store.notify_write(cx);
             }
-            self.organization.prefetch = None;
-        } else if copy != Some(transfers::generation(cx)) {
             return;
         }
-        if let super::Outcome::Read {
-            data: super::Data::Preview(preview),
-            ..
-        } = result
-        {
-            self.organization.preview(&preview);
-            if copy.is_some()
-                && !self.draft_pending(id, cx)
-                && let Some(v) = self.organization.cached(&preview.node)
+        match &read {
+            TransferRead::Hover(ticket)
+                if !self
+                    .organization
+                    .prefetch
+                    .as_ref()
+                    .is_some_and(|active| Rc::ptr_eq(active, ticket)) =>
             {
-                transfers::copy(v.clone(), cx);
-                cx.notify();
                 return;
             }
+            TransferRead::Copy(generation)
+                if self.organization.copying != Some(*generation)
+                    || *generation != transfers::generation(cx) =>
+            {
+                return;
+            }
+            _ => {}
         }
-        if copy.is_some() {
-            self.organization.issue = Some(
-                "Cannot copy this item. Refresh and check its dependencies and pending edits."
-                    .into(),
-            );
+        let preview = match &result {
+            super::Outcome::Read {
+                data: super::Data::Preview(preview),
+                ..
+            } if self.failure.is_none()
+                && preview.node.id == id
+                && preview.payload.node_id == id =>
+            {
+                preview.as_ref()
+            }
+            _ => {
+                self.organization.retire_transfers();
+                self.invalidate_preview(cx);
+                self.organization.issue =
+                    Some("Library item unavailable. Refresh and try again.".into());
+                return;
+            }
+        };
+        match read {
+            TransferRead::Hover(_) => {
+                self.organization.prefetch = None;
+                self.organization.preview(preview);
+            }
+            TransferRead::Copy(_) => {
+                self.organization.copying = None;
+                if !self.draft_pending(id, cx)
+                    && let Some(value) = Organization::transfer(preview)
+                {
+                    transfers::copy(value, cx);
+                } else {
+                    self.organization.issue=Some("Cannot copy this item. Refresh and check its dependencies and pending edits.".into());
+                }
+            }
         }
         cx.notify();
     }
@@ -658,12 +814,14 @@ impl Libraries {
             }
             Action::Rename => self.organization_rename(target, window, cx),
             Action::Copy => {
+                self.organization.copying = None;
                 self.organization.cut = None;
                 if let Some(value) = self.organization.cached(&target.node) {
                     transfers::copy(value.clone(), cx);
                 } else {
                     let generation = transfers::reserve(cx);
-                    self.fetch_transfer(&target.node, Some(generation), cx);
+                    self.organization.copying = Some(generation);
+                    self.fetch_transfer(&target.node, TransferRead::Copy(generation), cx);
                 }
                 cx.notify();
             }
@@ -725,6 +883,7 @@ impl Libraries {
         if self.exchange_pending() || self.organization.pending.is_some() {
             return;
         }
+        self.organization.invalidate_transfer();
         self.organization.ticket += 1;
         let ticket = self.organization.ticket;
         let store_revision = target.store_revision;

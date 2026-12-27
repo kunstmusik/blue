@@ -466,6 +466,7 @@ impl ShareDialog {
         let private_reply = account_bound_read || protected.is_some();
         let session = worker.downgrade();
         let importing = matches!(job, Job::Share(ShareRequest::Import { .. }));
+        let source = importing.then(|| worker.read(cx).source.clone());
         worker.update(cx, |worker, cx| {
             worker.submit(
                 job,
@@ -505,8 +506,11 @@ impl ShareDialog {
                             }
                             _ => false,
                         };
-                    if import_may_have_committed && let Some(library) = local.as_ref() {
-                        _ = library.update(cx, |library, cx| library.refresh_after_save(cx));
+                    if import_may_have_committed && let Some(source) = source {
+                        source.notify_write(cx);
+                        if let Some(library) = local.as_ref() {
+                            _ = library.update(cx, |library, cx| library.refresh_after_save(cx));
+                        }
                     }
                     let delivered = host.update(cx, |_, window, cx| {
                         dialog.update(cx, |dialog, cx| {

@@ -269,29 +269,85 @@ fn library_effect_paste_rejects_ineligible_and_stale_clipboards(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn dragging_a_library_effect_enables_it_like_paste(cx: &mut TestAppContext) {
+    use blue_host::libraries::{Client, LibraryType, Profile};
+
+    let (dir, shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
+    let (mut client, _) = Client::open(&profile, std::sync::Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::Effect).unwrap();
+    let xml = "<effect><name>Library Gain</name><enabled>false</enabled><code>aout1 = ain1</code></effect>";
+    let node = client
+        .create_item(LibraryType::Effect, &root.id, "Gain", xml)
+        .unwrap();
+    client.close().unwrap();
+    view.update(|_, cx| {
+        let panel = shell.read(cx).library_panels().unwrap().user.clone();
+        panel.update(cx, |panel, _| panel.use_disposable(profile));
+    });
+    // Restore the dock so both the library tree and chain list are visible.
+    key(&mut view, "shift-escape");
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    click(&mut view, format!("library-row-{}", root.id).leak());
+    let row: &'static str = format!("library-row-{}", node.id).leak();
+    drag_to_bus(&mut view, row);
+    let dropped = mixer(cx, &project);
+    assert_eq!(dropped.channels[1].pre.len(), 1);
+    let entry = &dropped.channels[1].pre[0];
+    assert!(entry.enabled);
+    assert_history(cx, &project, true, Some("Paste Project Effect"));
+    project_key(&mut view, "z");
+    assert_eq!(mixer(cx, &project), before);
+    project_key(&mut view, "shift-z");
+    assert_eq!(mixer(cx, &project), dropped);
+
+    menu(&mut view, row);
+    click(&mut view, "library-copy");
+    let copied = cx.read(super::super::library_transfer::current).unwrap();
+    assert!(copied.xml.contains("<enabled>false</enabled>"));
+    menu(&mut view, BUS_PRE);
+    click(&mut view, "mixer-paste");
+    let both = mixer(cx, &project);
+    let inserts = &both.channels[1].pre;
+    assert_eq!(inserts.len(), 2);
+    assert!(inserts.iter().all(|e| e.enabled && e.name == entry.name));
+    assert_ne!(inserts[0].id, inserts[1].id);
+}
+
+#[gpui::test]
 fn dragging_a_project_effect_copies_to_the_hovered_chain(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx);
+    menu(&mut view, PRE_GAIN);
+    click(&mut view, "mixer-toggle-entry");
     let before = mixer(cx, &project);
-    let from = view.debug_bounds(PRE_GAIN).unwrap().center();
-    let to = view.debug_bounds(BUS_PRE).unwrap().center();
-    let mods = Modifiers::default();
-    view.simulate_mouse_move(from, None, mods);
-    view.simulate_mouse_down(from, MouseButton::Left, mods);
-    view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), MouseButton::Left, mods);
-    view.simulate_mouse_move(to, MouseButton::Left, mods);
-    view.update(|_, cx| assert!(cx.has_active_drag()));
-    view.simulate_mouse_up(to, MouseButton::Left, mods);
-    view.run_until_parked();
-
+    assert!(!before.channels[2].pre[0].enabled);
+    drag_to_bus(&mut view, PRE_GAIN);
     let after = mixer(cx, &project);
     assert_eq!(after.channels[2].pre, before.channels[2].pre);
     assert_eq!(after.channels[1].pre.len(), 1);
+    assert!(!after.channels[1].pre[0].enabled);
     assert_eq!(
         after.channels[1].pre[0].name,
         before.channels[2].pre[0].name
     );
     assert_ne!(after.channels[1].pre[0].id, before.channels[2].pre[0].id);
     assert_history(cx, &project, true, Some("Paste Project Effect"));
+}
+
+fn drag_to_bus(view: &mut VisualTestContext, source: &'static str) {
+    let from = view.debug_bounds(source).unwrap().center();
+    let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.run_until_parked();
+    view.simulate_mouse_down(from, MouseButton::Left, mods);
+    view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), MouseButton::Left, mods);
+    view.simulate_mouse_move(to, MouseButton::Left, mods);
+    view.update(|_, cx| assert!(cx.has_active_drag()));
+    view.simulate_mouse_up(to, MouseButton::Left, mods);
+    view.run_until_parked();
 }
 
 #[gpui::test]

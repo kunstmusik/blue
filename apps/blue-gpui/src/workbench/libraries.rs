@@ -5,6 +5,7 @@ pub(super) mod organization;
 pub(super) mod share;
 mod view;
 pub(super) mod worker;
+mod writes;
 
 #[cfg(test)]
 mod tests;
@@ -163,6 +164,7 @@ pub(super) struct Libraries {
     pub(super) item: Option<WeakEntity<super::library_item::Item>>,
     focus: FocusHandle,
     search: SearchInput,
+    _writes: Subscription,
     scroll: ScrollHandle,
     source: Option<Source>,
     worker: Option<Worker>,
@@ -198,9 +200,17 @@ impl Libraries {
         let source = None;
         #[cfg(all(feature = "visual-audit", target_os = "macos"))]
         let source = source.filter(|_| !cx.has_global::<super::visual_audit::Audit>());
+        cx.observe_global::<super::library_transfer::Clipboard>(|panel, cx| {
+            if panel.organization.copying.is_some() && panel.copy_status(cx).is_none() {
+                panel.organization.copying = None;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             focus: cx.focus_handle(),
             item: None,
+            _writes: writes::observe(cx),
             search: SearchInput::mount("".into(), window, cx),
             scroll: ScrollHandle::new(),
             source,
@@ -315,7 +325,7 @@ impl Libraries {
 
     fn reset_store(&mut self) {
         self.store_identity = std::rc::Rc::new(());
-        self.organization.invalidate_transfer();
+        self.organization.copying = None;
         self.failure = None;
         self.warning = None;
         self.retried = false;
@@ -323,6 +333,18 @@ impl Libraries {
         self.roots.clear();
         self.folders.clear();
         self.reset_results();
+    }
+
+    pub(super) fn transfer_presentation_changed(
+        &mut self,
+        host: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        if host != Some(self.search.host) && self.organization.has_transfers() {
+            self.organization.retire_transfers();
+            self.cancel_preview();
+            cx.notify();
+        }
     }
 
     /// Drop an unpublished item request on project or presentation changes.
@@ -417,6 +439,7 @@ impl Libraries {
 
     fn reset_results(&mut self) {
         self.generation += 1;
+        self.organization.invalidate_transfer();
         self.results = None;
         self.more = None;
         self.cancel_preview();
@@ -525,6 +548,7 @@ impl Libraries {
         #[cfg(test)]
         let gate = self.worker.as_mut().unwrap().gate.take();
         let generation = self.generation;
+        let store = self.store_identity.clone();
         self.running = true;
         cx.spawn(async move |owner, cx| {
             let outcome = task.await;
@@ -532,7 +556,17 @@ impl Libraries {
             if let Some(gate) = gate {
                 gate.wait().await;
             }
-            _ = owner.update(cx, |this, cx| this.completed(generation, job, outcome, cx));
+            _ = owner.update(cx, |this, cx| {
+                // An obsolete selection still observed a real store change.
+                // Never carry that observation into a new store session.
+                if matches!(outcome, Outcome::Changed)
+                    && std::rc::Rc::ptr_eq(&store, &this.store_identity)
+                    && let Some(source) = this.source()
+                {
+                    source.notify_write(cx);
+                }
+                this.completed(generation, job, outcome, cx)
+            });
         })
         .detach();
     }
@@ -564,6 +598,9 @@ impl Libraries {
                 self.warning = snapshot.migration_warning;
                 self.apply(job, data, cx);
             }
+        }
+        if self.failure.is_some() {
+            self.organization.retire_transfers();
         }
         self.schedule(cx);
         cx.notify();

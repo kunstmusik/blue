@@ -733,6 +733,7 @@ impl Workbench {
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
         self.orchestra_layout_changed(cx);
         self.mixer_layout_changed(cx);
+        self.sync_library_transfers(cx);
         if let Some(panels) = self.library_panels() {
             panels.roll_layout_changed(cx);
         }

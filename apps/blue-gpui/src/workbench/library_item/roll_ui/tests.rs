@@ -852,6 +852,9 @@ fn user_roll_parks_beside_same_id_definition_and_rejects_retired_cut(cx: &mut Te
         });
     });
     assert_eq!(cx.read(|cx| draft(&item, cx)), added);
+    // Preview keeps tree focus. Activate the editor before routing shortcuts.
+    view.dispatch_action(crate::ShowLibraryItem);
+    view.run_until_parked();
     shortcut(&mut view, "z");
     assert_eq!(cx.read(|cx| draft(&item, cx)), before);
     shortcut(&mut view, "shift-z");
@@ -976,7 +979,10 @@ fn clean_user_roll_consumes_menu_and_keyboard_history_in_both_frames(cx: &mut Te
             )
         });
     };
-    check(&mut view, "preview");
+    // Preview keeps tree focus. Activate the editor before routing shortcuts.
+    view.dispatch_action(crate::ShowLibraryItem);
+    view.run_until_parked();
+    check(&mut view, "activated preview");
     shortcut(&mut view, "=");
     view.update(|window, cx| item.update(cx, |item, cx| item.revert(window, cx)));
     view.run_until_parked();
@@ -1007,6 +1013,9 @@ fn user_roll_discard_rejects_newer_notes_after_a_failed_reload(cx: &mut TestAppC
     view.dispatch_action(crate::ShowLibraries);
     view.run_until_parked();
     preview_phrase(&mut view, &item, "two");
+    // Preview keeps tree focus. Activate the editor before routing shortcuts.
+    view.dispatch_action(crate::ShowLibraryItem);
+    view.run_until_parked();
     shortcut(&mut view, "=");
     let (request, generation) = view.update(|_, cx| {
         item.update(cx, |item, cx| {

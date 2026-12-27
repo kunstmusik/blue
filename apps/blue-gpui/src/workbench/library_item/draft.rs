@@ -469,7 +469,8 @@ impl Item {
     }
 
     pub(in crate::workbench) fn holds(&self, id: &str, cx: &App) -> bool {
-        (self.content.as_ref().and_then(Content::user_id) == Some(id) && self.dirty(cx))
+        (self.content.as_ref().and_then(Content::user_id) == Some(id)
+            && (self.busy || self.dirty(cx)))
             || self.parked.iter().any(|p| p.content.user_id() == Some(id))
     }
 
@@ -682,9 +683,6 @@ impl Item {
             self.restore(previous, window, cx);
         } else {
             self.mount(content, Vec::new(), 0, window, cx);
-        }
-        if let Some(focus) = self.surface_focus(window, cx) {
-            window.focus(&focus, cx);
         }
         true
     }

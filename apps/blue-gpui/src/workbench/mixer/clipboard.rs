@@ -6,7 +6,7 @@ use crate::workbench::{
     PanelId, Playback, effects, file_drop,
     file_manager::FileDrag,
     files,
-    library_transfer::{self, ProjectDrag, Transfer as LibraryTransfer},
+    library_transfer::{self, DragOrigin, ProjectDrag, Transfer as LibraryTransfer},
 };
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
 use blue_host::libraries::LibraryType;
@@ -330,8 +330,8 @@ impl MixerPanel {
             }
         };
         let direct_hover = validate.clone();
-        let project_hover = validate.clone();
-        let project_dispatch = dispatch.clone();
+        let drag_hover = validate.clone();
+        let drag_dispatch = dispatch.clone();
         let file_dispatch = dispatch.clone();
         let file_scope = scope.clone();
         let element = file_drop::on_files(element, cx, move |panel, dragged, window, cx| {
@@ -392,7 +392,7 @@ impl MixerPanel {
             })
             .drag_over::<ProjectDrag>(move |style, drag, window, cx| {
                 if library_transfer::drag_value(drag, cx)
-                    .is_some_and(|value| project_hover(value, window, cx))
+                    .is_some_and(|value| drag_hover(value, window, cx))
                 {
                     style
                         .border_b_2()
@@ -408,7 +408,11 @@ impl MixerPanel {
             )
             .on_drop(cx.listener(move |panel, drag: &ProjectDrag, window, cx| {
                 if let Some(value) = drag.transfer() {
-                    project_dispatch(panel, LibraryPaste::ProjectDrop(value), window, cx);
+                    let source = match drag.origin {
+                        DragOrigin::Project => LibraryPaste::ProjectDrop(value),
+                        DragOrigin::UserLibrary => LibraryPaste::LibraryDrop(value),
+                    };
+                    drag_dispatch(panel, source, window, cx);
                 }
             }))
     }

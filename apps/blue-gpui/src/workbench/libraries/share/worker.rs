@@ -66,7 +66,7 @@ struct Pending {
 }
 
 pub(super) struct Worker {
-    source: Source,
+    pub(super) source: Source,
     slot: Arc<Mutex<Option<Client>>>,
     cancelled: Arc<AtomicBool>,
     background: BackgroundExecutor,

@@ -71,7 +71,8 @@ impl Render for Libraries {
                 this.child(self.recovery_view(error, cx))
             })
             .when_some(
-                self.organization_status()
+                self.copy_status(cx)
+                    .or_else(|| self.organization_status())
                     .or_else(|| self.exchange_status())
                     .map(str::to_owned),
                 |pane, message| {

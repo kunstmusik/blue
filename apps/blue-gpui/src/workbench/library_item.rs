@@ -582,6 +582,17 @@ impl Workbench {
         Some((user.read(cx).source()?, user.clone()))
     }
 
+    pub(super) fn sync_library_transfers(&self, cx: &mut App) {
+        if let Some(panels) = self.library_panels() {
+            let host = self
+                .performance_panel_visible(panels.user_id, cx)
+                .then(|| self.panel_window(panels.user_id, cx));
+            panels
+                .user
+                .update(cx, |user, cx| user.transfer_presentation_changed(host, cx));
+        }
+    }
+
     pub(super) fn retire_closed_libraries(&self, cx: &mut App) {
         let Some(panels) = self.library_panels() else {
             return;
@@ -597,14 +608,32 @@ impl Workbench {
     }
 
     fn present_item(&self, content: Content, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.reveal_item(content, true, window, cx)
+    }
+
+    fn reveal_item(
+        &self,
+        content: Content,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(panels) = self.library_panels() else {
             return false;
         };
         self.show_panel(panels.item_id, window, cx);
         self.in_panel_window(panels.item_id, window, cx, |window, cx| {
-            panels
-                .item
-                .update(cx, |item, cx| item.switch(content, window, cx))
+            panels.item.update(cx, |item, cx| {
+                if !item.switch(content, window, cx) {
+                    return false;
+                }
+                // Async tree previews must not take focus from the tree,
+                // search box or another editor while a read is pending.
+                if focus && let Some(handle) = item.surface_focus(window, cx) {
+                    window.focus(&handle, cx);
+                }
+                true
+            })
         })
         .unwrap_or(false)
     }
@@ -655,7 +684,7 @@ impl Workbench {
                         && panels.user.read(cx).preview_receipt(id, *revision) == Some(receipt)
                     {
                         if request == panels.item.read(cx).request
-                            && owner.present_item(content, window, cx)
+                            && owner.reveal_item(content, false, window, cx)
                         {
                             panels
                                 .user

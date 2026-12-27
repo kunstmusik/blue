@@ -7,7 +7,8 @@ use gpui_kit::*;
 use std::{any::Any, cell::OnceCell, rc::Rc};
 
 type SourceGuard = dyn Fn(&App) -> bool;
-type DragSource = dyn Fn(&Window, &App) -> Option<Transfer>;
+type DragResult = Result<Transfer, &'static str>;
+type DragSource = dyn Fn(&Window, &App) -> DragResult;
 
 #[derive(Clone)]
 pub(super) struct Transfer {
@@ -85,7 +86,7 @@ impl ClipCopy {
 
 /// Every form of the latest copy, under one generation.
 #[derive(Default)]
-struct Clipboard {
+pub(super) struct Clipboard {
     value: Option<Transfer>,
     clip: Option<ClipCopy>,
     generation: u64,
@@ -169,13 +170,21 @@ fn set(value: Option<Transfer>, clip: Option<ClipCopy>, cx: &mut App) {
     });
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DragOrigin {
+    Project,
+    UserLibrary,
+}
+
 /// Kit fixes the type and value of a drag at render. Keep the captured
 /// row as a resolver until its press crosses the native drag threshold.
 pub(super) struct ProjectDrag {
+    pub origin: DragOrigin,
     kind: LibraryType,
     name: String,
     source: Box<DragSource>,
-    resolved: OnceCell<Option<Transfer>>,
+    resolved: OnceCell<DragResult>,
+    escape: OnceCell<Subscription>,
 }
 
 impl ProjectDrag {
@@ -184,11 +193,32 @@ impl ProjectDrag {
         name: String,
         source: impl Fn(&Window, &App) -> Option<Transfer> + 'static,
     ) -> Self {
+        Self::with_origin(DragOrigin::Project, kind, name, move |window, cx| {
+            source(window, cx).ok_or("Drag unavailable")
+        })
+    }
+
+    pub fn from_library(
+        kind: LibraryType,
+        name: String,
+        source: impl Fn(&Window, &App) -> DragResult + 'static,
+    ) -> Self {
+        Self::with_origin(DragOrigin::UserLibrary, kind, name, source)
+    }
+
+    fn with_origin(
+        origin: DragOrigin,
+        kind: LibraryType,
+        name: String,
+        source: impl Fn(&Window, &App) -> DragResult + 'static,
+    ) -> Self {
         Self {
             kind,
             name,
+            origin,
             source: Box::new(source),
             resolved: OnceCell::new(),
+            escape: OnceCell::new(),
         }
     }
 
@@ -198,21 +228,57 @@ impl ProjectDrag {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<DragPreview> {
-        self.resolved.get_or_init(|| {
-            (self.source)(window, cx).filter(|value| value.kind == self.kind && value.valid(cx))
+        // GPUI moves this payload into the active drag at the threshold.
+        // Release or cancellation drops the interceptor with it, regardless
+        // of tree focus or whether the source is in a detached frame.
+        self.escape.get_or_init(|| {
+            let host = window.window_handle();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && window.window_handle() == host
+                    && cx.stop_active_drag(window)
+                {
+                    cx.stop_propagation();
+                }
+            })
         });
-        preview(&self.name, cx)
+        let result = self.resolved.get_or_init(|| {
+            let value = (self.source)(window, cx)?;
+            if value.kind != self.kind || !value.valid(cx) {
+                return Err("Drag unavailable");
+            }
+            Ok(value)
+        });
+        // The gesture never acquires data after it starts, even if a
+        // background read finishes before the mouse is released.
+        preview(
+            match result {
+                Ok(_) => &self.name,
+                Err(reason) => reason,
+            },
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn rejection(&self) -> Option<&'static str> {
+        self.resolved.get()?.as_ref().err().copied()
     }
 
     pub fn transfer(&self) -> Option<Transfer> {
-        self.resolved.get()?.clone()
+        self.resolved.get()?.clone().ok()
     }
 }
 
 pub(super) fn drag_value<'a>(data: &'a dyn Any, cx: &App) -> Option<&'a Transfer> {
-    let transfer = data
-        .downcast_ref::<Transfer>()
-        .or_else(|| data.downcast_ref::<ProjectDrag>()?.resolved.get()?.as_ref())?;
+    let transfer = data.downcast_ref::<Transfer>().or_else(|| {
+        data.downcast_ref::<ProjectDrag>()?
+            .resolved
+            .get()?
+            .as_ref()
+            .ok()
+    })?;
     transfer.valid(cx).then_some(transfer)
 }
 

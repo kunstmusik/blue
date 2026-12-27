@@ -125,7 +125,10 @@ fn explicit_save_and_peer_reload_leave_both_projects_and_the_namesake_alone(
 
     second.update(|window, _| window.activate_window());
     second.run_until_parked();
-    assert!(cx.read(|cx| user.read(cx).preview_current(&target.id, target.revision)));
+    // The peer write retires the old tree receipt immediately, but does
+    // not resolve or discard the independent draft in the mounted editor.
+    assert!(!cx.read(|cx| user.read(cx).preview_current(&target.id, target.revision)));
+    assert!(cx.read(|cx| stale.read(cx).holds(&target.id, cx)));
     click(&mut second, "library-save");
     assert!(!cx.read(|cx| user.read(cx).preview_current(&target.id, target.revision)));
     click(&mut second, "library-item-conflict-cancel");
@@ -402,6 +405,8 @@ fn restoring_the_old_duration_during_save_stays_pending_until_reload(cx: &mut Te
         assert!(item.read(cx).busy);
         // Queue the final field change before the foreground can accept the reply.
         duration.update(cx, |input, cx| input.set_value("4", window, cx));
+        // The saved value is changing, even though the buffer matches its old baseline.
+        assert!(item.read(cx).holds(&node.id, cx));
     });
     view.run_until_parked();
     let saved = client.get_node(&node.id).unwrap();

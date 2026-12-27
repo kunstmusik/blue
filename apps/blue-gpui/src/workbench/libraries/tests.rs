@@ -1,3 +1,5 @@
+mod drag;
+
 use super::{
     Data, InputEvent, ItemPayload, Job, Libraries, LibraryType, Node, NodeKind, Outcome, Preview,
     StoreReset,
@@ -719,7 +721,15 @@ fn delayed_copy_cannot_publish_into_a_reopened_store_with_the_same_revision(
                 this.source().unwrap(),
             ));
             this.revision = Some(3);
-            this.complete_transfer(original, Some(3), &item.id, Some(reservation), result(), cx);
+            this.organization.copying = Some(reservation);
+            this.complete_transfer(
+                original,
+                Some(3),
+                &item.id,
+                super::organization::TransferRead::Copy(reservation),
+                result(),
+                cx,
+            );
             assert!(library_transfer::current(cx).is_none());
             assert!(this.organization.cached(&item).is_none());
 
@@ -727,7 +737,14 @@ fn delayed_copy_cannot_publish_into_a_reopened_store_with_the_same_revision(
             let current = this.store_identity.clone();
             this.running = true;
             this.set_query("elsewhere".into(), cx);
-            this.complete_transfer(current, Some(3), &item.id, Some(reservation), result(), cx);
+            this.complete_transfer(
+                current,
+                Some(3),
+                &item.id,
+                super::organization::TransferRead::Copy(reservation),
+                result(),
+                cx,
+            );
             assert_eq!(library_transfer::current(cx).unwrap().xml, "<udo/>");
         });
     });

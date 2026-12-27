@@ -74,7 +74,9 @@ time. A conflict stops the operation. Changes already saved stay saved.
 decision. **Cancel** on the library prompt keeps the drafts. Save shared
 project definitions in the project file after applying them. Project Save and Undo are independent of these operations. The XML tab shows the saved source.
 
-Copy a stored item and paste it into the corresponding UDO list, Orchestra arrangement, mixer chain or Score layer. You can also drag a loaded row onto the destination. Copy in the other direction to store an independent item. Cut in the user tree moves within that store. For shared SoundObjects, use **F4**. Paste into that panel to create a definition. Paste a definition into Score and choose **Copy Instance** to follow future edits or **Copy Independent** for a separate object. Project-bound dependencies can limit these choices. Saving an edited definition changes the project through Undo history. Save the project to persist it.
+Copy a stored item and paste it into the corresponding UDO list, Orchestra arrangement, mixer chain or Score layer. You can also drag a loaded row onto the destination. If the row is still loading, retry the drag or use Copy. Escape cancels the drag or a pending Copy in the tree. A successful Copy stays independent of later library edits. Selecting a row keeps keyboard focus in the tree. Activate Library Item to edit with the keyboard. Inserting a library effect enables it. Dragging an existing project insert preserves bypass.
+
+Copy in the other direction to store an independent item. Cut in the user tree moves within that store. For shared SoundObjects, use **F4**. Paste into that panel to create a definition. Paste a definition into Score and choose **Copy Instance** to follow future edits or **Copy Independent** for a separate object. Project-bound dependencies can limit these choices. Saving an edited definition changes the project through Undo history. Save the project to persist it.
 
 Libraries share Electron’s `Blue` userData directory. The Rust host opens
 `blue_libraries.sqlite` directly using its native repository and the same

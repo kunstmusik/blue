@@ -252,8 +252,14 @@ impl Libraries {
         // Publication belongs to the pane entity even if its original host is
         // closed. Never cancel a confirmed write on a presentation change.
         if matches!(operation.stage, Stage::Publishing) {
+            let source = self.source();
             cx.spawn(async move |pane, cx| {
                 let outcome = task.await;
+                if let Some(source) = source
+                    && matches!(&outcome, Ok(Outcome::Recovered | Outcome::Imported(_)))
+                {
+                    cx.update(|cx| source.notify_write(cx));
+                }
                 _ = pane.update(cx, |this, cx| {
                     if this.exchange.current.as_ref().is_some_and(|op| {
                         op.serial == serial && matches!(op.stage, Stage::Publishing)

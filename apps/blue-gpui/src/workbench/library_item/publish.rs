@@ -98,6 +98,7 @@ impl Item {
         let request = self.invalidate();
         self.sync_knobs(window, cx);
         cx.notify();
+        let store = source.clone();
         let task = cx.background_executor().spawn(async move {
             if reload {
                 let mut client = source.open(Arc::default())?;
@@ -211,6 +212,14 @@ impl Item {
         let gate = self.save_gate.take();
         Some(cx.spawn(async move |this, cx| {
             let result = task.await;
+            // Publish before checking the originating panel or frame. A closed
+            // editor cannot undo a write already acknowledged by the store.
+            if match &result {
+                Ok(saved) => saved.origin != origin,
+                Err(error) => !reload && is_stale_item_save(error),
+            } {
+                cx.update(|cx| store.notify_write(cx));
+            }
             #[cfg(test)]
             if let Some(gate) = gate {
                 gate.wait().await;
@@ -396,6 +405,7 @@ impl Workbench {
             cx.notify();
         });
         let main = self.main_window;
+        let store = source.clone();
         let job = cx.background_executor().spawn(async move {
             let mut client = source.ok_or(Error::Closed)?.open(Arc::default())?;
             request.execute(&mut client)
@@ -404,6 +414,9 @@ impl Workbench {
             let outcome = job.await;
             let refresh = writing && outcome.is_ok();
             cx.update(move |cx| {
+                if refresh && let Some(store) = store {
+                    store.notify_write(cx);
+                }
                 frames::with_main(&owner, main, cx, |owner, window, cx| {
                     let Some(panels) = owner.library_panels() else {
                         return;
