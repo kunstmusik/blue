@@ -188,6 +188,7 @@ jobs:
           "$fixture_dir/test_live_mixer_audio$executable_suffix"
           # Match the cold automation fixture's CTest profile for the null audio device.
           BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold
+          BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold-racks
           "$fixture_dir/test_orchestra_order$executable_suffix"
           "$fixture_dir/test_orchestra_order$executable_suffix" --pinned
           for scenario in --routing --cold-wide --tail --retirement --cold-expiry --cold-instrument; do

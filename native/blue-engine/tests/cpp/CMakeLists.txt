@@ -611,6 +611,7 @@ add_test(NAME MixerRoutingProtocolTests COMMAND test_mixer_routing_protocol)
 
 add_executable(test_live_mixer_audio
     test_live_mixer_audio.cpp
+    test_live_mixer_rack_audio.cpp
     test_live_mixer_routing_audio.cpp
     test_live_mixer_coincident_audio.cpp
     test_live_mixer_retirement_audio.cpp
@@ -657,6 +658,13 @@ set_tests_properties(LiveMixerRetirementTests PROPERTIES
 )
 add_test(NAME LiveMixerColdBankTests COMMAND test_live_mixer_audio --cold)
 set_tests_properties(LiveMixerColdBankTests PROPERTIES
+    LABELS "integration;requires-csound"
+    ENVIRONMENT "BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 20
+)
+add_test(NAME LiveMixerColdRackTests COMMAND test_live_mixer_audio --cold-racks)
+set_tests_properties(LiveMixerColdRackTests PROPERTIES
     LABELS "integration;requires-csound"
     ENVIRONMENT "BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
     SKIP_RETURN_CODE 77

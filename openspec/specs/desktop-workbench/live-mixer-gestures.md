@@ -61,6 +61,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Delay retirement](../host-execution/evidence.md#phase-301-rapid-undo-during-delay-retirement) has a real Csound witness at 48 kHz for rapid and settled Undo. A fresh processor runs ahead of its fading predecessor, and two independent echoes distinguish the new memory. Desktop timing and capacity use separate checks.
 
+[The native rack test](../host-execution/evidence.md#phase-302-native-processor-capacity-and-recovery) distinguishes physical capacity from logical tokens or compiler budget. After two processor-slot refusals, the same performance returns to sixteen active processors. This fixture does not expand Rust’s supported insert counts.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

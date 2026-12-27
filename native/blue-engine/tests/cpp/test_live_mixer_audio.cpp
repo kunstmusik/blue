@@ -1227,6 +1227,7 @@ void checkRoutingMixerAudio();
 void checkCoincidentRoutingOrchestra();
 void checkRetirementMixerAudio();
 void checkExactExpiryMixerAudio();
+void checkColdRackAudio();
 
 int main(int argc, char **argv) {
   if (!Loader::initialize() || !Loader::scoreHostApi() || !Loader::csoundGetSpout) {
@@ -1242,6 +1243,8 @@ int main(int argc, char **argv) {
       if (!Loader::csoundCompileCSD)
         return 77;
       checkRetirementMixerAudio();
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cold-racks") {
+      checkColdRackAudio();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold") {
       checkColdStockBank({}, nullptr, 0, repeatedStartupMacroCalls());
       checkColdStockBank("#define M_PI #2#\n#define BLUE_UNSAFE_MIXER #(2 + 3)#\n", "--omacro:M_PI=3");

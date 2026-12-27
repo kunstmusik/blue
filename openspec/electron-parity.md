@@ -252,6 +252,8 @@ The [Electron Add SoundObject menu](../packages/blue-app/src/renderer/components
 
 [Rapid delay Undo](specs/host-execution/evidence.md#phase-301-rapid-undo-during-delay-retirement) has block-controlled native audio evidence at 48 kHz, including a cancelled removal and a fresh replacement during the previous instance’s fade. A physical desktop gesture at those offsets remains unverified.
 
+[Stock Opcode capacity](specs/host-execution/evidence.md#phase-302-native-processor-capacity-and-recovery) is verified with a real native compiler and stereo samples at every block. The desktop’s capacity response and the separate reusable instrument bank require their own checks.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
