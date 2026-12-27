@@ -367,6 +367,8 @@ Use the waveform zoom controls or scroll over the waveform to magnify the
 overview. Scroll horizontally or hold Shift while scrolling to pan. These
 controls do not change the Score zoom or the recording.
 
+Click the waveform away from a boundary to place a source cursor. **Left** and **Right** move it one frame while the waveform has focus. For an excerpt or loop, choose **Set Downbeat** or press **D** to move Source In to the cursor. Source Out stays in place. Undo returns to the previous range.
+
 Focus a source boundary in the lower waveform. **Left** and **Right** move that edge by 10 ms, or 1 ms with **Shift**. Use **Option** on macOS or **Alt** on Linux and Windows for one frame of the original recording. Tab moves from In to Out. Each press is one edit. If a replacement is shorter than the saved range, correct Source Out in the fields before trimming on the waveform.
 
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a

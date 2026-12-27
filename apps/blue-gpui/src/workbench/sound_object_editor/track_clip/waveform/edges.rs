@@ -494,6 +494,20 @@ impl SoundObjectEditor {
             return;
         }
         cx.stop_propagation();
+        // Slip owns the press. A stationary click only inspects the source.
+        if drag.handle == Handle::Slip
+            && position.x == drag.pressed_x
+            && plot.bounds.contains(&position)
+            && let Some(track) = &mut self.track_clip
+        {
+            track.cursor_frame = super::cursor::frame_at(
+                position.x,
+                plot.bounds,
+                &plot.visible,
+                plot.rate,
+                plot.duration,
+            );
+        }
         if let Some((_, edit)) = outcome
             && let Some(state) = &self.track_clip
         {

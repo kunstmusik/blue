@@ -57,6 +57,7 @@ pub(super) struct State {
     waveform: Option<WaveformPreview>,
     viewport: waveform::Viewport,
     plot_width: f32,
+    cursor_frame: Option<u64>,
     wave_focus: FocusHandle,
     edge_focus: [FocusHandle; 2],
     arrows: [Option<[Subscription; 2]>; 2],
@@ -141,6 +142,7 @@ impl SoundObjectEditor {
     pub(super) fn reset_waveform_focus(&mut self, cx: &mut Context<Self>) {
         if let Some(track) = &mut self.track_clip {
             track.edge_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+            track.cursor_frame = None;
             track.accepted_range = None;
             track.arrows = [None, None];
         }
@@ -191,7 +193,8 @@ impl SoundObjectEditor {
                     selection,
                     viewport: waveform::Viewport::for_clip(&clip),
                     plot_width: 0.,
-                    wave_focus: cx.focus_handle(),
+                    cursor_frame: None,
+                    wave_focus: cx.focus_handle().tab_stop(true),
                     edge_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                     arrows: [None, None],
                     accepted_range: None,

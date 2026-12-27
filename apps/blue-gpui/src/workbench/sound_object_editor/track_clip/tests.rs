@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui_kit::{Modifiers, TestAppContext, gpui};
 
-fn click(view: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+pub(super) fn click(view: &mut gpui_kit::VisualTestContext, selector: &'static str) {
     let point = view
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"))
@@ -165,6 +165,7 @@ fn selected_track_clip_editor_uses_authorized_waveform_and_rejects_a_stale_previ
         assert!(view.debug_bounds("track-clip-editor").is_some());
         assert!(view.debug_bounds("track-clip-preview").is_some());
         assert_eq!(view.debug_bounds("track-clip-waveform").is_some(), granted);
+        assert_eq!(view.debug_bounds("track-wave-cursor").is_some(), granted);
         assert_eq!(
             view.debug_bounds("track-clip-waveform-status").is_some(),
             !granted
@@ -1030,4 +1031,132 @@ fn track_waveform_boundary_keys_follow_focus_and_reopen_exact_frames(cx: &mut Te
         .key
         .to_opaque_id();
     assert_eq!(document.track_clip_details(&key), Some(moved));
+}
+
+#[gpui::test]
+fn track_waveform_cursor_inspects_before_setting_the_downbeat(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    use gpui_kit::{MouseButton::Left, point, px, size};
+    test_support::init(cx);
+    for legacy_loop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("cursor.blue");
+        let xml = if legacy_loop {
+            TRACK_MEDIA.replace("<looping>false", "<looping>true")
+        } else {
+            include_str!("../../../../../../rust/fixtures/scheduled-track-excerpt.blue")
+                .replace("<fileStart>", "<audioDuration>1</audioDuration><fileStart>")
+        };
+        std::fs::write(&path, xml.replace(">48000<", ">44100<")).unwrap();
+        let source = root.join("source.wav");
+        test_support::write_track_wave(&source, 2000, -1000);
+        let (shell, mut view) = test_support::open(
+            cx,
+            Input::from(ProjectEditor::with_runtime(
+                path.clone(),
+                true,
+                None,
+                Some(root.clone()),
+            )),
+        );
+        view.simulate_resize(size(px(1320.), px(960.)));
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        click(&mut view, "timeline-clip-0-0-0");
+        view.dispatch_action(crate::ShowScoreEditor);
+        view.run_until_parked();
+        view.dispatch_action(crate::ToggleGroupZoom);
+        view.run_until_parked();
+        let panel = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
+        let project = cx.read(|cx| panel.read(cx).project.clone());
+        let snapshot = |cx: &gpui_kit::App| {
+            let project = project.read(cx);
+            let history = project.history().unwrap();
+            let doc = history.document();
+            (
+                doc.track_clip_details(project.selected_track_clip().unwrap())
+                    .unwrap(),
+                doc.revision(),
+                history.dirty(),
+                panel.read(cx).track_clip.as_ref().unwrap().cursor_frame,
+            )
+        };
+        let before = cx.read(snapshot);
+        let plot = view.debug_bounds("track-wave-source").unwrap();
+        let at = |fraction: f32| point(plot.left() + plot.size.width * fraction, plot.center().y);
+        let mods = Modifiers::none();
+        if !legacy_loop {
+            // Out is at 0.628 s. Do not silently clamp a later inspection point.
+            view.simulate_click(at(0.75), mods);
+            view.run_until_parked();
+            assert_eq!(cx.read(snapshot).3, Some(36000));
+            click(&mut view, "track-wave-downbeat");
+            assert_eq!(cx.read(snapshot).1, before.1);
+            view.simulate_mouse_move(at(0.375), None, mods);
+            view.simulate_mouse_down(at(0.375), Left, mods);
+            view.simulate_mouse_move(at(0.25), Left, mods);
+            view.simulate_keystrokes("escape");
+            view.simulate_mouse_up(at(0.25), Left, mods);
+            view.run_until_parked();
+            assert_eq!(cx.read(snapshot).3, Some(36000));
+        }
+        view.simulate_click(at(0.375), mods);
+        view.run_until_parked();
+        assert_eq!(cx.read(snapshot).3, Some(18000));
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        let inspected = cx.read(snapshot);
+        assert_eq!(inspected.3, Some(18001));
+        assert_eq!(inspected.1, before.1);
+        assert!(!inspected.2);
+        if legacy_loop {
+            view.simulate_keystrokes("d");
+            view.run_until_parked();
+        } else {
+            click(&mut view, "track-wave-zoom-in");
+            assert_eq!(cx.read(snapshot).3, Some(18001));
+            click(&mut view, "track-wave-downbeat");
+        }
+        let changed = cx.read(snapshot);
+        assert_eq!(changed.1, before.1 + 1);
+        assert!(changed.2);
+        assert_eq!(changed.3, None);
+        assert_eq!(changed.0.media.source_start_seconds, 18001. / 48000.);
+        assert_eq!(
+            changed.0.media.source_end_seconds,
+            before.0.media.source_end_seconds
+        );
+        assert_eq!(changed.0.start, before.0.start);
+        if legacy_loop {
+            assert_eq!(changed.0.duration, before.0.duration);
+            assert!(changed.0.media.source_end_seconds.is_none());
+        }
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(snapshot).0, before.0);
+        assert!(!cx.read(snapshot).2);
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(snapshot).0, changed.0);
+        view.dispatch_action(crate::SaveProject);
+        view.run_until_parked();
+        let reopened = ProjectEditor::with_runtime(path, true, None, Some(root));
+        let doc = reopened.history().unwrap().document();
+        let id = doc.keyed_score_timeline()[0].layers[0].clips[0]
+            .key
+            .to_opaque_id();
+        assert_eq!(doc.track_clip_details(&id), Some(changed.0));
+
+        // A different recording can arrive at the same path and revision.
+        click(&mut view, "track-wave-source");
+        let inspected = cx.read(snapshot);
+        assert!(inspected.3.is_some());
+        test_support::write_track_wave(&source, 1000, -2000);
+        view.update(|_, cx| project.update(cx, |p, cx| p.reload_waveform("source.wav", cx)));
+        view.run_until_parked();
+        assert_eq!(cx.read(snapshot).3, None);
+        click(&mut view, "track-wave-downbeat");
+        assert_eq!(cx.read(snapshot).1, inspected.1);
+    }
 }

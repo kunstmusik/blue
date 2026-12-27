@@ -1,4 +1,5 @@
 //! A viewport projects the waveform, passage and ruler in source seconds.
+mod cursor;
 mod edges;
 use super::{Selection, SoundObjectEditor, State, WaveformPreview};
 use crate::style::BlueButton;
@@ -314,6 +315,14 @@ pub(super) fn view(
     let visible = viewport.clone();
     let edge_view = visible.clone();
     let rate = source.sample_rate;
+    let target = cursor::Target::new(state, presentation, source.clone());
+    let cursor_bar = target.bar(state, can_edit, cx);
+    let pointer = target.clone();
+    let pointer_bounds = geometry.clone();
+    let cursor_focus = state.wave_focus.clone();
+    let cursor_second = state
+        .cursor_frame
+        .map(|frame| frame as f64 / f64::from(rate));
     let key_targets = edges::key_targets(
         state,
         presentation,
@@ -356,6 +365,19 @@ pub(super) fn view(
                 .min_h_0()
                 .overflow_hidden()
                 .bg(rgb(palette::FIELD_BACKGROUND))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                        if let Some(bounds) = pointer_bounds.get() {
+                            pointer.press(editor, event.position, bounds, window, cx);
+                        }
+                    }),
+                )
+                .on_key_down(
+                    cx.listener(move |editor, event: &KeyDownEvent, window, cx| {
+                        target.key(editor, event, window, cx);
+                    }),
+                )
                 .on_scroll(cx.listener(move |view, e: &ScrollEvent, window, cx| {
                     let Some(bounds) = geometry.get().filter(|bounds| bounds.size.width > px(0.))
                     else {
@@ -443,6 +465,16 @@ pub(super) fn view(
                                 },
                                 window,
                             );
+                            if let Some(second) = cursor_second {
+                                cursor::paint(second, bounds, &visible, window);
+                            }
+                            if cursor_focus.is_focused(window) {
+                                window.paint_quad(outline(
+                                    bounds,
+                                    rgb(palette::FOCUS),
+                                    BorderStyle::Solid,
+                                ));
+                            }
                             if let Some((plot, hitboxes)) = handles {
                                 edges::input(
                                     owner.clone(),
@@ -473,6 +505,7 @@ pub(super) fn view(
                     )
                 }),
         )
+        .child(cursor_bar)
         .when(state.viewport.zoom != 1. && span < duration, |editor| {
             editor.child(
                 div()
