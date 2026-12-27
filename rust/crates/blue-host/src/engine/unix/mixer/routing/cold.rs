@@ -19,14 +19,29 @@ pub(super) fn materialize(
     effect: &EffectProposal,
 ) -> Result<(Vec<Vec<u16>>, bool), DeliveryError> {
     if let Some(rack) = rack {
+        // Match ordinary Master Post replacement without granting a
+        // simultaneous transfer or changing any delay's private memory.
+        let replace_lanes = current == next
+            && graph.strips.last().is_some_and(|master| {
+                master.role == 2
+                    && next.iter().all(|(_, site, before)| {
+                        *site == usize::from(master.slot) * 2 + 1 && *before == 0
+                    })
+            })
+            && chain
+                .owners
+                .iter()
+                .all(|o| o.processor.stateful.is_none() && o.processor.binding.is_none())
+            && rack.processors.iter().all(|p| p.stateful.is_none());
         if rack.processors.len() != next.len()
             || rack.processors.iter().any(|p| {
                 p.binding.is_some()
                     || !next.iter().any(|(key, ..)| *key == p.key)
-                    || chain
-                        .owners
-                        .iter()
-                        .any(|o| o.processor.key == p.key && !o.matches(p))
+                    || !replace_lanes
+                        && chain
+                            .owners
+                            .iter()
+                            .any(|o| o.processor.key == p.key && !o.matches(p))
             })
         {
             return Err(DeliveryError::Unsupported);

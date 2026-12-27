@@ -172,7 +172,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 tap,
                 index: 1,
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::MoveEntryTo {
@@ -189,13 +189,13 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 tap,
                 index: 2,
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::RemoveEntry {
                 target: effect.clone(),
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::RemoveEntry {
@@ -216,7 +216,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 tap,
                 edits: vec![],
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::AddEffect {
@@ -230,7 +230,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
             MixerEdit::DuplicateEffect {
                 target: effect.clone(),
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::PasteEffect {
@@ -239,7 +239,7 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 after: None,
                 effect: transfer,
             },
-            Compiled,
+            MixerStructure,
         ),
         (
             MixerEdit::AddSend {

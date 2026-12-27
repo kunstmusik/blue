@@ -241,3 +241,36 @@ fn unknown_changed_and_excess_inserts_never_displace_the_confirmed_owner_through
     insert(&mut doc, &room, MixerTap::Pre, GAIN);
     assert!(doc.live_mixer_routing_update(&pass).is_err());
 }
+
+#[test]
+fn a_stateless_master_program_can_change_in_place_but_cannot_move_in_that_same_projection() {
+    let mut doc = load(STUDY);
+    let pass = prepare(&doc);
+    let initial = pass.dynamic_owners().unwrap();
+    let master = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+    insert(&mut doc, &master, MixerTap::Post, GAIN);
+    let (_, installed) = resolve(&doc, &pass, &initial);
+    let key = installed.cold_placements()[0].0.clone();
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: key.clone(),
+            edits: vec![definition("aout1 = ain2\naout2 = ain1")],
+        },
+    );
+    let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(!installed.matches_cold_inserts(&candidate));
+    let replaced = candidate.resolve_dynamic(&installed, 256, 1024).unwrap();
+    assert!(replaced.matches_cold_inserts(&candidate));
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: key,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    let mut moved = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(moved.resolve_dynamic(&installed, 256, 1024).is_err());
+    assert!(moved.resolve_dynamic(&replaced, 256, 1024).is_ok());
+}

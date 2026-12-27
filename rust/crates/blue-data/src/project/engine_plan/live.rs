@@ -959,11 +959,16 @@ impl EngineLiveState {
         sends: HashSet<String>,
         levels: HashMap<String, String>,
         pans: HashMap<String, String>,
+        inserts: bool,
     ) -> Self {
         self.dynamic_routes = true;
         self.routed_levels = levels;
         self.routed_pans = pans;
-        self.uncompiled.retain(|entry| !entry.starts_with("send:"));
+        // The route projection validates every non-Master effect before
+        // taking responsibility for its switch. Keep all other diagnostics.
+        self.uncompiled.retain(|entry| {
+            !(entry.starts_with("send:") || inserts && entry.starts_with("effect:"))
+        });
         for switch in self.switches.values_mut() {
             switch.heard = true;
             switch.unheard_sound = None;

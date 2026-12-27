@@ -263,7 +263,8 @@ fn unsupported_shapes_and_unrelated_dependencies_remain_deferred() {
         );
     }
 
-    // Effects added elsewhere wait for the next Play. Master Post stays live.
+    // An insertion reports its routing intent for the dynamic profile.
+    // This fixed profile still accepts only the Master Post processor.
     let mut document = load(PROJECT, "mixer");
     let plan = document.to_realtime_engine_plan().unwrap();
     let startup = document.prepare_live_mixer_startup(&plan).unwrap();
@@ -279,7 +280,10 @@ fn unsupported_shapes_and_unrelated_dependencies_remain_deferred() {
     );
     let nonempty = document.to_realtime_engine_plan().unwrap();
     assert!(document.prepare_live_mixer_startup(&nonempty).is_err());
-    assert_eq!(unrelated.inverse.live_edit(), Some(LiveEdit::Compiled));
+    assert_eq!(
+        unrelated.inverse.live_edit(),
+        Some(LiveEdit::MixerStructure)
+    );
 
     let panning = PROJECT.replace("<mixer>", "<mixer panningEnabled=\"true\">");
     let document = load(&panning, "mixer");

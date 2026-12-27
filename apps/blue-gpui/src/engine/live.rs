@@ -130,6 +130,8 @@ struct Overlay {
 struct Desired {
     dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
     dynamic_pending: bool,
+    // The last ordered barrier that may replace the confirmed inserts.
+    pending_inserts: std::sync::Weak<std::sync::atomic::AtomicU32>,
     /// Only a successful native adoption supersedes an active override.
     dynamic_adoption: Option<u64>,
     /// A deferred edit may refer to another tap even when the parameter
@@ -158,6 +160,10 @@ struct Desired {
     declined_bypasses: mixer::DeclinedBypasses,
     /// A full receipt retires earlier refusals even for already queued edits.
     bypasses_confirmed_at: u32,
+    /// Each queued barrier snapshots the latest prequeue refusal. A
+    /// delivery refusal can arrive after the next barrier is already queued.
+    blocked_cold_inserts: Option<u32>,
+    cold_delivery_refusal: Option<u32>,
     /// Resolve gate direction against the last acknowledged routes, never
     /// against a gate-only candidate's placeholder graph.
     gate_owners: Option<Arc<blue_data::project::LiveMixerRoutingOwners>>,
@@ -414,23 +420,52 @@ impl Live {
             {
                 self.remember_declined_bypass(doc);
             }
+            // A copy made while bypassed has a confirmed placement but no
+            // audible processor against which to check a declined enable.
+            if matches!(
+                kind,
+                LiveEdit::Bypass
+                    | LiveEdit::MixerStructure
+                    | LiveEdit::MixerEffects
+                    | LiveEdit::MixerRouting
+                    | LiveEdit::Compiled
+                    | LiveEdit::Mixed { .. }
+            ) && doc.document_id() == self.plan.document
+                && doc.revision() > self.revision
+                && let Ok(mut desired) = self.queue.desired()
+                && desired.epoch == self.epoch
+                && matches!(desired.mixer, mixer::Mailbox::Active(_))
+                && desired
+                    .gate_owners
+                    .as_ref()
+                    .is_some_and(|o| o.supports_cold_placements())
+            {
+                // An invalid sibling can prevent building the whole image.
+                // Removing it must not silently install the refused edit.
+                desired.fence_unresolved_inserts(doc);
+            }
             self.defer(doc, reason);
         }
         let Ok(mut desired) = self.queue.desired() else {
             return false;
         };
-        // On a successful dynamic bypass commit, commit_mixer queued the
-        // current projection. A previous transfer cannot excuse a refusal.
-        let transferred = result.is_ok()
-            && kind == LiveEdit::Bypass
-            && desired
-                .routed_queued
-                .as_ref()
-                .is_some_and(mixer::Routes::transfers_delay);
-        // A relocation outside the supported routes holds the entire rack,
-        // including subsequent switches on siblings.
+        // Only Post-only racks require an inserted owner to return to
+        // Master. A source insert may have been installed there originally.
         if matches!(kind, LiveEdit::Bypass | LiveEdit::MixerEffects)
-            && !transferred
+            && !desired.gate_owners.as_ref().is_some_and(|owners| {
+                owners.supports_cold_placements()
+                    || owners.warm_placement().is_some_and(|(site, _)| {
+                        desired
+                            .routing
+                            .as_ref()
+                            .is_some_and(|r| site != r.post_site)
+                    })
+            })
+            && !(result.is_ok()
+                && desired
+                    .routed_queued
+                    .as_ref()
+                    .is_some_and(mixer::Routes::placed_inserts))
             && desired
                 .audible_rack
                 .as_ref()
@@ -439,6 +474,9 @@ impl Live {
             desired.notice = Some(format!(
                 "{DEFERRED} Master Post stays unchanged until the moved effect returns or playback restarts."
             ));
+        }
+        if desired.awaiting_transfer && self.plan.compiled_from(doc) {
+            desired.awaiting_transfer = false;
         }
         // Undone back to what was compiled, nothing waits any more.
         // Some deferred notices go on to give their reason.
@@ -507,10 +545,21 @@ impl Live {
     }
 
     fn try_commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
+        // A pending cold Master edit follows the same negotiation as a
+        // source insertion. Keep the ordinary fallback notice on refusal.
+        let pending_insert = kind == LiveEdit::MixerEffects
+            && self.routed.as_ref().is_some_and(|(layout, _)| {
+                doc.live_mixer_routing_update(layout)
+                    .is_ok_and(|c| !c.cold_placements().is_empty())
+            });
         let routing = {
             let mut desired = self.queue.desired()?;
             // These two commands have no ordinary write. Admission will
             // consume the snapshot or retain the existing fallback notice.
+            if desired.awaiting_mixer && pending_insert {
+                drop(desired);
+                return self.try_commit_with_routing(doc, LiveEdit::MixerStructure, None);
+            }
             if desired.awaiting_mixer
                 && matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting)
             {
@@ -605,7 +654,10 @@ impl Live {
                 layout.is_dynamic()
                     && doc
                         .live_mixer_routing_update(layout)
-                        .is_ok_and(|candidate| candidate.warm_transfer().is_some())
+                        .is_ok_and(|candidate| {
+                            candidate.warm_transfer().is_some()
+                                || !candidate.cold_placements().is_empty()
+                        })
             });
         self.refresh_routed(doc, waiting);
         // A step that may also switch gates or Sends needs the route owner.
@@ -659,6 +711,9 @@ impl Live {
         if desired.pending.len() + edits.len() + reserve > 128
             && !merge_values(&mut desired, &mut edits)
         {
+            if republish {
+                desired.fence_unresolved_inserts(doc);
+            }
             return Err("Too many pending live controls.".into());
         }
         let negotiating = desired.awaiting_mixer && transfer && edits.is_empty();

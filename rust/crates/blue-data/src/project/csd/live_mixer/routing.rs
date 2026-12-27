@@ -499,7 +499,8 @@ impl LiveMixerRoutingStartup {
             // This pass owns a separate receipt-driven allocation. Staging
             // the fixed projection here could park freshly created edges or
             // reject every control on a project without initial Subchannels.
-            let qualified = profile.candidate(self, doc, project).is_ok();
+            let candidate = profile.candidate(self, doc, project);
+            let qualified = candidate.is_ok();
             if strict && !qualified {
                 return Err(LiveControlError::BindingChanged);
             }
@@ -534,7 +535,9 @@ impl LiveMixerRoutingStartup {
                     })
                 })
                 .collect();
-            return Ok(state.with_dynamic_routes(sends, levels, pans));
+            let inserts =
+                candidate.is_ok_and(|c| !c.retain_effect() && !c.effect().processors.is_empty());
+            return Ok(state.with_dynamic_routes(sends, levels, pans, inserts));
         }
         let mut staged = self.strips.stage(doc)?;
         if strict {

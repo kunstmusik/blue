@@ -147,9 +147,16 @@ fn held_stereo_score_adopts_new_return_send_copy_and_history_in_one_run() {
 }
 
 fn verify_windows(stereo: &[Vec<f64>; 2], scales: &[f64], step: f64, offset: f64) {
+    verify_stereo_windows(stereo, [scales, scales], step, offset);
+}
+
+fn verify_stereo_windows(stereo: &[Vec<f64>; 2], scales: [&[f64]; 2], step: f64, offset: f64) {
     // Each step spans whole cycles in both lanes. An interrupted oscillator
     // or doubled path can fail the waveform check even at the right pitch.
-    for (signal, hz, input) in [(&stereo[0], 448., 0.16), (&stereo[1], 712., 0.08)] {
+    for (signal, hz, input, scales) in [
+        (&stereo[0], 448., 0.16, scales[0]),
+        (&stereo[1], 712., 0.08, scales[1]),
+    ] {
         let reference = window(signal, offset, 0.125);
         for (i, scale) in scales.iter().copied().enumerate() {
             let samples = window(signal, i as f64 * step + offset, 0.125);
@@ -472,4 +479,5 @@ fn dynamic_return_meters_track_stereo_pcm_clear_removal_and_restore_at_both_scal
     }
 }
 
+mod cold_inserts;
 mod warm_transfers;

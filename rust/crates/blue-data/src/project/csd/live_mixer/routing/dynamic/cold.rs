@@ -40,12 +40,27 @@ impl Image {
             .cold
             .as_ref()
             .ok_or_else(|| error("Missing cold Mixer startup."))?;
+        // The ordinary Master rack permits replacing only stateless lane
+        // programs in place. The host installs a fresh token for each edit.
+        let master = owners.confirmed.graph.strips.last().map(|s| s.slot);
+        let replace_lanes = previous.0.len() == self.0.len()
+            && previous.0.iter().zip(&self.0).all(|(old, new)| {
+                old.processor.key == new.processor.key
+                    && old.processor.stateful.is_none()
+                    && new.processor.stateful.is_none()
+                    && old.strip == new.strip
+                    && old.tap == MixerTap::Post
+                    && new.tap == MixerTap::Post
+                    && strips.get(&new.strip).map(|o| o.slot) == master
+            });
         let mut sites = Vec::with_capacity(self.0.len());
         for insert in &self.0 {
-            if previous.0.iter().any(|old| {
-                old.processor.key == insert.processor.key
-                    && !old.processor.matches_owner(&insert.processor)
-            }) {
+            if !replace_lanes
+                && previous.0.iter().any(|old| {
+                    old.processor.key == insert.processor.key
+                        && !old.processor.matches_owner(&insert.processor)
+                })
+            {
                 return Err(error(
                     "Replay to change an installed Mixer processor definition.",
                 ));
@@ -142,6 +157,17 @@ impl LiveMixerRoutingOwners {
     /// True only for the opt-in, initially empty processor bank.
     pub fn supports_cold_placements(&self) -> bool {
         self.confirmed.cold.is_some()
+    }
+
+    /// Compare authored owners, bypass states and placement on the same pass,
+    /// including disabled inserts which have not claimed any native token.
+    pub fn matches_cold_inserts(&self, candidate: &LiveMixerRoutingCandidate) -> bool {
+        self.supports_cold_placements()
+            && candidate.matches_binding(&self.binding)
+            && candidate
+                .dynamic
+                .as_ref()
+                .is_some_and(|p| p.cold == self.confirmed.cold)
     }
 
     /// Authored key, physical site and number of preceding Sends (including

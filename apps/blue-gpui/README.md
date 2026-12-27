@@ -1439,6 +1439,13 @@ frame. This requires a Blue Engine with qualified live mixer startup. Up to four
 processors qualify. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
+On a supported stereo Score that starts with an empty Mixer effect chain,
+add a two-channel trim to a source before or after a Send. Moving it ahead
+of the Send changes what the Send hears. Duplicate the trim and move the
+copy to a Subchannel to control that path independently. Bypass, remove,
+Undo and Redo follow the selected copy. If Blue declines an edit, the last
+confirmed mix continues. Restore the previous chain or replay the Score.
+
 Try [the live delay study](../../rust/fixtures/live-delay.blue) during Score
 playback. Select the first delay under Master Post, press Alt+Down to move
 it past the gain and try Undo and Redo. Each delay keeps its own echoes.

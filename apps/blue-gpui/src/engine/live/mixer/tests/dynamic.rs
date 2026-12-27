@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::live::{Delivery, Write};
 
-fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> LiveEdit {
+pub(super) fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> LiveEdit {
     let action = ProjectOperation::Mixer(doc.mixer_patch(edit));
     doc.submit(action)
         .unwrap()
@@ -12,7 +12,7 @@ fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> LiveEdit {
         .unwrap()
 }
 
-fn start() -> (ProjectDocument, Live, MixerStartup) {
+pub(super) fn start() -> (ProjectDocument, Live, MixerStartup) {
     let fixture = include_str!("../../../../../../../rust/fixtures/live-terminal-return.blue");
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(fixture, "dynamic.blue", "dynamic").ok);

@@ -22,6 +22,7 @@ pub(super) struct Routes {
     // Authored site and Send offset. A placement-only edit can leave
     // the graph, processor list and all switches unchanged.
     transfer: Option<(usize, usize)>,
+    cold: Vec<(String, usize, usize)>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -34,8 +35,8 @@ pub(super) struct Routes {
 pub(super) type Rack = Result<LiveMixerCandidate, (String, Vec<(String, bool)>)>;
 
 impl Routes {
-    pub(super) fn transfers_delay(&self) -> bool {
-        self.transfer.is_some()
+    pub(super) fn placed_inserts(&self) -> bool {
+        self.transfer.is_some() || !self.cold.is_empty()
     }
 
     // The model still classifies removing a bus as a structural edit.
@@ -60,6 +61,7 @@ pub(super) fn routes(
     // the model last projected a different rack before rejection.
     Some(Routes {
         transfer: candidate.warm_transfer(),
+        cold: candidate.cold_placements(),
         dynamic_keys: candidate.is_dynamic().then(|| {
             let mut keys = Vec::new();
             for strip in doc.mixer_snapshot().channels {
@@ -89,7 +91,7 @@ pub(super) fn routes(
 /// Reading just the authored Master chain would record a removal here.
 pub(super) fn queued_rack(queue: &Queue, doc: &ProjectDocument, routes: Option<&Routes>) -> Rack {
     match routes
-        .filter(|r| r.transfer.is_some())
+        .filter(|r| r.placed_inserts())
         .and_then(|r| r.rack.as_ref())
     {
         Some(rack) => Ok(rack.clone()),
@@ -126,6 +128,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
     };
     a.dynamic_keys == b.dynamic_keys
         && a.transfer == b.transfer
+        && a.cold == b.cold
         && a.parked == b.parked
         && a.return_decision.is_some() == b.return_decision.is_some()
         && a.pinned_taps == b.pinned_taps
@@ -246,7 +249,17 @@ impl MixerStartup {
             Err(_) => return Ok(None),
         };
         let routed = if dynamic_layout(doc, Some(&fixed)) {
-            doc.prepare_dynamic_mixer_routing(plan)
+            if fixed.initial().processors.is_empty() {
+                doc.prepare_cold_mixer_routing(plan).or_else(|error| {
+                    if error.is_live_state_unavailable() {
+                        Err(error)
+                    } else {
+                        doc.prepare_dynamic_mixer_routing(plan)
+                    }
+                })
+            } else {
+                doc.prepare_dynamic_mixer_routing(plan)
+            }
         } else {
             doc.prepare_live_mixer_routing(plan)
         };
@@ -333,6 +346,7 @@ pub(super) struct RoutingUpdate {
     // Freeze the refusal in force at this barrier. A later invalid toggle
     // cannot release an earlier edit still awaiting delivery.
     declined_bypasses: DeclinedBypasses,
+    cold_refusal: Option<u32>,
     decision: Option<Box<LiveMixerRoutingCandidate>>,
     pub(super) block_open: bool,
     layout: Arc<LiveMixerRoutingStartup>,
@@ -343,6 +357,27 @@ pub(super) struct RoutingUpdate {
 }
 
 impl super::Desired {
+    fn unresolved_inserts(&self, doc: &ProjectDocument) -> bool {
+        self.pending_inserts.upgrade().is_some()
+            || self
+                .routing
+                .as_ref()
+                .zip(self.gate_owners.as_ref())
+                .is_some_and(|(layout, owners)| {
+                    owners.supports_cold_placements()
+                        && !doc
+                            .live_mixer_routing_gates(layout)
+                            .is_ok_and(|proposal| owners.matches_cold_inserts(&proposal))
+                })
+    }
+
+    pub(super) fn fence_unresolved_inserts(&mut self, doc: &ProjectDocument) {
+        if self.unresolved_inserts(doc) {
+            self.blocked_cold_inserts = Some(doc.revision());
+            self.routed_queued = None;
+        }
+    }
+
     /// Publish a whole step's routes, gates and Sends once the route owner is
     /// admitted. A step that changes none of them publishes nothing, so that
     /// it can neither be refused nor end the pass.
@@ -357,6 +392,7 @@ impl super::Desired {
             return Err("This pass cannot change the live mixer.".into());
         }
         if layout.is_dynamic() && next.is_none() {
+            self.fence_unresolved_inserts(doc);
             // A folded preparation edit can contain both an unsupported
             // assignment and a switch for an existing audible channel.
             self.notice = Some(super::DEFERRED.into());
@@ -444,6 +480,7 @@ impl super::Desired {
             }
         }
         if !replace && self.pending.len() >= 128 {
+            self.fence_unresolved_inserts(&document);
             return Err("Too many pending live controls.".into());
         }
         if barrier {
@@ -454,8 +491,19 @@ impl super::Desired {
         fence.store(document.revision(), Ordering::Release);
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
         self.dynamic_pending |= layout.is_dynamic();
+        // Dynamic barriers each own their fence through delivery. A queued
+        // restoration can change inserts after an earlier move succeeds,
+        // even if it matches today's receipt. Gate-only barriers cannot.
+        if layout.is_dynamic()
+            && barrier
+            && !decision.as_ref().is_some_and(|c| c.gates_only())
+            && self.unresolved_inserts(&document)
+        {
+            self.pending_inserts = Arc::downgrade(&fence);
+        }
         let update = Pending::Routing(RoutingUpdate {
             declined_bypasses: self.declined_bypasses.clone(),
+            cold_refusal: self.blocked_cold_inserts,
             decision,
             block_open: false,
             layout,
@@ -737,6 +785,8 @@ impl Queue {
         state.declined_bypasses = Default::default();
         state.bypasses_confirmed_at = 0;
         state.blocked_warm_switch = false;
+        state.blocked_cold_inserts = None;
+        state.cold_delivery_refusal = None;
         state.confirmed_mutes = route.strip_mutes().to_vec();
         state.return_transferred = false;
         state.routed_queued = match &unadmitted {
@@ -744,6 +794,7 @@ impl Queue {
             None => Some(Routes {
                 dynamic_keys: route.is_dynamic().then(Vec::new),
                 transfer: None,
+                cold: Vec::new(),
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -774,6 +825,7 @@ impl Queue {
                 };
                 let update = RoutingUpdate {
                     declined_bypasses: state.declined_bypasses.clone(),
+                    cold_refusal: state.blocked_cold_inserts,
                     decision: Some(Box::new(switch)),
                     block_open: false,
                     layout: route.clone(),
@@ -788,6 +840,7 @@ impl Queue {
         }
         if let Some(document) = unadmitted {
             let decision = if route.is_dynamic() && state.routed_queued.is_none() {
+                state.fence_unresolved_inserts(&document);
                 state.notice = Some(super::DEFERRED.into());
                 let Ok(switch) = document.live_mixer_routing_gates(route) else {
                     return;
@@ -959,6 +1012,7 @@ impl Queue {
         self.delivery_check()?;
         let RoutingUpdate {
             declined_bypasses,
+            cold_refusal,
             decision,
             layout,
             document,
@@ -991,6 +1045,15 @@ impl Queue {
         // safety mute will be sent. Record the attempted switch before
         // discarding the rest of that image. A pure gate has no such intent.
         let mut deferred_switch = false;
+        // Check the complete image before a failed attenuation reduces
+        // it to a gate-only request. Pure switches never offer inserts.
+        let cold_change = owners.as_ref().is_some_and(|o| {
+            o.supports_cold_placements()
+                && candidate
+                    .as_ref()
+                    .is_ok_and(|c| !c.gates_only() && !o.matches_cold_inserts(c))
+        });
+        let mut deferred_cold = false;
         if block_open && layout.is_dynamic() {
             if owners.as_ref().and_then(|o| o.warm_placement()).is_some()
                 && let Ok(proposal) = &candidate
@@ -1019,6 +1082,7 @@ impl Queue {
                 }
             }
             if gate {
+                deferred_cold = cold_change;
                 candidate = self.compiled(document.live_mixer_routing_gates(&layout));
             }
         }
@@ -1095,6 +1159,20 @@ impl Queue {
                     {
                         return Err(DeliveryError::Rejected(
                             "Restore the declined effect bypass before applying further edits."
+                                .into(),
+                        ));
+                    }
+                    // UI refusals after this barrier belong to future edits.
+                    // Worker refusals before it may postdate its enqueue.
+                    if [cold_refusal, state.cold_delivery_refusal]
+                        .into_iter()
+                        .flatten()
+                        .any(|at| revision > at && at >= state.bypasses_confirmed_at)
+                        && !gates_only
+                        && (cold_change || state.gate_owners.is_none())
+                    {
+                        return Err(DeliveryError::Rejected(
+                            "Restore the confirmed Mixer inserts before applying further edits."
                                 .into(),
                         ));
                     }
@@ -1182,6 +1260,19 @@ impl Queue {
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
         }
+        if (deferred_cold || cold_change && outcome.is_err())
+            && desired.load(Ordering::Acquire) == revision
+        {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.epoch == epoch
+                && state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|route| Arc::ptr_eq(route, &layout))
+            {
+                state.cold_delivery_refusal = Some(revision);
+            }
+        }
         if layout.is_dynamic() && outcome.is_ok() {
             let mut state = self.desired().map_err(delivery_failure)?;
             // A successful no-op also confirms the switches on the
@@ -1211,6 +1302,10 @@ impl Queue {
                                 .retain(|_, (at, _)| *at >= revision);
                         }
                         state.blocked_warm_switch = false;
+                        if state.blocked_cold_inserts.is_some_and(|at| revision > at) {
+                            state.blocked_cold_inserts = None;
+                        }
+                        state.cold_delivery_refusal = None;
                     }
                 }
             }
@@ -1228,8 +1323,10 @@ impl Queue {
                 ),
             )));
         }
-        if (deferred_switch || deferred_definition) && outcome.is_ok() {
-            let detail = if deferred_switch {
+        if (deferred_cold || deferred_switch || deferred_definition) && outcome.is_ok() {
+            let detail = if deferred_cold {
+                "The previous Mixer inserts are still in use."
+            } else if deferred_switch {
                 "The previous delay bypass setting is still in use."
             } else {
                 "The previous Master Post effect definition is still in use."
@@ -1331,6 +1428,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    mod cold_inserts;
     mod dynamic;
     mod gain_automation;
     mod return_removal;
@@ -5367,6 +5465,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                                 let before = Routes {
                                     dynamic_keys: None,
                                     transfer: None,
+                                    cold: Vec::new(),
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],
@@ -5377,6 +5476,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                                 let after = Routes {
                                     dynamic_keys: None,
                                     transfer: None,
+                                    cold: Vec::new(),
                                     parked: false,
                                     return_decision: None,
                                     pinned_taps: vec![],

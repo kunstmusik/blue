@@ -213,33 +213,21 @@ impl UndoOperation {
                 MixerEdit::RenameSubchannel { .. } | MixerEdit::RenameGroup { .. } => {
                     Some(LiveEdit::Stored)
                 }
-                MixerEdit::MoveEntry { target, .. }
-                | MixerEdit::MoveEntryTo { target, .. }
-                | MixerEdit::RemoveEntry { target }
-                    if mixer_send(document, target) =>
-                {
-                    Some(LiveEdit::MixerStructure)
-                }
+                // These are placement intents. Only a qualified dynamic
+                // pass may apply them. Preserve the class through Undo and
+                // Redo even when the source or destination no longer exists.
                 MixerEdit::AddSubchannel {}
                 | MixerEdit::RemoveSubchannel { .. }
                 | MixerEdit::AddSend { .. }
                 | MixerEdit::MoveSend { .. }
                 | MixerEdit::DuplicateSend { .. }
-                | MixerEdit::PasteSend { .. } => Some(LiveEdit::MixerStructure),
-                // Classify the move independently of a running pass. Its
-                // startup owner and the delivery receipt must still agree.
-                MixerEdit::MoveEntry { target, .. } | MixerEdit::MoveEntryTo { target, .. }
-                    if delay_move(document, target) =>
-                {
-                    Some(LiveEdit::MixerStructure)
-                }
-                // Other effect sites keep their compiled definitions.
-                MixerEdit::MoveEntry { .. }
+                | MixerEdit::PasteSend { .. }
+                | MixerEdit::MoveEntry { .. }
                 | MixerEdit::MoveEntryTo { .. }
                 | MixerEdit::RemoveEntry { .. }
                 | MixerEdit::AddEffect { .. }
                 | MixerEdit::DuplicateEffect { .. }
-                | MixerEdit::PasteEffect { .. } => Some(LiveEdit::Compiled),
+                | MixerEdit::PasteEffect { .. } => Some(LiveEdit::MixerStructure),
             },
             Self::Layer {
                 target,
@@ -555,25 +543,6 @@ fn single_send_move(
             chains[0].len() + chains[1].len() == 1
                 && matches!(chains[location.tap.slot()].first(), Some(Entry::Send(_)))
         })
-}
-
-fn delay_move(document: &ProjectDocument, target: &str) -> bool {
-    let Ok((_, at)) = document.resolve_mixer_entry(target) else {
-        return false;
-    };
-    document.project().is_some_and(|project| {
-        project
-            .mixer
-            .channels()
-            .find(|(slot, _)| *slot == at.channel)
-            .is_some_and(|(_, channel)| {
-                matches!(
-                    channel.chains[at.tap.slot()].get(at.index),
-                    Some(Entry::Effect(effect)) if effect.enabled
-                        && crate::project::LiveMixerDelay::qualify(project, effect).is_some()
-                )
-            })
-    })
 }
 
 fn mixer_send(document: &ProjectDocument, target: &str) -> bool {
