@@ -259,3 +259,242 @@ fn score_first_preserves_duration_substitutions_in_both_global_scores() {
         assert!(!ordinary.can_share_mixer_with_launcher(&doc, &plan));
     }
 }
+
+mod route_curves {
+    use super::*;
+    use blue_data::project::{
+        AutomationEdit, DynamicMixerKind, DynamicMixerTarget, LiveControlError,
+        LiveMixerRoutingStartup, MixerEdit, MixerTap, ProjectChange, ProjectOperation,
+    };
+
+    fn study() -> ProjectDocument {
+        let xml = score_and_clips()
+            .replacen(
+                "<score>",
+                r#"<score>
+            <soundObject type="blue.soundObject.PolyObject">
+                <startTime>0</startTime><subjectiveDuration>6</subjectiveDuration>
+                <name>Automation</name><timeBehavior>2</timeBehavior>
+                <soundLayer name="Lines"/>
+            </soundObject>"#,
+                1,
+            )
+            .replace(
+                "</blueData>",
+                "<renderStartTime>1</renderStartTime><renderEndTime>3</renderEndTime></blueData>",
+            );
+        load(&xml)
+    }
+
+    fn mix(doc: &mut ProjectDocument, edit: MixerEdit) {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+    }
+
+    fn edit(doc: &mut ProjectDocument, edit: AutomationEdit) -> ProjectChange {
+        let layer = doc
+            .automation_snapshot()
+            .layers
+            .into_iter()
+            .find(|layer| !layer.track)
+            .unwrap()
+            .id;
+        doc.submit(ProjectOperation::Automation(
+            doc.automation_patch(layer, edit),
+        ))
+        .unwrap()
+        .unwrap()
+    }
+
+    fn expand(
+        doc: &mut ProjectDocument,
+        startup: &LiveMixerRoutingStartup,
+    ) -> (DynamicMixerTarget, DynamicMixerTarget) {
+        mix(doc, MixerEdit::AddSubchannel {});
+        let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+        mix(
+            doc,
+            MixerEdit::SetChannelLevel {
+                target: room.id.clone(),
+                level: -12.,
+            },
+        );
+        mix(
+            doc,
+            MixerEdit::AddSend {
+                channel: source.id,
+                tap: MixerTap::Post,
+                destination: room.id,
+            },
+        );
+        let owners = doc
+            .live_mixer_routing_update(startup)
+            .unwrap()
+            .resolve_dynamic(&startup.dynamic_owners().unwrap(), 8, 8)
+            .unwrap();
+        let get = |kind| {
+            owners
+                .controls()
+                .iter()
+                .find(|t| t.kind == kind)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(owners.controls().len(), 2);
+        (get(DynamicMixerKind::Send), get(DynamicMixerKind::Level))
+    }
+
+    fn assign(doc: &mut ProjectDocument, target: &DynamicMixerTarget) -> ProjectChange {
+        edit(
+            doc,
+            AutomationEdit::Assign {
+                owner: target.owner.clone(),
+                id: target.parameter_id.clone(),
+                enable: true,
+            },
+        )
+    }
+
+    #[test]
+    fn shared_project_beats_are_not_trimmed_or_converted_to_seconds() {
+        let mut doc = study();
+        let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+        let shared = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+        let pass = doc.to_realtime_engine_plan().unwrap();
+        let ordinary = doc.prepare_dynamic_mixer_routing(&pass).unwrap();
+        let (send, level) = expand(&mut doc, &shared);
+        let ordinary_owners = doc
+            .live_mixer_routing_update(&ordinary)
+            .unwrap()
+            .resolve_dynamic(&ordinary.dynamic_owners().unwrap(), 8, 8)
+            .unwrap();
+        assert_eq!(score.start_beat, 1.);
+        for (target, end) in [(&send, 0.), (&level, 0.)] {
+            assert!(ordinary_owners.controls().contains(target));
+            let before = shared.installed_controls(&plan, &doc).unwrap();
+            assign(&mut doc, target);
+            let hold = shared.installed_controls(&plan, &doc).unwrap();
+            let constant = before
+                .dynamic_automation_to(&hold, target)
+                .unwrap()
+                .unwrap();
+            assert_eq!(constant.points, [(0., target.amount), (1., target.amount)]);
+            assert!(!hold.dynamic_preview(&target.owner, &target.parameter_id, target.amount));
+            let prior = ordinary.installed_controls(&pass, &doc).unwrap();
+            let change = edit(
+                &mut doc,
+                AutomationEdit::InsertPoint {
+                    owner: target.owner.clone(),
+                    id: target.parameter_id.clone(),
+                    index: 1,
+                    time: 4.,
+                    value: end,
+                },
+            );
+            let moving = shared.installed_controls(&plan, &doc).unwrap();
+            let curve = hold
+                .dynamic_automation_to(&moving, target)
+                .unwrap()
+                .unwrap();
+            assert_eq!(curve.points, [(0., target.amount), (4., end)]);
+            assert_eq!(moving.enabled_dynamic_automation(target).unwrap(), curve);
+            let elapsed = ordinary.installed_controls(&pass, &doc).unwrap();
+            assert_eq!(
+                prior
+                    .dynamic_automation_to(&elapsed, target)
+                    .unwrap()
+                    .unwrap()
+                    .points,
+                [(0., target.amount * 0.75), (0.75, end)]
+            );
+            assert!(doc.live_mixer_routing_update(&shared).is_err());
+            assert!(
+                doc.live_mixer_routing_with_automation(&shared, &plan)
+                    .is_err()
+            );
+            assert!(shared.live_state(&plan, &doc).is_err());
+            let redo = doc.replay(&change.inverse).unwrap();
+            let undone = shared.installed_controls(&plan, &doc).unwrap();
+            assert_eq!(
+                moving.dynamic_automation_to(&undone, target).unwrap(),
+                Some(constant)
+            );
+            doc.replay(&redo.inverse).unwrap();
+            let restored = shared.installed_controls(&plan, &doc).unwrap();
+            assert_eq!(
+                undone.dynamic_automation_to(&restored, target).unwrap(),
+                Some(curve)
+            );
+        }
+        let both = shared.installed_controls(&plan, &doc).unwrap();
+        edit(
+            &mut doc,
+            AutomationEdit::Remove {
+                owner: send.owner.clone(),
+                id: send.parameter_id.clone(),
+            },
+        );
+        let released = shared.installed_controls(&plan, &doc).unwrap();
+        assert_eq!(both.dynamic_automation_to(&released, &send).unwrap(), None);
+        assert!(released.dynamic_preview(&send.owner, &send.parameter_id, 0.5));
+        assert!(released.enabled_dynamic_automation(&level).is_ok());
+    }
+
+    #[test]
+    fn shared_controls_require_a_live_eligible_owner_on_the_same_launcher_binding() {
+        let mut doc = study();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let shared = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+        let other = doc
+            .prepare_shared_cold_mixer_routing(&score, &plan)
+            .unwrap();
+        let (send, _) = expand(&mut doc, &shared);
+        let before = shared.installed_controls(&plan, &doc).unwrap();
+        let unbound = plan.running_state(&doc).unwrap();
+        assign(&mut doc, &send);
+        let after = shared.installed_controls(&plan, &doc).unwrap();
+        let foreign = other.installed_controls(&plan, &doc).unwrap();
+        assert_eq!(
+            before.dynamic_automation_to(&foreign, &send),
+            Err(LiveControlError::StaleDocument)
+        );
+        assert!(unbound.dynamic_automation_to(&after, &send).is_err());
+        for wrong in [
+            DynamicMixerTarget {
+                kind: DynamicMixerKind::Pan,
+                ..send.clone()
+            },
+            DynamicMixerTarget {
+                incarnation: 1,
+                ..send.clone()
+            },
+            DynamicMixerTarget {
+                amount: 0.375,
+                ..send.clone()
+            },
+            DynamicMixerTarget {
+                owner: "other".into(),
+                ..send.clone()
+            },
+        ] {
+            assert!(before.dynamic_automation_to(&after, &wrong).is_err());
+        }
+        let mut incompatible = doc.clone();
+        mix(
+            &mut incompatible,
+            MixerEdit::SetPanningEnabled { enabled: true },
+        );
+        mix(
+            &mut doc,
+            MixerEdit::SetEntryEnabled {
+                target: send.owner.clone(),
+                enabled: false,
+            },
+        );
+        for changed in [&incompatible, &doc] {
+            let rejected = shared.installed_controls(&plan, changed).unwrap();
+            assert!(before.dynamic_automation_to(&rejected, &send).is_err());
+        }
+    }
+}

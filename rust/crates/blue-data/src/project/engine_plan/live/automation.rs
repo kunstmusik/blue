@@ -48,8 +48,18 @@ pub(super) struct AutomationProjection {
     range: (f64, f64),
     /// A live input pass has no transport to drive a definition.
     live_only: bool,
+    // A launcher remains parked for ordinary automation. Only the installed
+    // dynamic Mixer controls of a verified shared pass use project beats.
+    shared_routes: Option<SharedRoutes>,
     /// By owner and parameter, since a public ID may resemble a private one.
     bindings: HashMap<(String, String), Binding>,
+}
+
+#[derive(Clone, Debug)]
+struct SharedRoutes {
+    binding: Arc<()>,
+    startup_strips: usize,
+    startup_sends: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +98,7 @@ impl AutomationProjection {
             clock: plan.clock.clone(),
             range: (plan.render_start, plan.render_end),
             live_only: plan.live_only,
+            shared_routes: None,
             bindings: HashMap::new(),
         }
     }
@@ -179,24 +190,19 @@ impl EngineLiveState {
     /// A changed amount in a preview-only route image must not ride a later
     /// graph publication, even after the last automation owner goes away.
     pub fn deferred_dynamic_manual_to(&self, after: &Self) -> bool {
-        matches!(
-            after.dynamic_routes,
-            DynamicRoutes::Ordinary {
-                publishable: false,
-                ..
-            }
-        ) && matched(self, after).any(|(old, p)| {
-            old.manual.unwrap_or(old.fixed) != p.manual.unwrap_or(p.fixed)
-                && (after.routed_levels.get(&p.owner) == Some(&p.id)
-                    || after
-                        .routed_pans
-                        .get(&p.owner)
-                        .is_some_and(|ids| ids.contains(&p.id))
-                    || after
-                        .routed_sends
-                        .as_ref()
-                        .is_some_and(|sends| sends.contains(&p.owner)))
-        })
+        after.dynamic_routes.preview_only()
+            && matched(self, after).any(|(old, p)| {
+                old.manual.unwrap_or(old.fixed) != p.manual.unwrap_or(p.fixed)
+                    && (after.routed_levels.get(&p.owner) == Some(&p.id)
+                        || after
+                            .routed_pans
+                            .get(&p.owner)
+                            .is_some_and(|ids| ids.contains(&p.id))
+                        || after
+                            .routed_sends
+                            .as_ref()
+                            .is_some_and(|sends| sends.contains(&p.owner)))
+            })
     }
 
     /// Include every touched owner even if another member of the same
@@ -255,6 +261,19 @@ impl EngineLiveState {
         })
     }
 
+    pub(in crate::project) fn bind_shared_route_clock(
+        &mut self,
+        binding: Arc<()>,
+        startup_strips: usize,
+        startup_sends: usize,
+    ) {
+        self.automation.shared_routes = Some(SharedRoutes {
+            binding,
+            startup_strips,
+            startup_sends,
+        });
+    }
+
     pub(in crate::project) fn can_automate_route(
         &self,
         kind: DynamicMixerKind,
@@ -262,13 +281,15 @@ impl EngineLiveState {
         id: &str,
         amount: f64,
     ) -> bool {
-        !self.automation.live_only
+        (!self.automation.live_only
+            || self.automation.shared_routes.is_some() && kind != DynamicMixerKind::Pan)
             && self
                 .route_parameter(kind, owner, id, amount)
                 .is_some_and(|p| p.enabled)
     }
 
-    /// Project one changed dynamic control on the original Score clock. The caller must
+    /// Project one changed dynamic control in elapsed seconds for ordinary
+    /// playback or project beats for shared Score and Clips. The caller must
     /// supply the confirmed target and verify the receipt again on delivery.
     /// Resolution is continuous (-1). None hands back the confirmed amount.
     pub fn dynamic_automation_to(
@@ -292,18 +313,21 @@ impl EngineLiveState {
     }
 
     fn supports_route(&self, target: &DynamicMixerTarget) -> bool {
-        let DynamicRoutes::Ordinary {
-            startup_strips,
-            startup_sends,
-            ..
-        } = self.dynamic_routes
-        else {
-            return false;
+        let (strips, sends) = match (self.dynamic_routes, &self.automation.shared_routes) {
+            (
+                DynamicRoutes::Ordinary {
+                    startup_strips,
+                    startup_sends,
+                    ..
+                },
+                None,
+            ) if !self.automation.live_only => (startup_strips, startup_sends),
+            (DynamicRoutes::Shared { .. }, Some(clock)) if target.kind != DynamicMixerKind::Pan => {
+                (clock.startup_strips, clock.startup_sends)
+            }
+            _ => return false,
         };
-        if self.automation.live_only
-            || !target.is_new_control(startup_strips, startup_sends)
-            || !target.accepts(target.amount)
-        {
+        if !target.is_new_control(strips, sends) || !target.accepts(target.amount) {
             return false;
         }
         match target.kind {
@@ -349,6 +373,15 @@ impl EngineLiveState {
         retained: bool,
     ) -> Result<Option<EngineAutomation>, LiveControlError> {
         self.check_successor(after)?;
+        if let Some(clock) = &after.automation.shared_routes
+            && !self
+                .automation
+                .shared_routes
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(&old.binding, &clock.binding))
+        {
+            return Err(LiveControlError::StaleDocument);
+        }
         if !after.supports_route(target) || (!retained && !self.supports_route(target)) {
             return Err(LiveControlError::UnqualifiedAutomation);
         }
@@ -397,6 +430,37 @@ impl EngineLiveState {
         &self,
         current: &AutomationParameter,
     ) -> Result<EngineAutomation, LiveControlError> {
+        if self.automation.shared_routes.is_some() {
+            // The native shared writer evaluates the project beat, even while
+            // parked. Never trim at render start or apply the Score tempo twice.
+            let points = &current.points;
+            if points.first().is_none_or(|p| p.0 != 0.)
+                || points.iter().any(|&(beat, value)| {
+                    !beat.is_finite() || !(current.min..=current.max).contains(&value)
+                })
+                || points.windows(2).any(|pair| pair[0].0 > pair[1].0)
+            {
+                return Err(LiveControlError::InvalidValue);
+            }
+            if let [(_, value)] = points.as_slice() {
+                return Ok(EngineAutomation {
+                    curve: EngineCurve::Linear,
+                    points: vec![(0., *value), (1., *value)],
+                });
+            }
+            let curve =
+                EngineCurve::from_name(&current.curve).ok_or(LiveControlError::BindingChanged)?;
+            for pair in points.windows(2) {
+                if pair[0].0 < pair[1].0 {
+                    super::super::interpolate(curve, pair[0], pair[1], pair[0].0)
+                        .map_err(LiveControlError::AutomationProjection)?;
+                }
+            }
+            return Ok(EngineAutomation {
+                curve,
+                points: points.clone(),
+            });
+        }
         let next = self.automation.project(current)?;
         // A single point or a curve ending before the pass is still owned.
         // The route protocol needs a definition even for a constant hold.

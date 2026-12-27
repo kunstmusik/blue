@@ -552,10 +552,19 @@ impl LiveMixerRoutingStartup {
             if profile.panning {
                 plan.bind_ordinary_panners(&mut state);
             }
+            // validate_controls checked the private launcher catalog. Bind only
+            // the dry shared routing companion to its project-beat clock.
+            if self.shared && plan.shared_mixer.is_some() {
+                state.bind_shared_route_clock(
+                    self.binding.0.clone(),
+                    self.strips.strip_keys.len(),
+                    self.send_owners.len(),
+                );
+            }
             let publishable = candidate.is_ok() || retain;
             let candidate = match candidate {
                 Ok(c) => Some(c),
-                Err(_) if plan.shared_mixer.is_none() => {
+                Err(_) if self.shared || plan.shared_mixer.is_none() => {
                     profile.automated_candidate(self, doc, project, &state)
                 }
                 Err(_) => None,

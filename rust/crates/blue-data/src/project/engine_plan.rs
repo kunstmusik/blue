@@ -360,7 +360,8 @@ pub enum EngineControlPolicy {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EngineAutomation {
     pub curve: EngineCurve,
-    /// Stable ordered (pass-relative elapsed seconds, value) pairs.
+    /// Ordered (time, value) pairs. Time is elapsed seconds on an ordinary
+    /// pass and authored project beats on a shared Mixer route.
     pub points: Vec<(f64, f64)>,
 }
 
