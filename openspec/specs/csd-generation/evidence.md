@@ -441,3 +441,9 @@ Covered fixed and routed admission, same-name entries, bypass and undo, rejected
 ## Phase 256b2 Fixed Master Pre gain
 
 [The model tests](../../../rust/crates/blue-data/tests/live_mixer.rs) qualify one compiled Master Pre gain with a verified manual writer, the original enabled gate and direct stereo lane processing. Compiling a fixed Post rack preserves the Pre span, original plan and disk output. A missing or misaddressed control, incompatible gate or layout, automation or a moved processor does not authorize a second writer. A routed companion cannot admit a Pre insert because it replaces the stock gate declarations. See [native refusal and measured levels](../host-execution/evidence.md#phase-256b2-fixed-master-pre-gain).
+
+## Phase 256c Paired source Pre Sends
+
+[Electron's live plan](../../../packages/blue-data/src/mixer/live-mixer-plan.ts) retains separate ordered tap locations. The [parallel case](../../../rust/parity/mixer52.mjs) checks source Pre to Room and Delay, source Post to Room and a disabled return Send to Master. Native Rust, Node WASM and Chromium WASM compared stock generation with TypeScript. The negotiated native graph adds a second fixed source Pre site without altering stored projects or the offline renderer. A third Pre Send, Pre on a return and automation are excluded from this extension.
+
+[Model tests](../../../rust/crates/blue-data/tests/live_mixer_routing.rs) exercise token order, Undo, authority and malformed layouts. A projected address alone cannot prove delivery. If its owner vanishes we retain the last confirmed contribution, recompute solo reachability and refuse a different base after the gate check. See [the host measurements](../host-execution/evidence.md#phase-256c-paired-source-pre-sends) for publication and controlled stereo capture.

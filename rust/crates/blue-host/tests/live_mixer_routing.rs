@@ -837,3 +837,156 @@ fn two_taps_keep_shared_transport_outside_the_live_routing_profile() {
     );
     assert!(doc.prepare_live_mixer_routing(&plan).is_ok());
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn paired_pre_sends_remain_independent_through_refusal_and_retarget() {
+    use blue_host::engine::MixerRouteControlKind;
+    let (_dir, config) = two_tap_config();
+    let capture = config.capture_path.clone().unwrap();
+    let fixture = include_str!("../../../fixtures/live-two-tap.blue").replacen(
+        "</send>",
+        "</send><send><sendChannel>Delay</sendChannel><level>0.375</level><enabled>true</enabled></send>",
+        1,
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&fixture, "paired.blue", "paired").ok);
+    let [source, room, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    // Isolate the two additive contributions. Dry and Post fall together.
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.id,
+            level: -96.,
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let second = &source.pre[1].id;
+    let token = startup.send_token(second).unwrap();
+    let measure = |run: &mut EngineSession| {
+        let frame = run.state().unwrap().sample_frames;
+        master_windows(run, frame)
+    };
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        let receipt = run
+            .publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+            .unwrap()
+            .unwrap();
+        master_windows(run, receipt.sample_frame)
+    };
+    let initial = measure(&mut run);
+    run.write_mixer_routing_control(token, MixerRouteControlKind::Send, 0.75)
+        .unwrap();
+    let preview = measure(&mut run);
+    run.write_mixer_routing_control(token, MixerRouteControlKind::Send, 0.375)
+        .unwrap();
+    let cancel = measure(&mut run);
+    let route = edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: second.clone(),
+            destination: room.id,
+        },
+    );
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision() + 1)),
+        ),
+        Err(DeliveryError::Fenced)
+    ));
+    let rejected = measure(&mut run);
+    let together = publish(&mut run, &doc);
+    let disable = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: source.pre[0].id.clone(),
+            enabled: false,
+        },
+    );
+    let isolated = publish(&mut run, &doc);
+    doc.replay(&disable.inverse).unwrap();
+    let restored = publish(&mut run, &doc);
+    let redo = doc.replay(&route.inverse).unwrap();
+    let separate = publish(&mut run, &doc);
+    doc.replay(&redo.inverse).unwrap();
+    let again = publish(&mut run, &doc);
+    // The latest accepted path differs from startup. Neither a refused
+    // replacement nor the initial destination can stand in for that path.
+    let delay_id = doc.mixer_snapshot().channels[2].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: second.clone(),
+            destination: delay_id,
+        },
+    );
+    edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: second.clone(),
+            amount: 0.875,
+        },
+    );
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision() + 1)),
+        ),
+        Err(DeliveryError::Fenced)
+    ));
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: second.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: source.pre[0].id.clone(),
+            amount: 0.25,
+        },
+    );
+    let retained = publish(&mut run, &doc);
+    assert_eq!(run.state().unwrap().pass_id, Some(pass));
+    run.stop().unwrap();
+
+    let pcm = fs::read(capture).unwrap();
+    let unit = 0.16 * 10_f64.powf(-6. / 20.) / std::f64::consts::SQRT_2;
+    let delay = 10_f64.powf(-12. / 20.);
+    for (frame, ratio) in [
+        (initial, 0.5 + 0.375 * delay),
+        (preview, 0.5 + 0.75 * delay),
+        (cancel, 0.5 + 0.375 * delay),
+        (rejected, 0.5 + 0.375 * delay),
+        (together, 0.875),
+        (isolated, 0.375),
+        (restored, 0.875),
+        (separate, 0.5 + 0.375 * delay),
+        (again, 0.875),
+        (retained, 0.625),
+    ] {
+        let rms = stereo_rms(&pcm, frame);
+        eprintln!("Paired Pre frame {frame}: rms {rms:?}, expected ratio {ratio}");
+        assert!((rms[0] / unit - ratio).abs() < 0.001);
+        assert!((rms[1] * 2. / unit - ratio).abs() < 0.001);
+    }
+    // Every control block must still contain the sustained note, including
+    // the intervals between settled RMS windows.
+    for block in pcm[16 + initial * 16..16 + retained * 16].chunks_exact(QUANTUM as usize * 16) {
+        for lane in [0, 8] {
+            assert!(block.chunks_exact(16).any(|pair| {
+                f64::from_le_bytes(pair[lane..lane + 8].try_into().unwrap()).abs() > 0.001
+            }));
+        }
+    }
+}

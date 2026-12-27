@@ -366,7 +366,15 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
         program(),
         None,
         Some(Preparation::LiveRouting(
-            LiveRoutingPreparation::new("host-test", 1, graph(2), 5, Default::default()).unwrap(),
+            LiveRoutingPreparation::new(
+                "host-test",
+                1,
+                graph(2),
+                vec![false; 3],
+                5,
+                Default::default(),
+            )
+            .unwrap(),
         )),
     )
 }
@@ -385,7 +393,7 @@ fn publish(
     };
     run.deliver_routing(
         revision,
-        RoutedMixerEdit {
+        RoutedMixerEdit::Fixture {
             graph: graph(output),
             effect: Some(effect),
         },
@@ -528,7 +536,7 @@ fn routing_recovery_authenticates_adoption_and_retires_uncertain_performance() {
     assert!(
         run.deliver_routing(
             3,
-            RoutedMixerEdit {
+            RoutedMixerEdit::Fixture {
                 graph: graph(2),
                 effect: None
             },
@@ -584,7 +592,15 @@ fn start_with_graph(
         program(),
         None,
         Some(Preparation::LiveRouting(
-            LiveRoutingPreparation::new("host-test", 1, graph, 5, Default::default()).unwrap(),
+            LiveRoutingPreparation::new(
+                "host-test",
+                1,
+                graph,
+                vec![false; 3],
+                5,
+                Default::default(),
+            )
+            .unwrap(),
         )),
     )
 }
@@ -713,7 +729,7 @@ fn refused_pre_amount_keeps_the_base_for_an_explicit_retry() {
         graph.sends[0].amount = 0.75;
         run.deliver_routing(
             revision,
-            RoutedMixerEdit {
+            RoutedMixerEdit::Fixture {
                 graph,
                 effect: Some(LiveMixerCandidate::default()),
             },

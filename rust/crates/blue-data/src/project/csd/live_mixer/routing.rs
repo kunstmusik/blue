@@ -31,6 +31,7 @@ const SEND_OFFSET: u16 = 1024;
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
     pub graph: LiveMixerRoutingGraph,
+    mutes: Vec<bool>,
     pub post_site: usize,
     strips: Arc<Strips>,
     send_owners: Arc<HashSet<String>>,
@@ -48,7 +49,7 @@ pub struct LiveMixerRoutingStartup {
 #[derive(Debug)]
 pub(in crate::project) struct Strips {
     document: String,
-    /// The strips as last heard, and the revision they are from. Their names
+    /// The last projected strips, possibly not yet acknowledged. Their names
     /// stay as compiled, and every route names a compiled strip, so no rename
     /// can leave a stale name behind.
     shape: Mutex<(u32, Mixer)>,
@@ -104,7 +105,15 @@ pub(in crate::project) struct Staged<'a> {
     chain: Option<LiveMixerCandidate>,
     graph: LiveMixerRoutingGraph,
     waiting: Vec<String>,
+    projected: ProjectedRoutes,
+}
+
+#[derive(Default)]
+struct ProjectedRoutes {
     previewable: HashSet<String>,
+    deferred_destinations: HashSet<NodeId>,
+    deferred_outputs: Vec<usize>,
+    absent: Vec<usize>,
 }
 
 impl Staged<'_> {
@@ -133,7 +142,7 @@ impl Strips {
         doc: &ProjectDocument,
         mixer: &Mixer,
         previous: &Mixer,
-    ) -> (Mixer, Vec<String>, HashSet<String>) {
+    ) -> (Mixer, Vec<String>, ProjectedRoutes) {
         let slot_of: HashMap<_, _> = mixer
             .channels()
             .map(|(slot, _)| (doc.identities.mixer_channel_key(slot), slot))
@@ -163,12 +172,12 @@ impl Strips {
                 .cloned()
         };
         let mut send_keys = self.send_keys.as_slice();
-        let mut previewable = HashSet::new();
+        let mut projected = ProjectedRoutes::default();
         let mut waiting = vec![];
         let strips = (next.sources.iter_mut())
             .chain(&mut next.subs)
             .chain([&mut next.master]);
-        for (key, strip) in self.strip_keys.iter().zip(strips) {
+        for (index, (key, strip)) in self.strip_keys.iter().zip(strips).enumerate() {
             let sends = [MixerTap::Pre, MixerTap::Post].map(|tap| {
                 let count = strip.chains[tap.slot()]
                     .iter()
@@ -179,6 +188,10 @@ impl Strips {
                 keys
             });
             let Some(&slot) = slot_of.get(key) else {
+                projected.absent.push(index);
+                if index + 1 < self.strip_keys.len() {
+                    projected.deferred_outputs.push(index);
+                }
                 // No button is left to release its Solo.
                 strip.solo = false;
                 continue;
@@ -210,9 +223,10 @@ impl Strips {
                 for (send, sent) in strip_sends.zip(sends) {
                     let found = keys.iter().position(|key| key == sent);
                     if let Some(Entry::Send(now)) = found.map(|at| &now[tap.slot()][at]) {
-                        previewable.insert(doc.mixer_entry_id(*sent));
+                        projected.previewable.insert(doc.mixer_entry_id(*sent));
                         let kept = std::mem::replace(send, now.clone());
                         send.target = translate(&now.target, &kept.target).unwrap_or_else(|| {
+                            projected.deferred_destinations.insert(*sent);
                             let target = destination(mixer, &now.target);
                             waiting.push(format!("route:{sent:?}:{target}"));
                             kept.target
@@ -222,6 +236,7 @@ impl Strips {
             }
             if slot != MixerChannelSlot::Master {
                 channel.output = translate(&channel.output, &strip.output).unwrap_or_else(|| {
+                    projected.deferred_outputs.push(index);
                     let target = destination(mixer, &channel.output);
                     waiting.push(format!("route:{key:?}:{target}"));
                     strip.output.clone()
@@ -254,7 +269,7 @@ impl Strips {
                 }
             }
         }
-        (next, waiting, previewable)
+        (next, waiting, projected)
     }
 
     pub(in crate::project) fn stage(
@@ -275,11 +290,15 @@ impl Strips {
             .rack
             .lock()
             .map_err(|_| LiveControlError::StateUnavailable)?;
-        let (mut next, mut waiting, previewable) = self.mixer(doc, &project.mixer, &shape.1);
+        let (mut next, mut waiting, mut projected) = self.mixer(doc, &project.mixer, &shape.1);
         let graph = authored_graph(&next, false)
             .or_else(|_| {
                 let wanted: Vec<_> = routes(&mut next).map(|route| route.clone()).collect();
                 waiting.push(format!("routes:{wanted:?}"));
+                projected.deferred_outputs = (0..next.sources.len() + next.subs.len()).collect();
+                projected
+                    .deferred_destinations
+                    .extend(self.send_keys.iter().copied());
                 let mut last = shape.1.clone();
                 for (route, last) in routes(&mut next).zip(routes(&mut last)) {
                     route.clone_from(last);
@@ -299,12 +318,18 @@ impl Strips {
             chain,
             graph,
             waiting,
-            previewable,
+            projected,
         })
     }
 }
 
 impl LiveMixerRoutingStartup {
+    /// The authored mute is independent of a closed gate caused by Solo.
+    /// Keep it with the accepted graph without changing the native wire.
+    pub fn strip_mutes(&self) -> &[bool] {
+        &self.mutes
+    }
+
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
     }
@@ -379,7 +404,7 @@ impl LiveMixerRoutingStartup {
             .with_waiting(std::mem::take(&mut staged.waiting))
             .with_native_routes(
                 self.send_owners.clone(),
-                std::mem::take(&mut staged.previewable),
+                std::mem::take(&mut staged.projected.previewable),
             );
         staged.publish();
         Ok(state)
@@ -398,7 +423,7 @@ impl LiveMixerRoutingStartup {
     fn qualified(&self, doc: &ProjectDocument) -> Result<LiveMixerRoutingCandidate, CompileError> {
         doc.compilable()?;
         let _owner = self.owner.lock().map_err(|_| CompileError::unavailable())?;
-        let staged = self.strips.stage(doc).map_err(|reason| match reason {
+        let mut staged = self.strips.stage(doc).map_err(|reason| match reason {
             LiveControlError::StateUnavailable => CompileError::unavailable(),
             LiveControlError::StaleDocument => error("The Mixer belongs to another project."),
             _ => error("The Mixer no longer matches the compiled graph."),
@@ -411,7 +436,42 @@ impl LiveMixerRoutingStartup {
             .map_err(|_| CompileError::unavailable())?;
         let retain_effect = staged.chain.is_none();
         let effect = staged.chain.as_ref().unwrap_or(&staged.rack).clone();
+        // Projection also runs for comparison and can outpace the engine.
+        // Only an owner still on its compiled strip and tap can supply a new
+        // value. Keep enough information to recompute solo paths on delivery.
+        let retained = (staged.projected.previewable.len() < self.send_tokens.len()
+            || !staged.projected.deferred_destinations.is_empty()
+            || !staged.projected.deferred_outputs.is_empty())
+        .then(|| {
+            let owners = self
+                .strips
+                .send_keys
+                .iter()
+                .map(|key| {
+                    if !staged
+                        .projected
+                        .previewable
+                        .contains(&doc.mixer_entry_id(*key))
+                    {
+                        RetainSend::Entire
+                    } else if staged.projected.deferred_destinations.contains(key) {
+                        RetainSend::Destination
+                    } else {
+                        RetainSend::Nothing
+                    }
+                })
+                .collect();
+            Box::new(RetainedRoutes {
+                mixer: staged.next.clone(),
+                owners,
+                outputs: std::mem::take(&mut staged.projected.deferred_outputs),
+                absent: std::mem::take(&mut staged.projected.absent),
+                resolved: false,
+            })
+        });
         Ok(LiveMixerRoutingCandidate {
+            retained,
+            mutes: staged.next.channels().map(|(_, ch)| ch.muted).collect(),
             graph: staged.publish(),
             effect,
             retain_effect,
@@ -431,6 +491,8 @@ pub struct LiveMixerRoutingBinding(Arc<()>);
 /// specific qualified engine compilation.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingCandidate {
+    retained: Option<Box<RetainedRoutes>>,
+    mutes: Vec<bool>,
     graph: LiveMixerRoutingGraph,
     effect: LiveMixerCandidate,
     retain_effect: bool,
@@ -439,9 +501,116 @@ pub struct LiveMixerRoutingCandidate {
     binding: LiveMixerRoutingBinding,
 }
 
+#[derive(Clone, Debug)]
+struct RetainedRoutes {
+    mixer: Mixer,
+    owners: Vec<RetainSend>,
+    outputs: Vec<usize>,
+    absent: Vec<usize>,
+    resolved: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RetainSend {
+    Nothing,
+    Destination,
+    Entire,
+}
+
 impl LiveMixerRoutingCandidate {
+    /// The authored mute is independent of a closed gate caused by Solo.
+    /// Keep it with the accepted graph without changing the native wire.
+    pub fn strip_mutes(&self) -> &[bool] {
+        &self.mutes
+    }
+
     pub fn graph(&self) -> &LiveMixerRoutingGraph {
         &self.graph
+    }
+
+    /// Resolve absent strips, Sends and deferred destinations after preceding
+    /// receipts. Use the committed graph, never a transient preview. Changing
+    /// destinations can change solo reachability, so rebuild the gate values.
+    /// The host independently repeats this step against its own pass.
+    pub fn resolve_retained_routes(
+        &mut self,
+        confirmed: &LiveMixerRoutingGraph,
+        mutes: &[bool],
+    ) -> Result<(), CompileError> {
+        let Some(retained) = self.retained.as_deref_mut() else {
+            return Ok(());
+        };
+        let RetainedRoutes {
+            mixer,
+            owners,
+            outputs,
+            absent,
+            resolved,
+        } = retained;
+        if mutes.len() != confirmed.strips.len()
+            || confirmed.chains != self.graph.chains
+            || confirmed.sends.len() != owners.len()
+            || confirmed.strips.len() != self.graph.strips.len()
+            || !confirmed.valid_fixed_layout()
+        {
+            return Err(error(
+                "The confirmed Mixer route does not match the compiled Sends.",
+            ));
+        }
+        let names: Vec<_> = mixer
+            .channels()
+            .map(|(_, channel)| channel.name.clone())
+            .collect();
+        // A projected output or mute may have been refused just before
+        // its strip disappeared. Restore the last receipt, not the last
+        // projection. A vanished Solo still releases its other routes.
+        for &index in outputs.iter() {
+            let strip = &confirmed.strips[index];
+            let channel = if index < mixer.sources.len() {
+                &mut mixer.sources[index]
+            } else {
+                &mut mixer.subs[index - mixer.sources.len()]
+            };
+            channel.output.clone_from(&names[usize::from(strip.output)]);
+            if absent.contains(&index) {
+                channel.muted = mutes[index];
+            }
+        }
+        let slots = mixer
+            .sources
+            .iter_mut()
+            .chain(&mut mixer.subs)
+            .flat_map(|channel| channel.chains.iter_mut().flatten());
+        for ((entry, send), &retain) in slots.zip(&confirmed.sends).zip(owners.iter()) {
+            let Entry::Send(entry) = entry else {
+                return Err(error("The compiled Send site changed."));
+            };
+            match retain {
+                RetainSend::Nothing => continue,
+                // The original tap still owns its amount and bypass even if
+                // its desired return was created after Play.
+                RetainSend::Destination => {}
+                RetainSend::Entire => {
+                    entry.level = send.amount;
+                    entry.enabled = send.enabled;
+                }
+            }
+            entry
+                .target
+                .clone_from(&names[usize::from(send.destination)]);
+        }
+        let graph = authored_graph(mixer, false)?;
+        // A native status refresh must not silently change what the caller
+        // already checked against its declined-control gate barrier.
+        if *resolved && (graph != self.graph || absent.iter().any(|&i| mutes[i] != self.mutes[i])) {
+            return Err(error("The confirmed Mixer routes changed during delivery."));
+        }
+        for &index in absent.iter() {
+            self.mutes[index] = mutes[index];
+        }
+        self.graph = graph;
+        *resolved = true;
+        Ok(())
     }
 
     /// If true, the host must keep its last acknowledged rack. A projected
@@ -524,7 +693,9 @@ impl LiveMixerRoutingGraph {
             let owner = site / 2;
             if !row.is_empty()
                 && (owner >= master
-                    || (site % 2 == 0 && (self.strips[owner].role != 0 || row.len() != 1)))
+                    || (site % 2 == 0
+                        && (self.strips[owner].role != 0
+                            || row.len() > super::MAX_SOURCE_PRE_SENDS)))
             {
                 return false;
             }
@@ -611,7 +782,7 @@ impl ProjectDocument {
         let initial = self.master_post_chain(mixer)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
-            error("Live routing needs stereo output, panning off and only fixed Sends (at most one Pre per source, none on submixes) outside Master Post.")
+            error("Live routing needs stereo output, panning off and only fixed Sends (at most two Pre per source, none on submixes) outside Master Post.")
         })?;
         let quantum = project.properties.ksmps.trim().parse::<usize>().ok();
         // Match the engine's 128 MiB PCM scratch bound before advertising
@@ -652,6 +823,7 @@ impl ProjectDocument {
         });
         let startup = LiveMixerRoutingStartup {
             csd_text,
+            mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),
             graph,
             post_site,
             strips,
@@ -779,7 +951,7 @@ pub(super) fn authored_graph(
         })
     {
         return Err(error(
-            "Live routing needs an enabled Mixer with fixed Sends (at most one Pre per source, none on submixes) outside Master Post and no panning or mixer automation.",
+            "Live routing needs an enabled Mixer with fixed Sends (at most two Pre per source, none on submixes) outside Master Post and no panning or mixer automation.",
         ));
     }
     if target_name(&mixer.master.output) != mixer.master.name {

@@ -30,6 +30,7 @@ pub(in crate::engine) struct Startup {
     document: String,
     revision: u32,
     graph: LiveMixerRoutingGraph,
+    mutes: Vec<bool>,
     post_site: usize,
     initial: LiveMixerCandidate,
 }
@@ -39,10 +40,12 @@ impl Startup {
         document: &str,
         revision: u32,
         graph: LiveMixerRoutingGraph,
+        mutes: Vec<bool>,
         post_site: usize,
         initial: LiveMixerCandidate,
     ) -> Result<Self, EngineError> {
         if !wire::document_id(document)
+            || mutes.len() != graph.strips.len()
             || !graph.valid_fixed_layout()
             || post_site != graph.strips.len() * 2 - 1
         {
@@ -54,6 +57,7 @@ impl Startup {
             document: document.into(),
             revision,
             graph,
+            mutes,
             post_site,
             initial,
         })
@@ -164,14 +168,29 @@ impl Session {
                 "Stale project routing revision".into(),
             ));
         }
-        let graph = edit.graph;
+        let (graph, rack, mutes) = match edit {
+            RoutedMixerEdit::Qualified(mut candidate) => {
+                candidate
+                    .resolve_retained_routes(&self.audible, &self.startup.mutes)
+                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                (
+                    candidate.graph().clone(),
+                    (!candidate.retain_effect()).then(|| candidate.effect().clone()),
+                    candidate.strip_mutes().to_vec(),
+                )
+            }
+            #[cfg(test)]
+            RoutedMixerEdit::Fixture { graph, effect } => {
+                (graph, effect, self.startup.mutes.clone())
+            }
+        };
         if !graph.valid_fixed_layout() || !self.accepts(&graph) {
             return Err(DeliveryError::Unsupported);
         }
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
         }
-        let effect = self.effect.propose_routed(edit.effect)?;
+        let effect = self.effect.propose_routed(rack)?;
         if graph
             .strips
             .iter()
@@ -180,6 +199,8 @@ impl Session {
             && graph.sends == self.audible.sends
             && self.effect.unchanged(&effect)
         {
+            // A Solo can mask an authored mute without changing any wire gate.
+            self.startup.mutes = mutes;
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -243,6 +264,7 @@ impl Session {
             .checked_add(1)
             .ok_or(DeliveryError::Unresolved(malformed()))?;
         self.last_frame = Some(applied.frame);
+        self.startup.mutes = mutes;
         self.audible = graph;
         self.effect.adopt(effect);
         Ok(Some(MixerApplied {

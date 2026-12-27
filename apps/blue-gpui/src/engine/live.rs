@@ -117,6 +117,7 @@ struct Desired {
     master_pre_owner: Option<String>,
     /// Routing gates at startup or the last confirmed publication.
     audible_graph: Option<blue_data::project::LiveMixerRoutingGraph>,
+    confirmed_mutes: Vec<bool>,
     applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,

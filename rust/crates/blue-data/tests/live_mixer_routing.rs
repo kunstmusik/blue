@@ -1050,7 +1050,8 @@ fn pre_sends_outside_the_fixed_source_profile_keep_ordinary_playback() {
         "<send><sendChannel>Room</sendChannel><level>0.5</level><enabled>true</enabled></send>";
     let automated = send.replace("</send>",r#"<parameter name="Send Amount" uniqueId="autopre" min="0" max="1" value="0.5" bdresolution="-1" automationEnabled="true"/></send>"#);
     for input in [
-        xml.replace(send, &format!("{send}{send}")),
+        xml.replace(send, &format!("{send}{send}{send}")),
+        xml.replace(send, &format!("{send}{automated}")),
         xml.replace(send, &automated),
         xml.replace(
             "<level>-12</level>",
@@ -1123,4 +1124,204 @@ fn disabled_pre_keeps_its_token_when_post_sends_are_reordered() {
     assert_eq!(current.sends[0].gate, 1.);
     assert_eq!(current.sends[1].amount, 0.75);
     assert_eq!(current.sends[2].amount, 0.6);
+}
+
+#[test]
+fn paired_pre_sends_keep_tokens_and_writers_across_reorder_and_undo() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue").replacen(
+        "</send>",
+        "</send><send><sendChannel>Delay</sendChannel><level>0.375</level><enabled>true</enabled></send>",
+        1,
+    );
+    let mut doc = load(&xml, "paired");
+    let saved = doc.project().unwrap().save_xml();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let graph = &startup.graph;
+    assert!(graph.valid_fixed_layout());
+    assert_eq!(graph.chains[0], [1024, 1025]);
+    assert_eq!(graph.chains[1], [1026]);
+    assert_eq!(graph.chains[3], [1027]);
+    let mut malformed = graph.clone();
+    malformed.chains[1].clear();
+    malformed.chains[0].push(1026);
+    assert!(!malformed.valid_fixed_layout());
+
+    let (_, body) = startup.csd_text.split_once("instr BlueMixer").unwrap();
+    let (_, first) = body.split_once("blueMixerRouteSend 1024").unwrap();
+    let (between, second) = first.split_once("blueMixerRouteSend 1025").unwrap();
+    assert!(!between.contains("ga_bluemix_0_0 *= ktempdb"));
+    let (after, _) = second.split_once("blueMixerRouteSend 1026").unwrap();
+    assert!(after.contains("ga_bluemix_0_0 *= ktempdb"));
+    assert!(!body.contains("ga_bluesub_Delay_0\t+="));
+
+    let source = &doc.mixer_snapshot().channels[0];
+    let first = &source.pre[0];
+    let second = &source.pre[1];
+    assert_eq!(startup.send_token(&first.id), Some(1024));
+    assert_eq!(startup.send_token(&second.id), Some(1025));
+    let moved = mix(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: second.id.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    assert_eq!(doc.mixer_snapshot().channels[0].pre[0].id, second.id);
+    let state = startup.live_state(&plan, &doc).unwrap();
+    let parameter = &second.send.as_ref().unwrap().parameter_id;
+    assert!(state.send_preview(&first.id, parameter, 0.6).is_err());
+    assert_eq!(state.send_preview(&second.id, parameter, 0.6).unwrap(), 0.6);
+    let changed = mix(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: second.id.clone(),
+            amount: 0.625,
+        },
+    );
+    let mut expected = graph.clone();
+    expected.sends[1].amount = 0.625;
+    assert_eq!(
+        doc.live_mixer_routing_candidate(&startup).unwrap(),
+        expected
+    );
+    doc.replay(&changed.inverse).unwrap();
+    doc.replay(&moved.inverse).unwrap();
+    assert_eq!(doc.live_mixer_routing_candidate(&startup).unwrap(), *graph);
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+}
+
+#[test]
+fn resolving_a_removed_send_restores_the_confirmed_solo_path_and_fences_a_changed_base() {
+    let xml = include_str!("../../../fixtures/live-two-tap.blue").replacen(
+        "</send>",
+        "</send><send><sendChannel>Delay</sendChannel><level>0.375</level><enabled>true</enabled></send>",
+        1,
+    );
+    let mut doc = load(&xml, "paired-solo");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let channels = doc.mixer_snapshot().channels;
+    let target = &channels[0].pre[1].id;
+    mix(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: target.clone(),
+            destination: channels[1].id.clone(),
+        },
+    );
+    mix(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    let refused = doc.live_mixer_routing_candidate(&startup).unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: target.clone(),
+        },
+    );
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: channels[2].id.clone(),
+            muted: None,
+            solo: Some(true),
+        },
+    );
+    let mut update = doc.live_mixer_routing_update(&startup).unwrap();
+    update
+        .resolve_retained_routes(&startup.graph, startup.strip_mutes())
+        .unwrap();
+    assert_eq!(update.graph().sends[1], startup.graph.sends[1]);
+    assert_eq!(update.graph().sends[0].gate, 0.);
+    assert_eq!(update.graph().sends[2].gate, 0.);
+    assert_eq!(update.graph().strips[1].gate, 1.);
+    let checked = update.graph().clone();
+    update
+        .resolve_retained_routes(&startup.graph, startup.strip_mutes())
+        .unwrap();
+    assert!(
+        update
+            .resolve_retained_routes(&refused, startup.strip_mutes())
+            .is_err()
+    );
+    assert_eq!(update.graph(), &checked);
+}
+
+#[test]
+fn deferred_strip_output_does_not_restore_a_refused_route_through_a_send() {
+    let mut doc = load(
+        include_str!("../../../fixtures/live-two-tap.blue"),
+        "deferred-output",
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let channels = doc.mixer_snapshot().channels;
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let added = doc
+        .mixer_channel_id_at(MixerChannelKind::Submix, Some(2))
+        .unwrap();
+    let output = |destination| MixerEdit::SetOutput {
+        target: channels[0].id.clone(),
+        destination,
+    };
+    mix(&mut doc, output(channels[2].id.clone()));
+    // Projecting a destination doesn't mean the worker accepted it.
+    let refused = doc.live_mixer_routing_candidate(&startup).unwrap();
+    assert_ne!(refused.strips[0].output, startup.graph.strips[0].output);
+    mix(&mut doc, output(added));
+    mix(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: channels[0].pre[0].id.clone(),
+            amount: 0.375,
+        },
+    );
+    let mut update = doc.live_mixer_routing_update(&startup).unwrap();
+    update
+        .resolve_retained_routes(&startup.graph, startup.strip_mutes())
+        .unwrap();
+    assert_eq!(
+        update.graph().strips[0].output,
+        startup.graph.strips[0].output
+    );
+    assert_eq!(update.graph().sends[0].amount, 0.375);
+    assert!(
+        update
+            .resolve_retained_routes(&refused, startup.strip_mutes())
+            .is_err()
+    );
+}
+
+#[test]
+fn removing_a_strip_after_refusal_keeps_mute_and_releases_solo_exclusion() {
+    for muted in [true, false] {
+        let mut doc = three_voices();
+        let first = source(&doc, 0);
+        let second = source(&doc, 1);
+        if muted {
+            gates(&mut doc, first.clone(), Some(true), None);
+        }
+        gates(&mut doc, second.clone(), None, Some(true));
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+        assert_eq!(startup.graph.strips[0].gate, 0.);
+        gates(&mut doc, first, Some(!muted), None);
+        let refused = doc.live_mixer_routing_update(&startup).unwrap();
+        assert_ne!(refused.strip_mutes()[0], muted);
+        remove_first(&mut doc);
+        gates(&mut doc, second, None, Some(false));
+        let mut update = doc.live_mixer_routing_update(&startup).unwrap();
+        update
+            .resolve_retained_routes(&startup.graph, startup.strip_mutes())
+            .unwrap();
+        assert_eq!(update.strip_mutes()[0], muted);
+        assert_eq!(update.graph().strips[0].gate, if muted { 0. } else { 1. });
+        assert_eq!(update.graph().sends[0].gate, update.graph().strips[0].gate);
+    }
 }

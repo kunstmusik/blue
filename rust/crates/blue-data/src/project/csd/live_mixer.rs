@@ -353,14 +353,16 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
     .then_some(sites)
 }
 
-// Only the Master Post rack admits processors. Each source may also
-// have one Pre Send. The routing startup checks automation separately.
+const MAX_SOURCE_PRE_SENDS: usize = 2;
+
+// Source Pre Sends share a site. Routing checks automation separately.
 fn fixed_taps(slot: MixerChannelSlot, channel: &Channel) -> bool {
     let pre = &channel.chains[MixerTap::Pre.slot()];
     if slot == MixerChannelSlot::Master {
         return matches!(pre.as_slice(), [] | [Entry::Effect(_)]);
     }
-    pre.len() <= usize::from(matches!(slot, MixerChannelSlot::Source(_)))
+    (pre.is_empty()
+        || (matches!(slot, MixerChannelSlot::Source(_)) && pre.len() <= MAX_SOURCE_PRE_SENDS))
         && channel
             .chains
             .iter()

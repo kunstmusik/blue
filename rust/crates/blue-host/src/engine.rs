@@ -556,10 +556,13 @@ enum Action {
     Replace(Box<blue_data::project::MachineReplacement>),
 }
 
-struct RoutedMixerEdit {
-    graph: blue_data::project::LiveMixerRoutingGraph,
-    /// None preserves the worker's confirmed rack at delivery time.
-    effect: Option<blue_data::project::LiveMixerCandidate>,
+enum RoutedMixerEdit {
+    Qualified(Box<blue_data::project::LiveMixerRoutingCandidate>),
+    #[cfg(test)]
+    Fixture {
+        graph: blue_data::project::LiveMixerRoutingGraph,
+        effect: Option<blue_data::project::LiveMixerCandidate>,
+    },
 }
 
 type Answer = Result<EngineState, EngineError>;
@@ -773,6 +776,7 @@ impl EngineSession {
                 &plan.document,
                 plan.revision,
                 startup.graph.clone(),
+                startup.strip_mutes().to_vec(),
                 startup.post_site,
                 startup.initial().clone(),
             )?;
@@ -1567,10 +1571,7 @@ impl EngineSession {
         }
         self.deliver_routing(
             candidate.revision(),
-            RoutedMixerEdit {
-                graph: candidate.graph().clone(),
-                effect: (!candidate.retain_effect()).then(|| candidate.effect().clone()),
-            },
+            RoutedMixerEdit::Qualified(Box::new(candidate)),
             desired,
         )
     }

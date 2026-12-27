@@ -14,7 +14,11 @@ use std::sync::{
 };
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
-pub(super) type Routes = (LiveMixerRoutingGraph, Option<LiveMixerCandidate>);
+pub(super) struct Routes {
+    graph: LiveMixerRoutingGraph,
+    rack: Option<LiveMixerCandidate>,
+    mutes: Vec<bool>,
+}
 // Even an unsupported chain has authored bypass states. An unrelated
 // unsupported edit must not free the gain of a still-sounding processor.
 pub(super) type Rack = Result<LiveMixerCandidate, (String, Vec<(String, bool)>)>;
@@ -28,10 +32,11 @@ pub(super) fn routes(
     let candidate = queue.compiled(doc.live_mixer_routing_update(layout)).ok()?;
     // Retain is a request to leave the installed rack alone, even when
     // the model last projected a different rack before rejection.
-    Some((
-        candidate.graph().clone(),
-        (!candidate.retain_effect()).then(|| candidate.effect().clone()),
-    ))
+    Some(Routes {
+        graph: candidate.graph().clone(),
+        rack: (!candidate.retain_effect()).then(|| candidate.effect().clone()),
+        mutes: candidate.strip_mutes().to_vec(),
+    })
 }
 
 /// A chain that the rack refuses still changes with every effect switch, so
@@ -57,7 +62,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         graph.strips.iter_mut().for_each(|s| s.level_db = 0.0);
         graph
     };
-    unlevelled(&a.0) == unlevelled(&b.0) && a.1 == b.1
+    a.mutes == b.mutes && a.rack == b.rack && unlevelled(&a.graph) == unlevelled(&b.graph)
 }
 
 /// Whether the two graphs open and close the same routes.
@@ -216,8 +221,7 @@ impl super::Desired {
             return Ok(());
         }
         // Only a gate change may end the pass when the engine can't confirm it.
-        let gate =
-            !matches!((&self.routed_queued, &next), (Some(a), Some(b)) if same_gates(&a.0, &b.0));
+        let gate = !matches!((&self.routed_queued, &next), (Some(a), Some(b)) if same_gates(&a.graph, &b.graph));
         self.queue_route(layout, Box::new(doc.clone()), gate, true)?;
         self.routed_queued = next.or(self.routed_queued.take());
         self.changed = true;
@@ -472,9 +476,14 @@ impl Queue {
             None => Ok(route.initial().clone()),
         });
         state.audible_graph = Some(route.graph.clone());
+        state.confirmed_mutes = route.strip_mutes().to_vec();
         state.routed_queued = match &unadmitted {
             Some(document) => routes(self, route, document),
-            None => Some((route.graph.clone(), Some(route.initial().clone()))),
+            None => Some(Routes {
+                graph: route.graph.clone(),
+                rack: Some(route.initial().clone()),
+                mutes: route.strip_mutes().to_vec(),
+            }),
         };
         state.mixer = Mailbox::Active(None);
         // The route owner publishes gates and Sends, not the ordinary writer.
@@ -633,32 +642,41 @@ impl Queue {
         self.delivery_check()?;
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
-            .and_then(|candidate| {
+            .and_then(|mut candidate| {
+                // A newer document may already have been projected here.
+                // Rebase only missing owners on the preceding receipt before
+                // checking gate openings and recording cancellation amounts.
+                let (confirmed_graph, mutes) = {
+                    let state = self.desired().map_err(delivery_failure)?;
+                    (
+                        state.audible_graph.clone().ok_or(DeliveryError::Fenced)?,
+                        state.confirmed_mutes.clone(),
+                    )
+                };
+                candidate
+                    .resolve_retained_routes(&confirmed_graph, &mutes)
+                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                let mutes = candidate.strip_mutes().to_vec();
                 let rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
                 if let Some(next) = &rack {
                     self.check_open(next, block_open)?;
                 }
                 let graph = candidate.graph().clone();
-                if block_open
-                    && self
-                        .desired()
-                        .map_err(delivery_failure)?
-                        .audible_graph
-                        .as_ref()
-                        .is_none_or(|old| opens_gate(old, &graph))
-                {
+                if block_open && opens_gate(&confirmed_graph, &graph) {
                     return Err(DeliveryError::Rejected(
                         "Mixer gates cannot open because a control value was declined.".into(),
                     ));
                 }
                 publish(candidate, desired.clone())
                     .and_then(|receipt| confirmed(revision, receipt))
-                    .map(|applied| (applied, graph, rack))
+                    .map(|applied| (applied, graph, rack, mutes))
             });
         // What the engine applied is audible even if a newer edit superseded it.
-        let outcome = outcome.and_then(|(applied, graph, rack)| {
+        let outcome = outcome.and_then(|(applied, graph, rack, mutes)| {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            // A mute under Solo can be a confirmed no-op on the wire.
+            state.confirmed_mutes = mutes;
             if applied.is_some() {
-                let mut state = self.desired().map_err(delivery_failure)?;
                 if let Some(rack) = rack {
                     state.changed |= rack
                         .processors
@@ -1491,16 +1509,20 @@ mod tests {
 
     #[test]
     fn deferred_pre_send_move_retires_preview_even_when_the_original_route_still_sounds() {
+        let xml = include_str!("../../../../../rust/fixtures/live-two-tap.blue");
+        check_deferred_pre_send(xml, 0);
+        let paired = xml.replacen(
+            "</send>",
+            "</send><send><sendChannel>Delay</sendChannel><level>0.375</level><enabled>true</enabled></send>",
+            1,
+        );
+        check_deferred_pre_send(&paired, 1);
+    }
+
+    fn check_deferred_pre_send(xml: &str, index: usize) {
         use crate::engine::live::{Delivery, Write};
         let mut doc = ProjectDocument::default();
-        assert!(
-            doc.load_xml(
-                include_str!("../../../../../rust/fixtures/live-two-tap.blue"),
-                "pre.blue",
-                "two-tap"
-            )
-            .ok
-        );
+        assert!(doc.load_xml(xml, "pre.blue", "two-tap").ok);
         let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
         let startup = MixerStartup::prepare(&doc, &plan).unwrap();
         let MixerStartup::Routing(layout, ..) = &startup else {
@@ -1514,7 +1536,7 @@ mod tests {
         player.position = Some(0.5);
         let channels = doc.mixer_snapshot().channels;
         let strip = &channels[0];
-        let pre = &strip.pre[0];
+        let pre = &strip.pre[index];
         let post = &strip.post[0];
         let token = layout.send_token(&pre.id).unwrap();
         let target = |entry: &blue_data::project::MixerEntry| {
@@ -1543,7 +1565,7 @@ mod tests {
             .unwrap();
         assert_eq!(drain(), [(token, 0.71)]);
         drop(preview);
-        assert_eq!(drain(), [(token, layout.graph.sends[0].amount)]);
+        assert_eq!(drain(), [(token, layout.graph.sends[index].amount)]);
         let held = player
             .preview(&plan.document, doc.revision(), target(pre))
             .unwrap();
@@ -1556,7 +1578,7 @@ mod tests {
         let moved = doc.submit(ProjectOperation::Mixer(op)).unwrap().unwrap();
         player.live.as_mut().unwrap().defer(&doc, "queue saturated");
         assert!(!held.update(target(pre)));
-        assert_eq!(drain(), [(token, layout.graph.sends[0].amount)]);
+        assert_eq!(drain(), [(token, layout.graph.sends[index].amount)]);
         assert!(
             player
                 .preview(&plan.document, doc.revision(), target(pre))
@@ -1567,6 +1589,22 @@ mod tests {
                 .preview(&plan.document, doc.revision(), target(post))
                 .is_some()
         );
+        if index == 1 {
+            let sibling = &strip.pre[0];
+            let active = player
+                .preview(&plan.document, doc.revision(), target(sibling))
+                .unwrap();
+            assert!(!held.update(target(pre)));
+            assert_eq!(drain(), [(layout.send_token(&sibling.id).unwrap(), 0.71)]);
+            drop(active);
+            assert_eq!(
+                drain(),
+                [(
+                    layout.send_token(&sibling.id).unwrap(),
+                    layout.graph.sends[0].amount
+                )]
+            );
+        }
         doc.replay(&moved.inverse).unwrap();
         player
             .live
@@ -1580,7 +1618,7 @@ mod tests {
         drop(held);
         assert_eq!(drain(), [(token, 0.71)]);
         drop(restored);
-        assert_eq!(drain(), [(token, layout.graph.sends[0].amount)]);
+        assert_eq!(drain(), [(token, layout.graph.sends[index].amount)]);
     }
 
     #[test]
@@ -1849,6 +1887,156 @@ mod tests {
         assert_eq!(doc.revision(), revision_before);
         assert!(queue.lock().preview.is_none());
         assert!(queue.take_notice().unwrap().contains("control refused"));
+    }
+
+    #[test]
+    fn rejected_pre_send_cannot_return_through_a_sibling_after_move_or_removal() {
+        use crate::engine::live::{Delivery, Write};
+
+        enum Change {
+            Move,
+            Remove,
+            NewReturn,
+        }
+        let xml = include_str!("../../../../../rust/fixtures/live-two-tap.blue").replacen(
+            "</send>",
+            "</send><send><sendChannel>Delay</sendChannel><level>0.375</level><enabled>true</enabled></send>",
+            1,
+        );
+        for change in [Change::Move, Change::Remove, Change::NewReturn] {
+            let mut doc = ProjectDocument::default();
+            assert!(doc.load_xml(&xml, "paired.blue", "paired-rejection").ok);
+            let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+            let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+            let MixerStartup::Routing(layout, ..) = &startup else {
+                panic!("expected routing")
+            };
+            let mut live = Live::new(plan.clone(), layout.live_state(&plan, &doc).unwrap());
+            let queue = live.queue();
+            queue.activate_mixer(&startup);
+            let channels = doc.mixer_snapshot().channels;
+            let first = &channels[0].pre[0].id;
+            let second = &channels[0].pre[1].id;
+            let new_return = if matches!(change, Change::NewReturn) {
+                let added = doc
+                    .submit(ProjectOperation::Mixer(
+                        doc.mixer_patch(MixerEdit::AddSubchannel {}),
+                    ))
+                    .unwrap()
+                    .unwrap();
+                live.commit(&doc, added.inverse.live_edit().unwrap());
+                doc.mixer_channel_id_at(MixerChannelKind::Submix, Some(2))
+            } else {
+                None
+            };
+            let mut commit = |edit| {
+                let change = doc
+                    .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+                    .unwrap()
+                    .unwrap();
+                live.commit(&doc, change.inverse.live_edit().unwrap());
+            };
+            let mut delivery = Delivery::default();
+            let log = Log::default();
+            let mut tick = |reject| {
+                let mut graphs = Vec::new();
+                delivery
+                    .drain(&plan, &queue, |write| {
+                        let Write::Routing(update) = write else {
+                            panic!("expected route publication")
+                        };
+                        queue.deliver_routing_with(update, &log, |candidate, _| {
+                            graphs.push(candidate.graph().clone());
+                            if reject {
+                                Err(DeliveryError::Rejected("refused paired edit".into()))
+                            } else {
+                                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                            }
+                        })
+                    })
+                    .unwrap();
+                graphs
+            };
+
+            if new_return.is_some() {
+                tick(false);
+                let _ = queue.take_notice();
+                commit(MixerEdit::SetOutput {
+                    target: channels[0].id.clone(),
+                    destination: channels[2].id.clone(),
+                });
+            }
+            commit(MixerEdit::SetSendDestination {
+                target: second.clone(),
+                destination: channels[1].id.clone(),
+            });
+            commit(MixerEdit::SetSendAmount {
+                target: second.clone(),
+                amount: 0.875,
+            });
+            let refused = tick(true);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].sends[1].amount, 0.875);
+            assert_eq!(
+                refused[0].sends[1].destination,
+                layout.graph.sends[0].destination
+            );
+            assert!(queue.take_notice().unwrap().contains("refused paired edit"));
+            let mut expected = layout.graph.sends[1];
+            match change {
+                Change::Remove => commit(MixerEdit::RemoveEntry {
+                    target: second.clone(),
+                }),
+                Change::Move => commit(MixerEdit::MoveEntry {
+                    target: second.clone(),
+                    tap: MixerTap::Post,
+                    index: 0,
+                }),
+                Change::NewReturn => {
+                    assert_ne!(refused[0].strips[0].output, layout.graph.strips[0].output);
+                    commit(MixerEdit::SetOutput {
+                        target: channels[0].id.clone(),
+                        destination: new_return.clone().unwrap(),
+                    });
+                    commit(MixerEdit::SetSendDestination {
+                        target: second.clone(),
+                        destination: new_return.unwrap(),
+                    });
+                    let redirected = tick(false);
+                    assert_eq!(
+                        redirected.last().unwrap().strips[0].output,
+                        layout.graph.strips[0].output
+                    );
+                    expected.amount = 0.875;
+                    assert_eq!(redirected.last().unwrap().sends[1], expected);
+                    commit(MixerEdit::SetSendAmount {
+                        target: second.clone(),
+                        amount: 0.625,
+                    });
+                    expected.amount = 0.625;
+                    assert_eq!(tick(false).last().unwrap().sends[1], expected);
+                    commit(MixerEdit::SetEntryEnabled {
+                        target: second.clone(),
+                        enabled: false,
+                    });
+                    expected.enabled = false;
+                    expected.gate = 0.;
+                    assert_eq!(tick(false).last().unwrap().sends[1], expected);
+                }
+            }
+            commit(MixerEdit::SetSendAmount {
+                target: first.clone(),
+                amount: 0.25,
+            });
+            let accepted = tick(false);
+            assert!(!accepted.is_empty());
+            for graph in &accepted {
+                assert_eq!(graph.strips[0].output, layout.graph.strips[0].output);
+                assert_eq!(graph.sends[1], expected);
+            }
+            assert_eq!(accepted.last().unwrap().sends[0].amount, 0.25);
+            assert_eq!(queue.lock().audible_graph.as_ref(), accepted.last());
+        }
     }
 
     #[test]
@@ -3496,6 +3684,65 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
     }
 
     #[test]
+    fn confirmed_mute_masked_by_solo_survives_removal_even_with_no_wire_change() {
+        use blue_data::project::ArrangementEdit;
+
+        let mut pass = Pass::new(true);
+        let queue = pass.player.live.as_ref().unwrap().queue();
+        let log = Log::default();
+        let deliver = |no_change| {
+            let edits = std::mem::take(&mut queue.lock().pending);
+            let mut graphs = Vec::new();
+            for edit in edits {
+                if let Pending::Routing(update) = edit {
+                    queue
+                        .deliver_routing_with(update, &log, |candidate, _| {
+                            graphs.push(candidate.graph().clone());
+                            if no_change {
+                                Ok(None)
+                            } else {
+                                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                            }
+                        })
+                        .unwrap();
+                }
+            }
+            graphs
+        };
+        let second = pass.channel("2");
+        let solo = |enabled| MixerEdit::SetChannelGates {
+            target: second.clone(),
+            muted: None,
+            solo: Some(enabled),
+        };
+        pass.apply(solo(true));
+        let heard = deliver(false).pop().unwrap();
+        assert_eq!(heard.strips[0].gate, 0.);
+        pass.apply(MixerEdit::SetChannelGates {
+            target: pass.channel("1"),
+            muted: Some(true),
+            solo: None,
+        });
+        assert_eq!(deliver(true), [heard]);
+        assert!(queue.lock().confirmed_mutes[0]);
+        let target = pass.doc.instrument_targets()[0].id.clone();
+        let patch = pass
+            .doc
+            .arrangement_patch(ArrangementEdit::Remove { target });
+        let removed = pass
+            .doc
+            .submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap();
+        pass.follow(&removed);
+        pass.apply(solo(false));
+        let after = deliver(false).pop().unwrap();
+        assert_eq!(after.strips[0].gate, 0.);
+        assert!(after.sends.iter().all(|s| s.gate == 0.));
+        assert_eq!(after.strips[2].gate, 1.);
+    }
+
+    #[test]
     fn an_edit_that_changes_no_route_publishes_nothing() {
         use blue_data::project::ArrangementEdit;
         let add = |pass: &mut Pass| {
@@ -4060,6 +4307,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                     gates = next;
                 }
 
+                let prior_mutes = model.iter().map(|strip| strip.muted).collect();
                 Model::follow(&mut model, &pass.doc, routed);
                 // A structural edit always waits. Another one does when it
                 // changes something that the pass can't sound.
@@ -4089,8 +4337,16 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
                     let (graph, rack) = match (sent.graph, sent.rack) {
                         (Some(graph), rack) => {
                             if kind == LiveEdit::Compiled {
-                                let before = (last.clone(), last_rack);
-                                let after = (graph.clone(), rack.clone());
+                                let before = Routes {
+                                    graph: last.clone(),
+                                    rack: last_rack,
+                                    mutes: prior_mutes,
+                                };
+                                let after = Routes {
+                                    graph: graph.clone(),
+                                    rack: rack.clone(),
+                                    mutes: model.iter().map(|strip| strip.muted).collect(),
+                                };
                                 assert!(!same_routes(&before, &after), "{label}");
                                 // Only a gate change may end the pass.
                                 assert_eq!(sent.gate, !same_gates(&last, &graph), "{label}");

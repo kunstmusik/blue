@@ -64,6 +64,24 @@ function addTwoTapCase(add) {
     ],
   );
   add('two-tap source and disabled return Send', taps.value.saveToString());
+  const second = new Send();
+  second.setSendChannel('Delay');
+  second.setLevel(0.375);
+  second.setEnabled(true);
+  second.getLevelParameter().setUniqueId('second-pre');
+  mixer.getChannels()[0].getPreEffects().push(second);
+  const paired = projectLiveRoutingMixer(mixer);
+  assert.deepEqual(validateLiveRouting(paired), []);
+  assert.deepEqual(
+    paired.flatMap((strip) => strip.sends).map((send) => [send.tap, send.destination]),
+    [
+      ['pre', 'Room'],
+      ['pre', 'Delay'],
+      ['post', 'Room'],
+      ['post', 'Master'],
+    ],
+  );
+  add('paired Pre Sends and parallel Post Send', taps.value.saveToString());
 }
 
 export function mixerCases({ add }) {
