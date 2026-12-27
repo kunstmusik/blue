@@ -1,7 +1,7 @@
 use super::*;
 
 // Create Post first so distinct destinations run in reverse strip order.
-fn reopened(distinct: bool) -> ProjectDocument {
+pub(super) fn reopened(distinct: bool) -> ProjectDocument {
     let mut doc = saved_send(MixerTap::Post);
     if distinct {
         mix(&mut doc, MixerEdit::AddSubchannel {});

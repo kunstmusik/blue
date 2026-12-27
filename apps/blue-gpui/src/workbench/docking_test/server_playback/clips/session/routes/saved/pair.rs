@@ -4,10 +4,10 @@ use super::*;
 const PRE: f64 = 0.75;
 const POST: f64 = 0.375;
 
-fn paired_sends() -> String {
+fn paired_sends(voices: &str) -> String {
     // Post goes to the first Subchannel. Add Pre to the second, so iterating
     // the taps and destinations in lockstep would cross the saved paths.
-    let xml = saved_shared_send(&routed_voices(), MixerTap::Post);
+    let xml = saved_shared_send(voices, MixerTap::Post);
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(&xml, "pair.blue", "before-save").ok);
     let edit = |doc: &mut ProjectDocument, edit| {
@@ -48,7 +48,22 @@ fn gain(pre: f64, post: f64) -> f64 {
 #[gpui::test]
 #[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
 fn reopened_pair_keeps_pre_and_post_independent_on_the_held_clip(cx: &mut TestAppContext) {
-    let (dir, _, input) = editable(&paired_sends());
+    exercise_pair(cx, &routed_voices(), ("1", ""));
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn reopened_pair_follows_instrument_association_on_a_renamed_strip(cx: &mut TestAppContext) {
+    let voices = routed_voices().replacen(
+        "<channel><name>1</name>",
+        r#"<channel association="1"><name>Lead</name>"#,
+        1,
+    );
+    exercise_pair(cx, &voices, ("Lead", "1"));
+}
+
+fn exercise_pair(cx: &mut TestAppContext, voices: &str, binding: (&str, &str)) {
+    let (dir, _, input) = editable(&paired_sends(voices));
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("paired-sends.pcm");
     let player = capture(&shell, cx, &pcm);
@@ -58,8 +73,12 @@ fn reopened_pair_keeps_pre_and_post_independent_on_the_held_clip(cx: &mut TestAp
         let Playback::Project(project) = &shell.read(cx).playback else {
             panic!("expected editable project")
         };
-        let doc = project.read(cx).history().unwrap().document();
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.undo_label(), None);
+        let doc = history.document();
         let [source, first, second, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        assert_eq!((source.name.as_str(), source.association.as_str()), binding);
         assert_eq!(
             [source.level, first.level, second.level, master.level],
             [-4., -6., -3., -6.]
@@ -156,6 +175,7 @@ fn reopened_pair_keeps_pre_and_post_independent_on_the_held_clip(cx: &mut TestAp
             assert_eq!(history.dirty(), amount != POST);
             assert_eq!(history.document().revision(), revision + step);
             let source = &history.document().mixer_snapshot().channels[0];
+            assert_eq!((source.name.as_str(), source.association.as_str()), binding);
             let mut expected = post.clone();
             expected.send.as_mut().unwrap().amount = amount;
             assert_eq!(source.pre[0], pre);

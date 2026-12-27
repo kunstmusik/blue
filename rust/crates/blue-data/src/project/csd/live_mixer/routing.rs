@@ -426,10 +426,14 @@ enum ControlPolicy {
 
 impl LiveMixerRoutingStartup {
     /// A continuing Score still dispatches even its later notes using the
-    /// assignment table compiled at startup. Names and editor text are not
-    /// part of that table.
+    /// assignment table compiled at startup. For a shared source, keep
+    /// checking ownership independently of its linked display name.
     pub fn assignment_layout_changed(&self, doc: &ProjectDocument) -> bool {
         self.strips.assignment_layout_changed(doc)
+            || self.shared
+                && doc
+                    .project()
+                    .is_some_and(|project| !shared_source_owner(project))
     }
 
     /// Sample rate and control block size for private delay admission.
@@ -1174,6 +1178,44 @@ pub struct LiveMixerRouteStrip {
     pub gate: f64,
 }
 
+// The stock writer falls back to the name even on a differently linked
+// strip. Live edits need ownership as well as the same compiled destination.
+fn shared_source_owner(project: &crate::project::BlueData) -> bool {
+    let mixer = &project.mixer;
+    let ([assignment], [source]) = (
+        project.assignment.iter().as_slice(),
+        mixer.sources.as_slice(),
+    ) else {
+        return false;
+    };
+    // A Track instrument can acquire the next numeric ID at compilation
+    // and write this same strip via the historical name fallback.
+    if !mixer.grouped_sources().is_empty()
+        || project
+            .score
+            .track_instruments()
+            .any(|(_, voice)| voice.enabled())
+    {
+        return false;
+    }
+    let id = assignment.id.as_str();
+    if source.association.is_empty() {
+        return source.name == id;
+    }
+    // A Track may also address this channel. Gate labels trim associations,
+    // so an alias on a Subchannel or Master would share its output identity.
+    source.association == id
+        && !project
+            .score
+            .track_addresses()
+            .any(|(_, track)| track == id)
+        && !mixer
+            .subs
+            .iter()
+            .chain([&mixer.master])
+            .any(|channel| channel.association.trim() == id)
+}
+
 // Only a direct stereo writer to its assignment strip is a dry ingress.
 // Arbitrary channel writers and additional instruments are not candidates.
 fn shared_source(text: &str) -> bool {
@@ -1273,7 +1315,7 @@ impl ProjectDocument {
             || !shared_source(&assignment.instrument.text)
             || !assignment.instrument.always_on.trim().is_empty()
             || !shared_manual_layout(mixer)
-            || mixer.sources[0].name != assignment.id
+            || !shared_source_owner(data)
             || plan
                 .controls
                 .iter()
