@@ -493,3 +493,167 @@ fn external_tunings_and_a_failing_cell_are_named_exactly() {
         .message;
     assert!(message.contains("external Scala tuning files"), "{message}");
 }
+
+fn literal_machine(notes: &str) -> String {
+    object(
+        "Machine",
+        &format!(
+            r#"<startTime>2</startTime><subjectiveDuration>12</subjectiveDuration><timeBehavior>1</timeBehavior>
+        <outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="EXTERNAL">
+        <code>inactive</code><noteText>{notes}</noteText><commandLine>inactive</commandLine>
+        </scoreGeneration><comment/>"#
+        ),
+    )
+}
+
+#[test]
+fn literal_machine_uses_live_time_and_never_calls_a_host() {
+    let marked = r#"<soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true"><name>Load</name><javaScriptCode>load</javaScriptCode></soundObject>"#;
+    let doc = document(
+        &[score("i1 0 1"), literal_machine("i1.25 1 2 330 0.1")],
+        "",
+        marked,
+    );
+    let xml = doc.project().unwrap().save_xml();
+    let selected = BlueLiveTrigger::Selected("c1".into());
+    assert!(doc.blue_live_script_needs(&selected).is_empty());
+    let batch = doc.prepare_blue_live_trigger(selected).unwrap();
+    assert_eq!(batch.notes.len(), 1);
+    let note = &batch.notes[0];
+    assert_eq!(note.instrument, BlueLiveField::Number(1.25));
+    assert_eq!((note.onset_seconds, note.duration_seconds), (1.5, 1.));
+    let (result, calls) = prepare(&doc, ALL, "");
+    assert!(calls.is_empty());
+    let enabled = result.unwrap();
+    assert_eq!(enabled.notes.len(), 2);
+    assert_eq!(enabled.notes[1], *note);
+    assert_eq!(enabled.revision, doc.revision());
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+
+    let mut restored = ProjectDocument::default();
+    assert!(restored.load_xml(&xml, "live.blue", "live").ok);
+    assert_eq!(
+        restored
+            .prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
+            .unwrap()
+            .notes,
+        enabled.notes
+    );
+}
+
+#[test]
+fn literal_machine_rejects_invalid_batches_without_script_or_private_voice_access() {
+    let machine = literal_machine("i1 0 1 440 0.1");
+    for cell in [
+        machine.replace(">SCORE<", ">AUDIO<"),
+        machine.replace(">SCORE<", ">BOTH<"),
+        machine.replace("CSOUND_SCORE", "SCRIPT"),
+        poly(&machine),
+        machine.replace(
+            "</name><startTime>",
+            &format!("</name>{PYTHON_PROCESSOR}<startTime>"),
+        ),
+        literal_machine("i&lt;MACHINE_ID&gt; 0 1"),
+        literal_machine("i2.25 0 1"),
+        literal_machine("i0 0 1"),
+        literal_machine(&"i1 0 1\n".repeat(64)),
+    ] {
+        let doc = document(&[score("i1 0 1"), cell], "", "");
+        let (result, calls) = prepare(&doc, ALL, "");
+        let message = result.unwrap_err().message;
+        assert!(message.contains("(c1)"), "{message}");
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    for cells in [
+        [javascript("first"), machine.clone()],
+        [machine, javascript("last")],
+    ] {
+        let doc = document(&cells, "", "");
+        assert!(
+            doc.blue_live_script_needs(&BlueLiveTrigger::Enabled)
+                .is_empty()
+        );
+        assert!(!doc.blue_live_is_scripted(&BlueLiveTrigger::Enabled));
+        let (result, calls) = prepare(&doc, ALL, "i1 0 1");
+        assert!(result.unwrap_err().message.contains("cannot share"));
+        assert!(calls.is_empty());
+    }
+}
+
+#[test]
+fn literal_machine_preserves_quoted_fields_and_checks_processed_targets() {
+    let target = |p1: &str, to: &str| {
+        let chain = format!(
+            r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.EqualsProcessor"><pfield>1</pfield><value>{to}</value></noteProcessor></noteProcessorChain>"#
+        );
+        literal_machine(&format!(r#"i{p1} 0 1 "hello world" "semi; // literal""#))
+            .replace("<outputMode>", &format!("{chain}<outputMode>"))
+    };
+    let project = |id: &str, body: &str| {
+        FIXTURE.replace("</arrangement>", &format!(r#"<instrumentAssignment arrangementId="{id}" isEnabled="true">
+        <instrument type="blue.orchestra.GenericInstrument" enabled="true"><name>Other</name><instrumentText>{body}</instrumentText></instrument>
+        </instrumentAssignment></arrangement>"#))
+    };
+    for (id, body, p1, to, accepted) in [
+        ("2", "", "1", "2.25", false),
+        ("2", "a1 init 0", "1", "2.25", true),
+        ("32767", "a1 init 0", "1", "32767.25", true),
+        ("32768", "a1 init 0", "1", "32768", false),
+        ("2", "a1 init 0", "\"Lead\"", "1", false),
+        ("2", "a1 init 0", "-1", "1", false),
+    ] {
+        let doc = document_from(&project(id, body), &[target(p1, to)], "", "");
+        let result = doc.prepare_blue_live_trigger(BlueLiveTrigger::Enabled);
+        assert_eq!(result.is_ok(), accepted, "{p1} to {to}: {result:?}");
+        if let Ok(batch) = result {
+            assert_eq!(
+                batch.notes[0].instrument,
+                BlueLiveField::Number(to.parse().unwrap())
+            );
+            assert_eq!(
+                batch.notes[0].pfields,
+                [
+                    BlueLiveField::Text("hello world".into()),
+                    BlueLiveField::Text("semi; // literal".into()),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn unsupported_machine_siblings_suppress_grant_requests_in_either_order() {
+    let machine = literal_machine("i1 0 1");
+    let external = object(
+        "External",
+        "<text>x</text><commandLine>inactive</commandLine>",
+    );
+    for invalid in [
+        poly(&machine),
+        machine.replace(">SCORE<", ">AUDIO<"),
+        machine.replace("CSOUND_SCORE", "SCRIPT"),
+    ] {
+        for valid in [javascript("first"), external.clone()] {
+            for cells in [[valid.clone(), invalid.clone()], [invalid.clone(), valid]] {
+                let doc = document(&cells, "", "");
+                assert!(
+                    doc.blue_live_script_needs(&BlueLiveTrigger::Enabled)
+                        .is_empty()
+                );
+                for grants in [NONE, ALL] {
+                    let (result, calls) = prepare(&doc, grants, "i1 0 1");
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .message
+                            .contains("cannot trigger this Machine")
+                    );
+                    assert!(calls.is_empty());
+                }
+            }
+        }
+    }
+}

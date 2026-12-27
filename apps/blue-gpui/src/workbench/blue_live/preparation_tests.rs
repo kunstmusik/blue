@@ -806,3 +806,71 @@ fn revoking_external_stops_repeat_and_discards_pending_batches(cx: &mut TestAppC
         Some(crate::script_permission::REVOKED)
     );
 }
+
+fn machine_cell(notes: &str) -> String {
+    cell(
+        "machine",
+        &format!(
+            r#"<soundObject type="blue.soundObject.Machine"><name>Machine</name>
+        <timeBehavior>1</timeBehavior><outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code>inactive</code>
+        <noteText>{notes}</noteText><commandLine/></scoreGeneration><comment/></soundObject>"#
+        ),
+    )
+}
+
+#[gpui::test]
+fn literal_machine_triggers_and_repeats_only_on_the_current_port(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &[cell("a", &pattern()), machine_cell("i1 0 1 660 0.1")],
+        false,
+    );
+    f.trigger_and(|_| {});
+    assert_eq!(f.submitted(), 1);
+    let batch = f.newest();
+    assert_eq!(batch.len(), 2);
+    assert!(batch[1].contains("660.0"));
+    f.repeat();
+    f.view.run_until_parked();
+    assert!(f.saved_repeat() && f.repeat_active());
+    f.beat();
+    assert_eq!(f.submitted(), 2);
+    assert_eq!(f.newest(), batch);
+    f.power(false);
+    let retained = f.submitted();
+    f.beat();
+    assert!(!f.repeat_active());
+    assert_eq!(f.submitted(), retained);
+}
+
+#[gpui::test]
+fn invalid_machine_rejects_trigger_and_does_not_arm_repeat(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &[cell("a", &pattern()), machine_cell("i2.25 0 1")],
+        false,
+    );
+    f.trigger_and(|_| {});
+    assert!(f.notice().unwrap().contains("Orchestra"));
+    f.repeat();
+    f.view.run_until_parked();
+    assert!(!f.saved_repeat() && !f.repeat_active());
+    f.beat();
+    assert_eq!(f.submitted(), 0);
+}
+
+#[gpui::test]
+fn invalid_machine_sibling_prevents_unusable_script_grant_prompt(cx: &mut TestAppContext) {
+    let invalid = machine_cell("i1 0 1").replace(">SCORE<", ">AUDIO<");
+    let mut f = fixture(cx, &[cell("js", &script()), invalid], false);
+    f.trigger_and(|_| {});
+    f.view.update(|window, cx| {
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+    });
+    assert!(f.notice().unwrap().contains("cannot trigger this Machine"));
+    assert_eq!(f.submitted(), 0);
+}

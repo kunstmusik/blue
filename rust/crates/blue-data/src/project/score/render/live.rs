@@ -16,6 +16,14 @@ impl Score {
         object: &Object,
         runtimes: &mut BTreeSet<&'static str>,
     ) -> Result<(), CompileError> {
+        // Only the root can take this path. Recursing through an Instance or
+        // PolyObject below still refuses every Machine, as do shared Clips scans.
+        if object.literal_machine_clip() {
+            return object.basic.chain.check_dependencies(&Session {
+                live_seed: Some(0),
+                ..Default::default()
+            });
+        }
         self.live_requirements(
             object,
             runtimes,
@@ -57,7 +65,11 @@ impl Score {
         }
         match &object.content {
             Content::EmbeddedCsd(_) => return refuse("cannot trigger CSDSoundObject."),
-            Content::Machine(_) => return refuse("does not run Machine objects yet."),
+            Content::Machine(_) => {
+                return refuse(
+                    "cannot trigger this Machine. Use a direct cell or bin with Score output and literal Csound notes.",
+                );
+            }
             Content::External { text, command, .. }
                 if !text.trim().is_empty() || !command.trim().is_empty() =>
             {

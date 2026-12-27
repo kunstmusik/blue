@@ -245,10 +245,15 @@ impl ProjectDocument {
         let Ok(data) = self.compilable() else {
             return needs;
         };
+        if data.literal_live_batch(request) {
+            return needs;
+        }
         for sound in data.chosen_live_sounds(request) {
             let mut runtimes = BTreeSet::new();
             if data.score.live_runtimes(sound, &mut runtimes).is_err() {
-                continue;
+                // An unsupported sibling rejects the entire batch. Do not ask
+                // for script access that preparation cannot use.
+                return ScriptNeeds::default();
             }
             let found = collect(|visit| object_scripts(sound, visit));
             for language in runtimes {

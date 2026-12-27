@@ -383,7 +383,7 @@ fn audio_file_and_machine_clips_are_refused_by_name() {
     );
     for (xml, reason) in [
         (audio, "Audio bins do not support shared synth playback."),
-        (machine, "does not run Machine objects yet."),
+        (machine, "cannot trigger this Machine"),
     ] {
         let error = load(&xml).prepare_clip_score().unwrap_err();
         assert!(
@@ -1095,7 +1095,7 @@ outs aTone, aTone</instrumentText></instrument>
 }
 
 #[test]
-fn literal_machine_is_not_a_nested_clip_or_blue_live_cell() {
+fn literal_machine_requires_a_direct_bin_or_blue_live_cell() {
     use blue_data::project::BlueLiveTrigger;
     let xml = literal("i1 0 1 220 0.12");
     let sound = xml
@@ -1123,12 +1123,11 @@ fn literal_machine_is_not_a_nested_clip_or_blue_live_cell() {
     );
     let live=load(&PROJECT.replace("</blueData>",&format!(r#"<liveData><tempo>120</tempo><liveObjectBins columns="1" rows="1"><bin>
     <liveObject uniqueId="m"><enabled>true</enabled>{object}</liveObject></bin></liveObjectBins></liveData></blueData>"#)));
-    assert!(
-        live.prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
-            .unwrap_err()
-            .message
-            .contains("Machine")
-    );
+    let batch = live
+        .prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
+        .unwrap();
+    assert_eq!(batch.notes.len(), 1);
+    assert_eq!(batch.notes[0].duration_seconds, 0.5);
 }
 
 #[test]

@@ -951,3 +951,13 @@ The selected root [TrackerObject](../../../rust/fixtures/tracker-freeze.blue) us
 ## Phase 259a Live Pattern rows
 
 The [document patch](../../../rust/crates/blue-data/src/project/auxiliary/pattern_grid.rs) validates a Live slot and ID, document and revision before changing a Pattern row. A Score key and a saved Live ID cannot stand in for one another. [Atomic history tests](../../../rust/crates/blue-data/tests/pattern_grid.rs) check disabled and enabled namesakes, a moved cell, stale requests and reversible painting. The [JavaScript wrapper](../../../rust/js/README.md) supplies blueLivePatternGrid and applyBlueLivePatternGrid. Native Rust, Node and Chromium comparison uses the [Blue Live fixtures](../../../rust/parity/blue-live.mjs). The [desktop evidence](../desktop-workbench/evidence.md#phase-259a-live-pattern-rows) covers focus and draft submission.
+
+## Phase 259b Literal Machine triggers
+
+Blue Live now admits a direct Machine with literal Csound Score output. The [trigger](../../../rust/crates/blue-data/src/project/auxiliary/trigger.rs) checks the requested cells before asking for grants. A Machine cannot invoke scripts, combine with scripted siblings in either order, name a private voice or bypass managed instrument admission. Authored p1 must be numeric and positive. After processing, the integer part must name an enabled, nonempty numbered instrument from 1 through 32767. Fractional instance suffixes survive.
+
+The [live TypeScript comparisons](../../../rust/parity/blue-live.mjs) cover selection, ordering, Live tempo, quoted fields and canonical reload across native Rust, Node WASM and Chromium WASM. [Native tests](../../../rust/crates/blue-data/tests/blue_live_generation.rs) cover inactive scripts, processor retargeting, private and invalid targets. Desktop checks cover ineligible batches before permission requests, Repeat, cancellation and power loss. Existing Clips checks protect its distinct private target rules.
+
+A [paced-null desktop test](../../../apps/blue-gpui/src/workbench/docking_test/server_playback/live_cells.rs) mixed a 660 Hz Machine and 440 Hz GenericScore without grants. The half-second capture checks both components and a 550 Hz control band. The test uses a real local release engine on macOS arm64. No device playback or Machine editor claim.
+
+Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,464 tests and skipped 138 opt-in tests.

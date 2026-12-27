@@ -1985,7 +1985,20 @@ impl Score {
                 } else {
                     InstrumentSyntax::Numeric
                 };
-                let mut notes = generation.fields.parse_score(&source, syntax)?;
+                let mut notes = generation.parse_events(&source, syntax)?;
+                // The Live parser keeps quoted p-fields intact. Unlike an
+                // ordinary Live score, a Machine must start with a numeric
+                // target even when a processor would replace p1.
+                if generation.live
+                    && notes
+                        .iter()
+                        .any(|n| !valid_instrument(&n.instrument) || n.instrument.starts_with('-'))
+                {
+                    return Err(CompileError::new(
+                        PATH,
+                        "A Live Machine needs positive numeric instrument numbers.",
+                    ));
+                }
                 for note in &mut notes {
                     if note.instrument.contains("<MACHINE_ID>") {
                         note.private_instrument_target = true;

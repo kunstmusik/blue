@@ -99,6 +99,33 @@ pub struct BlueLiveBatch {
 }
 
 impl crate::project::BlueData {
+    // A literal Machine is a host-free performance. Decide this from the
+    // requested cells only, before a grant prompt or On Load session starts.
+    pub(in crate::project) fn literal_live_batch(&self, request: &BlueLiveTrigger) -> bool {
+        self.chosen_live_sounds(request)
+            .any(|sound| sound.literal_machine_clip())
+    }
+
+    // The shared scheduler uses canonical IDs and skips empty instrument
+    // bodies. RuntimeScoreHost::resolveOwnedTarget bounds the integer part
+    // by INT16_MAX, leaving a fractional instance suffix intact.
+    fn live_machine_target(&self, instrument: &BlueLiveField) -> bool {
+        let BlueLiveField::Number(p1) = *instrument else {
+            return false;
+        };
+        if !(1.0..f64::from(i16::MAX) + 1.0).contains(&p1) {
+            return false;
+        }
+        let id = (p1 as u32).to_string();
+        self.assignment.iter().any(|a| {
+            a.id == id
+                && a.enabled
+                && !a.private
+                && a.track.is_none()
+                && (a.instrument.blue_x7.is_some() || !a.instrument.text.is_empty())
+        })
+    }
+
     pub(in crate::project) fn chosen_live_sounds<'a>(
         &'a self,
         request: &'a BlueLiveTrigger,
@@ -140,6 +167,9 @@ impl ProjectDocument {
         let Ok(data) = self.compilable() else {
             return false;
         };
+        if data.literal_live_batch(request) {
+            return false;
+        }
         let mut needed = BTreeSet::new();
         data.chosen_live_sounds(request)
             .all(|sound| data.score.live_runtimes(sound, &mut needed).is_ok())
@@ -186,6 +216,7 @@ impl ProjectDocument {
     ) -> Result<BlueLiveBatch, CompileError> {
         let data = self.compilable()?;
         let runtimes = run.runtimes;
+        let host_free = data.literal_live_batch(&request);
         let chosen: Vec<_> = match request {
             BlueLiveTrigger::Selected(id) => vec![
                 data.live
@@ -204,6 +235,7 @@ impl ProjectDocument {
                 .collect(),
         };
         let mut scripted = false;
+        let mut denied = None;
         for cell in &chosen {
             let mut needed = BTreeSet::new();
             let sound = cell
@@ -213,13 +245,26 @@ impl ProjectDocument {
             data.score
                 .live_runtimes(sound, &mut needed)
                 .map_err(|error| in_cell(cell, &error.message))?;
-            if let Some(language) = needed.iter().find(|name| !runtimes.allows(name)) {
+            if host_free && !needed.is_empty() {
                 return Err(in_cell(
+                    cell,
+                    "A literal Machine cannot share a Blue Live trigger with scripts.",
+                ));
+            }
+            // Surface structural refusals before a grant that could never
+            // enable this batch, regardless of the order of the cells.
+            if denied.is_none()
+                && let Some(language) = needed.iter().find(|name| !runtimes.allows(name))
+            {
+                denied = Some(in_cell(
                     cell,
                     &format!("needs {}.", runtime_needed(language)),
                 ));
             }
             scripted |= !needed.is_empty();
+        }
+        if let Some(error) = denied {
+            return Err(error);
         }
 
         let mut session = Session::default();
@@ -276,6 +321,19 @@ impl ProjectDocument {
                 return Err(in_cell(
                     cell,
                     &format!("The Blue Live batch exceeds {MAX_BATCH_NOTES} notes."),
+                ));
+            }
+            // A Live Machine owns no Track or private voice. Validate the
+            // final p1 after processors, including fractional instance tags.
+            // The powered input run still checks its own installed targets.
+            if sound.literal_machine_clip()
+                && generated
+                    .iter()
+                    .any(|note| !data.live_machine_target(&note.instrument))
+            {
+                return Err(in_cell(
+                    cell,
+                    "Machine notes need a nonempty, enabled Orchestra instrument numbered 1 to 32767.",
                 ));
             }
             notes.extend(generated);

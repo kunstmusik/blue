@@ -181,6 +181,35 @@ function fixedCase() {
   ];
 }
 
+// Keep the numbered assignment and the grid of the fixed synth study.
+// The first Machine starts disabled and the third is part of both batches.
+function machineCase(selfTarget = false) {
+  const [, projectXml, edits] = fixedCase();
+  const machine = (start, notes) =>
+    `<soundObject type="blue.soundObject.Machine"><name>Literal</name><startTime>${start}</startTime>` +
+    '<subjectiveDuration>12</subjectiveDuration><timeBehavior>1</timeBehavior>' +
+    '<outputMode>SCORE</outputMode>' +
+    '<instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>' +
+    '<scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON">' +
+    `<code>inactive</code><noteText>${notes}</noteText><commandLine/></scoreGeneration>` +
+    '<comment/></soundObject>';
+  const target = selfTarget ? '&lt;MACHINE_ID&gt;' : '1';
+  const xml = projectXml
+    .replace(
+      /<soundObject [^>]*><name>first<\/name>[\s\S]*?<\/soundObject>/,
+      machine(2, 'i1.25 1 2 330 0.1 "hello world" "semi; // literal"'),
+    )
+    .replace(
+      /<soundObject [^>]*><name>third<\/name>[\s\S]*?<\/soundObject>/,
+      machine(0, `i${target} 0 1 550 0.1`),
+    );
+  assert.equal(xml.match(/blue\.soundObject\.Machine/g)?.length, 2);
+  const name = selfTarget
+    ? 'Blue Live literal Machine self target rejects the enabled batch'
+    : 'Blue Live literal Machine selection and enabled batch';
+  return [name, xml, edits.slice(0, 2)];
+}
+
 // Each generator is the selected cell, then part of a multiple-target batch.
 function generatedCase(name, object, library) {
   const xml = project(
@@ -210,6 +239,8 @@ scaled.setTimeBehavior(blue.TimeBehavior.SCALE);
 
 const cases = [
   fixedCase(),
+  machineCase(),
+  machineCase(true),
   generatedCase('PatternObject', pattern('i1 0 .25 90\ni1 .125 .125 91')),
   generatedCase('PianoRoll', pianoRoll('1')),
   generatedCase('named PianoRoll', pianoRoll('Lead')),

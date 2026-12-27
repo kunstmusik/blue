@@ -21,10 +21,35 @@ fn project_audio_plays_a_pattern_cell_and_a_granted_javascript_cell(cx: &mut Tes
         <name>Script</name><timeBehavior>2</timeBehavior>
         <javaScriptCode>score = "i1 0 0.5 660 0.15";</javaScriptCode></soundObject></liveObject>
       </bin></liveObjectBins></liveData></blueData>"#;
+    assert_powered_pair(cx, live, true);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_plays_a_literal_machine_and_score_without_grants(cx: &mut TestAppContext) {
+    let live = r#"<liveData><tempo>120</tempo><liveObjectBins columns="1" rows="2"><bin>
+      <liveObject uniqueId="plain"><enabled>true</enabled><soundObject type="blue.soundObject.GenericScore">
+        <name>Plain</name><score>i1 0 1 440 0.15</score></soundObject></liveObject>
+      <liveObject uniqueId="machine"><enabled>true</enabled><soundObject type="blue.soundObject.Machine">
+        <name>Machine</name><subjectiveDuration>12</subjectiveDuration><timeBehavior>1</timeBehavior>
+        <outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code>inactive</code>
+          <noteText>i1 0 1 660 0.15</noteText><commandLine/></scoreGeneration><comment/></soundObject></liveObject>
+      </bin></liveObjectBins></liveData></blueData>"#;
+    assert_powered_pair(cx, live, false);
+}
+
+fn assert_powered_pair(cx: &mut TestAppContext, live: &str, javascript: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cells.blue");
     fs::write(&path, PROJECT.replace("</blueData>", live)).unwrap();
-    let editor = ProjectEditor::with_runtime(path, true, None, None).with_javascript();
+    let editor = ProjectEditor::with_runtime(path, true, None, None);
+    let editor = if javascript {
+        editor.with_javascript()
+    } else {
+        editor
+    };
     let (shell, cx) = open_input(cx, editor.into());
     let pcm = dir.path().join("cells.pcm");
     let player = capture(&shell, cx, &pcm);
@@ -65,6 +90,11 @@ fn project_audio_plays_a_pattern_cell_and_a_granted_javascript_cell(cx: &mut Tes
         .collect::<Vec<_>>();
     let first = samples.iter().position(|v| v.abs() > 0.02).expect("sound");
     // Both half-second notes start together.
+    if !javascript {
+        let last = samples.iter().rposition(|v| v.abs() > 0.02).unwrap();
+        let duration = (last - first) as f64 / rate;
+        assert!((0.48..0.52).contains(&duration), "duration {duration}");
+    }
     let window = &samples[first + 2000..first + 2000 + (rate / 5.) as usize];
     let level = |hz: f64| {
         let (sine, cosine) = window.iter().enumerate().fold((0., 0.), |(s, c), (i, v)| {
