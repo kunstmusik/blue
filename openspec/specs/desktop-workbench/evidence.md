@@ -3092,3 +3092,11 @@ Compared the [Phase 259a project](../../../rust/fixtures/blue-live-pattern.blue)
 [RuntimeScoreHost](../../../native/blue-engine/src/csound/RuntimeScoreHost.cpp) excludes prepared readers from ordinary owned note targets. The Clips path installs them with a different startup plan. First qualify a native private reader bound to an exact activation and retired on its terminal receipt. Then validate a bounded immutable stereo source off the audio thread and recheck the grant, media, owner and request at adoption. Only then test overlap, Repeat timing, cancellation, Stop and replay by captured output. No implicit session replacement or public instrument alias.
 
 Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,467 tests and skipped 139 opt-in tests.
+
+## Phase 259d Pending audition handoffs
+
+A powered session can look idle while the performer still owes a reply. [Workbench admission](../../../apps/blue-gpui/src/workbench/audition.rs) checks pending Blue Live preparation, Repeat and transport ownership, including after consent. [The launcher](../../../apps/blue-gpui/src/engine/server/launcher.rs) reserves a separate handoff only while the run and lease still match. A refusal releases the reservation and clears its wait notice even if the input lease stays unchanged.
+
+The focused audition, preparation and pause suites exercise both directions of the race. They cover pending Score and Scene starts, refusal and retry, deferred Pattern input, a disappearing port and a late positive reply after Stop. A reserved handoff retires its session on Stop. An ordinary idle Stop keeps the powered input available. A blocked Repeat request does not enter project history. The tests use controlled in-process replies on macOS. They do not measure hardware release latency or change the existing shared audition path.
+
+The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,471 ordinary tests and 139 opt-in tests skipped.

@@ -111,6 +111,53 @@ fn ordinary_pause_resume_stop_and_non_pausable_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn transport_stop_revokes_a_parked_audition_yield_before_late_approval(cx: &mut TestAppContext) {
+    let (_dir, shell, view) = open_project(cx, SCHEDULED);
+    let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
+    view.simulate_click(block.center(), Modifiers::default());
+    view.run_until_parked();
+    let (player, jobs) = view.update(|_, cx| {
+        let player = shell.read(cx).player.clone();
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected project");
+        };
+        let doc = project.read(cx).history().unwrap().document().clone();
+        let (jobs, _) = player.update(cx, |p, _| {
+            p.install_test_clips_launcher(&doc, false, false, 48_000., 64, vec![1])
+        });
+        // Without a reservation, Stop leaves parked Project Audio available.
+        let fence = player.read(cx).audition_yield_fence().unwrap();
+        shell.update(cx, |s, cx| s.stop_transport(cx));
+        assert_eq!(player.read(cx).audition_yield_fence(), Some(fence));
+        (player, jobs)
+    });
+    view.dispatch_action(crate::AuditionScoreObjects);
+    view.run_until_parked();
+    view.simulate_prompt_answer("Render separately");
+    view.run_until_parked();
+    let job = jobs
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    let LauncherCommand::YieldAudition { token, reply } = job.0 else {
+        panic!("expected an audition handoff");
+    };
+    view.update(|_, cx| {
+        assert!(player.read(cx).audition_handoff_active());
+        assert!(!player.read(cx).transport_pending());
+        shell.update(cx, |s, cx| s.stop_transport(cx));
+        reply.try_send(true).unwrap();
+        assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    });
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(50));
+    view.run_until_parked();
+    view.update(|_, cx| {
+        assert!(!player.read(cx).active());
+        assert!(!player.read(cx).audition_handoff_active());
+    });
+}
+
+#[gpui::test]
 fn shared_audition_dispatches_in_engine_and_falls_back_when_ineligible(cx: &mut TestAppContext) {
     let (_dir, shell, view) = open_project(cx, SCHEDULED);
     let block = view.debug_bounds("timeline-block-0-0-0").unwrap();

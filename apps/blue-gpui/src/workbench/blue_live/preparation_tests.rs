@@ -282,6 +282,100 @@ fn trigger_returns_at_once_and_replaces_what_is_still_pending(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn refused_audition_yield_clears_wait_and_keeps_focused_live_pattern_draft(
+    cx: &mut TestAppContext,
+) {
+    let (mut f, _jobs) = focused_pattern_draft(cx);
+    let player = cx.read(|cx| f.shell.read(cx).player.clone());
+    let (port, revision, (token, _reply)) = f.view.update(|_, cx| {
+        assert!(f.shell.read(cx).pattern_draft(cx));
+        let port = f.live.read(cx).input(cx).unwrap().1;
+        let fence = f.shell.read(cx).audition_yield_fence(cx).unwrap();
+        let request = player.update(cx, |player, _| {
+            player.request_audition_yield(fence).unwrap()
+        });
+        (port, document(&f.project, cx).revision(), request)
+    });
+    click(&mut f.view, "blue-live-trigger-selected");
+    assert_eq!(f.notice().as_deref(), Some(super::prepare::AUDITION_WAIT));
+    f.view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            assert!(player.finish_audition_yield(&token, false));
+            cx.notify();
+        });
+    });
+    f.view.run_until_parked();
+    assert_eq!(f.notice(), None);
+    f.view.update(|_, cx| {
+        assert!(port.same_run(&f.live.read(cx).input(cx).unwrap().1));
+        assert!(port.queued_notes().is_empty());
+        assert_eq!(document(&f.project, cx).revision(), revision);
+        assert!(f.shell.read(cx).pattern_draft(cx));
+    });
+}
+
+#[gpui::test]
+fn blue_live_preparation_and_audition_yield_exclude_each_other(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    let (player, _jobs) = park_launcher(&mut f);
+    let fence = f
+        .view
+        .update(|_, cx| f.shell.read(cx).audition_yield_fence(cx).unwrap());
+    f.trigger();
+    let (token, _reply) = f.view.update(|_, cx| {
+        assert!(f.live.read(cx).preparing());
+        assert_eq!(player.read(cx).audition_yield_fence(), Some(fence));
+        assert!(f.shell.read(cx).audition_yield_fence(cx).is_none());
+        f.live.update(cx, |live, cx| live.discard_all(cx));
+        assert_eq!(f.shell.read(cx).audition_yield_fence(cx), Some(fence));
+        player.update(cx, |player, _| {
+            player.request_audition_yield(fence).unwrap()
+        })
+    });
+    f.trigger();
+    f.repeat();
+    // Simulate the panel observing loss of the port before the worker reply.
+    // Repeat must not fall back to editing the project preference.
+    f.view.update(|window, cx| {
+        let revision = document(&f.project, cx).revision();
+        f.live.update(cx, |live, cx| {
+            let port = live.port.take().unwrap();
+            live.toggle_repeat(window, cx);
+            live.port = Some(port);
+        });
+        assert_eq!(document(&f.project, cx).revision(), revision);
+    });
+    f.view.run_until_parked();
+    assert!(!f.repeat_active());
+    assert!(!f.saved_repeat());
+    f.view.update(|_, cx| {
+        assert_eq!(f.live.read(cx).preparer.started, 1);
+        assert!(
+            player
+                .read(cx)
+                .input_run()
+                .unwrap()
+                .queued_notes()
+                .is_empty()
+        );
+        assert_eq!(
+            f.live.read(cx).notice.as_deref(),
+            Some(super::prepare::AUDITION_WAIT)
+        );
+        player.update(cx, |player, cx| {
+            assert!(player.finish_audition_yield(&token, false));
+            cx.notify();
+        });
+    });
+    f.view.run_until_parked();
+    assert_eq!(f.notice(), None);
+    f.trigger_and(|_| {});
+    f.view.update(|_, cx| {
+        assert_eq!(player.read(cx).input_run().unwrap().queued_notes().len(), 1);
+    });
+}
+
+#[gpui::test]
 fn stop_panic_power_off_and_edits_discard_a_pending_batch(cx: &mut TestAppContext) {
     type Interrupt = fn(&mut Fixture);
     let interrupts: [(&str, Interrupt); 5] = [

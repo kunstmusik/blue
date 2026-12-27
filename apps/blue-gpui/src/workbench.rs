@@ -1727,6 +1727,12 @@ impl Workbench {
         if let Some(view) = &self.blue_live {
             view.update(cx, |view, cx| view.discard_all(cx));
         }
+        // Separate audition can be awaiting the worker's release of a
+        // parked session. Revoke it before considering the idle fast path.
+        if self.player.read(cx).audition_handoff_active() {
+            self.stop_playback(cx);
+            return;
+        }
         if let Playback::Project(project) = &self.playback {
             let pending = self.player.read(cx).transport_pending();
             let powered_status = self

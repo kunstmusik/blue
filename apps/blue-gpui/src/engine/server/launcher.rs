@@ -760,7 +760,8 @@ impl Player {
     }
 
     pub(crate) fn audition_yield_fence(&self) -> Option<(u64, u64)> {
-        if self.pending.is_some() {
+        // A parked observation can predate a Score or Scene start queued by the UI.
+        if self.pending.is_some() || self.transport_pending() {
             return None;
         }
         self.clips_status()?.audition_fence()
@@ -4359,6 +4360,30 @@ mod tests {
             Err(error)
         );
         assert!(matches!(pending.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn pending_score_and_clip_starts_block_audition_yield_until_rejected() {
+        let doc = document();
+        for command in [LauncherCommand::PlayScore, launch()] {
+            let mut player = Player::default();
+            let (_jobs, published) =
+                player.install_test_clips_launcher(&doc, false, false, 48_000., 64, vec![1]);
+            let fence = player.audition_yield_fence().unwrap();
+            let id = player.command_clips_for(&doc, fence.0, command).unwrap();
+            assert!(player.transport_pending());
+            assert!(player.audition_yield_fence().is_none());
+            assert!(player.request_audition_yield(fence).is_err());
+            assert!(!player.audition_handoff_active());
+
+            published
+                .lock()
+                .unwrap()
+                .results
+                .push(Report::failed(id, "refused".into()).result);
+            player.poll_test_server();
+            assert_eq!(player.audition_yield_fence(), Some(fence));
+        }
     }
 
     #[test]

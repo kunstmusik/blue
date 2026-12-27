@@ -366,12 +366,12 @@ impl Workbench {
         )
     }
 
-    fn audition_yield_fence(&self, cx: &App) -> Option<(u64, u64)> {
-        if self
-            .blue_live
-            .as_ref()
-            .is_some_and(|view| view.read(cx).repeat_active())
-        {
+    pub(super) fn audition_yield_fence(&self, cx: &App) -> Option<(u64, u64)> {
+        // The engine cannot see a manual trigger until its batch is ready.
+        if self.blue_live.as_ref().is_some_and(|view| {
+            let live = view.read(cx);
+            live.repeat_active() || live.preparing()
+        }) {
             return None;
         }
         self.player.read(cx).audition_yield_fence()
@@ -572,12 +572,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .player
-            .update(cx, |player, _| player.take_audition_restore(token))
-            || !request.project_current(self, window, cx)
-            || self.offline.is_some()
-        {
+        let restore = self.player.update(cx, |player, cx| {
+            let taken = player.take_audition_restore(token);
+            if taken {
+                // The handoff has ended even if Project Audio cannot restart.
+                cx.notify();
+            }
+            taken
+        });
+        if !restore || !request.project_current(self, window, cx) || self.offline.is_some() {
             return;
         }
         let Some(history) = request.project.read(cx).history() else {

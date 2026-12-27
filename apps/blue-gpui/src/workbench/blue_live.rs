@@ -298,9 +298,18 @@ impl BlueLive {
             (None, None) => true,
             _ => false,
         };
+        // A refused release keeps the same input lease. Its temporary
+        // warning must still disappear before the next trigger.
+        let clear_wait = self.notice.as_deref() == Some(prepare::AUDITION_WAIT)
+            && !self.player.read(cx).audition_handoff_active();
+        if clear_wait {
+            self.notice = None;
+        }
         if !unchanged {
             self.cancel(cx);
             self.port = next;
+        }
+        if !unchanged || clear_wait {
             cx.notify();
         }
     }
@@ -657,6 +666,11 @@ impl BlueLive {
         let Some(view) = self.projection.as_ref() else {
             return;
         };
+        // The worker can close input before the yield reply arrives.
+        // That gap must not turn an attempted performance into an edit.
+        if self.player.read(cx).audition_handoff_active() {
+            return self.report(prepare::AUDITION_WAIT, cx);
+        }
         let enabled = view.data.repeat_enabled;
         let powered = self.port.as_ref().is_some_and(Port::ready);
         if self.repeat_active() || !powered {

@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+pub(super) const AUDITION_WAIT: &str = "Wait for Project Audio to return from audition.";
 const EDITED: &str = "The project changed before the trigger could complete.";
 const SKIPPED: &str = "Live Repeat was not ready and skipped a beat.";
 
@@ -311,15 +312,17 @@ impl BlueLive {
             .expects(|purpose| matches!(purpose, Purpose::Arm(..)))
     }
 
-    pub(super) fn preparing(&self) -> bool {
+    pub(in crate::workbench) fn preparing(&self) -> bool {
         self.preparer.expects(|_| true)
     }
 
     pub(super) fn input<'a>(&'a self, cx: &'a App) -> Result<(&'a ProjectDocument, Port), String> {
         let doc = document(&self.project, cx).ok_or_else(|| "No editable project.".to_owned())?;
-        let port = self
-            .player
-            .read(cx)
+        let player = self.player.read(cx);
+        if player.audition_handoff_active() {
+            return Err(AUDITION_WAIT.into());
+        }
+        let port = player
             .input_port(doc)
             .filter(Port::ready)
             .ok_or_else(|| "Turn on Project Audio to trigger Live cells.".to_owned())?;
