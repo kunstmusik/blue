@@ -1365,13 +1365,16 @@ defers a level change, undo that change or restore the last confirmed levels
 before changing the routes. A group edit affecting several automation lines
 can also require the next Play.
 
-For shared Project Audio, you can reopen a project with one manual Pre
-Send, one Post Send or both. Use one numbered stereo instrument routed
-directly to its strip. The Sends can feed the same empty Subchannel or
-two different empty Subchannels. Route all strips to Master, leave panning
-and effects off and use no other Subchannels at startup. Preview a saved
-amount, cancel the preview or edit either Send while a Clip plays. Wait
-for playback to start before changing the Send’s routing or enabled state.
+For shared Project Audio, use one or two numbered stereo instruments.
+Give each its own Mixer strip, linked to the instrument or named with
+its number. Linked strips can have custom names and appear in either
+order. Route each strip to Master and leave panning and effects off.
+
+Each source can reopen with one manual Pre Send and one Post Send.
+Use up to two empty Subchannels, each receiving at least one of those
+Sends and feeding Master. Preview an amount, cancel the preview or
+edit a Send while a Clip plays. Wait for playback to start before
+changing the Send’s routing or enabled state.
 
 During supported shared playback you can assign automation to a Send or
 Subchannel level added during that run. Wait for the new path to become
@@ -1674,7 +1677,7 @@ While Clips and Score share a performance, **All Notes Off** releases managed in
 
 Score, Clips and Project Audio can share live routing on a simple stereo
 project. For Score, start at the beginning with no end marker or extra
-render time. Unsupported layouts keep ordinary Score playback. Start with one numbered instrument
+render time. Unsupported layouts keep ordinary Score playback. For a simple example, use one numbered instrument
 feeding its own dry Mixer strip, no panning or automation, and an empty
 path to Master. Add a Subchannel and a Post Send while a Clip is held.
 Undo removes the Send without restarting the Clip. You can also reopen a

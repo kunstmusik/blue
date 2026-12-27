@@ -716,7 +716,12 @@ impl LiveMixerRoutingStartup {
         // The ordered keys fix strip slots and Send owners but not their
         // attachments. Compare every tap even when its gate is closed.
         let mut compiled = self.graph.sends.iter();
-        for (tap, chain) in mixer.sources[0].chains.iter().enumerate() {
+        for (tap, chain) in mixer
+            .sources
+            .iter()
+            .flat_map(|source| &source.chains)
+            .enumerate()
+        {
             let [Entry::Send(send)] = chain.as_slice() else {
                 if !self.graph.chains[tap].is_empty() {
                     return false;

@@ -75,6 +75,8 @@ pub(in crate::project) struct Strips {
     // An assignment can be replaced under its old number. Keep the key
     // alongside the number without copying any instrument source.
     assignments: Vec<(NodeId, String, bool)>,
+    // Numeric writer per compiled source slot, independent of strip labels.
+    shared_sources: Option<[u32; 2]>,
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
 }
@@ -431,9 +433,9 @@ impl LiveMixerRoutingStartup {
     pub fn assignment_layout_changed(&self, doc: &ProjectDocument) -> bool {
         self.strips.assignment_layout_changed(doc)
             || self.shared
-                && doc
-                    .project()
-                    .is_some_and(|project| !shared_source_owner(project))
+                && doc.project().is_some_and(|project| {
+                    shared_source_owners(project) != self.strips.shared_sources
+                })
     }
 
     /// Sample rate and control block size for private delay admission.
@@ -1180,14 +1182,12 @@ pub struct LiveMixerRouteStrip {
 
 // The stock writer falls back to the name even on a differently linked
 // strip. Live edits need ownership as well as the same compiled destination.
-fn shared_source_owner(project: &crate::project::BlueData) -> bool {
+fn shared_source_owners(project: &crate::project::BlueData) -> Option<[u32; 2]> {
     let mixer = &project.mixer;
-    let ([assignment], [source]) = (
-        project.assignment.iter().as_slice(),
-        mixer.sources.as_slice(),
-    ) else {
-        return false;
-    };
+    let assignments = project.assignment.iter();
+    if !(1..=2).contains(&mixer.sources.len()) || assignments.len() != mixer.sources.len() {
+        return None;
+    }
     // A Track instrument can acquire the next numeric ID at compilation
     // and write this same strip via the historical name fallback.
     if !mixer.grouped_sources().is_empty()
@@ -1196,24 +1196,56 @@ fn shared_source_owner(project: &crate::project::BlueData) -> bool {
             .track_instruments()
             .any(|(_, voice)| voice.enabled())
     {
-        return false;
+        return None;
     }
-    let id = assignment.id.as_str();
-    if source.association.is_empty() {
-        return source.name == id;
+    // Assignment numbers are positive. A repeated number or destination
+    // cannot establish a one-to-one mapping, even with distinct XML IDs.
+    let mut owners = [0; 2];
+    for assignment in assignments {
+        let number = assignment.number()?;
+        let id = assignment.id.as_str();
+        let slot = mixer.source_slot(id).or_else(|| {
+            let mut named = mixer
+                .sources
+                .iter()
+                .enumerate()
+                .filter(|(_, ch)| ch.name == id);
+            let (slot, _) = named.next()?;
+            named.next().is_none().then_some(slot)
+        })?;
+        if owners.contains(&number) || owners[slot] != 0 {
+            return None;
+        }
+        let source = &mixer.sources[slot];
+        // A Track may also address this channel. Gate labels trim associations,
+        // so an alias on a Subchannel or Master would share its output identity.
+        if !source.association.is_empty()
+            && (source.association != id
+                || project
+                    .score
+                    .track_addresses()
+                    .any(|(_, track)| track == id)
+                || mixer
+                    .subs
+                    .iter()
+                    .chain([&mixer.master])
+                    .any(|channel| channel.association.trim() == id))
+        {
+            return None;
+        }
+        owners[slot] = number;
     }
-    // A Track may also address this channel. Gate labels trim associations,
-    // so an alias on a Subchannel or Master would share its output identity.
-    source.association == id
-        && !project
-            .score
-            .track_addresses()
-            .any(|(_, track)| track == id)
-        && !mixer
-            .subs
-            .iter()
-            .chain([&mixer.master])
-            .any(|channel| channel.association.trim() == id)
+    Some(owners)
+}
+
+pub(in crate::project::csd) fn shared_writers(project: &crate::project::BlueData) -> bool {
+    shared_manual_layout(&project.mixer)
+        && shared_source_owners(project).is_some()
+        && project.assignment.iter().all(|assignment| {
+            assignment.enabled
+                && shared_source(&assignment.instrument.text)
+                && assignment.instrument.always_on.trim().is_empty()
+        })
 }
 
 // Only a direct stereo writer to its assignment strip is a dry ingress.
@@ -1305,17 +1337,8 @@ impl ProjectDocument {
         cold: bool,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let data = self.compilable()?;
-        let mixer = &data.mixer;
-        let [assignment] = data.assignment.iter().as_slice() else {
-            return Err(error("Shared routing needs one numeric assignment."));
-        };
         if !score.matches_launcher(plan)
-            || !assignment.enabled
-            || assignment.number().is_none()
-            || !shared_source(&assignment.instrument.text)
-            || !assignment.instrument.always_on.trim().is_empty()
-            || !shared_manual_layout(mixer)
-            || !shared_source_owner(data)
+            || !shared_writers(data)
             || plan
                 .controls
                 .iter()
@@ -1407,6 +1430,11 @@ impl ProjectDocument {
             private_gain: super::private_gain::owner(self, project)?,
             private_gain_ports_clear: cold && super::delay::private_gain_ports_clear(project),
             delay_layout,
+            shared_sources: if shared {
+                shared_source_owners(project)
+            } else {
+                None
+            },
             assignments: project
                 .assignment
                 .iter()

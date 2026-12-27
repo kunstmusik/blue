@@ -14,6 +14,7 @@ use crate::project::{
 pub use delay::LiveMixerDelay;
 pub use gain::LiveMixerGain;
 pub(in crate::project) use routing::Strips;
+pub(super) use routing::shared_writers;
 pub use routing::{
     DynamicMixerKind, DynamicMixerTarget, LiveMixerRouteSend, LiveMixerRouteStrip,
     LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
@@ -713,28 +714,33 @@ impl ProjectDocument {
     }
 }
 
-// The single shared source may start with one manual Send per tap.
+// Each shared source may start with one manual Send per tap.
 // Every Subchannel must be empty and addressed by at least one Send.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
-    let [source] = mixer.sources.as_slice() else {
-        return false;
-    };
-    if !mixer.enabled
+    if !(1..=2).contains(&mixer.sources.len())
+        || !mixer.enabled
         || mixer.panning
         || mixer.channels().any(|(slot, channel)| {
             channel.output != "Master"
                 || channel.automation.iter().any(|lane| lane.enabled)
-                || (slot != MixerChannelSlot::Source(0)
-                    && channel.chains.iter().any(|chain| !chain.is_empty()))
+                || channel.chains.iter().any(|chain| match slot {
+                    MixerChannelSlot::Source(_) => chain.len() > 1,
+                    _ => !chain.is_empty(),
+                })
         })
     {
         return false;
     }
-    if mixer.subs.len() > 2 || source.chains.iter().any(|chain| chain.len() > 1) {
+    if mixer.subs.len() > 2 {
         return false;
     }
     let mut addressed = [false; 2];
-    for entry in source.chains.iter().flatten() {
+    for entry in mixer
+        .sources
+        .iter()
+        .flat_map(|source| &source.chains)
+        .flatten()
+    {
         let Entry::Send(send) = entry else {
             return false;
         };

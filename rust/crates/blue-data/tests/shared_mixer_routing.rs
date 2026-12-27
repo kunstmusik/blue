@@ -636,6 +636,7 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
     assert!(!startup.matches_shared_startup_layout(&doc));
 }
 
+mod multi;
 mod paired;
 mod source;
 
