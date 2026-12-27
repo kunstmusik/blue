@@ -1,3 +1,5 @@
+mod capacity;
+
 use super::*;
 use crate::engine::{MixerApplied, MixerRouteControlKind, RoutedMixerEdit};
 use blue_data::project::{
@@ -103,7 +105,9 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
+            if mode == "routing-rack-capacity" {
+                assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
+            } else if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
                 assert_eq!(proposed_graph, graph_bytes(warm_graph()));
             } else if mode == "routing-warm" {
                 let mut image = warm_graph();
@@ -166,7 +170,9 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode.starts_with("routing-gain-") {
+            if mode == "routing-rack-capacity" {
+                capacity::check_request(request, &fence[34..]);
+            } else if mode.starts_with("routing-gain-") {
                 let (rows, definitions) = fence[34..].split_at(1026);
                 assert_eq!(rows, warm_rows(0));
                 assert_eq!(definitions.is_empty(), request != 1);
@@ -245,6 +251,16 @@ impl Script {
             0x46 if mode == "routing-gain-decline" && request == 2 => 6,
             0x46 if mode == "routing-gain-decline" && request == 3 => 1,
             0x4a if mode == "routing-gain-decline" && request == 2 => 4,
+            0x48 if mode == "routing-rack-capacity" && request == 2 => {
+                assert_eq!((base, self.audible), (1, 1));
+                let mut body = receipt(8, base, request, revision);
+                // ProcessorSlots is reason 1. Exhaustion has no failed descriptor.
+                body[41..45].copy_from_slice(&(1_u32 << 16).to_le_bytes());
+                let detail = b"No processor capacity.";
+                body[45..].copy_from_slice(&(detail.len() as u16).to_le_bytes());
+                body.extend_from_slice(detail);
+                return body;
+            }
             0x48 if mode == "routing-cold-transfer" && request == 2 => 7,
             0x48 if mode == "routing-warm" && matches!(request, 1 | 5 | 10) => 7,
             0x48 if mode == "routing-dynamic-gates" && request == 2 => 7,
@@ -326,7 +342,7 @@ impl Script {
         };
         mixer.extend_from_slice(&rate.to_le_bytes());
         mixer.extend_from_slice(&[0; 6]); // Owned, reserved, draining.
-        let installed = mode == "routing-warm"
+        let installed = matches!(mode, "routing-warm" | "routing-rack-capacity")
             || self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
         let owners = u16::from(installed);
         for _ in 0..3 {
@@ -348,7 +364,9 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode == "routing-warm" {
+        if mode == "routing-rack-capacity" {
+            mixer.extend_from_slice(&capacity::rows(Some(0)));
+        } else if mode == "routing-warm" {
             mixer.extend_from_slice(&warm_rows(3));
         } else {
             if mode == "routing-pre-retry"
@@ -407,6 +425,9 @@ impl Script {
             || mode.starts_with("routing-gain-")
         {
             report = warm_graph();
+        }
+        if mode == "routing-rack-capacity" {
+            report = capacity::startup_graph();
         }
         bytes.extend_from_slice(&graph_bytes(report));
         bytes

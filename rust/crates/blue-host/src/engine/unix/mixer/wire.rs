@@ -609,6 +609,33 @@ mod tests {
     }
 
     #[test]
+    fn capacity_refusal_must_match_the_pending_installation() {
+        let mut fence = test_fence();
+        let order = 1 << 16; // ProcessorSlots without a failed descriptor.
+        assert!(
+            receipt(
+                &receipt_bytes(8, fence.generation, fence.base, 0, order | 2),
+                &fence
+            )
+            .is_err()
+        );
+        let reply = receipt_bytes(8, fence.generation, fence.base, 0, order);
+        let valid = receipt(&reply, &fence).unwrap();
+        assert_eq!(valid.outcome, Outcome::Capacity);
+        assert_eq!(valid.applied.order, order);
+
+        // Neither a retired run nor the preceding prepare of the same edit
+        // can supply the refusal for this installation.
+        for field in [1, 17, 25] {
+            let mut stale = reply.clone();
+            stale[field] -= 1;
+            assert!(receipt(&stale, &fence).is_err());
+        }
+        fence.request += 1;
+        assert!(receipt(&reply, &fence).is_err());
+    }
+
+    #[test]
     fn control_receipt_validates_same_base_pending_applied_and_stale() {
         let fence = test_fence();
         // Pending and Applied both keep audible == fence.base and frame/order == 0.

@@ -7075,3 +7075,17 @@ The desktop SHALL support removing the original enabled stereo delay from its ad
 
 - **WHEN** a replacement, stale proposal or conflicting change cannot prove ownership
 - **THEN** the engine does not transfer the saved processor’s state to the new entry and an unrelated edit cannot publish an earlier refused change
+
+### Requirement: Recover a saved delay edit after rack refusal
+
+A failed saved delay installation due to native processor capacity SHALL preserve the last confirmed mix without automatic retry, and preserve the authored edit for Undo or a later Play.
+
+#### Scenario: Refused request
+
+- **WHEN** a controlled capacity failure prevents installing a restored processor
+- **THEN** the acknowledged mix remains in control and an unrelated edit cannot install the refused effect
+
+#### Scenario: Explicit retry
+
+- **WHEN** the composer returns to the confirmed state then explicitly retries with capacity available
+- **THEN** the new processor is confirmed once with the right project identity and controls

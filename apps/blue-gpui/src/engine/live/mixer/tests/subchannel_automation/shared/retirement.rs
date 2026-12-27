@@ -168,3 +168,79 @@ fn removing_a_sibling_cannot_publish_a_refused_delay_removal() {
     score.route(false);
     check(&queue, false, false);
 }
+
+#[test]
+fn capacity_refusal_leaves_the_authored_delay_pending_and_the_compiled_fader_live() {
+    let mut score = start();
+    let queue = score.live.queue();
+    let initial = score.history.document().mixer_snapshot().channels;
+    remove(&mut score);
+    score.route(false);
+    travel(&mut score, false);
+    let restore = pop(&queue);
+    queue
+        .deliver_routing_with(restore, &Log::default(), |candidate, _| {
+            assert_eq!(candidate.effect().processors[0].key, initial[1].pre[0].id);
+            Err(DeliveryError::Rejected("No processor capacity.".into()))
+        })
+        .unwrap();
+    check(&queue, false, false);
+    assert!(queue.lock().cold_delivery_refusal.is_some());
+    assert!(!score.history.dirty());
+    assert_eq!(score.history.document().mixer_snapshot().channels, initial);
+    assert!(queue.lock().pending.is_empty());
+
+    // The compiled Master fader still targets the last acknowledged mix.
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelLevel {
+            target: initial[2].id.clone(),
+            level: -9.,
+        },
+    );
+    let mut levels = Vec::new();
+    score
+        .worker
+        .drain(&score.live.plan, &queue, |write| {
+            let Write::Controls(values) = write else {
+                panic!("Master trim retried the pending installation")
+            };
+            levels.extend(values);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(levels, [(Master::new(&score).channel, -9.)]);
+    check(&queue, false, false);
+    assert!(score.history.dirty());
+
+    // A switch can only close a gate on the existing, dry graph.
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelGates {
+            target: initial[0].id.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    score.route(true);
+    check(&queue, false, false);
+    assert!(queue.lock().cold_delivery_refusal.is_some());
+    assert_eq!(
+        score.history.document().mixer_snapshot().channels[1].pre,
+        initial[1].pre
+    );
+
+    // Restore confirmed absence deliberately. Only a new Undo can recreate the delay.
+    remove(&mut score);
+    score.route(false);
+    check(&queue, false, false);
+    assert!(queue.lock().cold_delivery_refusal.is_none());
+    travel(&mut score, false);
+    score.route(false);
+    check(&queue, true, true);
+    assert_eq!(
+        score.history.document().mixer_snapshot().channels[1].pre,
+        initial[1].pre
+    );
+    assert!(queue.lock().pending.is_empty());
+}
