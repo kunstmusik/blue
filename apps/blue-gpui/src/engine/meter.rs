@@ -112,6 +112,9 @@ pub(crate) struct MeterFrame {
     pub pass: MeterPassId,
     pub layout: Arc<MeterLayout>,
     pub sequence: u64,
+    /// Last accepted sequence before a defect, even if delivery recovered
+    /// before the display polled. Each display compares its own cursor.
+    pub invalidated_through: u64,
     /// Strip-major, with contiguous output lanes for each strip.
     pub lanes: Vec<MeterLane>,
 }
@@ -134,6 +137,7 @@ pub(crate) enum MeterObservation {
 #[derive(Default)]
 struct Samples {
     sequence: u64,
+    invalidated_through: u64,
     lanes: Vec<MeterLane>,
 }
 
@@ -255,7 +259,10 @@ impl MeterPass {
 
     pub(super) fn invalidate(&self) {
         if let Ok(mut samples) = self.samples.lock() {
-            *samples = Samples::default();
+            // A defect clears every reading, including held peaks. Only a
+            // new pass may accept an earlier sequence number again.
+            samples.invalidated_through = samples.sequence;
+            samples.lanes.clear();
         }
     }
 
@@ -264,12 +271,13 @@ impl MeterPass {
     // the preceding consume. Repeated reads of one sequence add no peak.
     pub(super) fn consume(&self) -> MeterObservation {
         if let Ok(mut samples) = self.samples.lock()
-            && samples.sequence != 0
+            && !samples.lanes.is_empty()
         {
             let result = MeterFrame {
                 pass: self.id,
                 layout: self.layout.clone(),
                 sequence: samples.sequence,
+                invalidated_through: samples.invalidated_through,
                 lanes: samples.lanes.clone(),
             };
             for lane in &mut samples.lanes {

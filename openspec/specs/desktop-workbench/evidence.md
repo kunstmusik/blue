@@ -2960,3 +2960,13 @@ The paced null `writable_builder_knob_and_apply_share_the_sounding_pass` clicked
 After independent review, an additional native case recreated the instrument knob using identical XML and both original IDs. Live replacement and control previews rejected it until Undo restored the original allocation. A simulated post-adoption rollback in the rendered editor kept Failed on the source while the next value reached the same `voice-gain` channel. This was a simulated poll, distinct from the real compiler refusal.
 
 The focused model group passed 23 cases. Desktop verification passed 2,411 tests, with 130 opt-in cases omitted, both Clippy runs and the build. Native, Node and Chromium verification passed including 1,008 XML and 634 CSD comparisons per target. Workspace tests, lint and whitespace checks passed. Existing component license and packaging scope unchanged.
+
+## Phase 256e Live meter recovery
+
+[Electron's meter store](../../../packages/blue-app/src/renderer/stores/meter-store.ts) rejects nonadvancing sequences. Rust's host also retains its last accepted sequence. A desktop pass used to forget that boundary when it lost a reading. [The pass](../../../apps/blue-gpui/src/engine/meter.rs) now clears the samples while retaining ordering. A new pass starts independently. A second defect found in review was visible when a valid reading arrived before the next display poll. Each [display](../../../apps/blue-gpui/src/workbench/mixer/meters/state.rs) uses the invalidation boundary to retire old clip indicators, holds and numeric maxima once. Explicit per-strip peak clears still apply.
+
+Two focused tests inject stale, invalid and recovered readings, including recovery between polls and independent replay. These are simulated faults. We have no evidence that the host delivered an out-of-order packet in production.
+
+[Shared Scheduled Score capture](../../../apps/blue-gpui/src/engine/server/shared_mixer_tests/live_meters.rs) used the real managed engine with paced null output on macOS. After Stop and replay, the left Master PCM peaks at 0.5, 1.5 and 3.7 seconds were 0.021289, 0.005348 and 0.021289. The right peaks were 0.010644, 0.002674 and 0.010644. Meter peak and RMS checks passed for both lanes before, during and after a 12 dB reduction and undo. The held tone remained above the test threshold throughout the tested transition windows. This qualifies this writer and test backend only. Physical audio, other writers, Linux and Windows remain separate checks.
+
+The locked desktop suite passed 2,427 tests, with 132 opt-in tests omitted. Both Clippy runs, the build and whitespace checks passed. No new dependency, asset, platform integration or notice change.

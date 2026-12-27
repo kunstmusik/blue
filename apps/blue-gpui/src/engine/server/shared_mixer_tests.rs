@@ -1184,4 +1184,5 @@ fn a_failed_retry_reports_what_is_still_wrong() {
     assert!(!messages.contains("nosuchopcode"), "{messages}");
 }
 
+mod live_meters;
 mod ordinary_pan;

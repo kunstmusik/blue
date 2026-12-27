@@ -385,6 +385,7 @@ fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
                     pass: MeterPassId { run: 1, pass: 1 },
                     layout: layout.clone(),
                     sequence,
+                    invalidated_through: 0,
                     lanes,
                 });
                 cx.notify();
@@ -420,6 +421,7 @@ fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
                     pass: MeterPassId { run: 1, pass: 1 },
                     layout: layout.clone(),
                     sequence,
+                    invalidated_through: 0,
                     lanes: vec![MeterLane::default(); 6],
                 });
                 cx.notify();

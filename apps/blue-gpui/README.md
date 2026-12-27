@@ -1450,7 +1450,7 @@ settings open with meters off.
 The bar shows RMS level. The light marker holds a sample peak for one second.
 A red indicator latches for two seconds at or above 0 dBFS. The number holds
 the loudest peak on any output for this pass. **-inf** means idle or below
-the display floor. A dash means readings are unavailable. When outputs
+the display floor. A dash means readings are unavailable. After an interruption, fresh readings start a new peak and clip history. When outputs
 outnumber screen pixels, each visible column shows the loudest values and
 any overload among its neighboring outputs.
 

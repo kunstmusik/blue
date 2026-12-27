@@ -261,7 +261,19 @@ impl MeterDisplay {
             return;
         }
         let now = self.last_update.map_or(now, |last| now.max(last));
-        let mut changed = self.advance_levels(now);
+        // An unavailable observation and its recovery can arrive between
+        // polls. Drop the old ballistics once, preserving explicit strip
+        // clears that may already cover the recovered window.
+        let mut changed = if self.sequence != 0 && self.sequence <= frame.invalidated_through {
+            for strip in self.strips.values_mut() {
+                strip.lanes.fill_with(LaneState::default);
+                strip.set_numeric_peak(f32::NEG_INFINITY);
+            }
+            self.last_update = Some(now);
+            true
+        } else {
+            self.advance_levels(now)
+        };
         self.sequence = frame.sequence;
 
         for (strip, samples) in frame
@@ -354,6 +366,7 @@ mod tests {
                 pass: self.pass,
                 layout: self.layout.clone(),
                 sequence,
+                invalidated_through: 0,
                 lanes: levels
                     .iter()
                     .map(|&(rms, peak, max_peak)| MeterLane {
@@ -383,6 +396,47 @@ mod tests {
         fn lanes(&self, id: &str) -> Vec<LaneDisplay> {
             self.strip(id).lanes().collect()
         }
+    }
+
+    #[test]
+    fn recovery_between_polls_replaces_clips_holds_and_maxima_without_rearming_clears() {
+        let mut f = Fixture::new(1);
+        f.ingest(0, 1, &[(1., 1., 1.); 2]);
+        assert!(f.strip("master").is_clipped());
+        assert_eq!(f.strip("master").numeric_peak(), "0.0");
+
+        // Frame 2 was never displayed. A fault retired it before frame
+        // 3 arrived, then the user cleared the instrument before polling.
+        f.display.clear_strip("instrument", 3);
+        let mut fresh = f.frame(3, &[(0.125, 0.25, 0.25); 2]);
+        fresh.invalidated_through = 2;
+        let now = f.start + Duration::from_millis(50);
+        f.display.ingest(&fresh, now);
+        assert_eq!(f.strip("instrument").numeric_peak(), "-inf");
+        assert_eq!(f.lanes("instrument")[0].peak_db, f32::NEG_INFINITY);
+        assert_eq!(f.strip("master").numeric_peak(), "-12.0");
+        assert!(!f.strip("master").is_clipped());
+        let lane = &f.strip("master").lanes[0];
+        assert_eq!(lane.display.rms_db, amp_to_db(0.125));
+        assert_eq!(lane.display.peak_db, amp_to_db(0.25));
+        assert_eq!(lane.hold_until, Some(now + PEAK_HOLD));
+        assert_eq!(lane.clip_until, None);
+
+        // The same boundary travels with later readings. It must not
+        // erase the new hold, or suppress a newer instrument peak.
+        let mut later = f.frame(4, &[(0.0625, 0.125, 0.125); 2]);
+        later.invalidated_through = 2;
+        f.display.ingest(&later, now + Duration::from_millis(50));
+        assert_eq!(f.strip("master").numeric_peak(), "-12.0");
+        assert_eq!(f.lanes("master")[0].peak_db, amp_to_db(0.25));
+        assert_eq!(f.strip("instrument").numeric_peak(), "-18.1");
+
+        // A fault immediately after the last displayed sequence counts too.
+        later.sequence = 5;
+        later.invalidated_through = 4;
+        f.display.ingest(&later, now + Duration::from_millis(100));
+        assert_eq!(f.strip("master").numeric_peak(), "-18.1");
+        assert_eq!(f.lanes("master")[0].peak_db, amp_to_db(0.125));
     }
 
     #[test]
