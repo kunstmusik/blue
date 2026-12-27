@@ -475,7 +475,9 @@ pub(in crate::project) fn clip_requirements(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scan {
     WholeLaunch,
-    // Other bins' local errors cannot invalidate a selected or running bin.
+    CheckMachine,
+    // Refresh keeps the installed Score. Local errors in edited Score notes
+    // and unrelated bins cannot invalidate a running sibling.
     MachineDependencies,
 }
 
@@ -542,7 +544,7 @@ fn launch_requirements(
         data.score.track_flags_use_mixer(data.mixer.enabled),
         &mut runtimes,
     );
-    if scan == Scan::WholeLaunch {
+    if scan != Scan::MachineDependencies {
         score?;
     }
     note(&mut needed, runtimes, "the Score");
@@ -557,7 +559,16 @@ fn launch_requirements(
             format!("Scene {scene:?}, bin {id:?}: Machine clips require a graph without scripts."),
         ));
     }
-    if scan == Scan::MachineDependencies {
+    if data
+        .score
+        .has_track_machine(data.score.track_flags_use_mixer(data.mixer.enabled))
+    {
+        return Err(CompileError::new(
+            "/blueData/score",
+            "A root Track Machine in shared playback requires a graph without scripts.",
+        ));
+    }
+    if scan != Scan::WholeLaunch {
         return Ok(needed);
     }
     // On Load reaches objects that no bin plays. Record what it would call
@@ -655,6 +666,28 @@ pub(super) fn append_private_voices(
                 None,
             );
         }
+    }
+    Ok(())
+}
+
+/// The engine accepts signed 32-bit targets. Check even unused enabled
+/// startup assignments, leaving disabled IDs reserved by private_numbers.
+fn check_startup_numbers(
+    arrangement: &crate::project::instrument::Arrangement,
+) -> Result<(), CompileError> {
+    if arrangement.iter().any(|a| {
+        a.enabled
+            && (a.instrument.scripted()
+                || a.instrument.blue_x7.is_some()
+                || !a.instrument.text.is_empty())
+            && !a.id.is_empty()
+            && a.id.bytes().all(|b| b.is_ascii_digit())
+            && a.id.parse::<i32>().is_err()
+    }) {
+        return Err(CompileError::new(
+            "/blueData/arrangement",
+            "Shared playback instrument numbers must not exceed 2147483647.",
+        ));
     }
     Ok(())
 }
@@ -1295,8 +1328,58 @@ impl ProjectDocument {
     }
 }
 
+struct ScoreHandoff {
+    score_track_keys: Vec<u32>,
+    events: Vec<PreparedClipEvent>,
+    end_beat: f64,
+}
+
 impl ProjectDocument {
-    /// Inspect only the requested Clips target without starting playback or executing scripts.
+    /// Use the same timing and public targets for Machine preflight and launch.
+    fn score_handoff(
+        &self,
+        data: &BlueData,
+        instrument: impl Fn(&str) -> Option<String>,
+        targets: &HashMap<u32, Option<&str>>,
+        frames: Frames,
+        budget: usize,
+        session: &mut Session<'_>,
+    ) -> Result<ScoreHandoff, CompileError> {
+        let error = |reason: &str| CompileError::new("/blueData/clips", reason);
+        let (start_beat, bounded) = clips_range(data)?;
+        let mut attributed = data.score.launch_track_events(
+            data.score.track_flags_use_mixer(data.mixer.enabled),
+            instrument,
+            targets,
+            budget,
+            session,
+        )?;
+        if !attributed.is_empty() && self.automation_parameters().iter().any(|p| p.enabled) {
+            return Err(error(
+                "Clip playback does not run Score automation. Turn automation off or use Score playback.",
+            ));
+        }
+        attributed.sort_by(|a, b| a.1.start_beat.total_cmp(&b.1.start_beat));
+        let (score_track_keys, events): (Vec<_>, Vec<_>) = attributed.into_iter().unzip();
+        let end_beat = if bounded {
+            data.render_end
+        } else {
+            events.iter().map(|e| e.end_beat).fold(start_beat, f64::max)
+        };
+        if !valid_frame(end_beat * frames.per_beat) {
+            return Err(error(
+                "Shared playback transport exceeds the engine frame range.",
+            ));
+        }
+        qualify_event_timing(&events, frames.per_beat, frames.block, None).map_err(error)?;
+        Ok(ScoreHandoff {
+            score_track_keys,
+            events,
+            end_beat,
+        })
+    }
+
+    /// Inspect the requested Clips target and its shared dependencies without executing scripts.
     /// A successful check does not guarantee that Csound or the complete shared graph will compile.
     pub fn check_clip_playback(
         &self,
@@ -1346,6 +1429,7 @@ impl ProjectDocument {
         }
         let mut arrangement = std::borrow::Cow::Borrowed(&data.assignment);
         data.prepare_track_instruments(&mut arrangement)?;
+        check_startup_numbers(&arrangement)?;
         let targets = numbered_targets(arrangement.iter());
         let private = std::cell::OnceCell::new();
         let mut budget = 8192_usize;
@@ -1356,11 +1440,38 @@ impl ProjectDocument {
             .collect();
         // Check the same graph-wide permission boundary as launch without
         // probing other bins for ordinary target-specific checks.
-        let machine_error = items
-            .iter()
-            .any(|item| item.5.is_some_and(|o| o.machine_bin()))
-            .then(|| launch_requirements(data, Scan::MachineDependencies).err())
-            .flatten();
+        let score_machine = data
+            .score
+            .has_track_machine(data.score.track_flags_use_mixer(data.mixer.enabled));
+        let machine_error = if score_machine
+            || items
+                .iter()
+                .any(|item| item.5.is_some_and(|o| o.machine_bin()))
+        {
+            launch_requirements(data, Scan::CheckMachine)
+                .and_then(|_| {
+                    self.score_handoff(
+                        data,
+                        |track| {
+                            arrangement
+                                .iter()
+                                .find(|a| a.track.as_deref() == Some(track))
+                                .map(|a| a.id.clone())
+                        },
+                        &targets,
+                        frames,
+                        budget,
+                        &mut Session {
+                            live_seed: Some(0),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .map(|handoff| budget -= handoff.events.len())
+                .err()
+        } else {
+            None
+        };
         let mut diagnostics = Vec::new();
         for (group, track, _, id, mode, sound) in items {
             let result = if !tracks.contains(&(group, track)) {
@@ -1369,7 +1480,7 @@ impl ProjectDocument {
                     "The clip references an unavailable Track.".to_owned(),
                 ))
             } else if let Some(object) = sound {
-                if object.machine_bin()
+                if (score_machine || object.machine_bin())
                     && let Some(error) = &machine_error
                 {
                     diagnostics.push(ClipCheckDiagnostic {
@@ -1534,6 +1645,7 @@ impl ProjectDocument {
         // does, so that scripts share their session in the same order.
         let mut arrangement = std::borrow::Cow::Borrowed(&data.assignment);
         data.prepare_track_instruments(&mut arrangement)?;
+        check_startup_numbers(&arrangement)?;
         let targets = numbered_targets(arrangement.iter());
         let private = private_numbers(data, &arrangement);
         let instrument = |track: &str| {
@@ -1608,31 +1720,11 @@ impl ProjectDocument {
         if bins.is_empty() {
             return Err(error("Create a playable clip first."));
         }
-        let mut attributed = data.score.launch_track_events(
-            data.score.track_flags_use_mixer(data.mixer.enabled),
-            instrument,
-            &targets,
-            budget,
-            &mut session,
-        )?;
-        if !attributed.is_empty() && self.automation_parameters().iter().any(|p| p.enabled) {
-            return Err(error(
-                "Clip playback does not run Score automation. Turn automation off or use Score playback.",
-            ));
-        }
-        attributed.sort_by(|a, b| a.1.start_beat.total_cmp(&b.1.start_beat));
-        let (score_track_keys, events): (Vec<_>, Vec<_>) = attributed.into_iter().unzip();
-        let end_beat = if bounded {
-            data.render_end
-        } else {
-            events.iter().map(|e| e.end_beat).fold(start_beat, f64::max)
-        };
-        if !valid_frame(end_beat * frames.per_beat) {
-            return Err(error(
-                "Shared playback transport exceeds the engine frame range.",
-            ));
-        }
-        qualify_event_timing(&events, frames.per_beat, frames.block, None).map_err(error)?;
+        let ScoreHandoff {
+            score_track_keys,
+            events,
+            end_beat,
+        } = self.score_handoff(data, instrument, &targets, frames, budget, &mut session)?;
         let grid = data
             .score
             .time_context()

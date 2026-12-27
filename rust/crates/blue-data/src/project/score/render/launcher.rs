@@ -33,7 +33,7 @@ fn event(
         .instrument
         .parse::<f64>()
         .ok()
-        .filter(|p1| *p1 >= 1. && *p1 < f64::from(u32::MAX))
+        .filter(|p1| *p1 >= 1. && *p1 <= f64::from(i32::MAX))
         // Orchestra numbers are public. A generated number is private to its Track.
         .filter(|p1| {
             targets
@@ -314,8 +314,8 @@ impl Score {
             }
             return Ok(());
         }
-        // Only a direct bin may use the literal Machine path. Blue Live,
-        // nested objects and material beside Clips retain their own guards.
+        // Only direct bins and root Track placements may use this path.
+        // Blue Live and nested objects retain their own guards.
         if object.literal_machine_clip() {
             let host_free = Session {
                 live_seed: Some(0),
@@ -336,6 +336,25 @@ impl Score {
         Ok(())
     }
 
+    fn sounding_tracks(&self, audio: bool) -> impl Iterator<Item = (u32, &SoundLayer)> {
+        let solo = !audio && self.instrument_track_layers().any(|t| t.4.solo);
+        self.instrument_track_layers()
+            .enumerate()
+            .map(|(index, (_, _, _, _, track))| (index as u32 + 1, track))
+            .filter(move |(_, track)| audio || (!track.muted && (!solo || track.solo)))
+    }
+
+    /// Detect participation before validating the Score shape. An unsupported
+    /// sibling must not hide the Machine that requires a shared Score check.
+    pub(in crate::project) fn has_track_machine(&self, audio: bool) -> bool {
+        self.sounding_tracks(audio).any(|(_, track)| {
+            track
+                .objects
+                .iter()
+                .any(|o| matches!(&o.content, Content::Machine(_)))
+        })
+    }
+
     /// The same for the root Track material that plays beside the clips.
     pub(in crate::project) fn clip_score_runtimes(
         &self,
@@ -345,7 +364,18 @@ impl Score {
         for (_, track) in self.launch_score_tracks(audio)? {
             chain_runtimes(&track.chain, runtimes);
             for object in &track.objects {
-                self.live_requirements(object, runtimes, HOST, &mut MAX_REPEAT_EVENTS.clone(), 0)?;
+                if object.literal_machine_clip() {
+                    // These notes use the public Score path, never a private bin voice.
+                    self.clip_runtimes(object, Some(track), runtimes)?;
+                } else {
+                    self.live_requirements(
+                        object,
+                        runtimes,
+                        HOST,
+                        &mut MAX_REPEAT_EVENTS.clone(),
+                        0,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -467,13 +497,7 @@ impl Score {
                 }
             }
         }
-        let solo = !audio && self.instrument_track_layers().any(|t| t.4.solo);
-        let tracks: Vec<_> = self
-            .instrument_track_layers()
-            .enumerate()
-            .map(|(index, (_, _, _, _, track))| (index as u32 + 1, track))
-            .filter(|(_, track)| audio || (!track.muted && (!solo || track.solo)))
-            .collect();
+        let tracks: Vec<_> = self.sounding_tracks(audio).collect();
         if tracks.iter().any(|(_, track)| !track.audio.is_empty()) {
             return Err(invalid(
                 "Clip playback does not play Score audio clips. Use Score playback.",

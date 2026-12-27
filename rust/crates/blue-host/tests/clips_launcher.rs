@@ -572,6 +572,127 @@ fn literal_machine_launch_return_stop_and_replay() {
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn private_clip_handoff_to_score_machine_preserves_clock_and_sibling() {
+    let xml = include_str!("fixtures/clips-launcher.blue")
+        .replace("outs aTone, aTone", "if p4 == 551 then\nouts aTone, aTone\nelse\nouts aTone, aTone*0\nendif")
+        .replacen("blue.soundObject.GenericScore", "blue.soundObject.Machine", 1)
+        .replace("<score>i1 0 3.9 220 0.12</score>", r#"<outputMode>AUDIO</outputMode>
+          <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+          <instrumentText>aTone poscil 0.12, 220
+outs aTone, aTone*0</instrumentText></instrument>
+          <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText/><commandLine/></scoreGeneration><comment/>"#)
+        .replace(r#"<track name="First" uniqueId="first"/>"#, r#"<track name="First" uniqueId="first">
+          <soundObject type="blue.soundObject.Machine">
+            <startTime>0</startTime><subjectiveDuration>16</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <outputMode>SCORE</outputMode>
+            <instrument type="blue.orchestra.BlueSynthBuilder"><name>Unused</name></instrument>
+            <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText>i1 4 3.9 330 0.12
+i1 8 3.9 440 0.12
+i1 12 3.9 660 0.12</noteText><commandLine/></scoreGeneration><comment/>
+          </soundObject></track>"#)
+        .replace(r#"<track name="Second" uniqueId="second"/>"#, r#"<track name="Second" uniqueId="second">
+          <soundObject type="blue.soundObject.GenericScore">
+            <startTime>0</startTime><subjectiveDuration>16</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <score>i1 2 13 551 0.12</score>
+          </soundObject></track>"#);
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "handoff.blue", "launcher").ok);
+    assert!(
+        doc.check_clip_playback("loop", Some("low"))
+            .unwrap()
+            .is_empty()
+    );
+    let plan = doc.prepare_clip_score().unwrap();
+    let capture = Capture::new();
+    let mut session =
+        EngineSession::prepare_clips(capture.config("handoff.pcm"), &plan, 1).unwrap();
+    let owner = session.launch_name().to_owned();
+    let launch = ClipLaunch {
+        track_key: 1,
+        instance_id: plan.clips[0].instance_id,
+        entry: ClipEntry::FromStart,
+    };
+    let clip = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let start = frame(&applied(&mut session, clip));
+    let join = session.play_shared_score().unwrap();
+    let joined = applied(&mut session, join);
+    assert_eq!(joined.releases, 0);
+    assert_eq!(joined.receipt.run_token, 1);
+
+    // At 240 BPM and 48 kHz a bar occupies exactly 48,000 frames.
+    let first = session.return_tracks(&[1], ClipGrid::Bar).unwrap();
+    let cancelled = first.crossing().unwrap().frame;
+    assert_eq!(cancelled, start + u64::from(RATE));
+    wait(&mut session, |state| {
+        state.tracks[0]
+            .pending
+            .filter(|p| p.command_id == first.id())
+    });
+    let cancel = session.cancel_clip_track(&first, 1).unwrap();
+    wait(&mut session, |state| {
+        state
+            .results
+            .iter()
+            .any(|proof| proof.command_id == cancel.id() && proof.code == ClipResultCode::Cancelled)
+            .then_some(())
+    });
+    let playing = state_after(&mut session, cancelled + 6000);
+    assert!(playing.score_participating);
+    assert_eq!(
+        playing.tracks[0].source,
+        ClipSource::Clip(launch.instance_id)
+    );
+    assert!(playing.tracks[0].pending.is_none());
+    assert_eq!(playing.tracks[1].source, ClipSource::Score);
+
+    let second = session.return_tracks(&[1], ClipGrid::Bar).unwrap();
+    let returned = frame(&applied(&mut session, second));
+    assert_eq!(returned, second.crossing().unwrap().frame);
+    assert_eq!(returned, cancelled + u64::from(RATE));
+    let next = returned + u64::from(RATE);
+    let state = state_after(&mut session, next + 6000);
+    assert!(state.score_participating);
+    assert_eq!(state.run_token, 1);
+    assert!(state.tracks.iter().all(|t| t.source == ClipSource::Score));
+    assert_eq!(session.launch_name(), owner);
+    session.stop().unwrap();
+
+    let pcm = mono(&capture.0.join("handoff.pcm"));
+    let level = |at, hz| gain_over(&pcm, at + 2 * BLOCK, hz, RATE as usize / 10);
+    assert!(level(start, 220.) > 0.11);
+    assert!(level(start, 551.) < 0.005);
+    for (at, on) in [(cancelled, 220.), (returned, 440.), (next, 660.)] {
+        assert!(level(at, on) > 0.11);
+        for off in [220., 330., 440., 660.] {
+            if off != on {
+                assert!(level(at, off) < 0.005);
+            }
+        }
+        assert!(level(at, 551.) > 0.11);
+    }
+
+    // Right isolates the held 551 Hz note. At beat eight it has sounded
+    // for 1.5 seconds. Restarting there flips its phase. Compare samples
+    // on both sides of the crossing to the same window one bar earlier.
+    let raw = fs::read(capture.0.join("handoff.pcm")).unwrap();
+    let right: Vec<_> = raw[16..]
+        .chunks_exact(16)
+        .map(|pair| f64::from_le_bytes(pair[8..].try_into().unwrap()))
+        .collect();
+    assert!(gain_over(&right, cancelled, 551., RATE as usize / 10) > 0.11);
+    for at in returned - 4 * BLOCK..returned + 4 * BLOCK {
+        let earlier = at - u64::from(RATE);
+        assert!(
+            (right[at as usize] - right[earlier as usize]).abs() < 0.002,
+            "sibling discontinuity at {at}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn private_machine_loops_stop_independently_and_replay_with_new_bodies() {
     let graph = |frequency| {
         let mut xml = include_str!("fixtures/clips-launcher.blue").replacen(

@@ -49,6 +49,45 @@ export function launcherReference(project) {
   }));
 }
 
+/** Root Track events for the script-free Machine handoff fixture. */
+export function launcherScoreReference(project) {
+  const context = createConstantPlaybackContext(
+    project.getScore().getTimeContext(),
+    getClipPlaybackProfile(project).bpm,
+  );
+  const tracks = [...project.getScore()]
+    .filter((group) => group instanceof TrackLayerGroup)
+    .flatMap((group) => [...group]);
+  const compile = new CompileData(project.getArrangement(), project.getTableSet());
+  const attributed = [];
+  for (const [index, track] of tracks.entries()) {
+    const notes = track.generateForCSD(context, compile, 0, -1);
+    for (const note of notes) {
+      const startBeat = note.getStartTime();
+      const duration = note.getSubjectiveDuration();
+      const pfields = [Number(note.getPField(1)), startBeat, duration];
+      for (let p = 4; p <= note.getPCount(); p++) pfields.push(Number(note.getPField(p)));
+      const sourceOrder = attributed.length;
+      attributed.push({
+        trackKey: index + 1,
+        event: {
+          key: String(sourceOrder + 1),
+          sourceOrder,
+          startBeat,
+          endBeat: startBeat + duration,
+          pfields,
+        },
+      });
+    }
+  }
+  assert.equal(attributed.length, 2);
+  attributed.sort((a, b) => a.event.startBeat - b.event.startBeat);
+  return {
+    events: attributed.map((row) => row.event),
+    scoreTrackKeys: attributed.map((row) => row.trackKey),
+  };
+}
+
 /**
  * The launcher reference above only admits the objects Electron's launcher
  * accepts. Every other script-free object must sound as the Score generates it,
@@ -178,6 +217,14 @@ export function launcherObjectCases({ add, study }) {
     ],
     ['Machine literal Score', clip(machine(2)), { generated: false }],
     ['Machine scaled Score', clip(machine(1))],
+    [
+      'Machine root Track handoff',
+      clip(score).replace(
+        '<track name="Second" uniqueId="second"/>',
+        `<track name="Second" uniqueId="second">${machine(2).replace(notes, 'i1 0.5 1.25 330 0.125\ni1 2 1 550 0.25')}</track>`,
+      ),
+      { launcherScore: true },
+    ],
     ['GenericScore scaled', clip(object('GenericScore', `<score>${notes}</score>`, 1))],
     ['GenericScore repeated', clip(object('GenericScore', '<score>i1 0 1 100 0.125</score>', 0))],
     [

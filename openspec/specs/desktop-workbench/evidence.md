@@ -3036,3 +3036,9 @@ Deterministic checks cover a delayed Stop on a reused instance, the surviving me
 ## Phase 258e Mixed loop refresh
 
 The [Clips worker](../../../apps/blue-gpui/src/engine/server/launcher.rs) retains the latest prepared loop edit until accepted commands finish, even on synth-only graphs. Tests cover stale work, incompatible Blue Live edits and undo, coalescing, and refusing a fresh launch on an edited document. Two paced-null worker cases exercise queued scene changes, cancellation and scoped Stop during a blocked update. [Host capture](../host-execution/evidence.md#phase-258e-mixed-loop-refresh) separately measures note changes and recording continuity. The existing waiting notice remains. This adds no new UI or visual parity evidence.
+
+## Phase 258f Machine Score handoff
+
+The [Electron shared transport](../../../packages/blue-app/src/main/shared-project-playback.ts) supplies the reference for joining a running clock. In the [paced-null host case](../../../rust/crates/blue-host/tests/clips_launcher.rs) a private 220 Hz override survives the cancelled Return, a bar-aligned Return brings in 440 Hz and the next phrase sounds at 660 Hz. The 551 Hz sibling remains audible in the capture. Its isolated right channel also checks phase across Return to detect a retrigger. One bar at 240 BPM is 48,000 frames at the selected sample rate.
+
+The [eligibility checks](../csd-generation/evidence.md#phase-258f-machine-score-handoff) are shared by preflight and preparation. This exercises the host protocol on macOS arm64 with the release engine. The existing controls are unchanged. No physical speaker, interactive timing or platform parity claim.

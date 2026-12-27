@@ -58,6 +58,7 @@ import {
   launcherExampleCases,
   launcherObjectCases,
   launcherReference,
+  launcherScoreReference,
 } from './clips.mjs';
 import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
@@ -303,6 +304,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       expected.push({
         report: { ok: true, diagnostics: [] },
         launcher: (generated ? generatedLauncherReference : launcherReference)(load(xml)),
+        ...(options.launcherScore && { launcherScore: launcherScoreReference(load(xml)) }),
       });
     } else if (options?.preparedTrackMedia) {
       cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });

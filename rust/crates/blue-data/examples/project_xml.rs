@@ -57,6 +57,8 @@ struct Case {
     scheduled_score_fallback: bool,
     #[serde(default, rename = "launcher")]
     launcher: bool,
+    #[serde(default, rename = "launcherScore")]
+    launcher_score: bool,
     /// The launcher runs a JavaScript object here, which this reader answers
     /// the way the object's code does.
     #[serde(default, rename = "launcherScript")]
@@ -1603,6 +1605,13 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             )
             .unwrap()
             .0;
+        if case.launcher_score {
+            return json!({
+                "report": report,
+                "launcher": plan.clips,
+                "launcherScore": {"events": plan.events, "scoreTrackKeys": plan.score_track_keys},
+            });
+        }
         return json!({"report":report,"launcher":plan.clips});
     }
     if let Some(media) = case.prepared_track_media {

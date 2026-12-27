@@ -473,3 +473,11 @@ Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The 
 ## Phase 258e Mixed loop refresh
 
 The [launcher](../../../rust/crates/blue-data/src/project/csd/playback/runtime/launcher.rs) compares the mixed layout, clock, assignments, recordings and non-loop notes with the installation before publishing. [Graph tests](../../../rust/crates/blue-data/tests/clips_graph.rs) cover unchanged recordings, rejection of incompatible changes and eligibility after undo. No script invocation or new file lookup enters this preparation. [Playback observations](../host-execution/evidence.md#phase-258e-mixed-loop-refresh) cover the bounded profile.
+
+## Phase 258f Machine Score handoff
+
+The [launcher](../../../rust/crates/blue-data/src/project/csd/playback/runtime/launcher.rs) checks the whole shared Score before admitting a Machine handoff. Direct root Track Machines can contribute literal Csound score events. Nested or referenced Machines, scripts, private targets addressed by public notes and sounding sibling recordings fail admission. A recording scene still requires empty Score Tracks. Signed instrument limits apply to enabled assignments and to the entire numeric instrument field, including its fractional part.
+
+[Graph cases](../../../rust/crates/blue-data/tests/clips_graph.rs) exercise mute and solo selection, timing, private isolation, incompatible sibling Tracks, canonical reload and Check Playback agreement. The [TypeScript comparison](../../../rust/parity/clips.mjs) derives Track events independently from the live generator. Native and WASM comparison covers the model. The [real engine test](../desktop-workbench/evidence.md#phase-258f-machine-score-handoff) exercises the host separately. No new host execution grant or serialized value.
+
+Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,451 tests and skipped 137 opt-in tests.

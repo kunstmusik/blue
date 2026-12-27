@@ -411,6 +411,191 @@ fn private_machine() -> String {
         .replace("<name>Unused</name>", "<name>Private</name><instrumentText>aTone poscil 0.12, 220\nouts aTone, aTone</instrumentText>")
 }
 
+fn track_machine(xml: &str, text: &str) -> String {
+    let template = literal(text);
+    let (_, object) = template.split_once("<soundObject ").unwrap();
+    let (body, _) = object.split_once("</soundObject>").unwrap();
+    swap(
+        xml,
+        r#"<track name="First" uniqueId="first"/>"#,
+        &format!(
+            r#"<track name="First" uniqueId="first"><soundObject {body}</soundObject></track>"#
+        ),
+    )
+}
+
+#[test]
+fn track_machine_handoff_retains_public_notes_and_private_bin_across_reload() {
+    let xml = track_machine(&private_machine(), "i1.5 0.5 1.25 330 0.12").replacen(
+        "<startTime>0</startTime>",
+        "<startTime>2</startTime>",
+        1,
+    );
+    let doc = load(&xml);
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    for source in [doc, load(&saved)] {
+        let before = source.revision();
+        assert!(source.check_clip_playback("loop", None).unwrap().is_empty());
+        let graph = source.prepare_clip_score().unwrap();
+        assert_eq!(graph.score_track_keys, [1]);
+        assert_eq!(graph.events[0].pfields, [1.5, 2.5, 1.25, 330., 0.12]);
+        assert_eq!(graph.events[0].end_beat, 3.75);
+        assert_eq!(graph.clips[0].events[0].pfields, [2., 0., 4.]);
+        assert_eq!(source.revision(), before);
+        assert_eq!(source.project().unwrap().checked_save_xml().unwrap(), saved);
+    }
+}
+
+#[test]
+fn track_machine_handoff_refuses_unsafe_scores_before_host_use() {
+    let valid = track_machine(PROJECT, "i1 0 1 330 0.12");
+    let too_many = "i1 0 1 330 0.12\n".repeat(65);
+    for (case, reason) in [
+        (track_machine(&private_machine(), "i2.5 0 1 330 0.12"), "p1"),
+        (track_machine(PROJECT, &too_many), "64 starts"),
+        (valid.replace(">SCORE<", ">BOTH<"), "Machine"),
+        (valid.replace(">SCORE<", ">AUDIO<"), "Machine"),
+        (valid.replace("CSOUND_SCORE", "SCRIPT"), "Machine"),
+        (
+            valid.replace("GenericInstrument", "JavaScriptInstrument"),
+            "without scripts",
+        ),
+    ] {
+        let doc = load(&case);
+        let diagnostics = doc.check_clip_playback("loop", Some("low")).unwrap();
+        assert_eq!(diagnostics.len(), 1, "{case}");
+        assert_eq!(diagnostics[0].clip_id, "low");
+        assert!(diagnostics[0].message.contains(reason), "{diagnostics:?}");
+        let error = doc
+            .prepare_clips(
+                false,
+                ClipHost {
+                    java: true,
+                    javascript: true,
+                    external: true,
+                    callback: Some(&mut |_| panic!("a rejected Score cannot invoke a host")),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(error.message.contains(reason), "{error}");
+    }
+
+    let recording = include_str!("../../blue-host/tests/fixtures/audio-bin.blue");
+    let doc = load(&track_machine(recording, "i1 0 1 330 0.12"));
+    let diagnostic = doc.check_clip_playback("hit", Some("take")).unwrap();
+    assert!(diagnostic[0].message.contains("Score"));
+    assert!(
+        doc.prepare_audio_bin(false, &mut |_| panic!("no reader grant"))
+            .is_err()
+    );
+}
+
+#[test]
+fn track_machine_handoff_checks_score_audio_on_a_sounding_sibling() {
+    let xml = track_machine(PROJECT, "i1 0 1 330 0.12").replace(
+        r#"<track name="Second" uniqueId="second"/>"#,
+        r#"<track name="Second" uniqueId="second">
+        <audioClip><name>Media</name><audioFile>../assets/test.wav</audioFile>
+        <numChannels>2</numChannels><audioDuration>3</audioDuration><fileStart>0.25</fileStart>
+        <startTime>1</startTime><duration>1</duration><looping>true</looping>
+        </audioClip></track>"#,
+    );
+    let doc = load(&xml);
+    assert!(!doc.has_audio_bins());
+    let checks = doc.check_clip_playback("loop", Some("low")).unwrap();
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].message.contains("Score audio clips"));
+    assert_eq!(
+        checks[0].message,
+        doc.prepare_clip_score().unwrap_err().message
+    );
+    let muted = load(&xml.replace(
+        r#"<track name="Second""#,
+        r#"<track muted="true" name="Second""#,
+    ));
+    assert!(
+        muted
+            .check_clip_playback("loop", Some("low"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(muted.prepare_clip_score().is_ok());
+}
+
+#[test]
+fn track_machine_handoff_limits_public_startup_and_fractional_targets() {
+    let xml = track_machine(PROJECT, "i2147483647 0 1 330 0.12").replace(
+        "</arrangement>",
+        r#"<instrumentAssignment arrangementId="2147483647" isEnabled="true">
+        <instrument type="blue.orchestra.GenericInstrument"><name>Last</name>
+        <instrumentText>aTest init 0</instrumentText></instrument></instrumentAssignment></arrangement>"#,
+    );
+    let doc = load(&xml);
+    assert!(
+        doc.check_clip_playback("loop", Some("low"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        doc.prepare_clip_score().unwrap().events[0].pfields[0],
+        f64::from(i32::MAX)
+    );
+    for invalid in [
+        xml.replace("i2147483647 ", "i2147483647.5 "),
+        xml.replace("i1 0 3.9 220", "i2147483647.5 0 3.9 220"),
+    ] {
+        let doc = load(&invalid);
+        assert!(
+            doc.check_clip_playback("loop", Some("low")).unwrap()[0]
+                .message
+                .contains("p1")
+        );
+        assert!(doc.prepare_clip_score().unwrap_err().message.contains("p1"));
+    }
+    let unused = load(
+        &xml.replace("i2147483647 ", "i1 ")
+            .replace("2147483647", "2147483648"),
+    );
+    assert!(
+        unused
+            .check_clip_playback("loop", Some("low"))
+            .unwrap_err()
+            .message
+            .contains("2147483647")
+    );
+    assert!(
+        unused
+            .prepare_clip_score()
+            .unwrap_err()
+            .message
+            .contains("2147483647")
+    );
+}
+
+#[test]
+fn track_machine_handoff_excludes_muted_and_unsoloed_score_notes() {
+    let xml = track_machine(&private_machine(), "i2 0 1 330 0.12");
+    for skipped in [
+        xml.replace(
+            r#"<track name="First""#,
+            r#"<track muted="true" name="First""#,
+        ),
+        xml.replace(
+            r#"<track name="Second""#,
+            r#"<track solo="true" name="Second""#,
+        ),
+    ] {
+        let doc = load(&skipped);
+        assert!(
+            doc.check_clip_playback("loop", Some("low"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(doc.prepare_clip_score().unwrap().events.is_empty());
+    }
+}
+
 #[test]
 fn private_machine_orders_after_disabled_and_track_voices_without_exposing_a_target() {
     let xml = private_machine()

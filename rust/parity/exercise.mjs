@@ -2030,6 +2030,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         scheduledScoreMoves,
         scheduledScoreFallback,
         launcher,
+        launcherScore,
         launcherScript,
         preparedTrackMedia,
         requiresHost,
@@ -2093,7 +2094,14 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
           });
           return { report, launcherRefused: refused };
         }
-        if (launcher) return { report, launcher: JSON.parse(handle.prepareClipScore()).clips };
+        if (launcher) {
+          const { clips, events, scoreTrackKeys } = JSON.parse(handle.prepareClipScore());
+          return {
+            report,
+            launcher: clips,
+            ...(launcherScore && { launcherScore: { events, scoreTrackKeys } }),
+          };
+        }
         if (preparedTrackMedia)
           return {
             report,
