@@ -23,6 +23,8 @@ use std::{
 // Position is the first pan parameter after the level.
 const BALANCE_INDEX: usize = 1;
 
+mod bootstrap;
+pub use bootstrap::{AutomatedLauncherBinding, PreparedAutomatedLauncher};
 mod dynamic;
 mod shared;
 pub use dynamic::{DynamicMixerKind, DynamicMixerTarget, LiveMixerRoutingOwners};
@@ -41,6 +43,7 @@ const SEND_OFFSET: u16 = 1024;
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
     shared: bool,
+    required_send: Option<String>,
     startup_source: super::StartupSource,
     dynamic: Option<Arc<dynamic::Startup>>,
     pub graph: LiveMixerRoutingGraph,
@@ -477,7 +480,10 @@ impl LiveMixerRoutingStartup {
         score: &crate::project::PreparedClipScore,
         plan: &EnginePlan,
     ) -> bool {
-        self.shared && self.matches_pass(plan, false) && score.matches_launcher(plan)
+        self.shared
+            && self.requires_send_automation() == plan.requires_send_automation()
+            && self.matches_pass(plan, false)
+            && score.matches_launcher(plan)
     }
 
     fn matches_pass(&self, plan: &EnginePlan, controls: bool) -> bool {
@@ -1303,7 +1309,8 @@ impl ProjectDocument {
         cold: bool,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let data = self.compilable()?;
-        if !score.matches_launcher(plan)
+        if plan.requires_send_automation()
+            || !score.matches_launcher(plan)
             || !shared_writers(data)
             || plan
                 .controls
@@ -1426,6 +1433,7 @@ impl ProjectDocument {
             .transpose()?;
         let startup = LiveMixerRoutingStartup {
             shared,
+            required_send: None,
             dynamic: profile.map(Arc::new),
             startup_source: super::startup_source(
                 project,

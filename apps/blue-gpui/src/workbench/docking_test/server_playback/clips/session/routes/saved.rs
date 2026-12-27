@@ -1,5 +1,6 @@
 //! Start from serialized manual controls, before any dynamic route receipt.
 mod automation;
+mod boot;
 mod independent;
 mod pair;
 use super::*;

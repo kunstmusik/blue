@@ -2045,6 +2045,143 @@ mod tests {
     }
 
     #[test]
+    fn failed_saved_send_bootstrap_retires_the_parked_worker_before_handoff() {
+        use crate::engine::{
+            Command, Curve, CurveKind, Delivery, DynamicMixerControl, test_engine_session,
+        };
+        use blue_data::project::{DynamicMixerKind, DynamicMixerTarget};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc::sync_channel,
+        };
+        let target = DynamicMixerTarget {
+            owner: "source-send".into(),
+            parameter_id: "gain".into(),
+            token: 1024,
+            incarnation: 1,
+            amount: 0.375,
+            kind: DynamicMixerKind::Send,
+        };
+        let curve = || Curve {
+            kind: CurveKind::Linear,
+            resolution: "-1".into(),
+            points: vec![(0., 0.125), (2., 0.75)],
+        };
+        for receipt in [
+            None,
+            Some(DynamicMixerTarget {
+                owner: "other".into(),
+                ..target.clone()
+            }),
+            Some(DynamicMixerTarget {
+                incarnation: 2,
+                ..target.clone()
+            }),
+        ] {
+            let (tx, rx) = sync_channel(1);
+            let mut session = test_engine_session(tx);
+            session.dynamic_controls =
+                receipt.map(|value| vec![DynamicMixerControl(Arc::new(value))].into());
+            let dropped = session.dropped.clone();
+            drop(rx); // A poll would produce Worker instead of Protocol.
+            assert!(matches!(
+                session.install_saved_send(1, &target, curve(), &AtomicBool::new(false)),
+                Err(EngineError::Protocol(_))
+            ));
+            assert!(dropped.load(Ordering::Acquire));
+        }
+        #[derive(Clone, Copy, Debug)]
+        enum Fault {
+            Playing,
+            Unsupported,
+            Rejected,
+            Uncertain,
+            Cancelled,
+            Stale,
+        }
+        for fault in [
+            Fault::Playing,
+            Fault::Unsupported,
+            Fault::Rejected,
+            Fault::Uncertain,
+            Fault::Cancelled,
+            Fault::Stale,
+        ] {
+            let (tx, rx) = sync_channel(1);
+            let mut session = test_engine_session(tx);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let retire = cancelled.clone();
+            let dropped = session.dropped.clone();
+            let handle = DynamicMixerControl(Arc::new(target.clone()));
+            session.dynamic_controls = Some(vec![handle.clone()].into());
+            let worker = thread::spawn(move || {
+                let state = |playing: bool, stale: bool| {
+                    let Command::ClipsState(reply) = rx.recv().unwrap() else {
+                        panic!("expected a poll")
+                    };
+                    let mut snapshot = poll();
+                    if !playing {
+                        snapshot.transport = ScheduledTransport::Parked;
+                        snapshot.score_participating = false;
+                        snapshot.tracks.clear();
+                    }
+                    if stale {
+                        snapshot.applied_revision += 1;
+                    }
+                    reply.send(Ok((snapshot, None))).unwrap();
+                };
+                state(matches!(fault, Fault::Playing), false);
+                if !matches!(fault, Fault::Playing) {
+                    let Command::Delivery(
+                        Delivery::RouteAutomation(bound, Some(definition)),
+                        reply,
+                    ) = rx.recv().unwrap()
+                    else {
+                        panic!("expected only a saved Send curve")
+                    };
+                    assert!(Arc::ptr_eq(&bound.0, &handle.0));
+                    assert_eq!(definition.points, curve().points);
+                    let result = match fault {
+                        Fault::Playing => unreachable!(),
+                        Fault::Unsupported => Err(DeliveryError::Unsupported),
+                        Fault::Rejected => Err(DeliveryError::Rejected("full".into())),
+                        Fault::Uncertain => Err(DeliveryError::Unresolved(EngineError::WrongPeer)),
+                        Fault::Cancelled => {
+                            retire.store(true, Ordering::Release);
+                            Ok(())
+                        }
+                        Fault::Stale => Ok(()),
+                    };
+                    reply.send(result).unwrap();
+                    if matches!(fault, Fault::Cancelled | Fault::Stale) {
+                        state(false, true);
+                    }
+                }
+                assert!(rx.recv().is_err(), "unexpected command after failure");
+            });
+            let error = session
+                .install_saved_send(1, &target, curve(), &cancelled)
+                .err()
+                .unwrap();
+            assert!(dropped.load(Ordering::Acquire));
+            worker.join().unwrap();
+            assert!(
+                matches!(
+                    (fault, &error),
+                    (
+                        Fault::Playing | Fault::Unsupported | Fault::Stale,
+                        EngineError::Protocol(_)
+                    ) | (Fault::Rejected, EngineError::Rejected { .. })
+                        | (Fault::Uncertain, EngineError::WrongPeer)
+                        | (Fault::Cancelled, EngineError::Cancelled)
+                ),
+                "{fault:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn observed_commands_require_the_latest_poll_of_the_same_session() {
         use crate::engine::{Command, test_engine_session};
         let (tx, rx) = std::sync::mpsc::sync_channel(1);

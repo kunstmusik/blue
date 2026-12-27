@@ -1388,9 +1388,15 @@ parallel path. Undo restores the earlier routing. If an edit arrives while a
 curve or a mute change is still waiting for confirmation, Blue may leave
 that edit for the next playback. Undo the blocked edit before retrying it.
 If the transport is parked, the curve stays at the parked beat. Remove the
-assignment to restore the stored value. This does not enable opening a
-Clips session with existing Score automation. For a project that already
-contains those curves, use ordinary Score playback.
+assignment to restore the stored value.
+
+You can also power on with one saved Send already automated. Use one
+enabled Send feeding one empty Subchannel, with a single assigned line
+and no other active automation. Both the Score and Clips need playable
+notes. This shared setup uses no audio bins or scripts. Blue installs the
+curve at the parked beat before it lets a Clip sound. For other automation
+layouts, use ordinary Score playback. Power may offer live input alone
+when the Score and Clips cannot share the engine.
 
 Click the output under a strip to choose a
 Subchannel or Master. A warning marks an unresolved or ambiguous destination.

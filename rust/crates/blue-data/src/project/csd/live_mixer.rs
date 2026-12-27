@@ -16,9 +16,9 @@ pub use gain::LiveMixerGain;
 pub(in crate::project) use routing::Strips;
 pub(super) use routing::shared_writers;
 pub use routing::{
-    DynamicMixerKind, DynamicMixerTarget, LiveMixerRouteSend, LiveMixerRouteStrip,
-    LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
-    LiveMixerRoutingOwners, LiveMixerRoutingStartup,
+    AutomatedLauncherBinding, DynamicMixerKind, DynamicMixerTarget, LiveMixerRouteSend,
+    LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
+    LiveMixerRoutingOwners, LiveMixerRoutingStartup, PreparedAutomatedLauncher,
 };
 use std::{fmt::Write, sync::Arc};
 
@@ -42,6 +42,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 /// generator so that a similar comment or authored orchestra cannot match.
 #[derive(Clone, Debug)]
 pub(super) struct Layout {
+    pub(super) requires_send_automation: bool,
     pub(super) launcher: Option<std::sync::Arc<()>>,
     pub(super) uses_score_duration: bool,
     site_count: usize,
@@ -61,6 +62,7 @@ impl Layout {
     ) -> Self {
         Self {
             launcher: None,
+            requires_send_automation: false,
             uses_score_duration: false,
             site_count,
             insertions: [0, 0, output, complete],
@@ -122,6 +124,7 @@ impl EnginePlan {
                 .is_some_and(|p| p.render_start == 0. && p.render_end == -1.)
             && validate_stock(self).is_ok()
             && self.playback.panner_bindings.is_none()
+            && !launcher.requires_send_automation()
             && launcher.matches_document(doc)
             && launcher.matches_launcher_catalog()
             && launcher
@@ -717,6 +720,10 @@ impl ProjectDocument {
 // Each shared source may start with one manual Send per tap.
 // Every Subchannel must be empty and addressed by at least one Send.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
+    shared_layout(mixer, None)
+}
+
+fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
     if !(1..=2).contains(&mixer.sources.len())
         || !mixer.enabled
         || mixer.panning
@@ -747,7 +754,7 @@ pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
         let Some(destination) = mixer.subs.iter().position(|sub| sub.name == send.target) else {
             return false;
         };
-        if send.automation.enabled {
+        if send.automation.enabled && attached != Some(send.id.as_str()) {
             return false;
         }
         addressed[destination] = true;

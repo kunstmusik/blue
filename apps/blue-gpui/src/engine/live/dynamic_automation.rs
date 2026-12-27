@@ -390,6 +390,79 @@ impl Live {
 }
 
 impl Delivery {
+    #[cfg(test)]
+    pub(in crate::engine) fn simulate_saved_curve(
+        &mut self,
+        queue: &Queue,
+        doc: &ProjectDocument,
+        prepared: &blue_data::project::PreparedAutomatedLauncher,
+    ) {
+        queue
+            .lock()
+            .dynamic_lanes
+            .refresh(false, true, vec![prepared.target().clone()]);
+        self.accept_startup_curve(queue, doc, prepared).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine) fn expect_saved_release(
+        &mut self,
+        queue: &Queue,
+        prepared: &blue_data::project::PreparedAutomatedLauncher,
+    ) {
+        let mut sent = false;
+        self.drain(prepared.plan(), queue, |write| {
+            let Write::DynamicAutomation(target, None) = write else {
+                panic!("expected only a saved Send release")
+            };
+            assert_eq!(&target, prepared.target());
+            assert!(!sent);
+            sent = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(sent);
+        assert!(
+            !queue
+                .lock()
+                .dynamic_lanes
+                .locked(&prepared.target().parameter_id)
+        );
+    }
+
+    /// The host has installed this exact curve while parked. Mirror its
+    /// receipt before exposing either controls or launch commands to the UI.
+    pub(in crate::engine) fn accept_startup_curve(
+        &mut self,
+        queue: &Queue,
+        doc: &ProjectDocument,
+        prepared: &blue_data::project::PreparedAutomatedLauncher,
+    ) -> Result<(), String> {
+        let target = prepared.target();
+        let site = Site::resolve(doc, target).ok_or("Missing saved Send attachment.")?;
+        let mut desired = queue.desired()?;
+        if desired.epoch != 0
+            || desired.dynamic_lanes.has_writers()
+            || desired.dynamic_lanes.known.as_slice() != std::slice::from_ref(target)
+            || !self.confirmed_dynamic.is_empty()
+        {
+            return Err("The engine did not confirm the saved Send owner.".into());
+        }
+        let change = Change {
+            epoch: desired.epoch,
+            shared: true,
+            revision: doc.revision(),
+            target: target.clone(),
+            site,
+            topology: desired.dynamic_lanes.topology.clone(),
+            definition: Some(Arc::new(prepared.curve().clone())),
+            needs_owner: false,
+        };
+        desired.dynamic_lanes.complete(&change, true, true);
+        self.confirm_dynamic(change, &desired.dynamic_lanes);
+        Ok(())
+    }
+
     pub(super) fn unresolved_group(&self) -> bool {
         self.deferred
             .iter()

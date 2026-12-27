@@ -39,6 +39,7 @@ pub struct CompiledTrackInstrument {
 /// against this snapshot without re-running any scripts.
 #[derive(Clone, Debug)]
 pub struct CompiledClipGraph {
+    pub(in crate::project::csd) automated_launch: Option<Arc<()>>,
     /// Even removing a script cannot change what the active pass ran.
     scripted: bool,
     mixed: Option<Box<MixedLayout>>,
@@ -184,6 +185,7 @@ impl CompiledClipGraph {
             .collect();
         Ok(Self {
             scripted,
+            automated_launch: None,
             mixed: None,
             document: document.document_id().to_owned(),
             tempo_bpm,
@@ -235,6 +237,9 @@ pub struct ClipUpdateBatch {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedClipScore {
+    // The launch obligation survives replacing both public startup handles.
+    #[serde(skip)]
+    pub(in crate::project::csd) automated_launch: Option<Arc<()>>,
     pub document: String,
     pub revision: u32,
     pub startup: RenderCsdResult,
@@ -257,7 +262,8 @@ impl EnginePlan {
     // and mutable last-on gate history. Neither may be exchanged between runs.
     pub(in crate::project) fn matches_launcher_catalog(&self) -> bool {
         self.shared_mixer.as_ref().is_some_and(|original| {
-            self.document == original.document
+            self.playback.requires_send_automation() == original.requires_send_automation
+                && self.document == original.document
                 && self.revision == original.revision
                 && self.render_start == original.render_start
                 && self.controls == original.controls
@@ -279,8 +285,41 @@ impl EnginePlan {
 }
 
 impl PreparedClipScore {
+    /// Construct a Clips-only wire schedule without a compiled refresh graph.
+    /// This cannot waive an automated startup's admission requirement.
+    pub fn from_clips(
+        document: String,
+        revision: u32,
+        startup: RenderCsdResult,
+        tempo: Vec<ScheduledTempoPoint>,
+        tracks: Vec<u32>,
+        clips: Vec<PreparedClip>,
+        grid: Vec<(f64, f64)>,
+    ) -> Self {
+        Self {
+            automated_launch: startup.requires_send_automation().then(|| Arc::new(())),
+            document,
+            revision,
+            startup,
+            tempo,
+            tracks,
+            clips,
+            events: vec![],
+            score_track_keys: vec![],
+            start_beat: 0.,
+            end_beat: 0.,
+            bounded: false,
+            tail_seconds: 0.,
+            grid,
+            compiled_graph: None,
+        }
+    }
+
     pub(in crate::project) fn matches_launcher(&self, plan: &EnginePlan) -> bool {
-        plan.matches_launcher_catalog()
+        (!plan.requires_send_automation() || self.automated_launch().is_some())
+            && self.requires_send_automation() == plan.requires_send_automation()
+            && self.startup.requires_send_automation() == plan.requires_send_automation()
+            && plan.matches_launcher_catalog()
             && plan.shared_mixer.as_ref().is_some_and(|original| {
                 self.startup
                     .live_mixer
@@ -375,6 +414,10 @@ pub struct PreparedClipEvent {
 impl From<super::ScheduledScore> for PreparedClipScore {
     fn from(score: super::ScheduledScore) -> Self {
         PreparedClipScore {
+            automated_launch: score
+                .startup
+                .requires_send_automation()
+                .then(|| Arc::new(())),
             document: score.document,
             revision: score.revision,
             startup: score.startup,
@@ -1382,20 +1425,16 @@ impl ProjectDocument {
         };
         Ok((
             PreparedClipScore {
-                document: self.document.clone(),
-                revision: self.revision,
-                startup,
-                tempo,
-                tracks: (1..=targets.len() as u32).collect(),
-                clips,
-                events: vec![],
-                score_track_keys: vec![],
-                start_beat: 0.,
-                end_beat: 0.,
-                bounded: false,
-                tail_seconds: 0.,
-                grid,
                 compiled_graph,
+                ..PreparedClipScore::from_clips(
+                    self.document.clone(),
+                    self.revision,
+                    startup,
+                    tempo,
+                    (1..=targets.len() as u32).collect(),
+                    clips,
+                    grid,
+                )
             },
             reader,
         ))
@@ -1643,6 +1682,12 @@ impl ProjectDocument {
         &self,
         startup: &RenderCsdResult,
     ) -> Result<EnginePlan, CompileError> {
+        if startup.requires_send_automation() {
+            return Err(CompileError::new(
+                "/blueData/clips",
+                "This launcher requires its saved Send automation.",
+            ));
+        }
         self.bind_live_input_plan(startup.clone())
     }
 
@@ -1837,6 +1882,7 @@ impl ProjectDocument {
         )?;
         let mut plan = self.bind_live_input_plan(runtime.startup.clone())?;
         let mut score = PreparedClipScore {
+            automated_launch: None,
             document: self.document.clone(),
             revision: self.revision,
             startup: runtime.startup,
@@ -1863,6 +1909,7 @@ impl ProjectDocument {
             plan.shared_mixer = Some(Arc::new(crate::project::engine_plan::SharedMixerCatalog {
                 stamp,
                 preserves_score: preserves_score && !scripted,
+                requires_send_automation: false,
                 document: plan.document.clone(),
                 revision: plan.revision,
                 render_start: plan.render_start,

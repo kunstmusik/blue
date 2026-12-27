@@ -1,5 +1,7 @@
 use super::*;
 
+mod automated;
+
 // Use different non-unity gains on the source and Subchannel. A single
 // capture window then distinguishes Pre from Post and catches a double fader.
 #[test]
@@ -24,7 +26,10 @@ fn add_path(doc: &mut ProjectDocument, tap: MixerTap) -> blue_data::project::Pro
 }
 
 fn saved_mix(tap: MixerTap) -> ProjectDocument {
-    let mut doc = study();
+    save_mix(study(), tap)
+}
+
+fn save_mix(mut doc: ProjectDocument, tap: MixerTap) -> ProjectDocument {
     apply_edit(&mut doc, MixerEdit::AddSubchannel {});
     for (strip, level) in doc.mixer_snapshot().channels.into_iter().zip([-3., -6.]) {
         apply_edit(

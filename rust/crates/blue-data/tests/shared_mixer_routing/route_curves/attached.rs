@@ -1,6 +1,6 @@
 use super::*;
 
-fn reopened(tap: MixerTap) -> ProjectDocument {
+pub(super) fn reopened(tap: MixerTap) -> ProjectDocument {
     let mut doc = study();
     mix(&mut doc, MixerEdit::AddSubchannel {});
     let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();

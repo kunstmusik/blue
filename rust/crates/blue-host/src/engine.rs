@@ -289,9 +289,24 @@ fn split_csd(csd: &str) -> Result<(&str, &str), EngineError> {
     Ok((orchestra, score))
 }
 
+const AUTOMATED_LAUNCH_ONLY: &str = "The saved Send curve requires an automated Clips launcher";
+
+// Check both tags. A caller can replace an ordinary public startup with
+// the CSD from a prepared launcher, or vice versa.
+fn check_manual_startup(
+    startup: &blue_data::project::RenderCsdResult,
+    plan: Option<&blue_data::project::EnginePlan>,
+) -> Result<(), EngineError> {
+    if startup.requires_send_automation() || plan.is_some_and(|p| p.requires_send_automation()) {
+        return Err(EngineError::InvalidInput(AUTOMATED_LAUNCH_ONLY.into()));
+    }
+    Ok(())
+}
+
 impl TryFrom<&blue_data::project::EnginePlan> for EngineProgram {
     type Error = EngineError;
     fn try_from(plan: &blue_data::project::EnginePlan) -> Result<Self, Self::Error> {
+        check_manual_startup(&plan.playback, Some(plan))?;
         let (orchestra, score) = split_csd(&plan.playback.csd_text)?;
         Ok(EngineProgram {
             orchestra: engine_orchestra(plan, orchestra),
@@ -748,6 +763,9 @@ pub struct EngineSession {
     routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
     dropped: Arc<AtomicBool>,
+    // Retain only the launch identity across Clip revisions, including
+    // after a successful release of the saved Send to manual control.
+    automated_launch: Option<blue_data::project::AutomatedLauncherBinding>,
     latest_clip_poll: Option<Arc<ClipSessionState>>,
 }
 
@@ -809,6 +827,7 @@ fn test_engine_session(commands: SyncSender<Command>) -> EngineSession {
         routed_channels: Default::default(),
         worker: None,
         dropped: Arc::default(),
+        automated_launch: None,
         latest_clip_poll: None,
     }
 }
@@ -1115,6 +1134,7 @@ impl EngineSession {
     ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
+            check_manual_startup(&score.startup, plan)?;
             let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
             let score_profile = Box::new(score.clone());
             let preparation = if play_score {
@@ -1218,6 +1238,7 @@ impl EngineSession {
                     "Live Orchestra requires Score playback without meter bindings",
                 ));
             }
+            check_manual_startup(&plan.score().startup, writer)?;
             let (channels, gates) = shared_catalog(writer);
             // The plan already matched the exact catalog and binding generation.
             // Only its dry Mixer profile carries a source and Master with gates.
@@ -1333,6 +1354,7 @@ impl EngineSession {
         {
             let cancelled = config.cancelled.clone();
             let score = &media.score;
+            check_manual_startup(&score.startup, plan)?;
             let (orchestra, score_text) = split_csd(&score.startup.csd_text)?;
             let (channels, gates) = shared_catalog(plan);
             Self::start_worker(
@@ -1434,6 +1456,110 @@ impl EngineSession {
     }
 
     fn open_launcher(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        plan: Option<&blue_data::project::EnginePlan>,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+        media: Option<Box<crate::PreparedTrackMedia>>,
+        routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
+    ) -> Result<Self, EngineError> {
+        check_manual_startup(&score.startup, plan)?;
+        if score.requires_send_automation() || routing.is_some_and(|r| r.requires_send_automation())
+        {
+            return Err(EngineError::InvalidInput(AUTOMATED_LAUNCH_ONLY.into()));
+        }
+        Self::open_launcher_worker(config, score, plan, id, loop_range, media, routing)
+    }
+
+    /// Install the sealed project's beat curve before handing out a session
+    /// capable of launching voices. Any failure drops and joins this worker.
+    /// The caller must still check the project revision before adoption.
+    pub fn prepare_automated_launcher(
+        config: EngineConfig,
+        prepared: &blue_data::project::PreparedAutomatedLauncher,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<Self, EngineError> {
+        let cancelled = config.cancelled.clone();
+        if cancelled.load(Ordering::Acquire) {
+            return Err(EngineError::Cancelled);
+        }
+        let binding = prepared
+            .score()
+            .automated_launch()
+            .ok_or_else(|| EngineError::InvalidInput(AUTOMATED_LAUNCH_ONLY.into()))?;
+        let mut session = Self::open_launcher_worker(
+            config,
+            prepared.score(),
+            Some(prepared.plan()),
+            id,
+            loop_range,
+            None,
+            Some(prepared.routing()),
+        )?
+        .install_saved_send(
+            prepared.score().revision,
+            prepared.target(),
+            Curve::projected(prepared.curve(), "-1"),
+            &cancelled,
+        )?;
+        session.automated_launch = Some(binding);
+        Ok(session)
+    }
+
+    fn install_saved_send(
+        mut self,
+        revision: u32,
+        target: &blue_data::project::DynamicMixerTarget,
+        curve: Curve,
+        cancelled: &AtomicBool,
+    ) -> Result<Self, EngineError> {
+        let controls = self.confirmed_dynamic_routes();
+        let Some([send]) = controls.as_deref() else {
+            return Err(EngineError::Protocol("Missing saved Send receipt"));
+        };
+        if send.target() != target {
+            return Err(EngineError::Protocol("Mismatched saved Send receipt"));
+        }
+        let check_parked = |session: &mut Self| {
+            let state = session.clips_state()?;
+            if cancelled.load(Ordering::Acquire) {
+                return Err(EngineError::Cancelled);
+            }
+            if state.applied_revision != revision
+                || state.transport != ScheduledTransport::Parked
+                || state.beat != 0.
+                || state.score_participating
+                || state.audition_active
+                || state
+                    .tracks
+                    .iter()
+                    .any(|t| matches!(t.source, ClipSource::Clip(_)) || t.pending.is_some())
+            {
+                return Err(EngineError::Protocol(
+                    "Expected a parked saved Send launcher",
+                ));
+            }
+            Ok(())
+        };
+        check_parked(&mut self)?;
+        self.set_dynamic_mixer_automation(send, Some(curve))
+            .map_err(|error| match error {
+                DeliveryError::Unresolved(error) => error,
+                DeliveryError::Unsupported => {
+                    EngineError::Protocol("The engine cannot automate a saved shared Send")
+                }
+                error => EngineError::Rejected {
+                    command: "install saved Send curve",
+                    message: error.to_string(),
+                },
+            })?;
+        check_parked(&mut self)?;
+        Ok(self)
+    }
+
+    fn open_launcher_worker(
         config: EngineConfig,
         score: &blue_data::project::PreparedClipScore,
         plan: Option<&blue_data::project::EnginePlan>,
@@ -1569,6 +1695,7 @@ impl EngineSession {
             dynamic_controls: None,
             routed_channels: HashSet::new(),
             dropped,
+            automated_launch: None,
             latest_clip_poll: None,
         };
         session.launch = session.receive(started)?;
@@ -2183,6 +2310,21 @@ impl EngineSession {
         score: blue_data::project::PreparedClipScore,
         loop_range: Option<(f64, f64)>,
     ) -> Result<u64, DeliveryError> {
+        // A refresh changes Clip events on the admitted performer. Its
+        // compiler graph and startup text may have been shed by the UI.
+        let compatible = match &self.automated_launch {
+            Some(binding) => {
+                score.automated_launch().as_ref() == Some(binding)
+                    && score.document == self.pass.document
+                    && u64::from(score.revision) == self.pass.revision
+            }
+            None => !score.requires_send_automation(),
+        };
+        if !compatible {
+            return Err(DeliveryError::InvalidInput(
+                "The Clip update belongs to a different saved Send launch.".into(),
+            ));
+        }
         self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self

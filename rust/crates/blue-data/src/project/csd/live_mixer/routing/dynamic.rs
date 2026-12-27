@@ -758,7 +758,7 @@ impl LiveMixerRoutingStartup {
             || doc.document != self.strips.document
             || doc.revision < profile.revision
             || self.assignment_layout_changed(doc)
-            || !shared_manual_layout(mixer)
+            || !super::super::shared_layout(mixer, self.required_send.as_deref())
         {
             return false;
         }

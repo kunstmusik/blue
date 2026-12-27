@@ -1,0 +1,327 @@
+//! Only fixture construction is direct. Reopen the saved project, power the
+//! real launcher and use Workbench history while both Clips remain audible.
+use super::*;
+use blue_data::project::AutomationEdit;
+
+fn saved_curve() -> String {
+    let xml = saved_shared_send(&automation_study(), MixerTap::Post);
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "curve.blue", "fixture").ok);
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap()
+        .id;
+    let entry = &doc.mixer_snapshot().channels[0].post[0];
+    let owner = entry.id.clone();
+    let id = entry.send.as_ref().unwrap().parameter_id.clone();
+    let mut edit = |op| {
+        doc.submit(ProjectOperation::Automation(
+            doc.automation_patch(layer.clone(), op),
+        ))
+        .unwrap()
+        .unwrap();
+    };
+    edit(AutomationEdit::Assign {
+        owner: owner.clone(),
+        id: id.clone(),
+        enable: true,
+    });
+    edit(AutomationEdit::MovePoint {
+        owner: owner.clone(),
+        id: id.clone(),
+        index: 0,
+        time: 0.,
+        value: 0.875,
+    });
+    for (index, time, value) in [(1, 8., 0.875), (2, 12., 0.125)] {
+        edit(AutomationEdit::InsertPoint {
+            owner: owner.clone(),
+            id: id.clone(),
+            index,
+            time,
+            value,
+        });
+    }
+    doc.project().unwrap().checked_save_xml().unwrap()
+}
+
+fn gain(amount: f64) -> f64 {
+    let attenuation = 10_f64.powf(-6. / 20.);
+    attenuation * (1. + amount * attenuation)
+}
+
+fn mix(amount: f64) -> [f64; 6] {
+    let level = 0.12 * gain(amount);
+    [level, level, 0., 0., 0., 0.]
+}
+
+// Each new note adds a 20 ms triangular marker to the right channel.
+// Verify the first block, including sample zero, before any UI measurement.
+fn check_attack_block(pcm: &Path) {
+    let bytes = fs::read(pcm).unwrap();
+    let frames = bytes[16..].as_chunks::<16>().0;
+    let marker = |frame: &[u8; 16]| {
+        let left = f64::from_le_bytes(frame[..8].try_into().unwrap());
+        let right = f64::from_le_bytes(frame[8..].try_into().unwrap());
+        right - 0.5 * left
+    };
+    let start = frames
+        .iter()
+        .position(|frame| marker(frame).abs() > 1e-6)
+        .unwrap();
+    for (index, frame) in frames[start..start + 64].iter().enumerate() {
+        let expected = gain(0.875) * 0.06 * (1. - index as f64 / (0.020 * RATE as f64));
+        let actual = marker(frame);
+        assert!(
+            (expected - actual).abs() < 0.0002,
+            "attack sample {index}: {actual} vs {expected}"
+        );
+    }
+}
+
+// Change a held loop for its next repeat and undo it before that boundary.
+// Require the native wire revision, not just the UI document revision.
+fn refresh_held_clip(
+    shell: &Entity<Workbench>,
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+) {
+    use blue_data::project::{ClipsEdit, ClipsSlot};
+    for undo in [false, true] {
+        let wire = cx.update(|_, cx| {
+            player
+                .read(cx)
+                .clips_status()
+                .unwrap()
+                .state
+                .as_ref()
+                .unwrap()
+                .applied_wire_revision
+        });
+        apply(shell, cx, |doc| {
+            if undo {
+                return Command::Undo;
+            }
+            ProjectOperation::Clips(doc.clips_patch(ClipsEdit::SetClipText {
+                slot: ClipsSlot {
+                    scene_id: "loop".into(),
+                    group_id: "launcher".into(),
+                    track_id: "first".into(),
+                },
+                clip_id: "low".into(),
+                text: "i1 0 60 1125 0.12".into(),
+            }))
+            .into()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            drive(cx);
+            if cx.update(|_, cx| {
+                let Playback::Project(project) = &shell.read(cx).playback else {
+                    panic!("editable")
+                };
+                let revision = project.read(cx).history().unwrap().document().revision();
+                let p = player.read(cx);
+                let s = p.clips_status().unwrap();
+                assert!(
+                    p.active() && !p.failed && !s.clips_waiting && Instant::now() < deadline,
+                    "refresh: {:?}, {}",
+                    s.clip_notice,
+                    p.messages()
+                );
+                s.clip_refresh_revision == revision
+                    && s.state.as_ref().unwrap().applied_wire_revision > wire
+            }) {
+                break;
+            }
+        }
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn saved_send_curve_owns_first_block_score_join_release_undo_and_replay(cx: &mut TestAppContext) {
+    let (dir, _, input) = editable(&saved_curve());
+    let (shell, cx) = open_input(cx, input);
+    let (project, layer, owner, id) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let doc = project.read(cx).history().unwrap().document();
+        let entry = &doc.mixer_snapshot().channels[0].post[0];
+        let send = entry.send.as_ref().unwrap();
+        assert_eq!(send.amount, 0.375);
+        assert!(send.amount_automated);
+        let layer = doc
+            .automation_snapshot()
+            .layers
+            .into_iter()
+            .find(|l| l.ids.contains(&send.parameter_id))
+            .unwrap();
+        (
+            project.clone(),
+            layer.id,
+            entry.id.clone(),
+            send.parameter_id.clone(),
+        )
+    });
+    let mut previous = None;
+    for pass in 0..2 {
+        let pcm = dir.path().join(format!("saved-curve-{pass}.pcm"));
+        let player = capture(&shell, cx, &pcm);
+        power_and_launch(&shell, &player, cx);
+        let mut witness = Witness::new(cx, &pcm, &player, true);
+        assert_ne!(previous.replace(witness.run), Some(witness.run));
+        let lease = cx.update(|_, cx| {
+            player
+                .read(cx)
+                .clips_status()
+                .unwrap()
+                .input
+                .lease()
+                .unwrap()
+        });
+        let preview = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let doc = project.read(cx).history().unwrap().document();
+                player.read(cx).preview(
+                    doc.document_id(),
+                    doc.revision(),
+                    vec![(owner.clone(), id.clone(), 0.375)],
+                )
+            })
+        };
+        witness.measure(cx, "initial plateau", mix(0.875));
+        check_attack_block(&pcm);
+        let mut cursor = 0;
+        check_attacks(&pcm, &mut cursor, 2, gain(0.875));
+        assert!(preview(cx).is_none());
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while cx.update(|_, cx| {
+            player
+                .read(cx)
+                .clips_status()
+                .unwrap()
+                .state
+                .as_ref()
+                .unwrap()
+                .beat
+        }) < 12.
+        {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for the final breakpoint"
+            );
+            drive(cx);
+        }
+        witness.measure(cx, "later plateau", mix(0.125));
+        if pass == 0 {
+            refresh_held_clip(&shell, &player, cx);
+            assert!(preview(cx).is_none());
+        }
+        join(&shell, &player, cx);
+        witness.begin_score(cx);
+        witness.measure(cx, "Score joins without resetting the curve", mix(0.125));
+        assert!(preview(cx).is_none());
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Automation(doc.automation_patch(
+                layer.clone(),
+                AutomationEdit::Remove {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                },
+            ))
+            .into()
+        });
+        witness.measure(cx, "manual handback", mix(0.375));
+        if pass == 0 {
+            refresh_held_clip(&shell, &player, cx);
+        }
+        let manual = preview(cx).unwrap();
+        apply(&shell, cx, |_| Command::Undo);
+        assert!(!manual.update(vec![(owner.clone(), id.clone(), 1.)]));
+        drop(manual);
+        witness.measure(cx, "undo restores curve on the current beat", mix(0.125));
+        assert!(preview(cx).is_none());
+        assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
+        check_attacks(&pcm, &mut cursor, 0, gain(0.125));
+        click_transport(cx, "blue-audio");
+        witness.await_retirement(cx, &lease);
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn unsupported_saved_send_powers_input_only_and_keeps_the_automated_amount_locked(
+    cx: &mut TestAppContext,
+) {
+    let mut doc = ProjectDocument::default();
+    assert!(
+        doc.load_xml(&saved_curve(), "unsupported.blue", "fixture")
+            .ok
+    );
+    let target = doc.mixer_snapshot().channels[0].post[0].id.clone();
+    doc.submit(ProjectOperation::Mixer(
+        doc.mixer_patch(MixerEdit::DuplicateSend { target }),
+    ))
+    .unwrap()
+    .unwrap();
+    let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("powered-input.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let lease = loop {
+        drive(cx);
+        if let Some(port) = cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(
+                p.active() && !p.failed && Instant::now() < deadline,
+                "{}",
+                p.messages()
+            );
+            let status = p.clips_status()?;
+            if !status.input.ready() || !p.messages().contains("Clips unavailable") {
+                return None;
+            }
+            assert!(status.powered && status.bindings.is_empty() && status.state.is_none());
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("editable")
+            };
+            let doc = project.read(cx).history().unwrap().document();
+            let entry = &doc.mixer_snapshot().channels[0].post[0];
+            let send = entry.send.as_ref().unwrap();
+            assert!(send.amount_automated);
+            assert!(
+                p.preview(
+                    doc.document_id(),
+                    doc.revision(),
+                    vec![(entry.id.clone(), send.parameter_id.clone(), 0.375)]
+                )
+                .is_none()
+            );
+            status.input.lease()
+        }) {
+            break port;
+        }
+    };
+    let midi = lease
+        .press_midi(MidiTarget::Number(1), 69, 220., 0.1)
+        .unwrap();
+    let [low, high, _] = levels(cx, &pcm);
+    assert!(
+        midi.active() && low > 0.03 && high < 0.001,
+        "MIDI levels {low} {high}"
+    );
+    drop(midi);
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while lease.ready() || !cx.update(|_, cx| player.read(cx).generation.try_lock().is_ok()) {
+        assert!(Instant::now() < deadline);
+        drive(cx);
+    }
+}

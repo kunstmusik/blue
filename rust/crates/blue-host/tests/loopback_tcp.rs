@@ -78,26 +78,19 @@ fn clip_graph(revision: u32, extra_clip: bool) -> PreparedClipScore {
     if extra_clip {
         clips.push(clip("rev", 12, 2, 2., 1.8, 660., true));
     }
-    PreparedClipScore {
-        document: "loopback-clips".into(),
+    PreparedClipScore::from_clips(
+        "loopback-clips".into(),
         revision,
         startup,
-        tempo: vec![ScheduledTempoPoint {
+        vec![ScheduledTempoPoint {
             beat: 0.,
             bpm: 240.,
             linear: false,
         }],
-        tracks: vec![1, 2],
+        vec![1, 2],
         clips,
-        events: vec![],
-        score_track_keys: vec![],
-        start_beat: 0.,
-        end_beat: 0.,
-        bounded: false,
-        tail_seconds: 0.,
-        grid: vec![(0., 4.)],
-        compiled_graph: None,
-    }
+        vec![(0., 4.)],
+    )
 }
 
 fn wait_clips<T>(

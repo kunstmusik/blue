@@ -41,30 +41,23 @@ fn graph() -> PreparedClipScore {
             pfields: vec![1., 0., duration, frequency, 0.12],
         }],
     };
-    PreparedClipScore {
-        document: "launcher".into(),
-        revision: 7,
+    PreparedClipScore::from_clips(
+        "launcher".into(),
+        7,
         startup,
-        tempo: vec![ScheduledTempoPoint {
+        vec![ScheduledTempoPoint {
             beat: 0.,
             bpm: 240.,
             linear: false,
         }],
-        tracks: vec![1, 2],
-        clips: vec![
+        vec![1, 2],
+        vec![
             clip("low", 10, 1, 4., 3.9, 220., true),
             clip("high", 11, 2, 4., 3.9, 440., true),
             clip("short", 12, 2, 1., 0.75, 660., false),
         ],
-        events: vec![],
-        score_track_keys: vec![],
-        start_beat: 0.,
-        end_beat: 0.,
-        bounded: false,
-        tail_seconds: 0.,
-        grid: vec![(0., 4.)],
-        compiled_graph: None,
-    }
+        vec![(0., 4.)],
+    )
 }
 
 struct Capture(PathBuf);

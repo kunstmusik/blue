@@ -16,8 +16,8 @@ use crate::{
     project::SharedScore,
 };
 use blue_data::project::{
-    EngineLiveState, EnginePlan, LiveMixerRoutingStartup, MeterBindingMap, PreparedClipScore,
-    ProjectDocument, ScheduledScore,
+    EngineLiveState, EnginePlan, LiveMixerRoutingStartup, MeterBindingMap,
+    PreparedAutomatedLauncher, PreparedClipScore, ProjectDocument, ScheduledScore,
 };
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
@@ -1482,16 +1482,66 @@ impl Startup {
                 .ordinary
                 .as_ref()
                 .filter(|request| request.plan.playback.mixer_gate_bindings.is_some());
-            let clips = if mixer_score.is_some() {
+            // A saved curve needs its own sealed, host-free admission. Neither
+            // a plain launcher nor the input-only fallback can install it.
+            let mut input_only = None;
+            let automated = if self.ordinary.is_none()
+                && !self.for_play
+                && self.document.has_launch_items()
+                && !self.document.has_audio_bins()
+                && self.document.has_automated_send()
+            {
+                match self.document.prepare_automated_launcher(
+                    self.metering,
+                    blue_data::project::ClipHost {
+                        cancelled: Some(token.clone()),
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(prepared) if prepared.matches(&self.document) => Some(prepared),
+                    Ok(_) => {
+                        return Err(
+                            "Saved Send automation belongs to another project revision.".into()
+                        );
+                    }
+                    Err(error)
+                        if token.load(Ordering::Acquire) || error.is_live_state_unavailable() =>
+                    {
+                        return Err(error.to_string().into());
+                    }
+                    Err(error) if powered => {
+                        // No host session was attempted. An unsupported layout
+                        // can still use explicit Power for managed input only.
+                        input_only = Some(format!(
+                            "Saved Send automation cannot launch Clips: {error}"
+                        ));
+                        None
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "Cannot launch Clips with saved Send automation: {error}"
+                        )
+                        .into());
+                    }
+                }
+            } else {
+                None
+            };
+            let clips = if let Some(prepared) = &automated {
+                Ok((prepared.score().clone(), prepared.plan().clone(), None))
+            } else if let Some(reason) = &input_only {
+                Err(reason.clone())
+            } else if mixer_score.is_some() {
                 // The ordinary compilation already used the project grants.
                 // A second preparation must never invoke a host, even for a
                 // script that appears only in a dormant bin.
                 prepare_mixer_clips(&self.document, self.metering, &token)
-                    .map(|(score, plan)| (score, plan, None))
+                    .map(|(score, plan)| (score, Arc::new(plan), None))
             } else if powered && self.document.has_audio_bins() {
                 Err("Stop Project Audio before launching an audio bin.".into())
             } else {
                 blue_host::prepare_launcher(&self.document, self.metering, &options)
+                    .map(|(score, plan, media)| (score, Arc::new(plan), media))
             };
             ran.store(true, Ordering::Release);
             if clips.is_err()
@@ -1500,10 +1550,17 @@ impl Startup {
                     .map_err(|_| "Input observation failed.")?
                     .powered
             {
-                let (score, live_plan) = match self
-                    .document
-                    .prepare_scheduled_score_with(self.metering)
-                {
+                if token.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                let scheduled = match input_only {
+                    Some(reason) => Err(reason),
+                    None => self
+                        .document
+                        .prepare_scheduled_score_with(self.metering)
+                        .map_err(|error| error.to_string()),
+                };
+                let (score, live_plan) = match scheduled {
                     Ok(score) => (score, None),
                     Err(reason) => {
                         let (score, plan) = self
@@ -1576,6 +1633,7 @@ impl Startup {
                                 .clone()
                                 .map(|pass| Pass::new(pass, observation.clone())),
                             controls.as_ref().map(|(plan, state)| Controls {
+                                automated: None,
                                 plan: plan.clone(),
                                 state: state.clone(),
                                 routing: None,
@@ -1713,7 +1771,17 @@ impl Startup {
                 return Ok(());
             }
             let (score, plan, media) = clips.map_err(LauncherError::Unavailable)?;
-            let controls = if media.is_none() {
+            let controls = if let Some(prepared) = &automated {
+                Some(Controls {
+                    automated: Some((&self.document, prepared)),
+                    routing: Some((prepared.routing().clone(), prepared.state().clone())),
+                    inserts: None,
+                    require_routing: true,
+                    plan,
+                    state: prepared.state().as_ref().clone(),
+                    hand_over: hand_over.clone(),
+                })
+            } else if media.is_none() {
                 let routing = if let Some(request) = mixer_score {
                     Some(score_routing(&self.document, &request.plan, &score, &plan)?)
                 } else if self.ordinary.is_none() && !self.for_play {
@@ -1731,7 +1799,8 @@ impl Startup {
                     inserts,
                     routing,
                     require_routing: mixer_score.is_some(),
-                    plan: Arc::new(plan),
+                    automated: None,
+                    plan,
                     state,
                     hand_over: hand_over.clone(),
                 })
@@ -2145,7 +2214,8 @@ fn admit_shared_layout<T>(
 }
 
 /// The controls of a launcher startup, handed to the UI once it runs.
-struct Controls {
+struct Controls<'a> {
+    automated: Option<(&'a ProjectDocument, &'a PreparedAutomatedLauncher)>,
     plan: Arc<EnginePlan>,
     state: EngineLiveState,
     routing: Option<SharedRouting>,
@@ -2172,6 +2242,7 @@ impl HandOver {
         queue: crate::engine::live::Queue,
         routing: Option<SharedRouting>,
     ) -> Result<(), String> {
+        let sealed = plan.requires_send_automation();
         let mut live = LiveReady::new_live_input(plan, state, queue.clone());
         if let Some((layout, state)) = routing {
             queue.activate_routing(&layout);
@@ -2188,6 +2259,12 @@ impl HandOver {
             .map_err(|_| "Held live edits unavailable.")?
             .take();
         if let Some(unheard) = held {
+            if sealed
+                && (!live.plan.compiled_from(&unheard.0)
+                    || unheard.0.revision() != live.plan.revision)
+            {
+                return Err("The project changed while installing saved Send automation. Start playback again.".into());
+            }
             live.catch_up(unheard);
         }
         queue.check()?;
@@ -2224,11 +2301,11 @@ fn powered_admission(
 }
 
 /// What one launcher pass plays: score, saved loop, meters and controls.
-type Performance = (
+type Performance<'a> = (
     PreparedClipScore,
     Option<(f64, f64)>,
     Option<Pass>,
-    Option<Controls>,
+    Option<Controls<'a>>,
     Option<blue_host::PreparedClipMedia>,
 );
 
@@ -2242,7 +2319,7 @@ fn can_refresh_clips(state: &ClipSessionState) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn perform(
-    (score, saved_loop, mut meters, controls, media): Performance,
+    (score, saved_loop, mut meters, controls, media): Performance<'_>,
     config: EngineConfig,
     (run, for_play): (u64, bool),
     pending: &Receiver<Job>,
@@ -2288,7 +2365,21 @@ fn perform(
         }
     };
     let mut routing = controls.as_ref().and_then(|c| c.routing.clone());
-    let mut admission = if let (Some(plain), Some(plan)) = (&routing, plan.as_deref()) {
+    let automated = controls.as_ref().and_then(|c| c.automated);
+    let mut admission = if let Some((_, prepared)) = automated {
+        if !plan
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, prepared.plan()))
+            || !routing.as_ref().is_some_and(|(layout, state)| {
+                Arc::ptr_eq(layout, prepared.routing()) && Arc::ptr_eq(state, prepared.state())
+            })
+            || media.is_some()
+            || for_play
+        {
+            return Err("Saved Send automation needs its original shared layout.".into());
+        }
+        EngineSession::prepare_automated_launcher(config.clone(), prepared, run, saved_loop)
+    } else if let (Some(plain), Some(plan)) = (&routing, plan.as_deref()) {
         let inserts = controls.as_ref().and_then(|c| c.inserts.as_ref());
         let (admitted, result) = admit_shared_layout(plain, inserts, cancelled, |layout| {
             EngineSession::prepare_clips_with_routing(
@@ -2363,10 +2454,17 @@ fn perform(
         if routing.is_some() {
             queue.seed_shared_controls(&session)?;
         }
+        let mut delivery = crate::engine::live::Delivery::default();
+        if let Some((doc, prepared)) = automated {
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            delivery.accept_startup_curve(&queue, doc, prepared)?;
+        }
         controls
             .hand_over
             .publish(plan.clone(), controls.state, queue.clone(), routing)?;
-        Some((plan, crate::engine::live::Delivery::default()))
+        Some((plan, delivery))
     } else {
         None
     };

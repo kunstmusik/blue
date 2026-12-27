@@ -723,3 +723,114 @@ fn restored_saved_amount_settles_only_the_compiled_layout_wait() {
         assert_eq!(player.out_of_date(None), other || fallback);
     }
 }
+
+fn automated_project() -> ProjectDocument {
+    use blue_data::project::AutomationEdit;
+    let xml = reopen(MixerTap::Post)
+        .project()
+        .unwrap()
+        .checked_save_xml()
+        .unwrap()
+        .replace(
+            "</trackLayerGroup>",
+            r#"</trackLayerGroup>
+          <soundObject type="blue.soundObject.PolyObject">
+          <startTime>0</startTime><subjectiveDuration>4</subjectiveDuration>
+          <timeBehavior>2</timeBehavior><soundLayer name="Automation"/></soundObject>"#,
+        );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "automation.blue", "saved").ok);
+    let entry = &doc.mixer_snapshot().channels[0].post[0];
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap();
+    let patch = doc.automation_patch(
+        layer.id,
+        AutomationEdit::Assign {
+            owner: entry.id.clone(),
+            id: entry.send.as_ref().unwrap().parameter_id.clone(),
+            enable: true,
+        },
+    );
+    doc.submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    doc
+}
+
+#[test]
+fn saved_send_startup_refuses_missing_receipt_and_late_project_change() {
+    let mut doc = automated_project();
+    let prepared = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    let queue = crate::engine::live::Queue::default();
+    let mut delivery = crate::engine::live::Delivery::default();
+    assert!(
+        delivery
+            .accept_startup_curve(&queue, &doc, &prepared)
+            .is_err()
+    );
+    let patch = doc.mixer_patch(MixerEdit::AddSubchannel {});
+    doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    assert!(!prepared.matches(&doc));
+    let hand_over = HandOver {
+        ready: Arc::default(),
+        unheard: Arc::new(Mutex::new(Some((Box::new(doc), StartupEdit::Layout)))),
+    };
+    let result = hand_over.publish(
+        prepared.plan().clone(),
+        prepared.state().as_ref().clone(),
+        queue,
+        Some((prepared.routing().clone(), prepared.state().clone())),
+    );
+    assert!(result.unwrap_err().contains("project changed"));
+    assert!(hand_over.ready.lock().unwrap().is_none());
+}
+
+#[test]
+fn saved_send_release_between_publication_and_adoption_uses_the_confirmed_curve() {
+    let mut doc = automated_project();
+    let prepared = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    let (mut player, ready, _performer) = starting(&doc);
+    let queue = crate::engine::live::Queue::default();
+    let mut delivery = crate::engine::live::Delivery::default();
+    delivery.simulate_saved_curve(&queue, &doc, &prepared);
+    let handle = player.server.as_ref().unwrap().launcher.as_ref().unwrap();
+    HandOver {
+        ready,
+        unheard: handle.unheard.clone(),
+    }
+    .publish(
+        prepared.plan().clone(),
+        prepared.state().as_ref().clone(),
+        queue.clone(),
+        Some((prepared.routing().clone(), prepared.state().clone())),
+    )
+    .unwrap();
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap();
+    let patch = doc.automation_patch(
+        layer.id,
+        blue_data::project::AutomationEdit::Remove {
+            owner: prepared.target().owner.clone(),
+            id: prepared.target().parameter_id.clone(),
+        },
+    );
+    doc.submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    player.advance_live_input_revision(&doc, StartupEdit::Automation);
+    player.adopt_live_input();
+    delivery.expect_saved_release(&queue, &prepared);
+    assert!(queue.take_notice().is_none());
+}

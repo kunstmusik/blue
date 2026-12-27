@@ -323,6 +323,7 @@ impl Queue {
 pub(super) enum StartupEdit {
     Current,
     Controls,
+    Automation,
     Layout,
     Other,
 }
@@ -418,6 +419,13 @@ impl Live {
 
     /// Take the edits made while this pass was starting.
     pub(super) fn catch_up(&mut self, (document, deferred): (Box<ProjectDocument>, StartupEdit)) {
+        // A sealed pass rejects changed documents before publication.
+        // After publication the installed curve owns the amount. Release
+        // it through the same writer as an edit after UI adoption.
+        if deferred == StartupEdit::Automation && self.plan.requires_send_automation() {
+            self.commit(&document, LiveEdit::Automation);
+            return;
+        }
         self.catching_up = true;
         self.advance(&document);
         self.catching_up = false;
@@ -1469,6 +1477,8 @@ impl Player {
                     document,
                     if current {
                         StartupEdit::Current
+                    } else if kind == LiveEdit::Automation {
+                        StartupEdit::Automation
                     } else if !deferred {
                         StartupEdit::Controls
                     } else if matches!(kind, LiveEdit::MixerStructure | LiveEdit::MixerRouting) {

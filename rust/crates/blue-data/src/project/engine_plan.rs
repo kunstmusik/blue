@@ -75,6 +75,7 @@ pub(super) struct GuardedGain {
 /// for startup admission, never to check a knob during playback.
 #[derive(Debug)]
 pub(super) struct SharedMixerCatalog {
+    pub(super) requires_send_automation: bool,
     pub(super) preserves_score: bool,
     pub(super) stamp: u64,
     pub(super) document: String,
@@ -236,7 +237,9 @@ impl EnginePlan {
             serde_json::to_value((&result.mixer_gate_bindings, &result.panner_bindings)).ok()
         };
         let compiled = &self.playback.parameters;
-        self.document == document
+        !self.requires_send_automation()
+            && !startup.requires_send_automation()
+            && self.document == document
             && self.revision == revision
             && self.controls.len() == startup.parameters.len()
             && compiled.len() == startup.parameters.len()
