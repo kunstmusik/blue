@@ -105,14 +105,7 @@ impl Peer<'_> {
             generation: initial.owner.generation,
         };
         let revision = wire_revision(score.revision);
-        let paths: BTreeMap<_, _> = score
-            .events
-            .iter()
-            .map(|event| {
-                let id = event.media_id;
-                (id, self.private.dir.join(format!("m{id:x}.wav")))
-            })
-            .collect();
+        let paths = self.recording_paths(&media);
         let publication = wire::publish_track(owner, revision, score, &paths, initial.limits)?;
         let clock = Clock::new(
             score.start_beat,
@@ -208,6 +201,18 @@ impl Peer<'_> {
         session.update(&started);
         self.track_media = Some(session);
         Ok(())
+    }
+
+    pub(super) fn recording_paths(&self, media: &PreparedTrackMedia) -> BTreeMap<u64, PathBuf> {
+        media
+            .score
+            .events
+            .iter()
+            .map(|event| {
+                let id = event.media_id;
+                (id, self.private.dir.join(format!("m{id:x}.wav")))
+            })
+            .collect()
     }
 
     pub(super) fn stage_recordings(

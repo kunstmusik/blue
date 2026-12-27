@@ -142,31 +142,39 @@ impl Peer<'_> {
         };
         let revision = wire_revision(score.revision);
         let payload = if let Some(media) = &media {
-            let [event] = media.score.events.as_slice() else {
-                return Err(EngineError::Protocol("missing audio bin binding"));
-            };
+            let targets = score
+                .tracks
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let declaration = format!(";@blue-shared-prepared-readers {targets}");
             if loop_range.is_some()
                 || score.document != media.score.document
                 || score.revision != media.score.revision
                 || score.startup.csd_text != media.score.startup.csd_text
-                || rate != f64::from(event.sample_rate)
-                || !program
-                    .orchestra
-                    .lines()
-                    .any(|line| line == ";@blue-shared-prepared-readers 1")
+                || media
+                    .score
+                    .events
+                    .iter()
+                    .any(|event| rate != f64::from(event.sample_rate))
+                || !program.orchestra.lines().any(|line| line == declaration)
             {
                 return Err(EngineError::UnsupportedCapability(
                     "The launcher has no matching prepared audio reader",
                 ));
             }
-            let path = self.private.dir.join("m1.wav");
-            let payload =
-                wire::publish_audio_clip(owner, revision, &score, initial.limits, event, &path)?;
-            self.stage_recordings(
-                media,
-                &std::collections::BTreeMap::from([(event.media_id, path)]),
-                deadline,
+            let paths = self.recording_paths(media);
+            let payload = wire::publish_audio_clip(
+                owner,
+                revision,
+                &score,
+                initial.limits,
+                quantum,
+                &media.score.events,
+                &paths,
             )?;
+            self.stage_recordings(media, &paths, deadline)?;
             media.verify_sources(|| self.check(false, deadline, "verify audio bin"))?;
             payload
         } else {
@@ -993,15 +1001,35 @@ impl Peer<'_> {
         session.validate_action(&before, clock, &action)?;
         let mut launch = false;
         if let Some(media) = &session.media {
-            // Ready inherits the validated reservation's media requirements.
-            // Losing a source must not prevent a pending stop from taking effect.
+            // A cancellation or superseding reservation can leave just Stop
+            // members. The original request still governs until a snapshot
+            // confirms which Tracks survived for this ticket.
+            let mut stops_only = false;
             let media_action = match &action {
                 ClipAction::Ready(ticket) => {
-                    &session
+                    let original = &session
                         .issued
                         .get(&ticket.id)
                         .ok_or(DeliveryError::Fenced)?
-                        .action
+                        .action;
+                    let ClipAction::Reserve(changes, ..) = original else {
+                        return Err(DeliveryError::Fenced);
+                    };
+                    for track in &before.clip_tracks {
+                        if let Some(pending) = track.pending.filter(|p| p.command_id == ticket.id) {
+                            if !changes.iter().any(|change| {
+                                change.track_key == track.track_key
+                                    && change.source == pending.source
+                            }) {
+                                return Err(DeliveryError::Fenced);
+                            }
+                            stops_only = pending.source == ClipSource::Stopped;
+                            if !stops_only {
+                                break;
+                            }
+                        }
+                    }
+                    original
                 }
                 _ => &action,
             };
@@ -1014,9 +1042,10 @@ impl Peer<'_> {
                     return Err(DeliveryError::Unsupported);
                 }
                 ClipAction::Reserve(changes, ..)
-                    if changes
-                        .iter()
-                        .any(|c| matches!(c.source, ClipSource::Clip(_))) =>
+                    if !stops_only
+                        && changes
+                            .iter()
+                            .any(|c| matches!(c.source, ClipSource::Clip(_))) =>
                 {
                     media
                         .verify_sources(|| self.check(false, deadline, "verify audio bin"))

@@ -645,39 +645,42 @@ impl Frames {
     }
 }
 
+struct AudioClock {
+    rate: u32,
+    bpm: f64,
+    frames: Frames,
+}
+
+struct AudioGraph<'a> {
+    grid: Vec<(f64, f64)>,
+    tempo: Vec<ScheduledTempoPoint>,
+    targets: Vec<(&'a str, u32, bool)>,
+    bins: Vec<AudioBin<'a>>,
+}
+
 struct AudioBin<'a> {
     looping: bool,
     id: &'a str,
-    track: &'a str,
+    track_key: u32,
     file: &'a str,
     rate: u32,
     offset: f64,
     end: f64,
     frames: u64,
-    tempo: Vec<ScheduledTempoPoint>,
     event: PreparedClipEvent,
 }
 
-/// Qualify authored data before any file request. The material is a single
-/// non-wrapping, sample-aligned Original excerpt on an otherwise dry Track.
-/// A looping cell retriggers this finite reader, never the whole source file.
-fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
+/// Validate the entire audio graph before the first media request. Track keys
+/// follow Score order, independent of the order of occupied cells in the XML.
+fn audio_graph(data: &BlueData) -> Result<AudioGraph<'_>, CompileError> {
     let error = |message| CompileError::new("/blueData/clips", message);
-    let invalid = || error("Audio launch requires one Original bin triggered from the start.");
-    let clips = data.clips.as_ref().ok_or_else(invalid)?;
-    let mut items = clips.launch_items();
-    let Some((group, track, _, id, mode, None)) = items.next() else {
-        return Err(invalid());
-    };
-    if items.next().is_some() || !clips.starts_from_beginning() {
-        return Err(invalid());
-    }
-    if data
-        .score
-        .clip_track_labels()
-        .map(|(g, t, _, _)| (g, t))
-        .ne([(group, track)])
-        || !data.score.empty_audio_bin_tracks()
+    let invalid = || error("Audio launch requires Original audio bins triggered from the start.");
+    let clips = data
+        .clips
+        .as_ref()
+        .filter(|clips| clips.starts_from_beginning())
+        .ok_or_else(invalid)?;
+    if !data.score.empty_audio_bin_tracks()
         || data.mixer.enabled
         || data.assignment.iter().any(|a| a.enabled)
         || !data.global_sco.trim().is_empty()
@@ -687,10 +690,112 @@ fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
         || data.live.sounds().next().is_some()
     {
         return Err(error(
-            "Audio launch needs one empty, unmuted Track without instruments, mixer, scripts or Score playback.",
+            "Audio launch needs empty, unmuted Tracks without instruments, mixer, scripts or Score playback.",
         ));
     }
-    let clip = clips.audio().next().ok_or_else(invalid)?;
+    let tempo = clips_tempo(data)?;
+    let clock = Frames::new(data, &tempo)?;
+    let rate = data
+        .properties
+        .sample_rate
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|r| *r > 0)
+        .ok_or_else(|| error("Audio launch needs an integral sample rate."))?;
+    let (_, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
+    if outputs != 2 {
+        return Err(error("Audio launch needs stereo output."));
+    }
+    let clock = AudioClock {
+        rate,
+        bpm: tempo[0].bpm,
+        frames: clock,
+    };
+    let mut targets = Vec::new();
+    let mut keys = HashMap::new();
+    for (group, track, _, _) in data.score.clip_track_labels() {
+        if targets.len() >= 128 {
+            return Err(error("Audio launch supports at most 128 Tracks."));
+        }
+        targets.push((track, 2, true));
+        if keys.insert((group, track), targets.len() as u32).is_some() {
+            return Err(error("Clips require distinct Track addresses."));
+        }
+    }
+    let mut bins = Vec::new();
+    let mut occupied = HashSet::new();
+    for (group, track, _, id, mode, item) in clips.launch_cells() {
+        let crate::project::clips::Item::Audio(clip) = item else {
+            return Err(invalid());
+        };
+        if bins.len() >= 128 {
+            return Err(error("Audio launch supports at most 128 bins."));
+        }
+        let &track_key = keys.get(&(group, track)).ok_or_else(invalid)?;
+        occupied.insert(track_key);
+        if occupied.len() > MAX_DUE_EVENTS_PER_BLOCK {
+            return Err(error(
+                "Audio launch exceeds the simultaneous Track onset limit.",
+            ));
+        }
+        let bin =
+            audio_bin(clip, id, mode, track_key, bins.len() as u32, &clock).map_err(|err| {
+                CompileError::new("/blueData/clips", format!("Bin {id:?}. {}", err.message))
+            })?;
+        bins.push(bin);
+    }
+    if bins.is_empty() {
+        return Err(invalid());
+    }
+    // The shared protocol uses the same capacity for meter and tempo points.
+    // Refuse an invalid grid before capturing even the first recording.
+    const MAX_TEMPO: usize = 1024;
+    let meters = data.score.time_context().meter_starts();
+    if meters.len() > MAX_TEMPO {
+        return Err(error("Audio launch supports at most 1024 meter changes."));
+    }
+    let mut grid = Vec::with_capacity(meters.len());
+    let mut prior = -1.;
+    for &(meter, beat) in meters {
+        let interval = f64::from(meter.numerator) * 4. / f64::from(meter.denominator);
+        if !beat.is_finite()
+            || (grid.is_empty() && beat != 0.)
+            || beat <= prior
+            || !interval.is_finite()
+            || interval <= 0.
+        {
+            return Err(error(
+                "Audio launch requires a finite increasing meter grid starting at zero.",
+            ));
+        }
+        grid.push((beat, interval));
+        prior = beat;
+    }
+    Ok(AudioGraph {
+        grid,
+        tempo,
+        targets,
+        bins,
+    })
+}
+
+/// A looping cell retriggers its finite reader, never the whole source file.
+fn audio_bin<'a>(
+    clip: &'a crate::project::audio_clip::AudioClip,
+    id: &'a str,
+    mode: ClipMode,
+    track_key: u32,
+    order: u32,
+    timing: &AudioClock,
+) -> Result<AudioBin<'a>, CompileError> {
+    let error = |message| CompileError::new("/blueData/clips", message);
+    let invalid = || error("Audio launch requires a bounded Original excerpt.");
+    let AudioClock {
+        rate,
+        bpm,
+        frames: clock,
+    } = *timing;
     let audio = clip
         .bounded_source()
         .filter(|a| {
@@ -709,19 +814,9 @@ fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
     if file.chars().any(char::is_control) || !file.to_ascii_lowercase().ends_with(".wav") {
         return Err(error("Select a WAV file for audio launch."));
     }
-    let tempo = clips_tempo(data)?;
-    let clock = Frames::new(data, &tempo)?;
-    let rate = data
-        .properties
-        .sample_rate
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|r| *r > 0)
-        .ok_or_else(|| error("Audio launch needs an integral sample rate."))?;
     let sr = f64::from(rate);
     let frames = (seconds * sr).round();
-    let beats = seconds / (60. / tempo[0].bpm);
+    let beats = seconds / (60. / bpm);
     if [offset, end].iter().any(|t| *t != (*t * sr).round() / sr)
         || offset < 0.
         || !(1. ..=f64::from(i32::MAX)).contains(&frames)
@@ -735,12 +830,25 @@ fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
     }
     super::track_media::qualify_cursor(frames as u64, offset, rate, rate)?;
     let event = PreparedClipEvent {
-        key: 1,
-        source_order: 0,
+        key: u64::from(order) + 1,
+        source_order: order,
         start_beat: 0.,
         end_beat: beats,
         pfields: vec![
-            1., 0., beats, 0., offset, 0., seconds, 0., 0., 0., 0., 0., 0., 1.,
+            f64::from(track_key),
+            0.,
+            beats,
+            0.,
+            offset,
+            0.,
+            seconds,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
         ],
     };
     let looping = mode == ClipMode::Loop;
@@ -755,20 +863,15 @@ fn audio_bin(data: &BlueData) -> Result<AudioBin<'_>, CompileError> {
     clock
         .clip(beats, std::slice::from_ref(&event), looping)
         .map_err(error)?;
-    let (_, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
-    if outputs != 2 {
-        return Err(error("Audio launch needs stereo output."));
-    }
     Ok(AudioBin {
         looping,
         id,
-        track,
+        track_key,
         file,
         rate,
         offset,
         end,
         frames: frames as u64,
-        tempo,
         event,
     })
 }
@@ -781,55 +884,46 @@ impl ProjectDocument {
             .is_some_and(|c| c.audio().next().is_some())
     }
 
-    /// Return the immutable launcher and its reader binding. The sole host
-    /// request is authorized audio metadata. Neither plan starts a performer.
+    /// Prepare all reader bindings together. Only authorized audio metadata
+    /// is requested here. Neither plan starts a performer.
     pub fn prepare_audio_bin(
         &self,
         metering: bool,
         host: &mut CompileHost<'_>,
     ) -> Result<(PreparedClipScore, super::PreparedTrackScore), CompileError> {
         let data = self.compilable()?;
-        let bin = audio_bin(data)?;
-        let media = super::track_media::resolve(host, bin.file)?;
-        if media.channels != 2
-            || media.sample_rate != bin.rate
-            || bin.end > media.seconds
-            || (bin.offset * f64::from(bin.rate)).round() as u64 + bin.frames > media.frames
-        {
-            return Err(CompileError::new(
-                "/blueData/clips",
-                "The stereo recording must match the project rate and contain the complete excerpt.",
-            ));
-        }
-        let (header, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
-        let mut startup = super::track_media::startup(
-            data,
-            header,
-            outputs,
-            &[(bin.track, 2, true)],
-            &HashSet::new(),
-            metering,
-        )?;
-        EnginePlan::record_bounds(self, &mut startup);
-        let length = bin.event.end_beat;
-        let reader = super::PreparedTrackScore {
-            document: self.document.clone(),
-            revision: self.revision,
-            startup_dependency_signature: startup.csd_text.clone(),
-            startup: startup.clone(),
-            start_beat: 0.,
-            end_beat: length,
-            bounded: true,
-            tail_seconds: 0.,
-            tempo: bin.tempo.clone(),
-            events: vec![super::PreparedTrackEvent {
+        let AudioGraph {
+            grid,
+            tempo,
+            targets,
+            bins,
+        } = audio_graph(data)?;
+        let mut events = Vec::with_capacity(bins.len());
+        let mut clips = Vec::with_capacity(bins.len());
+        for bin in bins {
+            let media = super::track_media::resolve(host, bin.file)?;
+            if media.channels != 2
+                || media.sample_rate != bin.rate
+                || bin.end > media.seconds
+                || (bin.offset * f64::from(bin.rate)).round() as u64 + bin.frames > media.frames
+            {
+                return Err(CompileError::new(
+                    "/blueData/clips",
+                    format!(
+                        "Bin {:?}. The stereo recording must match the project rate and contain the complete excerpt.",
+                        bin.id
+                    ),
+                ));
+            }
+            let length = bin.event.end_beat;
+            events.push(super::PreparedTrackEvent {
                 key: bin.event.key,
-                track_key: 1,
-                source_order: 0,
+                track_key: bin.track_key,
+                source_order: bin.event.source_order,
                 start_beat: 0.,
                 end_beat: length,
                 pfields: bin.event.pfields.clone(),
-                media_id: 1,
+                media_id: bin.event.key,
                 stretch: None,
                 authored_path: bin.file.into(),
                 path: media.path,
@@ -839,30 +933,46 @@ impl ProjectDocument {
                 rendered_start: 0,
                 rendered_end: bin.frames,
                 entry_frame: 0,
-            }],
+            });
+            clips.push(PreparedClip {
+                clip_id: bin.id.into(),
+                instance_id: bin.event.key,
+                track_key: bin.track_key,
+                length_beats: length,
+                looping: bin.looping,
+                events: vec![bin.event],
+            });
+        }
+        let (header, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
+        let mut startup = super::track_media::startup(
+            data,
+            header,
+            outputs,
+            &targets,
+            &HashSet::new(),
+            metering,
+        )?;
+        EnginePlan::record_bounds(self, &mut startup);
+        let reader = super::PreparedTrackScore {
+            document: self.document.clone(),
+            revision: self.revision,
+            startup_dependency_signature: startup.csd_text.clone(),
+            startup: startup.clone(),
+            start_beat: 0.,
+            end_beat: events.iter().map(|event| event.end_beat).fold(0., f64::max),
+            bounded: true,
+            tail_seconds: 0.,
+            tempo: tempo.clone(),
+            events,
         };
-        let grid = data
-            .score
-            .time_context()
-            .meter_starts()
-            .iter()
-            .map(|(m, b)| (*b, f64::from(m.numerator) * 4. / f64::from(m.denominator)))
-            .collect();
         Ok((
             PreparedClipScore {
                 document: self.document.clone(),
                 revision: self.revision,
                 startup,
-                tempo: bin.tempo,
-                tracks: vec![1],
-                clips: vec![PreparedClip {
-                    clip_id: bin.id.into(),
-                    instance_id: 1,
-                    track_key: 1,
-                    length_beats: length,
-                    looping: bin.looping,
-                    events: vec![bin.event],
-                }],
+                tempo,
+                tracks: (1..=targets.len() as u32).collect(),
+                clips,
                 events: vec![],
                 score_track_keys: vec![],
                 start_beat: 0.,
@@ -925,6 +1035,11 @@ impl ProjectDocument {
             .iter()
             .any(|item| item.5.is_some_and(|o| o.literal_machine_clip()))
             .then(|| launch_requirements(data, Scan::MachineDependencies).err())
+            .flatten();
+        let audio_error = items
+            .iter()
+            .any(|item| item.5.is_none())
+            .then(|| audio_graph(data).err())
             .flatten();
         let mut diagnostics = Vec::new();
         for (group, track, _, id, mode, sound) in items {
@@ -989,9 +1104,9 @@ impl ProjectDocument {
             } else {
                 Err((
                     ClipCheckKind::AudioUnsupported,
-                    match audio_bin(data) {
-                       Ok(_) => "Audio launch requires a project audio grant, a matching stereo WAV and engine reader support. Media was not inspected.".to_owned(),
-                       Err(error) => error.message,
+                    match &audio_error {
+                       None => "Audio launch requires a project audio grant, a matching stereo WAV and engine reader support. Media was not inspected.".to_owned(),
+                       Some(error) => error.message.clone(),
                     },
                 ))
             };

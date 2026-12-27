@@ -184,8 +184,65 @@ pub(crate) fn publish_clips_revision(
         score,
         loop_range,
         limits,
-        None,
+        &BTreeMap::new(),
     )
+}
+
+/// Native peakVoiceRecords retains each event for two extra control
+/// periods. Bound every event separately, then charge only the densest
+/// cell on each Track. Use the higher count at floating-point boundaries.
+/// A valid looping cell covers at least one control period.
+fn check_audio_capacity(
+    score: &PreparedClipScore,
+    limits: Limits,
+    rate: u32,
+    quantum: u32,
+) -> Result<(), EngineError> {
+    let [tempo] = score.tempo.as_slice() else {
+        return Err(EngineError::InvalidInput(
+            "Missing audio launch tempo".into(),
+        ));
+    };
+    let frames = f64::from(rate) * 60. / tempo.bpm;
+    if quantum == 0 || !frames.is_finite() || frames <= 0. {
+        return Err(EngineError::InvalidInput(
+            "Invalid audio launch clock".into(),
+        ));
+    }
+    let mut costs = BTreeMap::<u32, (usize, usize)>::new();
+    for bin in &score.clips {
+        let period = bin.length_beats * frames;
+        let voices = bin
+            .events
+            .iter()
+            .map(|event| {
+                if !bin.looping {
+                    return 1;
+                }
+                let retained =
+                    (event.end_beat - event.start_beat) * frames + 2. * f64::from(quantum);
+                let margin = 16. * f64::EPSILON * period;
+                if retained + margin < period {
+                    1
+                } else if retained + margin < 2. * period {
+                    2
+                } else {
+                    3
+                }
+            })
+            .sum::<usize>();
+        let cost = costs.entry(bin.track_key).or_default();
+        cost.0 = cost.0.max(bin.events.len());
+        cost.1 = cost.1.max(voices);
+    }
+    if costs.values().map(|c| c.0).sum::<usize>() > limits.due
+        || costs.values().map(|c| c.1).sum::<usize>() > limits.voices
+    {
+        return Err(EngineError::UnsupportedCapability(
+            "The audio scene exceeds the engine’s simultaneous event or retained voice capacity",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn publish_audio_clip(
@@ -193,39 +250,23 @@ pub(crate) fn publish_audio_clip(
     revision: u64,
     score: &PreparedClipScore,
     limits: Limits,
-    reader: &PreparedTrackEvent,
-    path: &std::path::Path,
-) -> Result<Vec<u8>, EngineError> {
-    encode_clips(
-        owner,
-        revision,
-        0,
-        score,
-        None,
-        limits,
-        Some((reader, path)),
-    )
-}
-
-fn encode_clips(
-    owner: Owner,
-    revision: u64,
-    expected_applied: u64,
-    score: &PreparedClipScore,
-    loop_range: Option<(f64, f64)>,
-    limits: Limits,
-    reader: Option<(&PreparedTrackEvent, &std::path::Path)>,
+    quantum: u32,
+    readers: &[PreparedTrackEvent],
+    paths: &BTreeMap<u64, PathBuf>,
 ) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
-    let audio_fields = if let Some((binding, path)) = reader {
-        if limits.readers == 0 {
-            return Err(EngineError::UnsupportedCapability(
-                "The engine has no shared audio reader slots",
-            ));
-        }
-        let [bin] = score.clips.as_slice() else {
-            return Err(invalid());
-        };
+    if readers.len() > limits.readers {
+        return Err(EngineError::UnsupportedCapability(
+            "The engine has too few shared audio reader slots",
+        ));
+    }
+    if readers.is_empty() || readers.len() != score.clips.len() || paths.len() != readers.len() {
+        return Err(invalid());
+    }
+    check_audio_capacity(score, limits, readers[0].sample_rate, quantum)?;
+    let mut audio = BTreeMap::new();
+    for (bin, binding) in score.clips.iter().zip(readers) {
+        let path = paths.get(&binding.media_id).ok_or_else(invalid)?;
         let [event] = bin.events.as_slice() else {
             return Err(invalid());
         };
@@ -237,12 +278,14 @@ fn encode_clips(
             || binding.start_beat != 0.
             || binding.end_beat != event.end_beat
             || binding.media_id == 0
+            || binding.media_id != bin.instance_id
+            || binding.source_order != event.source_order
             || binding.entry_frame != 0
             || binding.rendered_start != 0
             || binding.rendered_end == 0
             || binding.pfields != event.pfields
             || binding.pfields.len() != 14
-            || binding.pfields[0] != 1.
+            || binding.pfields[0] != f64::from(bin.track_key)
             || binding.pfields[11] != 0.
             || !path.is_absolute()
         {
@@ -250,10 +293,23 @@ fn encode_clips(
         }
         let mut fields = binding.pfields.clone();
         bind_recording_path(&mut fields, path)?;
-        Some(fields)
-    } else {
-        None
-    };
+        if audio.insert(bin.instance_id, (binding, fields)).is_some() {
+            return Err(invalid());
+        }
+    }
+    encode_clips(owner, revision, 0, score, None, limits, &audio)
+}
+
+fn encode_clips(
+    owner: Owner,
+    revision: u64,
+    expected_applied: u64,
+    score: &PreparedClipScore,
+    loop_range: Option<(f64, f64)>,
+    limits: Limits,
+    audio: &BTreeMap<u64, (&PreparedTrackEvent, Vec<f64>)>,
+) -> Result<Vec<u8>, EngineError> {
+    let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
     let allow_empty_clips = expected_applied > 0;
     let tracks: HashSet<_> = score.tracks.iter().copied().collect();
     if revision == 0
@@ -378,6 +434,7 @@ fn encode_clips(
             }
             bytes.extend_from_slice(&clip.instance_id.to_le_bytes());
             bytes.extend_from_slice(&clip.length_beats.to_le_bytes());
+            let reader = audio.get(&clip.instance_id);
             // RuntimeScoreClip has independent loop and audio reader bits.
             bytes.push(u8::from(clip.looping) | (u8::from(reader.is_some()) << 1));
             bytes.extend_from_slice(&clip.track_key.to_le_bytes());
@@ -402,7 +459,7 @@ fn encode_clips(
                     event.key,
                     event.start_beat,
                     event.end_beat,
-                    audio_fields.as_deref().unwrap_or(&event.pfields),
+                    reader.map_or(&event.pfields, |(_, fields)| fields),
                 )?;
                 prior = event.start_beat;
             }
@@ -433,10 +490,14 @@ fn encode_clips(
         bytes.extend_from_slice(&track.to_le_bytes());
         bytes.extend_from_slice(&event.source_order.to_le_bytes());
     }
-    bytes.extend_from_slice(&u16::from(reader.is_some()).to_le_bytes());
-    if let Some((event, _)) = reader {
+    bytes.extend_from_slice(
+        &u16::try_from(audio.len())
+            .map_err(|_| invalid())?
+            .to_le_bytes(),
+    );
+    for (&instance_id, (event, _)) in audio {
         for value in [
-            score.clips[0].instance_id,
+            instance_id,
             event.key,
             event.media_id,
             revision,
@@ -1294,6 +1355,120 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
+    fn audio_limits(count: usize) -> Limits {
+        Limits {
+            bytes: MAX_BYTES,
+            events: count,
+            pending: 4,
+            commands: 8,
+            due: 16,
+            wraps: 8,
+            voices: 128,
+            terminal: 32,
+            generations: 1,
+            tracks: count,
+            clips: count,
+            readers: count,
+            records: MAX_RECORDS,
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn audio_scene_requires_each_distinct_reader_in_the_same_publication() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../tests/fixtures/audio-scene.blue"),
+                "scene.blue",
+                "wire"
+            )
+            .ok
+        );
+        let (score, mut track) = doc
+            .prepare_audio_bin(false, &mut |_| {
+                Ok(blue_data::project::HostReply::Audio {
+                    path: "/source.wav".into(),
+                    channels: 2,
+                    sample_rate: 48000,
+                    frames: 48000,
+                })
+            })
+            .unwrap();
+        let paths = BTreeMap::from([(1, PathBuf::from("/m1.wav")), (2, PathBuf::from("/m2.wav"))]);
+        let encode = |events: &[PreparedTrackEvent], limits| {
+            publish_audio_clip(
+                Owner {
+                    session: 1,
+                    generation: 2,
+                },
+                3,
+                &score,
+                limits,
+                64,
+                events,
+                &paths,
+            )
+        };
+        let limits = Limits {
+            voices: 4,
+            due: 2,
+            ..audio_limits(2)
+        };
+        assert!(
+            encode(
+                &track.events,
+                Limits {
+                    voices: 3,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
+        let bytes = encode(&track.events, limits).unwrap();
+        let tail = &bytes[bytes.len() - (2 + 2 * 56)..];
+        assert_eq!(&tail[..2], &2u16.to_le_bytes());
+        for (row, event) in tail[2..].chunks_exact(56).zip(&track.events) {
+            let values = row
+                .chunks_exact(8)
+                .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                values,
+                [
+                    event.media_id,
+                    event.key,
+                    event.media_id,
+                    3,
+                    0,
+                    event.rendered_end,
+                    0
+                ]
+            );
+        }
+        assert!(matches!(
+            encode(
+                &track.events,
+                Limits {
+                    readers: 1,
+                    ..limits
+                }
+            ),
+            Err(EngineError::UnsupportedCapability(_))
+        ));
+        assert!(matches!(
+            encode(&track.events, Limits { due: 1, ..limits }),
+            Err(EngineError::UnsupportedCapability(_))
+        ));
+        assert!(encode(&track.events[..1], limits).is_err());
+        track.events.swap(0, 1);
+        assert!(encode(&track.events, limits).is_err());
+        track.events.swap(0, 1);
+        track.events[1].media_id = 1;
+        assert!(encode(&track.events, limits).is_err());
+    }
+
     #[test]
     #[cfg(unix)]
     fn one_audio_bin_matches_electron_and_respects_negotiated_limits() {
@@ -1321,29 +1496,16 @@ mod tests {
             session: 1,
             generation: 2,
         };
-        let limits = Limits {
-            bytes: MAX_BYTES,
-            events: 1,
-            pending: 4,
-            commands: 8,
-            due: 16,
-            wraps: 8,
-            voices: 128,
-            terminal: 32,
-            generations: 1,
-            tracks: 1,
-            clips: 1,
-            readers: 1,
-            records: MAX_RECORDS,
-        };
+        let limits = audio_limits(1);
         let encode = |score: &PreparedClipScore, event: &PreparedTrackEvent, limits| {
             publish_audio_clip(
                 owner,
                 3,
                 score,
                 limits,
-                event,
-                std::path::Path::new("/t.wav"),
+                64,
+                std::slice::from_ref(event),
+                &BTreeMap::from([(1, PathBuf::from("/t.wav"))]),
             )
         };
         // encodeRuntimeScoreSharedPublish without the five-byte request header.

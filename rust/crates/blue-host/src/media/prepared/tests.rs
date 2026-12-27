@@ -140,3 +140,48 @@ fn source_capture_and_reverification_check_cancellation_before_open() {
         Err(EngineError::Cancelled)
     ));
 }
+
+#[test]
+fn audio_scene_rechecks_the_first_recording_after_reading_the_second() {
+    let dir = crate::media::tests::Directory::new();
+    let options = Options {
+        audio_root: Some(dir.0.clone()),
+        ..Default::default()
+    };
+    let search = Search::new(&options).unwrap();
+    let mut sources = BTreeMap::new();
+    let mut budget = Budget::default();
+    let bytes = crate::audio_bin::stereo_take();
+    for name in ["a.wav", "b.wav"] {
+        fs::write(dir.0.join(name), &bytes).unwrap();
+        observe_source(&search, name.into(), &mut sources, &mut budget, &mut || {
+            Ok(())
+        })
+        .unwrap();
+    }
+    // Count one source's checks up to its byte comparison, independently
+    // of the final collective pass. Both WAVs have multiple chunks.
+    let (path, source) = sources.first_key_value().unwrap();
+    let mut first_checks = 0;
+    source
+        .verify(&search, path, &mut || {
+            first_checks += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(source.recording.chunks().count() >= 2);
+    let mut checks = 0;
+    let mut replaced = false;
+    let result = verify_sources(&search, &sources, &mut || {
+        checks += 1;
+        // After A, B resolves its authored path, opens, then reads chunk 1.
+        if checks == first_checks + 4 {
+            fs::rename(path, dir.0.join("old.wav")).unwrap();
+            fs::write(path, &bytes).unwrap();
+            replaced = true;
+        }
+        Ok(())
+    });
+    assert!(replaced);
+    assert!(matches!(result, Err(EngineError::InvalidInput(_))));
+}

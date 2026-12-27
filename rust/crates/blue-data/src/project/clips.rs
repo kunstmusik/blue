@@ -98,14 +98,7 @@ fn error(node: &Element, key: &str, value: &str, msg: &str) -> Box<Issue> {
     )
 }
 
-type LaunchItem<'a> = (
-    &'a str,
-    &'a str,
-    &'a str,
-    &'a str,
-    ClipMode,
-    Option<&'a Object>,
-);
+type LaunchItem<'a, T = Option<&'a Object>> = (&'a str, &'a str, &'a str, &'a str, ClipMode, T);
 
 impl Clips {
     pub(super) fn reserved_ids(&self) -> impl Iterator<Item = &str> {
@@ -161,22 +154,29 @@ impl Clips {
     }
 
     pub(super) fn launch_items(&self) -> impl Iterator<Item = LaunchItem<'_>> {
+        self.launch_cells()
+            .map(|(group, track, scene, id, mode, item)| {
+                let sound = match item {
+                    Item::Audio(_) => None,
+                    Item::Sound(object) => Some(object.as_ref()),
+                };
+                (group, track, scene, id, mode, sound)
+            })
+    }
+
+    pub(super) fn launch_cells(&self) -> impl Iterator<Item = LaunchItem<'_, &Item>> {
         self.scenes
             .iter()
             .flat_map(|row| row.cells.iter().map(move |cell| (&row.name, cell)))
             .filter_map(|(scene, cell)| {
                 let clip = cell.clip.as_ref()?;
-                let sound = match &clip.item {
-                    Item::Audio(_) => None,
-                    Item::Sound(object) => Some(object.as_ref()),
-                };
                 Some((
                     cell.group.as_str(),
                     cell.track.as_str(),
                     scene.as_str(),
                     clip.id.as_str(),
                     clip.mode,
-                    sound,
+                    &clip.item,
                 ))
             })
     }

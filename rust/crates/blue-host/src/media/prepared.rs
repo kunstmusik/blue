@@ -107,8 +107,18 @@ fn verify_sources(
     sources: &BTreeMap<PathBuf, Source>,
     check: &mut impl FnMut() -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
+    let mut verified = Vec::with_capacity(sources.len());
     for (path, source) in sources {
-        source.verify(search, path, check)?;
+        let (file, identity) = source.verify(search, path, check)?;
+        verified.push((path, source, file, identity));
+    }
+    // Reading later files can take much longer than resolving all paths.
+    // Keep each verified handle alive through the final metadata sweep.
+    // This narrows the race, but a filesystem offers no atomic multi-file
+    // snapshot. Only the private captured bytes can reach the engine.
+    for (path, source, file, identity) in &verified {
+        source.verify_paths(search, path, check)?;
+        verify_open_source(path, identity, file)?;
     }
     check()
 }
@@ -496,7 +506,7 @@ impl Source {
         search: &Search,
         path: &Path,
         check: &mut impl FnMut() -> Result<(), EngineError>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<(File, SourceIdentity), EngineError> {
         self.verify_paths(search, path, check)?;
         let (mut file, before) = open_source(path, check)?;
         if !self.identity.matches(&before)
@@ -515,7 +525,8 @@ impl Source {
         }
         ensure_eof(&mut file)?;
         verify_open_source(path, &before, &file)?;
-        self.verify_paths(search, path, check)
+        self.verify_paths(search, path, check)?;
+        Ok((file, before))
     }
 
     fn verify_paths(

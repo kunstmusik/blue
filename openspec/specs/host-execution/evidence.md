@@ -502,3 +502,13 @@ The native reconciliation test failed before the change. The rebuilt debug Runti
 See [compiler bounds](../csd-generation/evidence.md#phase-258a-loop-original-audio-clips) and [desktop ownership](../desktop-workbench/evidence.md#phase-258a-loop-original-audio-clips). The media probe uses a controlled recording and clock. It does not establish arbitrary sub-block accuracy, hardware performance or Windows and Linux results.
 
 On the candidate based on 82b88939f, `pnpm rust:verify`, `pnpm rust:ui:verify` (2,446 passed and 135 ignored), `pnpm test` and `pnpm lint` passed.
+
+## Phase 258b Launch multiple audio Tracks
+
+The [synthetic scene](../../../rust/crates/blue-host/tests/fixtures/audio-scene.blue) uses two dry stereo WAV excerpts and separate loop periods. [Publication](../../../rust/crates/blue-host/src/engine/shared/wire.rs) binds every reader to its own Track and instance. It checks the simultaneous starts and retained voices separately. The host rejects inadequate capacity and refuses the entire launch if a sibling lacks a grant. [A replacement test](../../../rust/crates/blue-host/src/media/prepared/tests.rs) changes the first path while the second is checked. The final collective check catches it.
+
+Ran [the two audio scene probes](../../../rust/crates/blue-host/tests/clips_launcher.rs) against the local release Blue Engine with paced-null output on macOS arm64. The two-run capture checks the stereo sum every frame through 24,000- and 48,000-frame periods, the surviving Track after individual Stop, silence after Stop All and a new marker level on replay. The first release block after each Stop is excluded. Replacing the second source prevents another launch while the current readers retain their bytes. The separate reservation test cancels individual members before Ready. A remaining Stop is allowed after loss of access, a surviving launch is refused. Four existing audio-bin probes also passed.
+
+The focused checks passed 24 model cases, two host unit cases, four ordinary launcher integration cases and 65 desktop cases. See [compiler checks](../csd-generation/evidence.md#phase-258b-launch-multiple-audio-tracks) and [desktop scope](../desktop-workbench/evidence.md#phase-258b-launch-multiple-audio-tracks). These tests do not cover a same-instance restart between a worker observation and engine receipt. That ordering needs a separate check.
+
+Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,446 tests and skipped 135 opt-in tests.

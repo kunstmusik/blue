@@ -938,3 +938,117 @@ fn wrong_audio_bin_profiles_are_refused_before_host_access() {
         );
     }
 }
+
+#[test]
+fn audio_scene_matches_score_order_and_qualifies_every_bin_before_capture() {
+    let xml = include_str!("../../blue-host/tests/fixtures/audio-scene.blue");
+    let saved = load(xml).project().unwrap().save_xml();
+    for input in [xml, saved.as_str()] {
+        let doc = load(input);
+        let checks = doc.check_clip_playback("hit", None).unwrap();
+        assert_eq!(checks.len(), 2);
+        assert!(checks.iter().all(|d| d.message.contains("grant")));
+        let (score, readers) = doc
+            .prepare_audio_bin(false, &mut |request| {
+                let HostRequest::Audio { path } = request else {
+                    panic!("unexpected host call")
+                };
+                Ok(HostReply::Audio {
+                    path: format!("/media/{path}"),
+                    sample_rate: 48000,
+                    channels: 2,
+                    frames: 48000,
+                })
+            })
+            .unwrap();
+        assert_eq!(score.tracks, [1, 2]);
+        assert_eq!(readers.events.len(), 2);
+        assert_eq!(readers.end_beat, 1.);
+        assert!(
+            score
+                .startup
+                .csd_text
+                .contains(";@blue-shared-prepared-readers 1 2\n")
+        );
+        assert!(!score.startup.csd_text.contains(".wav"));
+        for (id, track, frames) in [("take", 2, 24000), ("echo", 1, 48000)] {
+            let bin = score.clips.iter().find(|c| c.clip_id == id).unwrap();
+            let event = readers
+                .events
+                .iter()
+                .find(|e| e.media_id == bin.instance_id)
+                .unwrap();
+            assert_eq!(bin.track_key, track);
+            assert!(bin.looping);
+            assert_eq!(event.track_key, track);
+            assert_eq!(event.rendered_end, frames);
+            assert_eq!(event.path, format!("/media/{id}.wav"));
+            assert_eq!(event.pfields[0], f64::from(track));
+            assert_eq!(event.pfields, bin.events[0].pfields);
+        }
+        assert_ne!(readers.events[0].media_id, readers.events[1].media_id);
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    }
+    // The loader sorts cells by Track. Reject the last bin before capturing
+    // the earlier one, even when the rest of the graph qualifies.
+    for bad in [
+        swap(xml, "take.wav", "take.flac"),
+        swap(&swap(xml, "0.75", "0.5"), ">0.5<", ">0.25<"),
+    ] {
+        let doc = load(&bad);
+        let err = doc
+            .prepare_audio_bin(false, &mut |_| panic!("partial capture"))
+            .unwrap_err();
+        assert!(err.message.contains("take"));
+        assert_eq!(
+            doc.check_clip_playback("hit", Some("take")).unwrap()[0].message,
+            err.message
+        );
+    }
+}
+
+#[test]
+fn audio_scene_checks_the_entire_meter_grid_before_requesting_media() {
+    use std::fmt::Write;
+    let xml = include_str!("../../blue-host/tests/fixtures/audio-scene.blue");
+    let mut meters = String::new();
+    for bar in 1..=1025 {
+        let beats = 3 + bar % 2;
+        write!(meters, "<measureMeterPair><measureNumber>{bar}</measureNumber><meter><numBeats>{beats}</numBeats><beatLength>4</beatLength></meter></measureMeterPair>").unwrap();
+        if bar < 1024 {
+            continue;
+        }
+        let doc = load(&swap(
+            xml,
+            "<score>",
+            &format!("<score><timeContext><meterMap>{meters}</meterMap></timeContext>"),
+        ));
+        let checks = doc.check_clip_playback("hit", None).unwrap();
+        assert_eq!(checks.len(), 2);
+        let mut calls = 0;
+        let prepared = doc.prepare_audio_bin(false, &mut |request| {
+            calls += 1;
+            let HostRequest::Audio { path } = request else {
+                panic!("unexpected host request")
+            };
+            Ok(HostReply::Audio {
+                path: format!("/grant/{path}"),
+                channels: 2,
+                sample_rate: 48000,
+                frames: 48000,
+            })
+        });
+        if bar == 1024 {
+            assert!(checks.iter().all(|c| c.message.contains("grant")));
+            let (score, _) = prepared.unwrap();
+            assert_eq!(score.grid.len(), 1024);
+            assert_eq!(score.grid[1023], (3581., 3.));
+            assert_eq!(calls, 2);
+        } else {
+            assert_eq!(calls, 0);
+            let error = prepared.unwrap_err();
+            assert!(error.message.contains("1024 meter changes"));
+            assert!(checks.iter().all(|c| c.message == error.message));
+        }
+    }
+}

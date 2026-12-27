@@ -1320,3 +1320,211 @@ fn audio_bin_ready_rechecks_launches_but_allows_a_pending_stop_after_source_loss
         session.stop().unwrap();
     }
 }
+
+const AUDIO_SCENE: &str = include_str!("fixtures/audio-scene.blue");
+
+#[test]
+fn audio_scene_requires_every_source_inside_the_same_grant() {
+    let root = Capture::new();
+    let outside = Capture::new();
+    let doc = audio_document(AUDIO_SCENE);
+    let options = audio_options(&root);
+    let prepare = || blue_host::prepare_launcher(&doc, false, &options);
+    fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+    let source = root.0.join("echo.wav");
+    assert!(prepare().is_err());
+    fs::write(outside.0.join("echo.wav"), stereo_take()).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("echo.wav"), &source).unwrap();
+    assert!(prepare().is_err());
+    fs::remove_file(&source).unwrap();
+    fs::write(&source, stereo_take()).unwrap();
+    assert!(blue_host::prepare_launcher(&doc, false, &Default::default()).is_err());
+    let (graph, _, media) = prepare().unwrap();
+    assert!(media.is_some());
+    assert_eq!(graph.clips.len(), 2);
+    options
+        .audio_revoked
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(prepare().is_err());
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn audio_scene_starts_together_stops_independently_and_replays() {
+    let root = Capture::new();
+    let doc = audio_document(AUDIO_SCENE);
+    let source = root.0.join("echo.wav");
+    fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+    for run in 1..=2 {
+        let mut wave = stereo_take();
+        let gain = 2048 * run as i16;
+        // Mark the first half of the second, longer loop. A shared cursor,
+        // swapped Track or reader that crosses the excerpt will change PCM.
+        for (i, sample) in wave[44..].chunks_exact_mut(4).enumerate() {
+            let level = if i < 24000 { gain } else { -gain };
+            sample[..2].copy_from_slice(&level.to_le_bytes());
+            sample[2..].copy_from_slice(&(2 * level).to_le_bytes());
+        }
+        fs::write(&source, wave).unwrap();
+        let options = audio_options(&root);
+        let (graph, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        let name = format!("scene-{run}.pcm");
+        let mut session =
+            EngineSession::prepare_audio_clip(root.config(&name), &media.unwrap(), run).unwrap();
+        let launches = graph
+            .clips
+            .iter()
+            .map(|clip| ClipLaunch {
+                track_key: clip.track_key,
+                instance_id: clip.instance_id,
+                entry: ClipEntry::FromStart,
+            })
+            .collect::<Vec<_>>();
+        let launch = session
+            .reserve_clips(&launches, ClipGrid::Immediate, true)
+            .unwrap();
+        let start = frame(&applied(&mut session, launch));
+        let state = state_after(&mut session, start + 2 * 24000 + 4096);
+        assert!(
+            state
+                .tracks
+                .iter()
+                .all(|track| matches!(track.source, ClipSource::Clip(_)))
+        );
+        // A stale second recording must block the entire next scene. Stop
+        // remains available, and the surviving reader retains its own bytes.
+        fs::write(&source, stereo_take()).unwrap();
+        assert!(matches!(
+            session.reserve_clips(&launches, ClipGrid::Immediate, true),
+            Err(DeliveryError::Rejected(_))
+        ));
+        let take = graph
+            .clips
+            .iter()
+            .find(|clip| clip.clip_id == "take")
+            .unwrap();
+        let stop = session.stop_clip(take.track_key, take.instance_id).unwrap();
+        let first_stop = frame(&applied(&mut session, stop));
+        let state = state_after(&mut session, first_stop + 48000);
+        assert!(matches!(state.tracks[0].source, ClipSource::Clip(_)));
+        assert_eq!(state.tracks[1].source, ClipSource::Stopped);
+        let stop = session.stop_all_clips(ClipGrid::Immediate).unwrap();
+        let end = frame(&applied(&mut session, stop));
+        state_after(&mut session, end + 4096);
+        session.stop().unwrap();
+        let bytes = fs::read(root.0.join(name)).unwrap();
+        assert!(bytes.len() >= 16 + 16 * (end as usize + 4096));
+        for (index, sample) in bytes[16..].chunks_exact(16).enumerate() {
+            let i = index as u64;
+            if (first_stop..first_stop + BLOCK).contains(&i) || (end..end + BLOCK).contains(&i) {
+                continue;
+            }
+            let expected = if (start..end).contains(&i) {
+                let level = if (i - start) % 48000 < 24000 {
+                    gain
+                } else {
+                    -gain
+                };
+                let echo = f64::from(level) / 32768.;
+                if i < first_stop {
+                    (0.125 + echo, -0.25 + 2. * echo)
+                } else {
+                    (echo, 2. * echo)
+                }
+            } else {
+                (0., 0.)
+            };
+            let value =
+                |offset: usize| f64::from_le_bytes(sample[offset..offset + 8].try_into().unwrap());
+            assert_eq!((value(0), value(8)), expected, "run {run}, frame {i}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn audio_scene_ready_checks_only_the_surviving_reservation_after_track_cancel() {
+    check_ready_survivors(AUDIO_SCENE);
+}
+
+fn check_ready_survivors(xml: &str) {
+    let root = Capture::new();
+    for (run, cancel) in [(1, 2), (2, 2), (3, 1)] {
+        let doc = audio_document(xml);
+        let options = audio_options(&root);
+        fs::write(root.0.join("echo.wav"), stereo_take()).unwrap();
+        fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+        let (graph, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        let mut session = EngineSession::prepare_audio_clip(
+            root.config(&format!("partial-ready-{run}.pcm")),
+            &media.unwrap(),
+            run,
+        )
+        .unwrap();
+        let launch = |key| ClipLaunch {
+            track_key: key,
+            instance_id: graph
+                .clips
+                .iter()
+                .find(|c| c.track_key == key)
+                .unwrap()
+                .instance_id,
+            entry: ClipEntry::FromStart,
+        };
+        let first = session
+            .reserve_clips(&[launch(1)], ClipGrid::Immediate, true)
+            .unwrap();
+        applied(&mut session, first);
+        let pending = session
+            .reserve_clip_changes(
+                &[
+                    ClipChange {
+                        track_key: 1,
+                        source: ClipSource::Stopped,
+                        entry: ClipEntry::FromStart,
+                    },
+                    ClipChange {
+                        track_key: 2,
+                        source: ClipSource::Clip(launch(2).instance_id),
+                        entry: ClipEntry::FromStart,
+                    },
+                ],
+                ClipGrid::Beat,
+                false,
+            )
+            .unwrap();
+        wait(&mut session, |state| {
+            state.tracks[..2]
+                .iter()
+                .all(|t| t.pending.is_some_and(|p| p.command_id == pending.id()))
+                .then_some(())
+        });
+        session.cancel_clip_track(&pending, cancel).unwrap();
+        let survivor = 3 - cancel;
+        wait(&mut session, |state| {
+            (state.tracks[cancel as usize - 1].pending.is_none()
+                && state.tracks[survivor as usize - 1]
+                    .pending
+                    .is_some_and(|p| p.command_id == pending.id()))
+            .then_some(())
+        });
+        if run == 1 {
+            fs::remove_file(root.0.join("echo.wav")).unwrap();
+        } else {
+            options
+                .audio_revoked
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let ready = session.ready_clips(&pending);
+        if survivor == 1 {
+            ready.unwrap();
+            let stopped = frame(&applied(&mut session, pending));
+            let state = state_after(&mut session, stopped + BLOCK);
+            assert_eq!(state.tracks[0].source, ClipSource::Stopped);
+            assert_eq!(state.tracks[1].source, ClipSource::Score);
+        } else {
+            assert!(matches!(ready, Err(DeliveryError::Rejected(_))));
+        }
+        session.stop().unwrap();
+    }
+}
