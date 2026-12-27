@@ -294,3 +294,67 @@ fn pattern_rows_repair_frozen_output_and_retained_original_together() {
     doc.replay(&undone.inverse).unwrap();
     assert_eq!(save(&doc), after);
 }
+
+#[test]
+fn live_audio_repair_includes_disabled_and_nested_cells_and_shares_score_paths() {
+    let xml = source().replace(
+        "</blueData>",
+        r#"<liveData><liveObjectBins columns="1" rows="2"><bin>
+          <liveObject uniqueId="off"><enabled>false</enabled>
+            <soundObject type="blue.soundObject.AudioFile"><name>Take</name>
+              <soundFileName>live.wav</soundFileName><csoundPostCode>outs aChannel1, aChannel1</csoundPostCode>
+            </soundObject>
+          </liveObject>
+          <liveObject uniqueId="on"><enabled>true</enabled>
+            <soundObject type="blue.soundObject.PolyObject"><soundLayer muted="true">
+              <soundObject type="blue.soundObject.AudioFile"><soundFileName>mono.wav</soundFileName></soundObject>
+            </soundLayer></soundObject>
+          </liveObject>
+        </bin></liveObjectBins></liveData></blueData>"#,
+    );
+    let mut doc = load(&xml);
+    let before = save(&doc);
+    let clean = doc.history_state();
+    let cells = doc.blue_live().unwrap().cells;
+    assert_eq!(
+        doc.repairable_audio_paths(),
+        ["mono.wav", "stereo.wav", "later.wav", "live.wav"]
+    );
+    let operation = repair(
+        &doc,
+        vec![replacement("live.wav", 2.), replacement("mono.wav", 2.)],
+    );
+    let change = doc.submit(operation).unwrap().unwrap();
+    assert_eq!(change.kind, ChangeKind::AudioAssetsRelinked);
+    let after = save(&doc);
+    assert_ne!(doc.history_state(), clean);
+    assert_eq!(doc.blue_live().unwrap().cells, cells);
+    // The canonical writer puts Live before the Score and Clips. Two Live
+    // references and five other owners share the same replacement path.
+    let (_, tail) = after.split_once("<liveData>").unwrap();
+    let (live, _) = tail.split_once("</liveData>").unwrap();
+    assert_eq!(after.matches(">media/replacement.wav<").count(), 7);
+    assert!(!after.contains(">live.wav<"));
+    assert_eq!(
+        doc.repairable_audio_paths(),
+        ["media/replacement.wav", "stereo.wav", "later.wav"]
+    );
+    assert_eq!(live.matches(">media/replacement.wav<").count(), 2);
+    assert!(live.contains("outs aChannel1, aChannel1"));
+    assert!(!after.contains(">mono.wav<"));
+    assert_eq!(save(&load(&after)), after);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.history_state(), clean);
+    let invalid = repair(
+        &doc,
+        vec![replacement("live.wav", 2.), replacement("missing.wav", 2.)],
+    );
+    assert_eq!(
+        doc.submit(invalid).unwrap_err(),
+        EditError::InvalidAudioRepair
+    );
+    assert_eq!(save(&doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}

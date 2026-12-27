@@ -497,12 +497,13 @@ fn a_pending_manual_trigger_survives_the_repeat_preference_edit(cx: &mut TestApp
     assert_eq!((f.submitted(), f.notice()), (2, None));
 }
 
+const ON_LOAD: &str = r#"<soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true"><name>Load</name><javaScriptCode>var loads = (typeof loads === 'number' ? loads : 0) + 1; var beat = 0;</javaScriptCode></soundObject>"#;
+const COUNTER: &str = r#"<soundObject type="blue.soundObject.JavaScriptObject"><name>Count</name><timeBehavior>2</timeBehavior><javaScriptCode>beat += 1; score = 'i1 0 1 ' + loads + ' ' + beat;</javaScriptCode></soundObject>"#;
+
 #[gpui::test]
 fn one_script_session_serves_a_powered_run(cx: &mut TestAppContext) {
-    let marked = r#"<soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true"><name>Load</name><javaScriptCode>var loads = (typeof loads === 'number' ? loads : 0) + 1; var beat = 0;</javaScriptCode></soundObject>"#;
-    let counter = r#"<soundObject type="blue.soundObject.JavaScriptObject"><name>Count</name><timeBehavior>2</timeBehavior><javaScriptCode>beat += 1; score = 'i1 0 1 ' + loads + ' ' + beat;</javaScriptCode></soundObject>"#;
     let random = r#"<soundObject type="blue.soundObject.GenericScore"><name>Random</name><score>i1 0 1 0 0.1</score><noteProcessorChain><noteProcessor type="blue.noteProcessor.RandomAddProcessor"><pfield>4</pfield><min>0</min><max>100</max><seedUsed>false</seedUsed><seed>1</seed></noteProcessor></noteProcessorChain></soundObject>"#;
-    let mut f = fixture_with(cx, &[cell("a", counter), cell("b", random)], true, marked);
+    let mut f = fixture_with(cx, &[cell("a", COUNTER), cell("b", random)], true, ON_LOAD);
     let mut drawn = Vec::new();
     let expect = |f: &mut Fixture, beat: u32| {
         let notes = f.newest();
@@ -555,10 +556,9 @@ fn arming_repeat_keeps_notes_already_waiting_for_the_engine(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_replaced_trigger_lets_its_script_finish_and_keeps_the_session(cx: &mut TestAppContext) {
-    let marked = r#"<soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true"><name>Load</name><javaScriptCode>var loads = (typeof loads === 'number' ? loads : 0) + 1; var beat = 0;</javaScriptCode></soundObject>"#;
     // Still running when the second trigger replaces it.
     let slow = r#"<soundObject type="blue.soundObject.JavaScriptObject"><name>Slow</name><timeBehavior>2</timeBehavior><javaScriptCode>beat += 1; var end = Date.now() + 400; while (Date.now() - end &lt; 0) {} score = 'i1 0 1 ' + loads + ' ' + beat;</javaScriptCode></soundObject>"#;
-    let mut f = fixture_with(cx, &[cell("a", slow)], true, marked);
+    let mut f = fixture_with(cx, &[cell("a", slow)], true, ON_LOAD);
     f.trigger_and(|f| {
         std::thread::sleep(Duration::from_millis(150));
         f.trigger();
@@ -873,4 +873,102 @@ fn invalid_machine_sibling_prevents_unusable_script_grant_prompt(cx: &mut TestAp
     });
     assert!(f.notice().unwrap().contains("cannot trigger this Machine"));
     assert_eq!(f.submitted(), 0);
+}
+
+#[gpui::test]
+fn live_audio_blocks_script_prompt_and_repeat_without_silencing_selected_notes(
+    cx: &mut TestAppContext,
+) {
+    let audio = r#"<soundObject type="blue.soundObject.AudioFile"><soundFileName>live.wav</soundFileName></soundObject>"#;
+    let mut f = fixture(
+        cx,
+        &[
+            cell("js", &script()),
+            cell("audio", audio),
+            cell("plain", &pattern()),
+        ],
+        false,
+    );
+    if let Some((title, ..)) = f.view.pending_prompt() {
+        assert!(title.contains("local audio"));
+        f.view.simulate_prompt_answer("Cancel");
+        f.view.run_until_parked();
+    }
+    f.trigger_and(|_| {});
+    f.view.update(|window, cx| {
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+    });
+    assert!(f.notice().unwrap().contains("audio files"));
+    f.repeat();
+    f.view.run_until_parked();
+    f.view.update(|window, cx| {
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+    });
+    assert!(!f.repeat_active() && !f.saved_repeat());
+    f.beat();
+    assert_eq!(f.submitted(), 0);
+    f.view.update(|window, cx| {
+        f.live.update(cx, |live, cx| {
+            live.trigger(BlueLiveTrigger::Selected("plain".into()), window, cx)
+        })
+    });
+    f.view.run_until_parked();
+    assert_eq!(f.submitted(), 1);
+    assert!(f.newest()[0].contains("440.0"));
+}
+
+#[gpui::test]
+fn revocation_during_refused_audio_batch_retires_the_previous_script_session(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::ScriptKind;
+    let audio = r#"<soundObject type="blue.soundObject.AudioFile"><soundFileName>live.wav</soundFileName></soundObject>"#;
+    let mut f = fixture_with(
+        cx,
+        &[cell("js", COUNTER), cell("audio", audio)],
+        true,
+        ON_LOAD,
+    );
+    if let Some((title, ..)) = f.view.pending_prompt() {
+        assert!(title.contains("local audio"));
+        f.view.simulate_prompt_answer("Cancel");
+        f.view.run_until_parked();
+    }
+    let selected = |f: &mut Fixture| {
+        f.view.update(|window, cx| {
+            f.live.update(cx, |live, cx| {
+                live.trigger(BlueLiveTrigger::Selected("js".into()), window, cx)
+            });
+        });
+        f.view.run_until_parked();
+    };
+    selected(&mut f);
+    assert_eq!(f.submitted(), 1);
+    assert_eq!(f.newest()[0], "[Number(1.0), Number(1.0)]");
+
+    // The enabled batch itself cannot run any script. It must still report
+    // the audio refusal, while losing the previous selected cell's session.
+    f.trigger_and(|f| {
+        f.view.update(|_, cx| {
+            assert!(f.live.read(cx).preparer.running.is_some());
+            crate::script_permission::revoke(&f.project, ScriptKind::JavaScript, cx);
+        });
+        assert_eq!(f.notice(), None);
+    });
+    assert_eq!(f.submitted(), 1);
+    assert!(f.notice().unwrap().contains("audio files"));
+    f.view.update(|_, cx| {
+        assert!(f.live.read(cx).preparer.worker.is_none());
+        f.project.update(cx, |project, cx| {
+            project.allow(ScriptKind::JavaScript, crate::project::Grant::Once);
+            cx.notify();
+        });
+    });
+    selected(&mut f);
+    assert_eq!((f.submitted(), f.notice()), (2, None));
+    assert_eq!(f.newest()[0], "[Number(1.0), Number(1.0)]");
 }

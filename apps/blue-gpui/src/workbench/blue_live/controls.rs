@@ -312,6 +312,7 @@ impl BlueLive {
                 toolbar.child(
                     div()
                         .id("blue-live-status")
+                        .debug_selector(|| "blue-live-status".into())
                         .role(Role::Status)
                         .blue_text(TextRole::Callout)
                         .text_color(rgb(status_color))

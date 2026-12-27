@@ -577,9 +577,61 @@ fn literal_machine_rejects_invalid_batches_without_script_or_private_voice_acces
                 .is_empty()
         );
         assert!(!doc.blue_live_is_scripted(&BlueLiveTrigger::Enabled));
-        let (result, calls) = prepare(&doc, ALL, "i1 0 1");
-        assert!(result.unwrap_err().message.contains("cannot share"));
-        assert!(calls.is_empty());
+        for grants in [NONE, ALL] {
+            let (result, calls) = prepare(&doc, grants, "i1 0 1");
+            assert!(result.unwrap_err().message.contains("cannot share"));
+            assert!(calls.is_empty());
+        }
+    }
+}
+
+#[test]
+fn live_media_refusal_precedes_script_grants_in_either_order() {
+    let audio = object("AudioFile", "<soundFileName>a.wav</soundFileName>");
+    for cells in [
+        [javascript("first"), audio.clone()],
+        [poly(&audio), javascript("second")],
+    ] {
+        let doc = document(&cells, "", "");
+        assert!(
+            doc.blue_live_script_needs(&BlueLiveTrigger::Enabled)
+                .is_empty()
+        );
+        for grants in [NONE, ALL] {
+            let (result, calls) = prepare(&doc, grants, "i1 0 1");
+            assert!(calls.is_empty());
+            assert!(result.unwrap_err().message.contains("audio files"));
+        }
+    }
+    let doc = document(&[audio, score("i1 0 1")], "", "");
+    let select = |id: &str| doc.prepare_blue_live_trigger(BlueLiveTrigger::Selected(id.into()));
+    assert!(select("c0").unwrap_err().message.contains("audio files"));
+    assert_eq!(select("c1").unwrap().notes.len(), 1);
+}
+
+#[test]
+fn live_media_refusal_precedes_machine_script_conflicts_in_every_order() {
+    let js = javascript("first");
+    let machine = literal_machine("i1 0 1 440 0.1");
+    let audio = object("AudioFile", "<soundFileName>a.wav</soundFileName>");
+    for pair in [[js.clone(), machine.clone()], [machine, js]] {
+        for index in 0..=2 {
+            let mut cells = pair.to_vec();
+            cells.insert(index, audio.clone());
+            let doc = document(&cells, "", "");
+            assert!(
+                doc.blue_live_script_needs(&BlueLiveTrigger::Enabled)
+                    .is_empty()
+            );
+            for grants in [NONE, ALL] {
+                let (result, calls) = prepare(&doc, grants, "i1 0 1");
+                assert!(calls.is_empty(), "{calls:?}");
+                let message = result.unwrap_err().message;
+                assert!(message.contains(&format!("(c{index})")), "{message}");
+                assert!(message.contains("audio files as SoundObjects"), "{message}");
+                assert!(message.contains("audio bin in Clips"), "{message}");
+            }
+        }
     }
 }
 

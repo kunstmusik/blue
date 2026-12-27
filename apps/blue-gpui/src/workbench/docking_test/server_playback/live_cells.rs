@@ -21,7 +21,7 @@ fn project_audio_plays_a_pattern_cell_and_a_granted_javascript_cell(cx: &mut Tes
         <name>Script</name><timeBehavior>2</timeBehavior>
         <javaScriptCode>score = "i1 0 0.5 660 0.15";</javaScriptCode></soundObject></liveObject>
       </bin></liveObjectBins></liveData></blueData>"#;
-    assert_powered_pair(cx, live, true);
+    assert_powered_pair(cx, live, Trial::Script);
 }
 
 #[gpui::test]
@@ -37,15 +37,34 @@ fn project_audio_plays_a_literal_machine_and_score_without_grants(cx: &mut TestA
         <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code>inactive</code>
           <noteText>i1 0 1 660 0.15</noteText><commandLine/></scoreGeneration><comment/></soundObject></liveObject>
       </bin></liveObjectBins></liveData></blueData>"#;
-    assert_powered_pair(cx, live, false);
+    assert_powered_pair(cx, live, Trial::Literal);
 }
 
-fn assert_powered_pair(cx: &mut TestAppContext, live: &str, javascript: bool) {
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn rejected_live_audio_leaves_the_powered_pair_available(cx: &mut TestAppContext) {
+    let live = r#"<liveData><tempo>120</tempo><liveObjectBins columns="1" rows="2"><bin>
+      <liveObject uniqueId="plain"><enabled>true</enabled><soundObject type="blue.soundObject.GenericScore">
+        <name>Plain</name><score>i1 0 1 440 0.15
+i1 0 1 660 0.15</score></soundObject></liveObject>
+      <liveObject uniqueId="take"><enabled>true</enabled><soundObject type="blue.soundObject.AudioFile">
+        <name>Take</name><soundFileName>inaccessible.wav</soundFileName></soundObject></liveObject>
+      </bin></liveObjectBins></liveData></blueData>"#;
+    assert_powered_pair(cx, live, Trial::RejectAudio);
+}
+
+enum Trial {
+    Script,
+    Literal,
+    RejectAudio,
+}
+
+fn assert_powered_pair(cx: &mut TestAppContext, live: &str, trial: Trial) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cells.blue");
     fs::write(&path, PROJECT.replace("</blueData>", live)).unwrap();
     let editor = ProjectEditor::with_runtime(path, true, None, None);
-    let editor = if javascript {
+    let editor = if matches!(trial, Trial::Script) {
         editor.with_javascript()
     } else {
         editor
@@ -56,6 +75,10 @@ fn assert_powered_pair(cx: &mut TestAppContext, live: &str, javascript: bool) {
     cx.update(|window, _| window.activate_window());
     cx.dispatch_action(crate::ShowBlueLive);
     cx.run_until_parked();
+    if matches!(trial, Trial::RejectAudio) && cx.pending_prompt().is_some() {
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    }
     super::click_transport(cx, "blue-audio");
     let deadline = Instant::now() + Duration::from_secs(12);
     while !cx.update(|_, cx| {
@@ -77,6 +100,18 @@ fn assert_powered_pair(cx: &mut TestAppContext, live: &str, javascript: bool) {
     };
     wait(cx, 200);
     super::click_transport(cx, "blue-live-trigger");
+    if matches!(trial, Trial::RejectAudio) {
+        wait(cx, 750);
+        assert!(cx.debug_bounds("blue-live-status").is_some());
+        assert!(cx.update(|_, cx| {
+            player
+                .read(cx)
+                .clips_status()
+                .is_some_and(|s| s.input.ready())
+        }));
+        super::click_transport(cx, "blue-live-cell-0-0");
+        super::click_transport(cx, "blue-live-trigger-selected");
+    }
     wait(cx, 900);
     super::click_transport(cx, "blue-audio");
 
@@ -90,7 +125,12 @@ fn assert_powered_pair(cx: &mut TestAppContext, live: &str, javascript: bool) {
         .collect::<Vec<_>>();
     let first = samples.iter().position(|v| v.abs() > 0.02).expect("sound");
     // Both half-second notes start together.
-    if !javascript {
+    if matches!(trial, Trial::RejectAudio) {
+        // Trigger must not leak the valid sibling. Only Trigger Selected
+        // after the refusal can produce the pair.
+        assert!(first as f64 / rate > 0.6);
+    }
+    if !matches!(trial, Trial::Script) {
         let last = samples.iter().rposition(|v| v.abs() > 0.02).unwrap();
         let duration = (last - first) as f64 / rate;
         assert!((0.48..0.52).contains(&duration), "duration {duration}");

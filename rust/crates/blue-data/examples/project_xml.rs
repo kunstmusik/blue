@@ -128,6 +128,7 @@ struct BlueLiveCase {
     edits: Vec<blue_data::project::BlueLiveEdit>,
     roll_move: Option<LiveRollMove>,
     pattern_edit: Option<LivePatternEdit>,
+    audio_repair: Option<blue_data::project::AudioRepairReplacement>,
 }
 
 #[derive(Deserialize)]
@@ -1744,6 +1745,24 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             })
         };
         let before = state(doc);
+        if let Some(repair) = blue_live.audio_repair {
+            assert_eq!(
+                doc.repairable_audio_paths(),
+                [repair.original_path.as_str()]
+            );
+            let replacement = repair.replacement_path.clone();
+            let patch = doc.audio_repair_patch(vec![repair]);
+            let change = doc
+                .submit(ProjectOperation::AudioRepair(patch))
+                .unwrap()
+                .unwrap();
+            assert_eq!(change.kind, ChangeKind::AudioAssetsRelinked);
+            assert_eq!(doc.repairable_audio_paths(), [replacement]);
+            assert!(
+                doc.prepare_blue_live_trigger(BlueLiveTrigger::Selected("take".into()))
+                    .is_err()
+            );
+        }
         if let Some(LivePatternEdit { slot, op }) = blue_live.pattern_edit {
             let target = &blue_live.selected_id;
             let grid = |doc: &ProjectDocument| doc.blue_live_pattern_grid(&slot, target).unwrap();

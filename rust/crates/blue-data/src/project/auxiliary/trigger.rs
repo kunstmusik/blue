@@ -234,7 +234,7 @@ impl ProjectDocument {
                 .filter(|object| object.enabled && object.sound.is_some())
                 .collect(),
         };
-        let mut scripted = false;
+        let mut first_script = None;
         let mut denied = None;
         for cell in &chosen {
             let mut needed = BTreeSet::new();
@@ -245,14 +245,11 @@ impl ProjectDocument {
             data.score
                 .live_runtimes(sound, &mut needed)
                 .map_err(|error| in_cell(cell, &error.message))?;
-            if host_free && !needed.is_empty() {
-                return Err(in_cell(
-                    cell,
-                    "A literal Machine cannot share a Blue Live trigger with scripts.",
-                ));
+            // Check every cell for structural refusals before reporting a
+            // batch conflict or asking for a grant that cannot enable it.
+            if !needed.is_empty() {
+                first_script.get_or_insert(*cell);
             }
-            // Surface structural refusals before a grant that could never
-            // enable this batch, regardless of the order of the cells.
             if denied.is_none()
                 && let Some(language) = needed.iter().find(|name| !runtimes.allows(name))
             {
@@ -261,14 +258,19 @@ impl ProjectDocument {
                     &format!("needs {}.", runtime_needed(language)),
                 ));
             }
-            scripted |= !needed.is_empty();
+        }
+        if host_free && let Some(cell) = first_script {
+            return Err(in_cell(
+                cell,
+                "A literal Machine cannot share a Blue Live trigger with scripts.",
+            ));
         }
         if let Some(error) = denied {
             return Err(error);
         }
 
         let mut session = Session::default();
-        if scripted {
+        if first_script.is_some() {
             // Scripts may depend on On Load definitions, as in a Score render.
             // Check all of it first, so a missing grant runs nothing.
             let loaded = match &run.on_load_scripts {

@@ -357,6 +357,46 @@ async function directPatternCase() {
   });
 }
 
+// Electron discovery scans Score and Clips. Compare its underlying AudioFile
+// setter and canonical XML directly, leaving the disabled source untriggered.
+function relinkTake(data, repair) {
+  const bins = data.getLiveData().getLiveObjectBins();
+  const take = bins.getLiveObjectByUniqueId('take').getSoundObject();
+  assert.ok(take instanceof blue.AudioFile);
+  assert.equal(take.getSoundFileName(), repair.originalPath);
+  take.setSoundFileName(repair.replacementPath);
+}
+
+async function disabledAudioCase() {
+  const take = at(new blue.AudioFile(), 'Live take');
+  take.setSoundFileName('gone.wav');
+  take.setCsoundPostCode('outs aChannel1, aChannel1');
+  const xml = project(60, [
+    ['first', true, score('Plain', 'i1 0 1')],
+    ['take', false, take],
+  ]);
+  const audioRepair = {
+    originalPath: 'gone.wav',
+    replacementPath: 'media/take.wav',
+    durationSeconds: 4,
+    channels: 1,
+  };
+  const before = await batches(xml, 'first', []);
+  const edited = load(xml);
+  relinkTake(edited, audioRepair);
+  const after = await batches(edited.saveToString(), 'first', []);
+  assert.deepEqual(after, before);
+  expected.set(
+    { selectedId: 'first', edits: [], audioRepair },
+    {
+      name: 'Blue Live relink a disabled AudioFile without changing the sounding cell',
+      xml,
+      states: { before, after },
+    },
+  );
+}
+
+await disabledAudioCase();
 await directPatternCase();
 await directRollCase();
 
@@ -365,6 +405,7 @@ export function blueLiveCases({ add }) {
 }
 
 export function blueLiveReference(project, blueLiveCase) {
+  if (blueLiveCase.audioRepair) relinkTake(project, blueLiveCase.audioRepair);
   if (blueLiveCase.patternEdit) paintLivePattern(project, blueLiveCase);
   if (blueLiveCase.rollMove) moveLiveNote(project, blueLiveCase);
   for (const edit of blueLiveCase.edits) applyEdit(project, edit);

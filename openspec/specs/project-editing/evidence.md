@@ -961,3 +961,9 @@ The [live TypeScript comparisons](../../../rust/parity/blue-live.mjs) cover sele
 A [paced-null desktop test](../../../apps/blue-gpui/src/workbench/docking_test/server_playback/live_cells.rs) mixed a 660 Hz Machine and 440 Hz GenericScore without grants. The half-second capture checks both components and a 550 Hz control band. The test uses a real local release engine on macOS arm64. No device playback or Machine editor claim.
 
 Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,464 tests and skipped 138 opt-in tests.
+
+## Phase 259c Live recording repair
+
+[Discovery and reversible repair](../../../rust/crates/blue-data/src/project/score/audio_repair.rs) walk Blue Live cells in the same order for reading and writing. The existing Score, shared definition and Clips walks retain their order. [Model checks](../../../rust/crates/blue-data/tests/audio_repair.rs) exercise path sharing, nested and disabled cells, a rejected combined patch, dirty state, stable identities, undo, redo and canonical reopening.
+
+Electron’s [discovery](../../../packages/blue-app/src/main/missing-audio-assets.ts) is narrower. Rust includes retained Live paths so editing a moved project can restore a recording even when the cell is disabled. The [comparison](../../../rust/parity/blue-live.mjs) uses equivalent explicit TypeScript edits and checks canonical output and unaffected generated notes on native Rust and both WASM targets. [Desktop evidence](../desktop-workbench/evidence.md#phase-259c-live-recording-repair) covers consent and trigger refusal.

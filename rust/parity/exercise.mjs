@@ -2153,6 +2153,22 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             };
           };
           const before = state();
+          if (blueLiveCase.audioRepair) {
+            const { document, revision } = JSON.parse(handle.blueLive());
+            const replacement = blueLiveCase.audioRepair;
+            const patch = JSON.stringify({ document, revision, replacements: [replacement] });
+            const check = (path) => {
+              if (handle.repairableAudioPaths() !== JSON.stringify([path]))
+                throw new Error('Wrong Blue Live audio reference');
+            };
+            check(replacement.originalPath);
+            if (!handle.applyAudioRepair(patch)) throw new Error('Missing Blue Live repair');
+            expectError(() => handle.applyAudioRepair(patch));
+            check(replacement.replacementPath);
+            expectError(() =>
+              handle.prepareBlueLiveTrigger(JSON.stringify({ kind: 'selected', id: 'take' })),
+            );
+          }
           if (blueLiveCase.patternEdit) {
             const { document, revision } = JSON.parse(handle.blueLive());
             const { slot, op } = blueLiveCase.patternEdit;

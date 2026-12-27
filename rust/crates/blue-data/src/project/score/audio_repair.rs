@@ -80,8 +80,8 @@ impl Slot<'_> {
 }
 
 impl ProjectDocument {
-    /// First-seen references from the Score, owned Clips cells and the
-    /// project library. Include the source that Unfreeze would restore.
+    /// First-seen references from the Score, library, Clips and Blue Live.
+    /// Include disabled cells and sources that Unfreeze would restore.
     pub fn repairable_audio_paths(&self) -> Vec<String> {
         fn collect<'a>(object: &'a Object, add: &mut impl FnMut(&'a str)) {
             match &object.content {
@@ -147,6 +147,9 @@ impl ProjectDocument {
                     Item::Sound(object) => collect(object, &mut add),
                 }
             }
+        }
+        for sound in project.live.sounds() {
+            collect(sound, &mut add);
         }
         paths
     }
@@ -305,6 +308,9 @@ fn visit_slots(
                 Item::Sound(object) => walk(object, visit)?,
             }
         }
+    }
+    for sound in project.live.sounds_mut() {
+        walk(sound, visit)?;
     }
     Ok(())
 }

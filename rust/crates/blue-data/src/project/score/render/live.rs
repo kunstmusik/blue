@@ -76,7 +76,9 @@ impl Score {
                 runtimes.insert("external");
             }
             Content::Audio { file, .. } if !file.is_empty() => {
-                return refuse("cannot trigger audio files.");
+                return refuse(
+                    "cannot trigger audio files as SoundObjects. For supported WAV files, use a separate audio bin in Clips.",
+                );
             }
             Content::Frozen { .. } => return refuse("cannot trigger audio files."),
             Content::Lines(_) | Content::Zak { .. } => {

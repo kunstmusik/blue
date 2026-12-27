@@ -213,14 +213,11 @@ impl BlueLive {
             crate::script_permission::revoked(&needs, job.revocations, now)
         };
         let mut affected = self.preparer.jobs().any(uses_revoked);
-        let replaced_revoked = self
-            .preparer
-            .running
-            .as_ref()
-            .is_some_and(|running| running.replaced && uses_revoked(&running.job));
-        if affected || replaced_revoked {
-            self.preparer.discard(uses_revoked);
-        }
+        self.preparer.discard(uses_revoked);
+        // An unrelated running batch can share a worker with an earlier
+        // script. Let that batch finish, but never reuse its interpreter
+        // after a permission is revoked, even if granted again immediately.
+        self.preparer.worker = None;
         let repeat_revoked = self.repeat.as_ref().is_some_and(|repeat| {
             let Some(doc) = document(&self.project, cx) else {
                 return true;
@@ -231,9 +228,6 @@ impl BlueLive {
         if repeat_revoked {
             affected = true;
             self.cancel(cx);
-        }
-        if affected || replaced_revoked || self.preparer.running.is_none() {
-            self.preparer.worker = None;
         }
         if affected {
             self.report(crate::script_permission::REVOKED, cx);

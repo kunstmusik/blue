@@ -810,3 +810,60 @@ fn file_open_batch(cx: &mut TestAppContext, valid_folder: bool) {
         Some(next)
     );
 }
+
+#[gpui::test]
+fn disabled_live_cell_can_relink_after_declining_folder_access(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("live.blue");
+    let source = test_support::SINE.replace("</blueData>", r#"<liveData><liveObjectBins columns="1" rows="1"><bin>
+        <liveObject uniqueId="take"><enabled>false</enabled>
+        <soundObject type="blue.soundObject.AudioFile"><soundFileName>gone.wav</soundFileName></soundObject>
+        </liveObject></bin></liveObjectBins></liveData></blueData>"#);
+    fs::write(&file, source).unwrap();
+    let (shell, mut view) = test_support::open(cx, ProjectEditor::open(file.clone(), true).into());
+    let editor = cx.read(|cx| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        editor.clone()
+    });
+    assert!(view.pending_prompt().unwrap().0.contains("local audio"));
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert!(!editor.host_enabled());
+        assert!(!editor.history().unwrap().dirty());
+        assert_eq!(paths(editor), ["gone.wav"]);
+    });
+    let take = dir.path().join("take.wav");
+    test_support::write_track_wave(&take, 100, 200);
+    view.dispatch_action(OpenMissingAudioAssets);
+    view.run_until_parked();
+    choose_folder(&mut view, Some(dir.path().to_owned()));
+    click(&mut view, "missing-audio-browse-0");
+    cx.simulate_path_prompt_response(|_| Some(vec![take]));
+    view.run_until_parked();
+    click(&mut view, "missing-audio-apply");
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert_eq!(paths(editor), ["take.wav"]);
+        assert_eq!(
+            editor.history().unwrap().undo_label(),
+            Some("Relink Missing Audio")
+        );
+        let (options, _) = editor.host_snapshot().unwrap();
+        assert!(options.java.is_none() && !options.javascript && !options.external);
+    });
+    view.dispatch_action(UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| paths(editor.read(cx))), ["gone.wav"]);
+    view.dispatch_action(RedoProject);
+    view.run_until_parked();
+    view.dispatch_action(SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(file, true);
+    assert_eq!(paths(&reopened), ["take.wav"]);
+    assert!(!reopened.host_enabled());
+}
