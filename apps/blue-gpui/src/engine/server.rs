@@ -919,12 +919,15 @@ impl Request {
                     }
                     break;
                 }
-                if let Some(startup) = &mixer {
-                    self.queue.flush_mixer(startup, &mut session, &self.log)?;
-                }
                 delivery.flush(&base,&self.queue,&mut session,&self.log).map_err(|e|{
                     format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
                 })?;
+                // A fixed rack may open only after earlier gain edits and
+                // cancelled previews have reached the running performer.
+                if let Some(startup) = &mixer {
+                    self.queue
+                        .flush_mixer(startup, &delivery, &mut session, &self.log)?;
+                }
                 machines.send(&base, &self.queue, &mut session);
                 self.queue.check()?;
                 if cancelled.load(Ordering::Acquire) {

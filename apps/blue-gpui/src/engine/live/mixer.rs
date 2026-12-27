@@ -7,15 +7,17 @@ use blue_data::project::{
     CompileError, EngineLiveState, LiveControlError, LiveEdit, LiveMixerCandidate,
     LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind,
 };
-use blue_host::engine::EngineError;
+use blue_host::engine::{EngineError, MixerApplied};
 use std::sync::{
     Arc, PoisonError,
     atomic::{AtomicU32, Ordering},
 };
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
-pub(super) type Routes = (LiveMixerRoutingGraph, LiveMixerCandidate);
-pub(super) type Rack = Result<LiveMixerCandidate, String>;
+pub(super) type Routes = (LiveMixerRoutingGraph, Option<LiveMixerCandidate>);
+// Even an unsupported chain has authored bypass states. An unrelated
+// unsupported edit must not free the gain of a still-sounding processor.
+pub(super) type Rack = Result<LiveMixerCandidate, (String, Vec<(String, bool)>)>;
 
 /// The graph and rack that a publication of `doc` would send.
 pub(super) fn routes(
@@ -24,7 +26,12 @@ pub(super) fn routes(
     doc: &ProjectDocument,
 ) -> Option<Routes> {
     let candidate = queue.compiled(doc.live_mixer_routing_update(layout)).ok()?;
-    Some((candidate.graph().clone(), candidate.effect().clone()))
+    // Retain is a request to leave the installed rack alone, even when
+    // the model last projected a different rack before rejection.
+    Some((
+        candidate.graph().clone(),
+        (!candidate.retain_effect()).then(|| candidate.effect().clone()),
+    ))
 }
 
 /// A chain that the rack refuses still changes with every effect switch, so
@@ -36,9 +43,9 @@ pub(super) fn rack(queue: &Queue, doc: &ProjectDocument) -> Rack {
             .iter()
             .filter(|c| c.kind == MixerChannelKind::Master))
         .flat_map(|master| &master.post)
-        .map(|entry| (&entry.id, entry.enabled))
+        .map(|entry| (entry.id.clone(), entry.enabled))
         .collect();
-        format!("{error} {switches:?}")
+        (error.to_string(), switches)
     })
 }
 
@@ -61,6 +68,20 @@ fn same_gates(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph) -> bool {
         sends.collect::<Vec<_>>()
     };
     strips(a) == strips(b) && sends(a) == sends(b)
+}
+
+/// The host publishes the graph atomically. A mixed close/open must wait
+/// as a unit, but a pure closure can still reach the engine.
+fn opens_gate(old: &LiveMixerRoutingGraph, next: &LiveMixerRoutingGraph) -> bool {
+    next.strips
+        .iter()
+        .zip(&old.strips)
+        .any(|(new, old)| new.gate > old.gate)
+        || next
+            .sends
+            .iter()
+            .zip(&old.sends)
+            .any(|(new, old)| new.gate > old.gate || (new.enabled && !old.enabled))
 }
 
 #[derive(Clone)]
@@ -168,6 +189,7 @@ impl Mailbox {
 }
 
 pub(super) struct RoutingUpdate {
+    pub(super) block_open: bool,
     layout: Arc<LiveMixerRoutingStartup>,
     document: Box<ProjectDocument>,
     desired: Arc<AtomicU32>,
@@ -241,6 +263,7 @@ impl super::Desired {
         fence.store(document.revision(), Ordering::Release);
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
         let update = Pending::Routing(RoutingUpdate {
+            block_open: false,
             layout,
             document,
             gate,
@@ -306,12 +329,12 @@ impl Live {
             desired.queue_route(layout, snapshot, gate, barrier)?;
             desired.routed_queued = routes.or(desired.routed_queued.take());
         } else {
-            desired.rack_queued = Some(rack);
             desired
                 .mixer_revision
                 .store(doc.revision(), Ordering::Release);
             desired.mixer = Mailbox::Active(Some(snapshot));
         }
+        desired.rack_queued = Some(rack);
         desired.changed |= desired.preview.take().is_some();
         if waits {
             desired.notice = Some(super::DEFERRED.into());
@@ -333,6 +356,23 @@ impl Live {
 
 fn delivery_failure(reason: String) -> DeliveryError {
     DeliveryError::Unresolved(EngineError::Performance(reason))
+}
+
+/// Match the document revision sent, even if a newer edit arrived in the
+/// meantime. The native audible revision counts publications independently.
+fn confirmed(
+    revision: u32,
+    receipt: Option<MixerApplied>,
+) -> Result<Option<MixerApplied>, DeliveryError> {
+    if let Some(applied) = receipt
+        && applied.revision != revision
+    {
+        return Err(delivery_failure(format!(
+            "Live mixer expected revision {revision}, received {}.",
+            applied.revision
+        )));
+    }
+    Ok(receipt)
 }
 
 impl Queue {
@@ -402,6 +442,13 @@ impl Queue {
             return;
         };
         state.awaiting_mixer = false;
+        state.audible_rack = Some(
+            match startup {
+                MixerStartup::Effects(layout) => layout.initial(),
+                MixerStartup::Routing(layout, ..) => layout.initial(),
+            }
+            .clone(),
+        );
         let unadmitted = state.unadmitted.take();
         let MixerStartup::Routing(route, ..) = startup else {
             if let MixerStartup::Effects(fixed) = startup {
@@ -419,9 +466,14 @@ impl Queue {
             return;
         };
         state.routing = Some(route.clone());
+        state.rack_queued = Some(match &unadmitted {
+            Some(document) => rack(self, document),
+            None => Ok(route.initial().clone()),
+        });
+        state.audible_graph = Some(route.graph.clone());
         state.routed_queued = match &unadmitted {
             Some(document) => routes(self, route, document),
-            None => Some((route.graph.clone(), route.initial().clone())),
+            None => Some((route.graph.clone(), Some(route.initial().clone()))),
         };
         state.mixer = Mailbox::Active(None);
         // The route owner publishes gates and Sends, not the ordinary writer.
@@ -437,6 +489,7 @@ impl Queue {
             desired.store(document.revision(), Ordering::Release);
             state.routing_fence = None;
             state.pending.push_back(Pending::Routing(RoutingUpdate {
+                block_open: false,
                 layout: route.clone(),
                 document,
                 desired,
@@ -450,18 +503,96 @@ impl Queue {
     pub(in crate::engine) fn flush_mixer(
         &self,
         startup: &MixerStartup,
+        delivery: &super::Delivery,
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), String> {
         let desired = self.desired()?.mixer_revision.clone();
         match startup {
-            MixerStartup::Effects(layout) => self.deliver_mixer(
-                |doc| doc.live_mixer_candidate(layout),
-                log,
-                |revision, candidate| session.publish_current_mixer(revision, candidate, desired),
-            ),
+            MixerStartup::Effects(layout) => {
+                self.deliver_fixed(layout, delivery, log, |revision, candidate| {
+                    session.publish_current_mixer(revision, candidate, desired)
+                })
+            }
             MixerStartup::Routing(..) => Ok(()),
         }
+    }
+
+    pub(super) fn awaiting_bypasses(&self) -> Result<Vec<String>, String> {
+        let state = self.desired()?;
+        let (Some(next), Some(audible)) = (&state.rack_queued, &state.audible_rack) else {
+            return Ok(Vec::new());
+        };
+        Ok(audible
+            .processors
+            .iter()
+            .filter(|p| p.binding.is_some() && p.enabled)
+            .filter(|p| match next {
+                Ok(chain) => !chain
+                    .processors
+                    .iter()
+                    .any(|new| new.key == p.key && new.enabled),
+                Err((_, switches)) => !switches
+                    .iter()
+                    .any(|(key, enabled)| key == &p.key && *enabled),
+            })
+            .map(|p| p.key.clone())
+            .collect())
+    }
+
+    fn deliver_fixed(
+        &self,
+        layout: &LiveMixerStartup,
+        delivery: &super::Delivery,
+        log: &Log,
+        publish: impl FnOnce(u32, LiveMixerCandidate) -> Result<Option<MixerApplied>, DeliveryError>,
+    ) -> Result<(), String> {
+        self.deliver_mixer(
+            |doc| doc.live_mixer_candidate(layout),
+            log,
+            |revision, candidate| {
+                let blocked =
+                    delivery.held_back || !delivery.declined.is_empty() || delivery.stalled != 0;
+                self.check_open(&candidate, blocked)?;
+                let applied = confirmed(revision, publish(revision, candidate.clone())?)?;
+                if applied.is_some() {
+                    let mut state = self.desired().map_err(delivery_failure)?;
+                    // Reconcile any gain increase held behind this bypass.
+                    state.changed |= candidate
+                        .processors
+                        .iter()
+                        .any(|p| p.binding.is_some() && !p.enabled);
+                    state.audible_rack = Some(candidate);
+                }
+                Ok(applied)
+            },
+        )
+    }
+
+    /// A refused attenuation or preview restore can leave a louder value on
+    /// the channel. Keep bypass in place until a fresh edit can safely open it.
+    fn check_open(
+        &self,
+        candidate: &LiveMixerCandidate,
+        blocked: bool,
+    ) -> Result<(), DeliveryError> {
+        if blocked {
+            let state = self.desired().map_err(delivery_failure)?;
+            if candidate.processors.iter().any(|next| {
+                next.enabled
+                    && next.binding.is_some()
+                    && !state.audible_rack.as_ref().is_some_and(|rack| {
+                        rack.processors
+                            .iter()
+                            .any(|old| old.key == next.key && old.enabled)
+                    })
+            }) {
+                return Err(DeliveryError::Rejected(
+                    "The effect stays bypassed because a control value was declined.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn deliver_routing(
@@ -482,7 +613,7 @@ impl Queue {
         publish: impl FnOnce(
             blue_data::project::LiveMixerRoutingCandidate,
             Arc<AtomicU32>,
-        ) -> Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
+        ) -> Result<Option<MixerApplied>, DeliveryError>,
     ) -> Result<(), DeliveryError> {
         self.delivery_check()?;
         let RoutingUpdate {
@@ -490,6 +621,7 @@ impl Queue {
             document,
             desired,
             gate,
+            block_open,
             ..
         } = update;
         let revision = document.revision();
@@ -501,18 +633,46 @@ impl Queue {
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
             .and_then(|candidate| {
-                let sends = candidate
-                    .graph()
-                    .sends
-                    .iter()
-                    .map(|send| (send.token, send.amount))
-                    .collect();
-                publish(candidate, desired.clone()).map(|applied| (applied, sends))
+                let rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
+                if let Some(next) = &rack {
+                    self.check_open(next, block_open)?;
+                }
+                let graph = candidate.graph().clone();
+                if block_open
+                    && self
+                        .desired()
+                        .map_err(delivery_failure)?
+                        .audible_graph
+                        .as_ref()
+                        .is_none_or(|old| opens_gate(old, &graph))
+                {
+                    return Err(DeliveryError::Rejected(
+                        "Mixer gates cannot open because a control value was declined.".into(),
+                    ));
+                }
+                publish(candidate, desired.clone())
+                    .and_then(|receipt| confirmed(revision, receipt))
+                    .map(|applied| (applied, graph, rack))
             });
         // What the engine applied is audible even if a newer edit superseded it.
-        let outcome = outcome.and_then(|(applied, sends)| {
+        let outcome = outcome.and_then(|(applied, graph, rack)| {
             if applied.is_some() {
-                self.desired().map_err(delivery_failure)?.applied_routed = Some(sends);
+                let mut state = self.desired().map_err(delivery_failure)?;
+                if let Some(rack) = rack {
+                    state.changed |= rack
+                        .processors
+                        .iter()
+                        .any(|p| p.binding.is_some() && !p.enabled);
+                    state.audible_rack = Some(rack);
+                }
+                state.applied_routed = Some(
+                    graph
+                        .sends
+                        .iter()
+                        .map(|send| (send.token, send.amount))
+                        .collect(),
+                );
+                state.audible_graph = Some(graph);
             }
             Ok(applied)
         });
@@ -539,11 +699,24 @@ impl Queue {
         &self,
         prepare: impl FnOnce(&ProjectDocument) -> Result<T, CompileError>,
         log: &Log,
-        publish: impl FnOnce(u32, T) -> Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
+        publish: impl FnOnce(u32, T) -> Result<Option<MixerApplied>, DeliveryError>,
     ) -> Result<(), String> {
-        let snapshot = match &mut self.desired()?.mixer {
-            Mailbox::Active(slot) => slot.take(),
-            _ => None,
+        let snapshot = {
+            let mut state = self.desired()?;
+            // A control or cancelled preview may have arrived between
+            // the drain and this poll. Preview restores have no pending edit.
+            if (state.changed || !state.pending.is_empty())
+                && state
+                    .audible_rack
+                    .as_ref()
+                    .is_some_and(|rack| rack.processors.iter().any(|p| p.binding.is_some()))
+            {
+                return Ok(());
+            }
+            match &mut state.mixer {
+                Mailbox::Active(slot) => slot.take(),
+                _ => None,
+            }
         };
         let Some(doc) = snapshot else { return Ok(()) };
         let revision = doc.revision();
@@ -553,7 +726,8 @@ impl Queue {
         }
         let outcome = candidate
             .map_err(|e| DeliveryError::InvalidInput(e.to_string()))
-            .and_then(|candidate| publish(revision, candidate));
+            .and_then(|candidate| publish(revision, candidate))
+            .and_then(|receipt| confirmed(revision, receipt));
         if !matches!(outcome, Err(DeliveryError::Unresolved(_)))
             && !matches!(self.desired()?.mixer, Mailbox::Active(None))
         {
@@ -567,7 +741,7 @@ impl Queue {
     fn report_mixer(
         &self,
         revision: u32,
-        outcome: Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
+        outcome: Result<Option<MixerApplied>, DeliveryError>,
         log: &Log,
     ) -> Result<(), DeliveryError> {
         match outcome {
@@ -1718,12 +1892,13 @@ mod tests {
                     panic!("expected a routing revision");
                 };
                 queue.deliver_routing_with(update, &log, |_, desired| {
+                    let revision = desired.load(Ordering::Acquire);
                     amount(&mut doc, &mut live, 0.4);
-                    Ok(Some(blue_host::engine::MixerApplied {
-                        revision: desired.load(Ordering::Acquire),
+                    Ok(Some(MixerApplied {
+                        revision,
                         audible_revision: 1,
                         sample_frame: 64,
-                        order: 1,
+                        order: 0,
                     }))
                 })
             })
@@ -1884,6 +2059,635 @@ aout2 = ain2 * &lt;gain&gt;</code>
         )
     }
 
+    fn master_gain_pass(routed: bool) -> (Pass, MixerStartup, Queue) {
+        use crate::project::PlaybackSnapshot;
+        let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue");
+        let (before, after) = xml.rsplit_once(r#"<effectsChain bin="post"/>"#).unwrap();
+        // Same name, different owner. Only the first effect uses the knob.
+        let mut xml = format!(
+            r#"{before}<effectsChain bin="post">{}
+                <effect><name>Gain</name><code>aout1 = ain2
+aout2 = ain1</code></effect></effectsChain>{after}"#,
+            effect_xml("Gain")
+        );
+        if routed {
+            xml = xml.replace("<channel>\n      <name>Master</name>",
+                    r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel></channel></channelList><channel><name>Master</name>"#);
+        }
+        let xml = xml.replace(
+            "<mixer>",
+            r#"<mixer panningEnabled="false"><enableMeters>true</enableMeters>"#,
+        );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "gain.blue", "gain-test").ok);
+        let playback = PlaybackSnapshot::for_test(doc.clone(), true)
+            .compile(Default::default(), Default::default());
+        let plan = playback.result.unwrap();
+        assert!(playback.meter_layout.is_some() && playback.shared_score.is_none());
+        let startup = playback.mixer.unwrap();
+        assert_eq!(matches!(startup, MixerStartup::Routing(..)), routed);
+        let state = match &startup {
+            MixerStartup::Routing(_, _, state) => state.as_ref().clone(),
+            MixerStartup::Effects(_) => playback.live.unwrap(),
+        };
+        let live = Live::new(plan.clone(), state);
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let mut player = crate::engine::Player::default();
+        player.position = Some(0.5);
+        player.live = Some(live);
+        let pass = Pass {
+            doc,
+            player,
+            plan,
+            routed,
+            applied: vec![],
+        };
+
+        (pass, startup, queue)
+    }
+
+    fn gain_receipt(
+        revision: u32,
+        audible_revision: u64,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        Ok(Some(MixerApplied {
+            revision,
+            audible_revision,
+            sample_frame: 64 * audible_revision,
+            order: 0,
+        }))
+    }
+
+    #[test]
+    fn master_gain_retains_only_the_acknowledged_bypass_on_incompatible_edits() {
+        use crate::engine::live::{Delivery, Write};
+        for outcome in ["refused", "coalesced", "applied"] {
+            let (mut pass, _, queue) = master_gain_pass(true);
+            let target = pass.entry("Master", 0);
+            let mut delivery = Delivery::default();
+            let log = Log::default();
+            let plan = pass.plan.clone();
+            let mut drain = |retain: bool| {
+                let mut sent = 0;
+                delivery
+                    .drain(&plan, &queue, |write| {
+                        let Write::Routing(update) = write else {
+                            panic!("expected routed rack")
+                        };
+                        queue.deliver_routing_with(update, &log, |candidate, _| {
+                            sent += 1;
+                            assert_eq!(candidate.retain_effect(), retain, "{outcome}");
+                            if !retain {
+                                assert!(!candidate.effect().processors[0].enabled);
+                                if outcome == "refused" {
+                                    return Err(DeliveryError::Rejected("refused".into()));
+                                }
+                            }
+                            gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(sent, 1);
+                let state = queue.lock();
+                assert_eq!(
+                    state.audible_rack.as_ref().unwrap().processors[0].enabled,
+                    outcome != "applied"
+                );
+            };
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: target.clone(),
+                enabled: false,
+            });
+            if outcome != "coalesced" {
+                drain(false);
+            }
+            pass.apply(MixerEdit::RemoveEntry { target });
+            drain(true);
+            pass.apply(MixerEdit::SetOutput {
+                target: pass.channel("1"),
+                destination: pass.channel("Return"),
+            });
+            drain(true);
+        }
+    }
+
+    fn master_gain_edit(owner: &str, value: f64) -> MixerEdit {
+        MixerEdit::EditEffect {
+            target: owner.into(),
+            edits: vec![EffectEdit::Widget {
+                edit: blue_data::project::BsbEdit::SetValue {
+                    widget: "Gain-knob".into(),
+                    value,
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn master_gain_cannot_open_on_a_declined_attenuation_or_cancelled_preview() {
+        use crate::engine::live::{Delivery, Write};
+        for (routed, strip) in [(false, false), (true, false), (true, true)] {
+            for (preview, fader) in [(false, false), (true, false), (true, true)] {
+                let (mut pass, startup, queue) = master_gain_pass(routed);
+                let owner = pass.entry("Master", 0);
+                let channel = pass.compiled("Gain-gain");
+                let plan = pass.plan.clone();
+                let mut delivery = Delivery::default();
+                let log = Log::default();
+                let mut tick = |decline: bool| {
+                    let mut writes = Vec::new();
+                    let publish = |revision| {
+                        assert!(!decline, "opened before attenuation");
+                        gain_receipt(revision, 1)
+                    };
+                    delivery
+                        .drain(&plan, &queue, |write| match write {
+                            Write::Controls(values) => {
+                                writes.extend(values);
+                                if decline {
+                                    Err(DeliveryError::Rejected("declined attenuation".into()))
+                                } else {
+                                    Ok(())
+                                }
+                            }
+                            Write::Gates(_) if !routed => Ok(()),
+                            Write::Routing(update) => {
+                                queue.deliver_routing_with(update, &log, |candidate, _| {
+                                    publish(candidate.revision())
+                                })
+                            }
+                            _ => panic!("unexpected write"),
+                        })
+                        .unwrap();
+                    if let MixerStartup::Effects(fixed) = &startup {
+                        queue
+                            .deliver_fixed(fixed, &delivery, &log, |revision, _| publish(revision))
+                            .unwrap();
+                    }
+                    writes
+                };
+                let source = pass.channel("1");
+                let toggle = |enabled: bool| {
+                    if strip {
+                        MixerEdit::SetChannelGates {
+                            target: source.clone(),
+                            muted: Some(!enabled),
+                            solo: None,
+                        }
+                    } else {
+                        MixerEdit::SetEntryEnabled {
+                            target: owner.clone(),
+                            enabled,
+                        }
+                    }
+                };
+                let open = || {
+                    let state = queue.lock();
+                    let enabled = state.audible_rack.as_ref().unwrap().processors[0].enabled;
+                    if strip {
+                        assert!(enabled, "the gain remains enabled across strip edits");
+                        state.audible_graph.as_ref().unwrap().strips[0].gate == 1.0
+                    } else {
+                        enabled
+                    }
+                };
+                let gain = |value| master_gain_edit(&owner, value);
+                pass.apply(toggle(false));
+                assert!(tick(false).is_empty());
+                assert!(!open());
+                if preview {
+                    let drag = pass
+                        .player
+                        .preview(
+                            &plan.document,
+                            pass.doc.revision(),
+                            vec![(owner.clone(), "Gain-gain".into(), 0.9)],
+                        )
+                        .unwrap();
+                    assert_eq!(tick(false), [(channel.clone(), 0.9)]);
+                    drop(drag);
+                    if fader {
+                        // Force the restore into a commit batch even though
+                        // no gain has ever been committed on this pass.
+                        pass.apply(MixerEdit::SetChannelLevel {
+                            target: pass.channel("Master"),
+                            level: -12.0,
+                        });
+                    }
+                } else {
+                    pass.apply(gain(0.9));
+                    assert_eq!(tick(false), [(channel.clone(), 0.9)]);
+                    pass.apply(gain(0.25));
+                }
+                pass.apply(toggle(true));
+                let attempts = tick(true);
+                let expected = (channel.clone(), if preview { 0.5 } else { 0.25 });
+                assert!(attempts.contains(&expected), "{attempts:?}");
+                if fader {
+                    assert!(attempts.contains(&(pass.compiled("study-gain"), -12.0)));
+                }
+                assert!(!open());
+                assert!(pass.notice().is_some());
+                pass.apply(gain(0.375));
+                assert!(tick(false).contains(&(channel, 0.375)));
+                pass.apply(toggle(false));
+                pass.apply(toggle(true));
+                tick(false);
+                assert!(open());
+            }
+        }
+    }
+
+    #[test]
+    fn a_declined_level_allows_send_closure_but_not_reopening_with_a_retained_rack() {
+        use crate::engine::live::{Delivery, Write};
+        let mut pass = Pass::new(true);
+        let queue = pass.player.live.as_ref().unwrap().queue();
+        let plan = pass.plan.clone();
+        let log = Log::default();
+        let mut delivery = Delivery::default();
+        let mut tick = |blocked| {
+            let mut published = vec![];
+            delivery
+                .drain(&plan, &queue, |write| {
+                    let Write::Routing(mut update) = write else {
+                        panic!("expected routing")
+                    };
+                    update.block_open = blocked;
+                    queue.deliver_routing_with(update, &log, |candidate, _| {
+                        assert!(candidate.retain_effect());
+                        published.push(candidate.graph().sends[0].enabled);
+                        gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                    })
+                })
+                .unwrap();
+            published
+        };
+        pass.apply(MixerEdit::AddEffect {
+            channel: pass.channel("Master"),
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Unsupported".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: "aout1 = ain1 + ain2 * 0.5\naout2 = ain2".into(),
+                comments: String::new(),
+            }],
+        });
+        assert_eq!(tick(false), [true]);
+        let target = pass.entry("1", 0);
+        let toggle = |enabled| MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled,
+        };
+        pass.apply(toggle(false));
+        assert_eq!(tick(true), [false]);
+        pass.apply(toggle(true));
+        assert!(tick(true).is_empty());
+        assert!(!queue.lock().audible_graph.as_ref().unwrap().sends[0].enabled);
+        assert!(pass.notice().unwrap().contains("cannot open"));
+        // Another route edit retries the opening only after correction.
+        pass.apply(MixerEdit::SetOutput {
+            target: pass.channel("2"),
+            destination: pass.channel("Room"),
+        });
+        assert_eq!(tick(false), [true]);
+    }
+
+    #[test]
+    fn master_gain_waits_for_the_fixed_bypass_receipt_before_increasing() {
+        use crate::engine::live::{Delivery, Write};
+        for reject in [false, true] {
+            let (mut pass, startup, queue) = master_gain_pass(false);
+            let MixerStartup::Effects(fixed) = startup else {
+                unreachable!()
+            };
+            let target = pass.entry("Master", 0);
+            let plan = pass.plan.clone();
+            let mut delivery = Delivery::default();
+            let log = Log::default();
+            let mut tick = |reject: bool| {
+                let mut writes = vec![];
+                delivery
+                    .drain(&plan, &queue, |write| {
+                        match write {
+                            Write::Controls(values) => writes.extend(values),
+                            Write::Gates(_) => (),
+                            _ => panic!("unexpected write"),
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                let mut bypass = None;
+                queue
+                    .deliver_fixed(&fixed, &delivery, &log, |revision, rack| {
+                        bypass = Some(!rack.processors[0].enabled);
+                        if reject {
+                            Err(DeliveryError::Rejected("refused bypass".into()))
+                        } else {
+                            gain_receipt(revision, 1)
+                        }
+                    })
+                    .unwrap();
+                (writes, bypass)
+            };
+            let toggle = |enabled| MixerEdit::SetEntryEnabled {
+                target: target.clone(),
+                enabled,
+            };
+            pass.apply(toggle(false));
+            pass.apply(master_gain_edit(&target, 0.9));
+            assert_eq!(tick(reject), (vec![], Some(true)));
+            let channel = pass.compiled("Gain-gain");
+            if reject {
+                assert!(pass.notice().is_some());
+                assert_eq!(tick(false), (vec![], None));
+                pass.apply(master_gain_edit(&target, 0.25));
+                assert_eq!(tick(false), (vec![(channel.clone(), 0.25)], None));
+                pass.apply(toggle(true));
+                assert_eq!(tick(false), (vec![], Some(false)));
+                pass.apply(master_gain_edit(&target, 0.9));
+            }
+            assert_eq!(tick(false), (vec![(channel, 0.9)], None));
+        }
+    }
+
+    #[test]
+    fn master_gain_refused_bypass_restores_a_quiet_preview_and_keeps_the_old_limit() {
+        use crate::engine::live::{Delivery, Write};
+        for routed in [false, true] {
+            for preview in [false, true] {
+                let (mut pass, startup, queue) = master_gain_pass(routed);
+                let target = pass.entry("Master", 0);
+                let channel = pass.compiled("Gain-gain");
+                let plan = pass.plan.clone();
+                let mut delivery = Delivery::default();
+                let log = Log::default();
+                let mut tick = || {
+                    let mut writes = vec![];
+                    let mut refused = false;
+                    let mut reject = || {
+                        refused = true;
+                        Err(DeliveryError::Rejected("refused bypass".into()))
+                    };
+                    delivery
+                        .drain(&plan, &queue, |write| match write {
+                            Write::Controls(values) => {
+                                writes.extend(values);
+                                Ok(())
+                            }
+                            Write::Gates(_) => Ok(()),
+                            Write::Routing(update) => {
+                                queue.deliver_routing_with(update, &log, |_, _| reject())
+                            }
+                            _ => panic!("unexpected write"),
+                        })
+                        .unwrap();
+                    if let MixerStartup::Effects(fixed) = &startup {
+                        queue
+                            .deliver_fixed(fixed, &delivery, &log, |_, _| reject())
+                            .unwrap();
+                    }
+                    (writes, refused)
+                };
+                if preview {
+                    let drag = pass
+                        .player
+                        .preview(
+                            &plan.document,
+                            pass.doc.revision(),
+                            vec![(target.clone(), "Gain-gain".into(), 0.)],
+                        )
+                        .unwrap();
+                    assert_eq!(tick(), (vec![(channel.clone(), 0.)], false));
+                    drop(drag);
+                }
+                pass.apply(MixerEdit::SetEntryEnabled {
+                    target: target.clone(),
+                    enabled: false,
+                });
+                if !preview {
+                    pass.apply(master_gain_edit(&target, 0.9));
+                }
+                let restore = if preview {
+                    vec![(channel.clone(), 0.5)]
+                } else {
+                    vec![]
+                };
+                assert_eq!(tick(), (restore, true));
+                assert!(queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled);
+
+                // An unsupported sibling must not release the refused owner's
+                // higher gain on the next ordinary channel write.
+                pass.apply(MixerEdit::EditEffect {
+                    target: pass.entry("Master", 1),
+                    edits: vec![EffectEdit::Definition {
+                        name: "Gain".into(),
+                        inputs: 2,
+                        outputs: 2,
+                        modern: false,
+                        code: "aout1 = tanh(ain1)\naout2 = ain2".into(),
+                        comments: String::new(),
+                    }],
+                });
+                pass.apply(MixerEdit::SetChannelLevel {
+                    target: pass.channel("Master"),
+                    level: -9.,
+                });
+                let (writes, _) = tick();
+                assert!(!writes.is_empty());
+                assert!(!writes.iter().any(|(key, _)| key == &channel));
+                pass.apply(master_gain_edit(&target, 0.25));
+                assert_eq!(tick().0, vec![(channel, 0.25)]);
+            }
+        }
+    }
+
+    #[test]
+    fn master_gain_keeps_its_writer_across_bypass_refusal_and_reorder() {
+        use crate::engine::live::{Delivery, Write};
+        use blue_data::project::BsbEdit;
+
+        for routed in [false, true] {
+            let (mut pass, startup, queue) = master_gain_pass(routed);
+            let plan = pass.plan.clone();
+            let fixed = match &startup {
+                MixerStartup::Effects(fixed) | MixerStartup::Routing(_, fixed, _) => fixed,
+            };
+            let owner = pass.entry("Master", 0);
+            let control = plan
+                .controls
+                .iter()
+                .find(|c| c.parameter_id == "Gain-gain")
+                .unwrap();
+            assert_eq!(control.owner, owner);
+            let mut expected = fixed.initial().clone();
+            assert_eq!(expected.processors[0].key, owner);
+            assert!(expected.processors[0].binding.is_some());
+            assert!(expected.processors[1].binding.is_none());
+            let gain = |value| MixerEdit::EditEffect {
+                target: owner.clone(),
+                edits: vec![EffectEdit::Widget {
+                    edit: BsbEdit::SetValue {
+                        widget: "Gain-knob".into(),
+                        value,
+                    },
+                }],
+            };
+            let mut delivery = Delivery::default();
+            let log = Log::default();
+            let flush =
+                |delivery: &mut Delivery, expected: &LiveMixerCandidate, revision: u32, result| {
+                    let mut result = Some(result);
+                    let mut publish = |sent: u32, candidate: &LiveMixerCandidate| {
+                        assert_eq!(sent, revision);
+                        assert_eq!(candidate, expected);
+                        result.take().unwrap()
+                    };
+                    let outcome = if routed {
+                        delivery.drain(&plan, &queue, |write| {
+                            let Write::Routing(update) = write else {
+                                panic!("expected route and rack")
+                            };
+                            queue.deliver_routing_with(update, &log, |candidate, _| {
+                                publish(candidate.revision(), candidate.effect())
+                            })
+                        })
+                    } else {
+                        delivery
+                            .drain(&plan, &queue, |write| {
+                                assert!(matches!(write, Write::Gates(_)));
+                                Ok(())
+                            })
+                            .unwrap();
+                        queue.deliver_fixed(fixed, delivery, &log, |revision, candidate| {
+                            publish(revision, &candidate)
+                        })
+                    };
+                    assert!(result.is_none());
+                    outcome
+                };
+            let bypass = MixerEdit::SetEntryEnabled {
+                target: owner.clone(),
+                enabled: false,
+            };
+            pass.apply(bypass);
+            expected.processors[0].enabled = false;
+            flush(
+                &mut delivery,
+                &expected,
+                pass.doc.revision(),
+                Err(DeliveryError::Rejected("test refusal".into())),
+            )
+            .unwrap();
+            assert!(pass.notice().unwrap().contains("previous mix continues"));
+            assert!(log.lock().unwrap().shown().is_none());
+
+            let undo = pass
+                .doc
+                .replay(&pass.applied.pop().unwrap().inverse)
+                .unwrap();
+            pass.follow(&undo);
+            expected.processors[0].enabled = true;
+            flush(&mut delivery, &expected, pass.doc.revision(), Ok(None)).unwrap();
+            let redo = pass.doc.replay(&undo.inverse).unwrap();
+            pass.follow(&redo);
+            expected.processors[0].enabled = false;
+            flush(
+                &mut delivery,
+                &expected,
+                pass.doc.revision(),
+                gain_receipt(pass.doc.revision(), 1),
+            )
+            .unwrap();
+            assert!(
+                log.lock()
+                    .unwrap()
+                    .shown()
+                    .unwrap()
+                    .contains("audible revision 1 at frame 64")
+            );
+            pass.apply(MixerEdit::MoveEntry {
+                target: owner.clone(),
+                tap: MixerTap::Post,
+                index: 2,
+            });
+            expected.processors.swap(0, 1);
+            flush(
+                &mut delivery,
+                &expected,
+                pass.doc.revision(),
+                gain_receipt(pass.doc.revision(), 2),
+            )
+            .unwrap();
+            assert_eq!(pass.entry("Master", 1), owner);
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: owner.clone(),
+                enabled: true,
+            });
+            expected.processors[1].enabled = true;
+            flush(
+                &mut delivery,
+                &expected,
+                pass.doc.revision(),
+                gain_receipt(pass.doc.revision(), 3),
+            )
+            .unwrap();
+
+            pass.apply(gain(0.25));
+            let undo = pass
+                .doc
+                .replay(&pass.applied.pop().unwrap().inverse)
+                .unwrap();
+            pass.follow(&undo);
+            let redo = pass.doc.replay(&undo.inverse).unwrap();
+            pass.follow(&redo);
+            let mut writes = vec![];
+            delivery
+                .drain(&plan, &queue, |write| {
+                    match write {
+                        Write::Controls(values) => writes.extend(values),
+                        Write::Gates(_) if !routed => {}
+                        _ => panic!("manual gain must use its installed channel"),
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                writes,
+                [0.25, 0.5, 0.25].map(|value| (control.channel.clone(), value))
+            );
+            assert!(matches!(queue.lock().mixer, Mailbox::Active(None)));
+
+            // A reply for another edit is uncertain. Never show success, or
+            // accept the graph's Send seeds as the new restore baseline.
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: owner.clone(),
+                enabled: false,
+            });
+            expected.processors[1].enabled = false;
+            let revision = pass.doc.revision();
+            let error = flush(
+                &mut delivery,
+                &expected,
+                revision,
+                gain_receipt(revision - 1, 4),
+            )
+            .unwrap_err();
+            assert!(error.contains("expected revision"), "{error}");
+            assert!(queue.take_applied_routed().is_none());
+            assert!(
+                log.lock()
+                    .unwrap()
+                    .shown()
+                    .unwrap()
+                    .contains("audible revision 3 at frame 192")
+            );
+        }
+    }
+
     /// A playing pass of three instruments with two buses. A panned one, as
     /// new projects are, has effects A and B and a Send on channel 1. A routed
     /// one has two Sends there. Both have effect M on Master Post.
@@ -1955,7 +2759,7 @@ aout2 = ain2 * &lt;gain&gt;</code>
                 channel("3", ""),
                 channel("Room", ""),
                 channel("Delay", ""),
-                // The live Master Post rack takes only constant gains.
+                // Use a constant gain for the route-only tests.
                 chain(if routed {
                     "<effect><name>M</name><code>aout1 = ain1 * 0.5\naout2 = ain2 * 0.5</code></effect>".into()
                 } else {
@@ -2052,7 +2856,8 @@ aout2 = ain2 * &lt;gain&gt;</code>
                         let candidate = update.document.live_mixer_routing_update(&update.layout);
                         let candidate = candidate.unwrap();
                         sent.graph = Some(candidate.graph().clone());
-                        sent.rack = Some(candidate.effect().clone());
+                        sent.rack =
+                            (!candidate.retain_effect()).then(|| candidate.effect().clone());
                         sent.gate = update.gate;
                     }
                     Pending::Automation(..) => {}
@@ -3019,7 +3824,7 @@ aout2 = ain2 * &lt;gain&gt;</code>
                 .collect();
             let mut redo: Vec<blue_data::project::ProjectChange> = vec![];
             let mut queued = (pass.player.live.as_ref().unwrap().queue().routing())
-                .map(|layout| (layout.graph.clone(), layout.initial().clone()));
+                .map(|layout| (layout.graph.clone(), Some(layout.initial().clone())));
             let mut last_on = std::collections::HashMap::new();
             let mut history = vec![];
             let mut waited = waiting(&model, &pass.doc, routed);
@@ -3109,7 +3914,7 @@ aout2 = ain2 * &lt;gain&gt;</code>
                     // What was last queued, which is what the engine plays.
                     let (last, last_rack) = queued.take().unwrap();
                     let (graph, rack) = match (sent.graph, sent.rack) {
-                        (Some(graph), Some(rack)) => {
+                        (Some(graph), rack) => {
                             if kind == LiveEdit::Compiled {
                                 let before = (last.clone(), last_rack);
                                 let after = (graph.clone(), rack.clone());

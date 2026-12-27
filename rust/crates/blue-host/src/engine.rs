@@ -558,7 +558,8 @@ enum Action {
 
 struct RoutedMixerEdit {
     graph: blue_data::project::LiveMixerRoutingGraph,
-    effect: blue_data::project::LiveMixerCandidate,
+    /// None preserves the worker's confirmed rack at delivery time.
+    effect: Option<blue_data::project::LiveMixerCandidate>,
 }
 
 type Answer = Result<EngineState, EngineError>;
@@ -1567,7 +1568,7 @@ impl EngineSession {
             candidate.revision(),
             RoutedMixerEdit {
                 graph: candidate.graph().clone(),
-                effect: candidate.effect().clone(),
+                effect: (!candidate.retain_effect()).then(|| candidate.effect().clone()),
             },
             desired,
         )

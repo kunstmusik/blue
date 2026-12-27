@@ -287,7 +287,10 @@ impl Strips {
                 authored_graph(&next, false)
             })
             .map_err(|_| LiveControlError::BindingChanged)?;
-        let chain = doc.master_post_chain(&project.mixer).ok();
+        let chain = doc
+            .master_post_chain(&project.mixer)
+            .ok()
+            .filter(|candidate| candidate.retains_writers(&rack));
         Ok(Staged {
             shape,
             rack,
@@ -392,10 +395,7 @@ impl LiveMixerRoutingStartup {
         self.send_tokens.get(owner).copied()
     }
 
-    fn qualified(
-        &self,
-        doc: &ProjectDocument,
-    ) -> Result<(LiveMixerRoutingGraph, LiveMixerCandidate), CompileError> {
+    fn qualified(&self, doc: &ProjectDocument) -> Result<LiveMixerRoutingCandidate, CompileError> {
         doc.compilable()?;
         let _owner = self.owner.lock().map_err(|_| CompileError::unavailable())?;
         let staged = self.strips.stage(doc).map_err(|reason| match reason {
@@ -409,8 +409,16 @@ impl LiveMixerRoutingStartup {
             .map(|history| history.lock())
             .transpose()
             .map_err(|_| CompileError::unavailable())?;
-        let rack = staged.chain.as_ref().unwrap_or(&staged.rack).clone();
-        Ok((staged.publish(), rack))
+        let retain_effect = staged.chain.is_none();
+        let effect = staged.chain.as_ref().unwrap_or(&staged.rack).clone();
+        Ok(LiveMixerRoutingCandidate {
+            graph: staged.publish(),
+            effect,
+            retain_effect,
+            revision: doc.revision,
+            binding_generation: self.binding_generation.clone(),
+            binding: self.binding.clone(),
+        })
     }
 }
 
@@ -425,6 +433,7 @@ pub struct LiveMixerRoutingBinding(Arc<()>);
 pub struct LiveMixerRoutingCandidate {
     graph: LiveMixerRoutingGraph,
     effect: LiveMixerCandidate,
+    retain_effect: bool,
     revision: u32,
     binding_generation: Arc<()>,
     binding: LiveMixerRoutingBinding,
@@ -435,6 +444,14 @@ impl LiveMixerRoutingCandidate {
         &self.graph
     }
 
+    /// If true, the host must keep its last acknowledged rack. A projected
+    /// chain can be superseded or rejected without ever becoming audible.
+    pub fn retain_effect(&self) -> bool {
+        self.retain_effect
+    }
+
+    /// The latest qualified projection, for comparison only when
+    /// `retain_effect()` is true.
     pub fn effect(&self) -> &LiveMixerCandidate {
         &self.effect
     }
@@ -611,15 +628,8 @@ impl ProjectDocument {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
         let post_site = layout.site_count - 1;
-        let csd_text = startup_csd(
-            &playback.csd_text,
-            layout,
-            mixer,
-            &graph,
-            post_site,
-            &initial,
-        )
-        .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
+        let csd_text = startup_csd(plan, layout, mixer, &graph, post_site, &initial)
+            .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
         let send_keys: Vec<_> = fixed_send_keys(self, mixer).collect();
         let send_owners = send_keys
             .iter()
@@ -685,7 +695,7 @@ impl ProjectDocument {
         &self,
         startup: &LiveMixerRoutingStartup,
     ) -> Result<LiveMixerRoutingGraph, CompileError> {
-        startup.qualified(self).map(|(graph, _)| graph)
+        startup.qualified(self).map(|candidate| candidate.graph)
     }
 
     /// Qualify the authored route and effects together for one native revision.
@@ -693,23 +703,16 @@ impl ProjectDocument {
         &self,
         startup: &LiveMixerRoutingStartup,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
-        let (graph, effect) = startup.qualified(self)?;
-        Ok(LiveMixerRoutingCandidate {
-            graph,
-            effect,
-            revision: self.revision,
-            binding_generation: startup.binding_generation.clone(),
-            binding: startup.binding.clone(),
-        })
+        startup.qualified(self)
     }
 
-    /// Master Post uses the ordinary playback processor contract.
+    /// The last qualified projection, which can differ from the audible
+    /// rack. Use `live_mixer_routing_update` for native publication.
     pub fn live_mixer_routing_effect_candidate(
         &self,
         startup: &LiveMixerRoutingStartup,
     ) -> Result<LiveMixerCandidate, CompileError> {
-        let (_, effect) = startup.qualified(self)?;
-        Ok(effect)
+        startup.qualified(self).map(|candidate| candidate.effect)
     }
 }
 
@@ -882,13 +885,14 @@ fn emit_sends(
 }
 
 fn startup_csd(
-    stock: &str,
+    plan: &EnginePlan,
     layout: &Layout,
     mixer: &Mixer,
     graph: &LiveMixerRoutingGraph,
     post_site: usize,
     initial: &LiveMixerCandidate,
 ) -> Option<String> {
+    let stock = &plan.playback.csd_text;
     let positions = layout.routing.as_ref()?;
     let [insert, bind, output_bus, complete] = layout.insertions;
     let [post, master_end] = layout.master_post;
@@ -987,7 +991,7 @@ fn startup_csd(
         }
         if strip.role == 2 {
             output.push_str(stock.get(start..post)?);
-            emit_post(&mut output, post_site, initial);
+            emit_post(&mut output, post_site, initial, plan)?;
             output.push_str(stock.get(master_end..end)?);
         } else {
             // Replace both static Send spans. Preserve the stock fader

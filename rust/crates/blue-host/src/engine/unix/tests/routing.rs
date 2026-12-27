@@ -387,7 +387,7 @@ fn publish(
         revision,
         RoutedMixerEdit {
             graph: graph(output),
-            effect,
+            effect: Some(effect),
         },
         desired,
     )
@@ -523,6 +523,20 @@ fn routing_recovery_authenticates_adoption_and_retires_uncertain_performance() {
         Err(DeliveryError::Rejected(_))
     ));
     assert!(run.state().unwrap().running);
+    // The refused insertion must not be resurrected by an independent
+    // fallback publication. The initial graph and empty rack are unchanged.
+    assert!(
+        run.deliver_routing(
+            3,
+            RoutedMixerEdit {
+                graph: graph(2),
+                effect: None
+            },
+            Arc::new(AtomicU32::new(3)),
+        )
+        .unwrap()
+        .is_none()
+    );
     run.stop().unwrap();
 
     let (config, trace) = scripted(&private, "routing-superseded");
@@ -701,7 +715,7 @@ fn refused_pre_amount_keeps_the_base_for_an_explicit_retry() {
             revision,
             RoutedMixerEdit {
                 graph,
-                effect: LiveMixerCandidate::default(),
+                effect: Some(LiveMixerCandidate::default()),
             },
             Arc::new(AtomicU32::new(revision)),
         )

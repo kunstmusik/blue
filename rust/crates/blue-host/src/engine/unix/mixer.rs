@@ -71,7 +71,9 @@ impl Owner {
     }
 
     fn matches(&self, desired: &LiveMixerProcessor) -> bool {
-        self.processor.key == desired.key && self.processor.lanes == desired.lanes
+        self.processor.key == desired.key
+            && self.processor.lanes == desired.lanes
+            && self.processor.binding == desired.binding
     }
 }
 
@@ -126,6 +128,22 @@ impl EffectChain {
             .eq(proposal.tokens.iter().copied())
     }
 
+    fn propose_routed(
+        &self,
+        candidate: Option<LiveMixerCandidate>,
+    ) -> Result<EffectProposal, DeliveryError> {
+        match candidate {
+            Some(chain) => self.propose(chain),
+            // A previously projected chain may have been coalesced, fenced
+            // or refused. Only an acknowledged proposal changes these owners.
+            None => Ok(EffectProposal {
+                next: self.owners.clone(),
+                tokens: self.owners.iter().map(Owner::token).collect(),
+                definitions: Vec::new(),
+            }),
+        }
+    }
+
     fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
         let processors = candidate.processors;
         if processors.len() > MAX_LIVE_MIXER_PROCESSORS
@@ -141,15 +159,30 @@ impl EffectChain {
                 "Invalid live mixer chain".into(),
             ));
         }
+        // A compiled gain can move or bypass, but retiring it would make
+        // restoring its control channel on undo impossible during this pass.
+        if self.owners.iter().any(|owner| {
+            owner.processor.binding.is_some()
+                && !processors.iter().any(|processor| owner.matches(processor))
+        }) {
+            return Err(DeliveryError::InvalidInput(
+                "A bound live gain cannot be replaced during playback. Replay to apply.".into(),
+            ));
+        }
         let mut next = Vec::new();
         let mut definitions = Vec::new();
         for processor in processors {
             let slot =
                 if let Some(current) = self.owners.iter().find(|owner| owner.matches(&processor)) {
                     current.slot
-                } else if !processor.enabled {
+                } else if !processor.enabled && processor.binding.is_none() {
                     continue;
                 } else {
+                    let (opcode, source) = processor.cold_definition().ok_or_else(|| {
+                        DeliveryError::InvalidInput(
+                            "A bound live gain must be present when playback starts.".into(),
+                        )
+                    })?;
                     let slot = self.next_slot + definitions.len() as u16;
                     if slot >= wire::MAX_SLOTS {
                         return Err(DeliveryError::Rejected(
@@ -157,7 +190,6 @@ impl EffectChain {
                             .into(),
                     ));
                     }
-                    let (opcode, source) = processor.cold_definition();
                     definitions.push((slot, opcode, source));
                     slot
                 };
@@ -441,6 +473,7 @@ mod tests {
         LiveMixerProcessor {
             key: key.into(),
             enabled,
+            binding: None,
             lanes: [
                 LiveMixerLane {
                     input: LiveMixerInput::Left,
@@ -452,6 +485,71 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn a_compiled_gain_can_move_and_bypass_but_not_retire_or_enter_a_cold_slot() {
+        let mut xml = include_str!("../../../../../fixtures/mixer-insert-study.blue")
+            .replace("<mixer>", r#"<mixer panningEnabled="false">"#);
+        for (open, close) in [
+            (r#"<effectsChain bin="pre">"#, "</effectsChain>"),
+            ("<opcodeList>", "</opcodeList>"),
+        ] {
+            let start = xml.find(open).unwrap() + open.len();
+            let end = start + xml[start..].find(close).unwrap();
+            xml.replace_range(start..end, "");
+        }
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "study.blue", "warm-gain").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let initial = startup.initial();
+        let mut gain = initial.processors[0].clone();
+        assert!(gain.binding.is_some());
+        let mut chain = EffectChain::startup(initial);
+        let rejected = |chain: &EffectChain, processors| {
+            assert!(matches!(
+                chain.propose(LiveMixerCandidate { processors }),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        };
+        rejected(&chain, vec![]);
+        let mut stripped = gain.clone();
+        stripped.binding = None;
+        rejected(&chain, vec![stripped.clone()]);
+        let literal = EffectChain::startup(&LiveMixerCandidate {
+            processors: vec![stripped],
+        });
+        rejected(&literal, vec![gain.clone()]);
+        gain.enabled = false;
+        rejected(&literal, vec![gain.clone()]);
+        let mut copy = gain.clone();
+        copy.key.push_str("-copy");
+        rejected(&chain, vec![gain.clone(), copy]);
+        assert_eq!(chain.next_slot, 1);
+        assert!(chain.matches_snapshot(&[vec![0]], 0));
+
+        let moved = chain
+            .propose(LiveMixerCandidate {
+                processors: vec![entry("literal", true), gain],
+            })
+            .unwrap();
+        assert_eq!(moved.tokens, [1, wire::BYPASS]);
+        assert_eq!(moved.cold().len(), 1);
+        chain.reserve(&moved);
+        chain.adopt(moved);
+        // A queued restore can be coalesced or rejected. A following route
+        // with an unsupported rack must carry the acknowledged order, bypass
+        // bit and cold literal, without compiling anything again.
+        let restore = chain.propose_routed(Some(initial.clone())).unwrap();
+        chain.reserve(&restore);
+        let retained = chain.propose_routed(None).unwrap();
+        assert_eq!(retained.tokens, [1, wire::BYPASS]);
+        assert_eq!(retained.cold().len(), 0);
+        chain.adopt(retained);
+        let undo = chain.propose(initial.clone()).unwrap();
+        assert_eq!(undo.tokens, [0]);
+        assert_eq!(undo.cold().len(), 0);
     }
 
     #[test]

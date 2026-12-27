@@ -1414,6 +1414,13 @@ frame. This requires a Blue Engine with qualified live mixer startup. Up to four
 processors qualify. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
+A stereo Master Post gain can also use a single manual knob already in
+the effect when Play starts. For a knob named `gain`, the two lines are
+`aout1 = ain1 * <gain>` and `aout2 = ain2 * <gain>`. Start with the
+effect enabled. Adjust the knob, bypass it or move it among eligible
+Post effects. Adding or replacing a knob, changing its binding or
+introducing automation requires another Play.
+
 The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
 and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. Moving a Send between taps requires replay.
 See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)

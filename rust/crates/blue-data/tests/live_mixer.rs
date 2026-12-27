@@ -112,7 +112,7 @@ fn insert_bypass_remove_and_history_preserve_the_gain_owner() {
         [0.123456789012345, 0.5]
     );
     assert!(original.enabled);
-    let (_, source) = original.cold_definition();
+    let (_, source) = original.cold_definition().unwrap();
     assert!(source.contains("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * 0.123456789012345"));
     assert!(source.contains("gaBlueMixerColdOut2 = gaBlueMixerColdIn2 * 0.5"));
     assert!(
@@ -230,6 +230,7 @@ fn stereo_sum_and_difference_have_the_same_startup_and_cold_lanes() {
     assert!(
         processor
             .cold_definition()
+            .unwrap()
             .1
             .contains("(gaBlueMixerColdIn1 - gaBlueMixerColdIn2) * 0.5")
     );
@@ -389,4 +390,317 @@ fn qualified_initial_chain_is_emitted_in_authored_order_with_only_enabled_owners
     let plan = doc.to_realtime_engine_plan().unwrap();
     assert!(doc.prepare_live_mixer_startup(&plan).is_err());
     assert!(plan.playback.csd_text.contains("blueEffect4("));
+}
+
+/// The study's existing Post knob without unrelated Pre processing or UDOs.
+fn manual_gain_study() -> String {
+    let mut xml = include_str!("../../../fixtures/mixer-insert-study.blue")
+        .replace("<mixer>", r#"<mixer panningEnabled="false">"#);
+    let pre = xml.find(r#"<effectsChain bin="pre">"#).unwrap();
+    let post = xml[pre..].find(r#"<effectsChain bin="post">"#).unwrap() + pre;
+    xml.replace_range(pre..post, r#"<effectsChain bin="pre"/>"#);
+    let start = xml.find("<opcodeList>").unwrap();
+    let end = xml.find("</opcodeList>").unwrap() + "</opcodeList>".len();
+    xml.replace_range(start..end, "");
+    xml
+}
+
+#[test]
+fn manual_master_gain_reads_the_same_writer_through_edits_and_replay() {
+    let mut doc = load(&manual_gain_study(), "writer");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let stock = plan.playback.csd_text.clone();
+    let disk = doc.to_disk_csd().unwrap();
+    let xml = doc.project().unwrap().save_xml();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let initial = gain(fixed.initial().clone());
+    assert!(initial.binding.is_some());
+    assert!(initial.cold_definition().is_none());
+    assert_eq!(routed.initial(), fixed.initial());
+    let writer = plan
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == "master-post-gain")
+        .unwrap();
+    assert_eq!(writer.owner, initial.key);
+    for csd in [&fixed.csd_text, &routed.csd_text] {
+        for (out, bus) in [(1, 0), (2, 1)] {
+            assert!(csd.contains(&format!(
+                "aMixWet{out} = ga_bluesub_Master_{bus} * {}\n",
+                writer.channel
+            )));
+        }
+    }
+    assert_eq!(plan.playback.csd_text, stock);
+    assert_eq!(doc.to_disk_csd().unwrap(), disk);
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+    let before = routed.live_state(&plan, &doc).unwrap();
+    let change = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: initial.key.clone(),
+            edits: vec![EffectEdit::Widget {
+                edit: blue_data::project::BsbEdit::SetValue {
+                    widget: "post-knob".into(),
+                    value: 0.5,
+                },
+            }],
+        },
+    );
+    let after = routed.live_state(&plan, &doc).unwrap();
+    let update = before.update_to(&after).unwrap();
+    assert_eq!(update.values.len(), 1);
+    assert_eq!(update.values[0].channel, writer.channel);
+    assert_eq!(update.values[0].value, 0.5);
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
+    assert_eq!(
+        doc.live_mixer_routing_update(&routed).unwrap().effect(),
+        fixed.initial()
+    );
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    let changed = doc.project().unwrap().save_xml();
+    let reopened = load(&changed, "reopened");
+    let new_plan = reopened.to_realtime_engine_plan().unwrap();
+    assert!(reopened.prepare_live_mixer_startup(&new_plan).is_ok());
+    assert!(reopened.live_mixer_candidate(&fixed).is_err());
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), changed);
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
+}
+
+#[test]
+fn warm_same_name_gains_follow_order_and_bypass_but_cannot_retire() {
+    let mut xml = manual_gain_study();
+    let start = xml.find("<effect>").unwrap();
+    let end = xml.find("</effect>").unwrap() + "</effect>".len();
+    let copy = xml[start..end].replace("master-post-gain", "other-gain");
+    xml.insert_str(end, &copy);
+    let mut doc = load(&xml, "order");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let first = &fixed.initial().processors[0];
+    let second = &fixed.initial().processors[1];
+    assert_ne!(first.binding, second.binding);
+    assert_ne!(first.key, second.key);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: first.key.clone(),
+            tap: MixerTap::Post,
+            index: 2,
+        },
+    );
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: first.key.clone(),
+            enabled: false,
+        },
+    );
+    let reordered = doc.live_mixer_candidate(&fixed).unwrap();
+    assert_eq!(reordered.processors[0], *second);
+    assert_eq!(reordered.processors[1].binding, first.binding);
+    assert!(!reordered.processors[1].enabled);
+    assert_eq!(
+        doc.live_mixer_routing_effect_candidate(&routed).unwrap(),
+        reordered
+    );
+    // Project this bypass and move, but do not deliver it to a performer.
+    let queued = doc.live_mixer_routing_update(&routed).unwrap();
+    assert!(!queued.retain_effect());
+    let removed = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: first.key.clone(),
+        },
+    );
+    assert!(doc.live_mixer_candidate(&fixed).is_err());
+    assert!(routed.live_state(&plan, &doc).is_err());
+    assert_eq!(
+        doc.live_mixer_routing_effect_candidate(&routed).unwrap(),
+        reordered
+    );
+    let fallback = doc.live_mixer_routing_update(&routed).unwrap();
+    assert!(fallback.retain_effect());
+    assert_eq!(fallback.effect(), queued.effect());
+    doc.replay(&removed.inverse).unwrap();
+    assert!(
+        !doc.live_mixer_routing_update(&routed)
+            .unwrap()
+            .retain_effect()
+    );
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), reordered);
+    assert!(routed.live_state(&plan, &doc).is_ok());
+}
+
+#[test]
+fn manual_gain_rejects_wrong_writers_automation_and_other_processing() {
+    let xml = manual_gain_study();
+    let doc = load(&xml, "reject");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let index = plan
+        .controls
+        .iter()
+        .position(|c| c.parameter_id == "master-post-gain")
+        .unwrap();
+    for case in 0..5 {
+        let mut wrong = plan.clone();
+        match case {
+            0 => wrong.controls[index].owner.push('x'),
+            1 => wrong.controls[index].manual_locked = true,
+            2 => wrong.controls[index].channel.push('x'),
+            3 => wrong.controls.push(plan.controls[index].clone()),
+            _ => {
+                wrong.controls.remove(index);
+            }
+        }
+        assert!(doc.prepare_live_mixer_startup(&wrong).is_err());
+        assert!(doc.prepare_live_mixer_routing(&wrong).is_err());
+    }
+    for input in [
+
+        xml.replace("<maximum>1</maximum>", "<maximum>2</maximum>"),
+        xml.replace("ain2 *", "ain1 *"),
+        xml.replace("ain2 * &lt;gain&gt;", "ain2 * 0.25"),
+        xml.replace("</code>", "\naout2 = ain2</code>"),
+        xml.replace("<enabled>true</enabled>\n          <numIns>", "<enabled>false</enabled>\n          <numIns>"),
+        xml.replace(r#"bdresolution="-1"/>"#, r#"bdresolution="-1" automationEnabled="true"><line version="2" min="0" max="1" bdresolution="-1"><points>0,0.25 0.5,0.75</points></line></parameter>"#)
+          .replace(r#"<soundLayer name="Layer 1">"#, r#"<soundLayer name="Layer 1" automationSelectedIndex="0"><parameterId>master-post-gain</parameterId>"#),
+    ] {
+        let doc = load(&input, "invalid");
+        let stock = doc.to_realtime_engine_plan().unwrap();
+        assert!(doc.prepare_live_mixer_startup(&stock).is_err(), "{input}");
+        assert!(doc.prepare_live_mixer_routing(&stock).is_err());
+    }
+}
+
+#[test]
+fn disabled_knob_automation_has_no_live_writer() {
+    let xml = manual_gain_study().replace("<automationAllowed>true", "<automationAllowed>false");
+    let doc = load(&xml, "blocked");
+    assert!(doc.live_master_rack().is_err());
+    assert!(doc.to_realtime_engine_plan().is_err());
+}
+
+#[test]
+fn a_replacement_knob_cannot_inherit_its_predecessors_writer() {
+    use blue_data::project::{BsbEdit, BsbWidgetType};
+    const ID: &str = "bsb-design-replacement-parameter-0";
+    let xml = manual_gain_study()
+        .replace("master-post-gain", ID)
+        .replace("post-knob", "replacement");
+    let mut doc = load(&xml, "replacement");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let owner = &fixed.initial().processors[0].key;
+    let before = plan.running_state(&doc).unwrap();
+    let routed_plan = doc.to_realtime_engine_plan().unwrap();
+    let routed = doc.prepare_live_mixer_routing(&routed_plan).unwrap();
+    let routed_before = routed.installed_controls(&routed_plan, &doc).unwrap();
+    let old = before.manual_preview(owner, ID, 0.3).unwrap();
+    let definition = |code: &str| EffectEdit::Definition {
+        name: "Gain".into(),
+        inputs: 2,
+        outputs: 2,
+        modern: false,
+        code: code.into(),
+        comments: String::new(),
+    };
+    let widget = |edit| EffectEdit::Widget { edit };
+    let update = |edits| MixerEdit::EditEffect {
+        target: owner.clone(),
+        edits,
+    };
+    let remove = edit(
+        &mut doc,
+        update(vec![
+            definition("aout1 = ain1 * 0.25\naout2 = ain2 * 0.25"),
+            widget(BsbEdit::RemoveWidgets {
+                widgets: vec!["replacement".into()],
+            }),
+        ]),
+    );
+    let add = edit(
+        &mut doc,
+        update(vec![
+            widget(BsbEdit::AddWidget {
+                parent: None,
+                widget: "replacement".into(),
+                kind: BsbWidgetType::Knob,
+                x: 12,
+                y: 36,
+            }),
+            widget(BsbEdit::RenameWidget {
+                widget: "replacement".into(),
+                name: "gain".into(),
+            }),
+            definition("aout1 = ain1 * <gain>\naout2 = ain2 * <gain>"),
+        ]),
+    );
+    let fresh = doc.to_realtime_engine_plan().unwrap();
+    assert!(fresh.manual_preview(&doc, owner, ID, 0.4).is_ok());
+    assert!(doc.live_mixer_candidate(&fixed).is_err());
+    assert!(plan.manual_preview(&doc, owner, ID, 0.4).is_err());
+    let replaced = plan.running_state(&doc).unwrap();
+    assert!(replaced.manual_preview(owner, ID, 0.4).is_err());
+    let set = edit(
+        &mut doc,
+        update(vec![widget(BsbEdit::SetValue {
+            widget: "replacement".into(),
+            value: 0.5,
+        })]),
+    );
+    let changed = plan.running_state(&doc).unwrap();
+    let installed = routed.installed_controls(&routed_plan, &doc).unwrap();
+    assert!(
+        !routed_before
+            .update_to(&installed)
+            .unwrap()
+            .values
+            .iter()
+            .any(|v| v.channel == old.channel)
+    );
+    for state in [&changed, &installed] {
+        assert!(state.manual_preview(owner, ID, 0.4).is_err());
+        let fader = &plan.controls[0];
+        assert_ne!(fader.channel, old.channel);
+        assert!(
+            state
+                .manual_preview(&fader.owner, &fader.parameter_id, -6.0)
+                .is_ok()
+        );
+    }
+    for state in [&before, &replaced] {
+        assert!(
+            !state
+                .update_to(&changed)
+                .unwrap()
+                .values
+                .iter()
+                .any(|value| value.channel == old.channel)
+        );
+    }
+    let redo: Vec<_> = [set, add, remove]
+        .into_iter()
+        .map(|edit| doc.replay(&edit.inverse).unwrap())
+        .collect();
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
+    assert_eq!(
+        plan.running_state(&doc)
+            .unwrap()
+            .manual_preview(owner, ID, 0.4)
+            .unwrap()
+            .channel,
+        old.channel
+    );
+    for change in redo.into_iter().rev() {
+        doc.replay(&change.inverse).unwrap();
+    }
+    assert!(doc.live_mixer_candidate(&fixed).is_err());
+    assert!(plan.manual_preview(&doc, owner, ID, 0.4).is_err());
+    assert!(fresh.manual_preview(&doc, owner, ID, 0.4).is_ok());
 }

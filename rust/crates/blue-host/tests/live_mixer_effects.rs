@@ -382,3 +382,320 @@ fn initial_serial_chain_reorders_and_adopts_multiple_cold_processors_atomically(
         assert!((sample(frame, lane) - sample(frame - 1, lane)).abs() < 1e-7);
     }
 }
+
+fn bound_gain_study() -> ProjectDocument {
+    // Keep the insert study's Post knob and remove the unrelated private UDO.
+    // The six-second tone has unequal lanes, so the two literal processors
+    // make their order observable even though the scalar gain commutes.
+    let inserts = include_str!("../../../fixtures/mixer-insert-study.blue");
+    let post = inserts
+        .split_once(r#"<effectsChain bin="post">"#)
+        .unwrap()
+        .1;
+    let mut post = post.split_once("</effectsChain>").unwrap().0.to_owned();
+    post.replace_range(
+        post.find("<opcodeList>").unwrap()
+            ..post.find("</opcodeList>").unwrap() + "</opcodeList>".len(),
+        "",
+    );
+    let xml = STUDY
+        .replace(
+            "<channel>\n      <name>Master</name>",
+            r#"<channelList list="subChannels"><channel><name>Warm Return</name>
+        <outChannel>Master</outChannel><level>-6</level></channel></channelList>
+        <channel><name>Master</name>"#,
+        )
+        .replace(
+            r#"<effectsChain bin="post"/>
+      <parameter name="Volume""#,
+            &format!(
+                r#"<effectsChain bin="post">{post}</effectsChain>
+      <parameter name="Volume""#
+            ),
+        );
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&xml, "study.blue", "live-bound-gain");
+    assert!(report.ok, "{report:?}");
+    let master = doc
+        .mixer_channel_id_at(MixerChannelKind::Master, None)
+        .unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: master,
+            tap: MixerTap::Post,
+            edits: vec![gain_definition("aout1 = ain1 * 0.5\naout2 = ain2")],
+        },
+    );
+    doc
+}
+
+fn gain_definition(code: &str) -> EffectEdit {
+    EffectEdit::Definition {
+        name: "Gain".into(),
+        inputs: 2,
+        outputs: 2,
+        modern: true,
+        code: code.into(),
+        comments: String::new(),
+    }
+}
+
+fn reorder_gain(doc: &mut ProjectDocument, gain: &str) {
+    let master = doc
+        .mixer_channel_id_at(MixerChannelKind::Master, None)
+        .unwrap();
+    edit(
+        doc,
+        MixerEdit::AddEffect {
+            channel: master,
+            tap: MixerTap::Post,
+            edits: vec![gain_definition("aout1 = ain2\naout2 = ain1")],
+        },
+    );
+    let swap = doc.mixer_snapshot().channels.last().unwrap().post[2]
+        .id
+        .clone();
+    edit(
+        doc,
+        MixerEdit::MoveEntry {
+            target: swap,
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    edit(
+        doc,
+        MixerEdit::MoveEntry {
+            target: gain.into(),
+            tap: MixerTap::Post,
+            index: 3,
+        },
+    );
+}
+
+fn route_through_return(doc: &mut ProjectDocument) -> blue_data::project::ProjectChange {
+    let target = doc
+        .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+        .unwrap();
+    let destination = doc
+        .mixer_channel_id_at(MixerChannelKind::Submix, Some(0))
+        .unwrap();
+    edit(
+        doc,
+        MixerEdit::SetOutput {
+            target,
+            destination,
+        },
+    )
+}
+
+#[test]
+fn bound_master_gain_study_qualifies_for_fixed_and_routed_reordering() {
+    let mut doc = bound_gain_study();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let gain = &fixed.initial().processors[0];
+    assert!(gain.binding.is_some());
+    reorder_gain(&mut doc, &gain.key);
+    let ordered = doc.live_mixer_candidate(&fixed).unwrap();
+    assert_eq!(&ordered.processors[2], gain);
+    let direct = doc.live_mixer_routing_update(&routed).unwrap();
+    assert_eq!(direct.effect(), &ordered);
+    let change = route_through_return(&mut doc);
+    let wet = doc.live_mixer_routing_update(&routed).unwrap();
+    assert_ne!(wet.graph(), direct.graph());
+    assert_eq!(wet.effect(), &ordered);
+    doc.replay(&change.inverse).unwrap();
+    assert_eq!(
+        doc.live_mixer_routing_update(&routed).unwrap().graph(),
+        direct.graph()
+    );
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn bound_master_gain_keeps_its_control_and_voice_across_live_rack_changes() {
+    use blue_data::project::BsbEdit;
+    use std::sync::{Arc, atomic::AtomicU32};
+
+    let (_dir, capture, config) = capture_config("bound-gain");
+    let mut doc = bound_gain_study();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let control = plan
+        .controls
+        .iter()
+        .find(|entry| entry.parameter_id == "master-post-gain")
+        .unwrap();
+    assert!(!control.manual_locked);
+    assert_eq!(control.owner, startup.initial().processors[0].key);
+    assert!(startup.initial().processors[0].binding.is_some());
+
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let mut windows = vec![(master_windows(&mut run, 0), [0.375, 0.375])];
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+        .unwrap()
+    };
+    let mut audible = 0;
+    let mut record = |run: &mut EngineSession, doc: &ProjectDocument, adoption: bool, expected| {
+        let frame = if adoption {
+            let applied = publish(run, doc).unwrap();
+            audible += 1;
+            assert_eq!(applied.revision, doc.revision());
+            assert_eq!(applied.audible_revision, audible);
+            assert_eq!(applied.sample_frame % QUANTUM, 0);
+            applied.sample_frame
+        } else {
+            assert!(publish(run, doc).is_none());
+            run.state().unwrap().sample_frames
+        };
+        assert_eq!(run.state().unwrap().pass_id, Some(pass));
+        windows.push((master_windows(run, frame), expected));
+    };
+
+    let set_gain = |run: &mut EngineSession, doc: &mut ProjectDocument, value| {
+        let before = startup.live_state(&plan, doc).unwrap();
+        edit(
+            doc,
+            MixerEdit::EditEffect {
+                target: control.owner.clone(),
+                edits: vec![EffectEdit::Widget {
+                    edit: BsbEdit::SetValue {
+                        widget: "post-knob".into(),
+                        value,
+                    },
+                }],
+            },
+        );
+        let change = before
+            .update_to(&startup.live_state(&plan, doc).unwrap())
+            .unwrap();
+        assert!(change.deferred.is_none());
+        let [write] = change.values.as_slice() else {
+            panic!("{change:?}")
+        };
+        assert_eq!(write.owner, control.owner);
+        assert_eq!(write.channel, control.channel);
+        assert_eq!(write.value, value);
+        run.write_controls(vec![(write.channel.clone(), write.value)])
+            .unwrap();
+    };
+
+    set_gain(&mut run, &mut doc, 0.5);
+    record(&mut run, &doc, false, [0.25, 0.25]);
+    reorder_gain(&mut doc, &control.owner);
+    record(&mut run, &doc, true, [0.125, 0.5]);
+
+    let routed = route_through_return(&mut doc);
+    let return_gain = 10_f64.powf(-6. / 20.);
+    record(
+        &mut run,
+        &doc,
+        true,
+        [0.125 * return_gain, 0.5 * return_gain],
+    );
+    doc.replay(&routed.inverse).unwrap();
+    record(&mut run, &doc, true, [0.125, 0.5]);
+
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: control.owner.clone(),
+            enabled: false,
+        },
+    );
+    record(&mut run, &doc, true, [0.25, 1.]);
+    doc.replay(&bypass.inverse).unwrap();
+    record(&mut run, &doc, true, [0.125, 0.5]);
+
+    // Project a bypass but fence it before adoption. The following unsupported
+    // code must not silently resubmit that bypass, even on a route change.
+    let fenced = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: control.owner.clone(),
+            enabled: false,
+        },
+    );
+    let queued = doc.live_mixer_routing_update(&startup).unwrap();
+    assert!(!queued.retain_effect());
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            queued,
+            Arc::new(AtomicU32::new(doc.revision() + 1))
+        ),
+        Err(blue_host::engine::DeliveryError::Fenced)
+    ));
+    let unsupported = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: control.owner.clone(),
+            edits: vec![gain_definition(
+                "aout1 = ain1 + ain2 * <gain>\naout2 = ain2",
+            )],
+        },
+    );
+    assert!(startup.live_state(&plan, &doc).is_err());
+    record(&mut run, &doc, false, [0.125, 0.5]);
+    let reroute = route_through_return(&mut doc);
+    record(
+        &mut run,
+        &doc,
+        true,
+        [0.125 * return_gain, 0.5 * return_gain],
+    );
+    doc.replay(&reroute.inverse).unwrap();
+    record(&mut run, &doc, true, [0.125, 0.5]);
+    doc.replay(&unsupported.inverse).unwrap();
+    doc.replay(&fenced.inverse).unwrap();
+    set_gain(&mut run, &mut doc, 0.25);
+    record(&mut run, &doc, false, [0.0625, 0.25]);
+    run.stop().unwrap();
+
+    let bytes = fs::read(capture).unwrap();
+    let dry = 0.16 * 10_f64.powf(-6. / 20.) / 2_f64.sqrt();
+    // 22 periods fit in 50 ms. Rotate the startup samples by elapsed frames
+    // and check phase as well as RMS to catch a tone restarted at equal level.
+    let (start, initial) = windows[0];
+    let period = RATE / 20;
+    let sample = |frame: usize, lane: usize| {
+        let offset = 16 + frame * 16 + lane * 8;
+        f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+    };
+    // Scan across the transitions as well. Even at the quietest expected
+    // gain, a 440 Hz sine clears 0.001 within 32 samples of every zero.
+    let end = windows.last().unwrap().0 + period;
+    for lane in 0..2 {
+        let mut quiet = 0;
+        for frame in start..end {
+            let value = sample(frame, lane);
+            assert!(value.is_finite());
+            quiet = if value.abs() < 0.001 { quiet + 1 } else { 0 };
+            assert!(quiet < 32, "dropout ending at {frame}:{lane}");
+        }
+    }
+    for (frame, expected) in windows {
+        let actual = stereo_rms(&bytes, frame).map(|value| value / dry);
+        eprintln!("Bound gain frame {frame}: relative RMS {actual:?}, expected {expected:?}");
+        for lane in 0..2 {
+            assert!((actual[lane] - expected[lane]).abs() < 0.005);
+            for i in 0..period {
+                let reference = start + (frame + i - start) % period;
+                let held = sample(reference, lane) / initial[lane];
+                let observed = sample(frame + i, lane) / expected[lane];
+                assert!(
+                    (held - observed).abs() < 0.001,
+                    "phase at {}:{lane}",
+                    frame + i
+                );
+            }
+        }
+    }
+}

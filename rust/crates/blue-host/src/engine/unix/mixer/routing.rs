@@ -171,7 +171,7 @@ impl Session {
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
         }
-        let effect = self.effect.propose(edit.effect)?;
+        let effect = self.effect.propose_routed(edit.effect)?;
         if graph
             .strips
             .iter()

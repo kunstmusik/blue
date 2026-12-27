@@ -109,8 +109,12 @@ struct Desired {
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
     /// The graph and rack last queued for the route owner.
     routed_queued: Option<mixer::Routes>,
-    /// The Master Post rack last queued for the fixed mixer.
+    /// Last authored Master Post state, including bypass intent on both paths.
     rack_queued: Option<mixer::Rack>,
+    /// Only startup and a native receipt can advance this rack.
+    audible_rack: Option<blue_data::project::LiveMixerCandidate>,
+    /// Routing gates at startup or the last confirmed publication.
+    audible_graph: Option<blue_data::project::LiveMixerRoutingGraph>,
     applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
@@ -526,7 +530,9 @@ impl Live {
             desired.notice = Some(DEFERRED.into());
         }
         // A Master Post bypass also belongs to the fixed mixer's effects.
-        if (kind == LiveEdit::Bypass || republish && routing.is_none())
+        if routing.is_some() && republish {
+            desired.rack_queued = Some(rack);
+        } else if (kind == LiveEdit::Bypass || republish && routing.is_none())
             && matches!(desired.mixer, mixer::Mailbox::Active(_))
             && desired.rack_queued.as_ref() != Some(&rack)
         {
@@ -1051,6 +1057,9 @@ impl Player {
 pub(super) struct Delivery {
     sounding: Values,
     committed: Values,
+    /// Last accepted non-preview gains while the authored bypass awaits
+    /// confirmation. A cancelled quiet preview must be able to return here.
+    bypass_limits: Values,
     sounding_routed: RoutedValues,
     committed_routed: RoutedValues,
     /// Drains since a refusal in which no Send could be restored.
@@ -1181,10 +1190,12 @@ impl Delivery {
             };
             let mut edit = match edit {
                 Pending::Controls(edit) => edit,
-                Pending::Routing(update) => {
+                Pending::Routing(mut update) => {
                     // Restore cancelled fader previews before the new graph
                     // makes any of their strips audible.
-                    self.apply(plan, queue, self.committed.clone(), &mut send)?;
+                    let declined = self.apply(plan, queue, self.committed.clone(), &mut send)?;
+                    update.block_open =
+                        !declined.is_empty() || self.held_back || !self.declined.is_empty();
                     send(Write::Routing(update)).map_err(|e| e.to_string())?;
                     if let Some(sends) = queue.take_applied_routed() {
                         self.committed_routed = sends.clone();
@@ -1214,31 +1225,27 @@ impl Delivery {
             }
             let mut again = std::mem::take(&mut self.declined);
             again.retain(|channel, _| !self.lane(plan, channel).0);
-            let mut levels: Vec<_> = again
-                .values()
-                .chain(&edit.values)
-                .filter(|value| value.level)
-                .map(|value| value.channel.clone())
-                .collect();
-            levels.dedup();
+            let has_level = again.values().chain(&edit.values).any(|value| value.level);
             let mut committed = self.committed.clone();
             committed.extend(again);
             for value in edit.values {
                 committed.insert(value.channel.clone(), value);
             }
             let declined = self.apply(plan, queue, committed.clone(), &mut send)?;
-            for channel in &declined {
-                self.declined
-                    .insert(channel.clone(), committed[channel].clone());
+            for channel in declined.keys() {
                 match self.committed.get(channel) {
                     Some(old) => committed.insert(channel.clone(), old.clone()),
                     None => committed.remove(channel),
                 };
             }
             self.committed = committed;
-            if !levels.is_empty() {
-                self.held_back = levels.iter().any(|level| declined.contains(level));
+            // A cancelled preview may have written a level before any
+            // commit. Its seed restore must also precede a gate opening.
+            let refused_level = declined.values().any(|value| value.level);
+            if has_level || refused_level {
+                self.held_back = refused_level;
             }
+            self.declined = declined;
             if let Some(vector) = edit.gates.or_else(|| self.wanted_gates.take()) {
                 self.publish(plan, queue, vector, &mut send)?;
             }
@@ -1410,7 +1417,7 @@ impl Delivery {
         queue: &Queue,
         mut sounding: Values,
         send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Values, String> {
         // A canceled preview may be the only write ever made to a channel.
         // Restore its exact compiled seed in that case.
         for (key, old) in &self.sounding {
@@ -1421,17 +1428,40 @@ impl Delivery {
             }
         }
         let mut changed = Vec::new();
-        for (channel, value) in &sounding {
+        let awaiting_bypass = queue.awaiting_bypasses()?;
+        self.bypass_limits
+            .retain(|_, value| awaiting_bypass.contains(&value.owner));
+        for (channel, value) in &mut sounding {
             let previous = match self.sounding.get(channel) {
                 _ if self.unknown.contains(channel) => None,
                 Some(old) => Some(old.value),
                 None => Some(seed(plan, channel)?),
             };
+            // A committed increase can wait through several polls, even
+            // after refusal or a deferred edit to a sibling. Keep the ceiling
+            // independent of previews and of the still-pending target.
+            if awaiting_bypass.contains(&value.owner) {
+                let mut baseline = value.clone();
+                baseline.value = match self.committed.get(channel) {
+                    Some(committed) => committed.value,
+                    None => seed(plan, channel)?,
+                };
+                let limit = self
+                    .bypass_limits
+                    .entry(channel.clone())
+                    .or_insert_with(|| baseline.clone());
+                if baseline.value.abs() < limit.value.abs() {
+                    limit.value = baseline.value;
+                }
+                if value.value.abs() > limit.value.abs() {
+                    value.value = limit.value;
+                }
+            }
             if previous != Some(value.value) {
                 changed.push((channel.clone(), value.value));
             }
         }
-        let mut declined = Vec::new();
+        let mut declined = Values::new();
         for batch in &batches(changed, &sounding) {
             if declined.is_empty() {
                 match send(Write::Controls(batch.clone())) {
@@ -1447,7 +1477,11 @@ impl Delivery {
                     Err(error) => queue.desired()?.notice = Some(declined_notice(&error)),
                 }
             }
-            declined.extend(batch.iter().map(|(channel, _)| channel.clone()));
+            // The target can be a synthesized restore absent from the
+            // caller's committed values. Return the actual attempted value.
+            for (channel, _) in batch {
+                declined.insert(channel.clone(), sounding[channel].clone());
+            }
         }
         if declined.is_empty() {
             self.sounding = sounding;

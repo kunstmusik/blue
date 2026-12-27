@@ -1,6 +1,7 @@
 //! Fixed stereo Mixer playback using Blue Engine's reusable private racks.
 //! The startup/processor contracts follow the native LiveMixerHost and the
 //! corresponding @blue/data CSD generation (MIT).
+mod gain;
 mod routing;
 use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
@@ -8,6 +9,7 @@ use crate::project::{
     mixer::{Channel, Effect, Entry, Mixer, MixerChannelSlot},
     xml::number,
 };
+pub use gain::LiveMixerGain;
 pub(in crate::project) use routing::Strips;
 pub use routing::{
     LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate,
@@ -129,6 +131,8 @@ pub struct LiveMixerProcessor {
     pub key: String,
     pub enabled: bool,
     pub lanes: [LiveMixerLane; 2],
+    /// Only a warm startup slot may read this writer.
+    pub binding: Option<LiveMixerGain>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,14 +153,17 @@ pub enum LiveMixerInput {
 impl LiveMixerProcessor {
     /// Opcode field and body for the native cold descriptor. The engine owns
     /// the private rack slot and rewrites the two input/output bus aliases.
-    pub fn cold_definition(&self) -> (String, String) {
+    pub fn cold_definition(&self) -> Option<(String, String)> {
+        if self.binding.is_some() {
+            return None;
+        }
         let mut source = String::from(";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n");
         self.emit(
             &mut source,
             ["gaBlueMixerColdIn1", "gaBlueMixerColdIn2"],
             ["gaBlueMixerColdOut1", "gaBlueMixerColdOut2"],
         );
-        ("blueRustMixerLane".into(), source)
+        Some(("blueRustMixerLane".into(), source))
     }
 
     fn emit(&self, out: &mut String, inputs: [&str; 2], outputs: [&str; 2]) {
@@ -207,7 +214,7 @@ impl ProjectDocument {
         let initial = self.master_post_chain(&project.mixer)?;
         let post_site = layout.site_count - 1;
         Ok(LiveMixerStartup {
-            csd_text: build_startup(&playback.csd_text, layout, post_site, &initial)
+            csd_text: build_startup(plan, layout, post_site, &initial)
                 .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?,
             site_count: layout.site_count,
             post_site,
@@ -229,7 +236,13 @@ impl ProjectDocument {
                 "Project dependencies changed since live Mixer startup. Replay to apply this edit.",
             ));
         }
-        self.master_post_chain(&project.mixer)
+        let candidate = self.master_post_chain(&project.mixer)?;
+        if !candidate.retains_writers(&startup.initial) {
+            return Err(error(
+                "Live Mixer gain bindings changed. Replay to hear this chain.",
+            ));
+        }
+        Ok(candidate)
     }
 
     /// The Master Post chain as the fixed Mixer's rack would take it now.
@@ -255,7 +268,7 @@ impl ProjectDocument {
             let Entry::Effect(fx) = entry else {
                 return Err(error("Live Master Post supports effects only."));
             };
-            let lanes = stereo_lanes(fx).ok_or_else(|| {
+            let (lanes, binding) = stereo_lanes(fx).ok_or_else(|| {
                 error(format!(
                     "{} is outside the supported live stereo lane format. Replay to hear this effect.",
                     fx.name
@@ -265,6 +278,7 @@ impl ProjectDocument {
                 key: self.mixer_entry_id(*key),
                 enabled: fx.enabled,
                 lanes,
+                binding,
             })
         }).collect::<Result<_, _>>()?;
         Ok(LiveMixerCandidate { processors })
@@ -342,14 +356,16 @@ fn error(message: impl Into<String>) -> CompileError {
     CompileError::new(PATH, message)
 }
 
-fn stereo_lanes(fx: &Effect) -> Option<[LiveMixerLane; 2]> {
+fn stereo_lanes(fx: &Effect) -> Option<([LiveMixerLane; 2], Option<LiveMixerGain>)> {
     if fx.inputs != 2
         || fx.outputs != 2
-        || !fx.parameters.is_empty()
         || fx.opcodes.len() != 0
         || fx.interface.requires_string_channels()
     {
         return None;
+    }
+    if !fx.parameters.is_empty() {
+        return Some((LiveMixerGain::lanes(), Some(LiveMixerGain::qualify(fx)?)));
     }
     let mut lanes = [None; 2];
     for line in fx.code.lines() {
@@ -388,7 +404,7 @@ fn stereo_lanes(fx: &Effect) -> Option<[LiveMixerLane; 2]> {
             return None;
         }
     }
-    Some([lanes[0]?, lanes[1]?])
+    Some(([lanes[0]?, lanes[1]?], None))
 }
 
 // Only group a sum or difference before scaling if the authored
@@ -420,11 +436,12 @@ fn uses_reserved_names(csd: &str) -> bool {
 }
 
 fn build_startup(
-    stock: &str,
+    plan: &EnginePlan,
     layout: &Layout,
     post_site: usize,
     initial: &LiveMixerCandidate,
 ) -> Option<String> {
+    let stock = &plan.playback.csd_text;
     let [bank, bind, output_bus, complete] = layout.insertions;
     let [post_start, post_end] = layout.master_post;
     let header = stock.get(bank..bind)?;
@@ -438,7 +455,7 @@ fn build_startup(
     output.push_str(BIND);
     output.push_str("kBlueSmoothTopology blueMixerTopologyChanged\n");
     output.push_str(stock.get(bind..post_start)?);
-    emit_post(&mut output, post_site, initial);
+    emit_post(&mut output, post_site, initial, plan)?;
     output.push_str(stock.get(post_end..output_bus)?);
     smooth_master(&mut output, MASTER_BUS);
     output.push_str(stock.get(output_bus..complete)?);
@@ -502,7 +519,19 @@ fn emit_bank(
     }
 }
 
-fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
+fn emit_post(
+    out: &mut String,
+    site: usize,
+    initial: &LiveMixerCandidate,
+    plan: &EnginePlan,
+) -> Option<()> {
+    if initial
+        .processors
+        .iter()
+        .any(|p| p.binding.is_some() && !p.enabled)
+    {
+        return None;
+    }
     let last = COLD_INSTRUMENT_OFFSET - COLD_SLOTS as isize + 1;
     writeln!(
         out,
@@ -516,11 +545,16 @@ fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
     let mut branch = "if";
     for (slot, processor) in initial_owners(initial) {
         writeln!(out, "{branch} kMixEntry == {slot} then").unwrap();
-        processor.emit(
-            out,
-            ["ga_bluesub_Master_0", "ga_bluesub_Master_1"],
-            ["aMixWet1", "aMixWet2"],
-        );
+        if let Some(binding) = &processor.binding {
+            let channel = binding.channel(plan, &processor.key)?;
+            writeln!(out, "aMixWet1 = ga_bluesub_Master_0 * {channel}\naMixWet2 = ga_bluesub_Master_1 * {channel}").unwrap();
+        } else {
+            processor.emit(
+                out,
+                ["ga_bluesub_Master_0", "ga_bluesub_Master_1"],
+                ["aMixWet1", "aMixWet2"],
+            );
+        }
         branch = "elseif";
     }
     writeln!(
@@ -563,6 +597,7 @@ fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
         kMixOrdinal += 1\n\
         od\n",
     );
+    Some(())
 }
 
 fn smooth_master(out: &mut String, bus: &str) {

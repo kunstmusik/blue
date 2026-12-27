@@ -109,6 +109,7 @@ pub(super) fn gain() -> LiveMixerCandidate {
         processors: vec![LiveMixerProcessor {
             key: "gain-test".into(),
             enabled: true,
+            binding: None,
             lanes: [
                 LiveMixerLane {
                     input: LiveMixerInput::Left,

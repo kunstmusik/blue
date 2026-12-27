@@ -4,9 +4,9 @@ mod live_mixer;
 mod meters;
 pub(in crate::project) use live_mixer::Strips;
 pub use live_mixer::{
-    LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor, LiveMixerRouteSend,
-    LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
-    LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
+    LiveMixerCandidate, LiveMixerGain, LiveMixerInput, LiveMixerLane, LiveMixerProcessor,
+    LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate,
+    LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
 };
 mod orchestra;
 mod playback;
