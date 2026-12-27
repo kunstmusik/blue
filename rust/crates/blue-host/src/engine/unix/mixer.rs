@@ -18,6 +18,7 @@ pub(in crate::engine) struct Startup {
     revision: u32,
     site_count: usize,
     post_site: usize,
+    pre_owner: Option<String>,
     initial: LiveMixerCandidate,
 }
 
@@ -27,6 +28,7 @@ impl Startup {
         revision: u32,
         site_count: usize,
         post_site: usize,
+        pre_owner: Option<String>,
         initial: LiveMixerCandidate,
     ) -> Result<Self, EngineError> {
         if !wire::document_id(document) || site_count > wire::MAX_SITES || post_site >= site_count {
@@ -39,6 +41,7 @@ impl Startup {
             revision,
             site_count,
             post_site,
+            pre_owner,
             initial,
         })
     }
@@ -393,6 +396,15 @@ impl Session {
         if revision <= self.startup.revision {
             return Err(DeliveryError::InvalidInput(
                 "Stale project mixer revision".into(),
+            ));
+        }
+        // The usual document projection already excludes the stock Pre owner.
+        // Native callers can also supply a rack projected without this pass.
+        if let Some(pre) = &self.startup.pre_owner
+            && candidate.processors.iter().any(|p| &p.key == pre)
+        {
+            return Err(DeliveryError::InvalidInput(
+                "The effect already runs in Master Pre".into(),
             ));
         }
         let proposal = self.effect.propose(candidate)?;

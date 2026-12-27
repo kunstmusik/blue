@@ -105,6 +105,7 @@ pub struct LiveMixerStartup {
     pub site_count: usize,
     pub post_site: usize,
     initial: LiveMixerCandidate,
+    pre_owner: Option<String>,
     document: String,
     binding_generation: Arc<()>,
 }
@@ -112,6 +113,11 @@ pub struct LiveMixerStartup {
 impl LiveMixerStartup {
     pub fn initial(&self) -> &LiveMixerCandidate {
         &self.initial
+    }
+
+    /// A processor compiled into Master Pre cannot also occupy a Post slot.
+    pub fn master_pre_owner(&self) -> Option<&str> {
+        self.pre_owner.as_deref()
     }
 
     /// This companion belongs to the exact compilation used for the pass.
@@ -195,7 +201,7 @@ impl ProjectDocument {
         validate_sample_rate(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().ok_or_else(|| {
-            error("Live inserts need an enabled stereo Mixer with panning off and only Sends outside Master Post.")
+            error("Live inserts need an enabled stereo Mixer with panning off and only Sends outside Master and at most one manual Master Pre gain.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
             return Err(error("Playback already uses reserved Blue Mixer names."));
@@ -211,6 +217,7 @@ impl ProjectDocument {
             routing::authored_graph(&project.mixer, true)?;
         }
         validate_send_profile(self, &project.mixer)?;
+        let pre_owner = self.master_pre_owner(&project.mixer, plan)?;
         let initial = self.master_post_chain(&project.mixer)?;
         let post_site = layout.site_count - 1;
         Ok(LiveMixerStartup {
@@ -219,6 +226,7 @@ impl ProjectDocument {
             site_count: layout.site_count,
             post_site,
             initial,
+            pre_owner,
             document: self.document.clone(),
             binding_generation: plan.binding_generation.clone(),
         })
@@ -237,6 +245,15 @@ impl ProjectDocument {
             ));
         }
         let candidate = self.master_post_chain(&project.mixer)?;
+        if candidate
+            .processors
+            .iter()
+            .any(|p| Some(&p.key) == startup.pre_owner.as_ref())
+        {
+            return Err(error(
+                "Master Pre already owns this effect. Replay to change taps.",
+            ));
+        }
         if !candidate.retains_writers(&startup.initial) {
             return Err(error(
                 "Live Mixer gain bindings changed. Replay to hear this chain.",
@@ -248,6 +265,44 @@ impl ProjectDocument {
     /// The Master Post chain as the fixed Mixer's rack would take it now.
     pub fn live_master_rack(&self) -> Result<LiveMixerCandidate, CompileError> {
         self.master_post_chain(&self.compilable()?.mixer)
+    }
+
+    // The fixed companion preserves the stock call, gate and fader verbatim.
+    // Only qualify the writer. Never allocate another processor for it.
+    fn master_pre_owner(
+        &self,
+        mixer: &Mixer,
+        plan: &EnginePlan,
+    ) -> Result<Option<String>, CompileError> {
+        let tap = MixerTap::Pre;
+        let chain = &mixer.master.chains[tap.slot()];
+        if chain.is_empty() {
+            return Ok(None);
+        }
+        let keys = self
+            .identities
+            .mixer_entry_keys(MixerChannelSlot::Master, tap);
+        let ([Entry::Effect(fx)], [key]) = (chain.as_slice(), keys) else {
+            return Err(error("Master Pre requires one stereo gain."));
+        };
+        let owner = self.mixer_entry_id(*key);
+        let writer = stereo_lanes(fx)
+            .and_then(|(_, gain)| gain)
+            .is_some_and(|gain| gain.channel(plan, &owner).is_some());
+        let gate = plan.playback.mixer_gate_bindings.as_ref().is_some_and(|bank| {
+            let mut gates = bank.gates.iter().enumerate().filter(|(_, gate)| {
+                let at = &gate.locator;
+                at.route == "effect" && at.channel_kind == "master" && at.chain_kind == Some("pre")
+            });
+            matches!(gates.next(), Some((index, gate)) if gate.ordinal == index && gate.initial == 1 && gate.locator.chain_index == Some(0))
+                && gates.next().is_none()
+        });
+        if !fx.enabled || !writer || !gate {
+            return Err(error(
+                "Master Pre needs an enabled manual stereo gain with its compiled writer and gate.",
+            ));
+        }
+        Ok(Some(owner))
     }
 
     fn master_post_chain(&self, mixer: &Mixer) -> Result<LiveMixerCandidate, CompileError> {
@@ -303,7 +358,7 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
 fn fixed_taps(slot: MixerChannelSlot, channel: &Channel) -> bool {
     let pre = &channel.chains[MixerTap::Pre.slot()];
     if slot == MixerChannelSlot::Master {
-        return pre.is_empty();
+        return matches!(pre.as_slice(), [] | [Entry::Effect(_)]);
     }
     pre.len() <= usize::from(matches!(slot, MixerChannelSlot::Source(_)))
         && channel

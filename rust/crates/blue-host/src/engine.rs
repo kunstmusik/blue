@@ -718,6 +718,7 @@ impl EngineSession {
                 plan.revision,
                 startup.site_count,
                 startup.post_site,
+                startup.master_pre_owner().map(str::to_owned),
                 startup.initial().clone(),
             )?;
             let gates = plan

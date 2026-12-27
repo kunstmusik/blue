@@ -748,6 +748,11 @@ pub(super) fn authored_graph(
     mixer: &Mixer,
     startup: bool,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
+    // Routed strips replace the stock gate bank. A stock Pre effect would
+    // otherwise read a missing gate state and lose its bypass switch.
+    if !mixer.master.chains[MixerTap::Pre.slot()].is_empty() {
+        return Err(error("Live routing needs an empty Master Pre chain."));
+    }
     let channels: Vec<_> = mixer.channels().collect();
     if mixer.subs.is_empty() || channels.len() > MAX_SITES / 2 {
         return Err(error(

@@ -131,7 +131,8 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
         program(),
         None,
         Some(Preparation::LiveMixer(
-            LiveMixerPreparation::new("host-test", 1, 1, 0, LiveMixerCandidate::default()).unwrap(),
+            LiveMixerPreparation::new("host-test", 1, 1, 0, None, LiveMixerCandidate::default())
+                .unwrap(),
         )),
     )
 }

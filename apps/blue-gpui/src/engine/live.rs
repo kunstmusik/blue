@@ -113,6 +113,8 @@ struct Desired {
     rack_queued: Option<mixer::Rack>,
     /// Only startup and a native receipt can advance this rack.
     audible_rack: Option<blue_data::project::LiveMixerCandidate>,
+    /// The fixed startup's sole qualified Master Pre effect, if any.
+    master_pre_owner: Option<String>,
     /// Routing gates at startup or the last confirmed publication.
     audible_graph: Option<blue_data::project::LiveMixerRoutingGraph>,
     applied_routed: Option<RoutedValues>,
@@ -1246,7 +1248,7 @@ impl Delivery {
                 self.held_back = refused_level;
             }
             self.declined = declined;
-            if let Some(vector) = edit.gates.or_else(|| self.wanted_gates.take()) {
+            if let Some(vector) = edit.gates.or_else(|| self.wanted_gates.clone()) {
                 self.publish(plan, queue, vector, &mut send)?;
             }
         }
@@ -1293,6 +1295,43 @@ impl Delivery {
         self.apply_routed(queue, identity, &routed, &mut send)
     }
 
+    fn pending_pre_bypass(
+        &self,
+        plan: &EnginePlan,
+        queue: &Queue,
+    ) -> Result<Option<String>, String> {
+        let Some(wanted) = &self.wanted_gates else {
+            return Ok(None);
+        };
+        let Some(owner) = queue.desired()?.master_pre_owner.clone() else {
+            return Ok(None);
+        };
+        // Admission requires precisely this gate in the original bank.
+        let gate = plan
+            .playback
+            .mixer_gate_bindings
+            .as_ref()
+            .and_then(|bank| {
+                bank.gates.iter().find(|gate| {
+                    let at = &gate.locator;
+                    at.channel_kind == "master"
+                        && at.route == "effect"
+                        && at.chain_kind == Some("pre")
+                })
+            })
+            .ok_or("The Master Pre gate is missing.")?;
+        let read = |bank: &[u8]| {
+            bank.get(gate.ordinal)
+                .copied()
+                .ok_or("The Master Pre gate bank is incomplete.")
+        };
+        let current = match &self.gates {
+            Some(gates) => read(gates)?,
+            None => gate.initial,
+        };
+        Ok((current == 1 && read(wanted)? == 0).then_some(owner))
+    }
+
     fn publish(
         &mut self,
         plan: &EnginePlan,
@@ -1305,6 +1344,11 @@ impl Delivery {
             Some(bindings.gates.iter().map(|gate| gate.initial).collect())
         });
         let opens = current.is_none_or(|old| vector.iter().zip(old).any(|(new, old)| *new > old));
+        // A confirmed retry (or a superseding gate edit) releases the
+        // ceiling. Reconcile the held target after this receipt.
+        if self.pending_pre_bypass(plan, queue)?.is_some() {
+            queue.desired()?.changed = true;
+        }
         self.wanted_gates = None;
         if self.held_back && opens {
             queue.desired()?.notice = Some(
@@ -1428,7 +1472,13 @@ impl Delivery {
             }
         }
         let mut changed = Vec::new();
-        let awaiting_bypass = queue.awaiting_bypasses()?;
+        let mut awaiting_bypass = queue.awaiting_bypasses()?;
+        // Pre uses the ordinary gate bank. A declined close leaves that
+        // effect audible, so cap its own gain just like a pending Post
+        // bypass. Other strips and their attenuations can still proceed.
+        if let Some(owner) = self.pending_pre_bypass(plan, queue)? {
+            awaiting_bypass.push(owner);
+        }
         self.bypass_limits
             .retain(|_, value| awaiting_bypass.contains(&value.owner));
         for (channel, value) in &mut sounding {

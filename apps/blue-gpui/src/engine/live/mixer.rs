@@ -452,6 +452,7 @@ impl Queue {
         let unadmitted = state.unadmitted.take();
         let MixerStartup::Routing(route, ..) = startup else {
             if let MixerStartup::Effects(fixed) = startup {
+                state.master_pre_owner = fixed.master_pre_owner().map(str::to_owned);
                 state.rack_queued = Some(match &unadmitted {
                     Some(document) => rack(self, document),
                     None => Ok(fixed.initial().clone()),
@@ -2060,6 +2061,10 @@ aout2 = ain2 * &lt;gain&gt;</code>
     }
 
     fn master_gain_pass(routed: bool) -> (Pass, MixerStartup, Queue) {
+        master_gain_study(routed, false)
+    }
+
+    fn master_gain_study(routed: bool, pre: bool) -> (Pass, MixerStartup, Queue) {
         use crate::project::PlaybackSnapshot;
         let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue");
         let (before, after) = xml.rsplit_once(r#"<effectsChain bin="post"/>"#).unwrap();
@@ -2070,6 +2075,13 @@ aout2 = ain2 * &lt;gain&gt;</code>
 aout2 = ain1</code></effect></effectsChain>{after}"#,
             effect_xml("Gain")
         );
+        if pre {
+            let (before, after) = xml.rsplit_once(r#"<effectsChain bin="pre"/>"#).unwrap();
+            xml = format!(
+                r#"{before}<effectsChain bin="pre">{}</effectsChain>{after}"#,
+                effect_xml("Pre")
+            );
+        }
         if routed {
             xml = xml.replace("<channel>\n      <name>Master</name>",
                     r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel></channel></channelList><channel><name>Master</name>"#);
@@ -2085,6 +2097,7 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
         let plan = playback.result.unwrap();
         assert!(playback.meter_layout.is_some() && playback.shared_score.is_none());
         let startup = playback.mixer.unwrap();
+        let routed = routed && !pre;
         assert_eq!(matches!(startup, MixerStartup::Routing(..)), routed);
         let state = match &startup {
             MixerStartup::Routing(_, _, state) => state.as_ref().clone(),
@@ -2105,6 +2118,166 @@ aout2 = ain1</code></effect></effectsChain>{after}"#,
         };
 
         (pass, startup, queue)
+    }
+
+    #[test]
+    fn master_pre_gain_waits_for_a_declined_bypass_to_close() {
+        use crate::engine::live::{Delivery, Write};
+        let (mut pass, _, queue) = master_gain_study(true, true);
+        let plan = pass.plan.clone();
+        let owner = pass.doc.mixer_snapshot().channels.pop().unwrap().pre[0]
+            .id
+            .clone();
+        let channel = pass.compiled("Pre-gain");
+        let gate = plan
+            .playback
+            .mixer_gate_bindings
+            .as_ref()
+            .unwrap()
+            .gates
+            .iter()
+            .find(|g| g.locator.route == "effect" && g.locator.chain_kind == Some("pre"))
+            .unwrap()
+            .ordinal;
+        let mut delivery = Delivery::default();
+        let mut tick = |reject: bool| {
+            let mut events = Vec::new();
+            delivery
+                .drain(&plan, &queue, |write| {
+                    match write {
+                        Write::Gates(bank) => {
+                            assert_eq!(bank[gate], 0);
+                            events.push("close");
+                            if reject {
+                                return Err(DeliveryError::Rejected("declined bypass".into()));
+                            }
+                        }
+                        Write::Controls(values) => {
+                            for (key, value) in values {
+                                if key == channel {
+                                    assert_eq!(value, 0.9);
+                                    events.push("gain");
+                                } else {
+                                    assert_eq!(value, -12.);
+                                    events.push("level");
+                                }
+                            }
+                        }
+                        _ => panic!("unexpected writer"),
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            events
+        };
+        pass.apply(MixerEdit::SetEntryEnabled {
+            target: owner.clone(),
+            enabled: false,
+        });
+        assert_eq!(tick(true), ["close"]);
+        pass.apply(MixerEdit::EditEffect {
+            target: owner,
+            edits: vec![EffectEdit::Widget {
+                edit: blue_data::project::BsbEdit::SetValue {
+                    widget: "Pre-knob".into(),
+                    value: 0.9,
+                },
+            }],
+        });
+        assert_eq!(tick(true), ["close"]);
+        assert!(tick(false).is_empty());
+        // An independent attenuation can pass. It offers the refused
+        // gate again and the held gain must follow its acknowledgement.
+        pass.apply(MixerEdit::SetChannelLevel {
+            target: pass.channel("1"),
+            level: -12.,
+        });
+        assert_eq!(tick(false), ["level", "close", "gain"]);
+        assert!(tick(false).is_empty());
+    }
+
+    #[test]
+    fn master_pre_cancelled_preview_must_restore_before_opening_its_gate() {
+        use crate::engine::live::{Delivery, Write};
+        // Include a return so routing would otherwise have been admitted.
+        let (mut pass, startup, queue) = master_gain_study(true, true);
+        let MixerStartup::Effects(fixed) = startup else {
+            panic!("Pre needs the stock gate bank")
+        };
+        let plan = pass.plan.clone();
+        let owner = pass.doc.mixer_snapshot().channels.pop().unwrap().pre[0]
+            .id
+            .clone();
+        let channel = pass.compiled("Pre-gain");
+        let gate = plan
+            .playback
+            .mixer_gate_bindings
+            .as_ref()
+            .unwrap()
+            .gates
+            .iter()
+            .find(|g| g.locator.route == "effect" && g.locator.chain_kind == Some("pre"))
+            .unwrap()
+            .ordinal;
+        let mut delivery = Delivery::default();
+        let mut tick = |decline: bool| {
+            let mut controls = vec![];
+            let mut gates = vec![];
+            delivery
+                .drain(&plan, &queue, |write| match write {
+                    Write::Controls(values) => {
+                        controls.extend(values);
+                        if decline {
+                            Err(DeliveryError::Rejected("declined restore".into()))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Write::Gates(vector) => {
+                        gates.push(vector[gate]);
+                        Ok(())
+                    }
+                    _ => panic!("unexpected writer"),
+                })
+                .unwrap();
+            queue
+                .deliver_fixed(&fixed, &delivery, &Log::default(), |_, _| {
+                    panic!("Pre changed the Post rack")
+                })
+                .unwrap();
+            (controls, gates)
+        };
+        let toggle = |enabled| MixerEdit::SetEntryEnabled {
+            target: owner.clone(),
+            enabled,
+        };
+        pass.apply(toggle(false));
+        assert_eq!(tick(false), (vec![], vec![0]));
+        let drag = pass
+            .player
+            .preview(
+                &plan.document,
+                pass.doc.revision(),
+                vec![(owner.clone(), "Pre-gain".into(), 0.9)],
+            )
+            .unwrap();
+        assert_eq!(tick(false), (vec![(channel.clone(), 0.9)], vec![]));
+        drop(drag);
+        pass.apply(toggle(true));
+        let (writes, gates) = tick(true);
+        assert!(!writes.is_empty() && writes.iter().all(|(key, v)| key == &channel && *v == 0.5));
+        assert!(gates.is_empty());
+        assert!(pass.notice().is_some());
+        pass.apply(MixerEdit::EditEffect {
+            target: owner,
+            edits: vec![EffectEdit::Widget {
+                edit: blue_data::project::BsbEdit::SetValue {
+                    widget: "Pre-knob".into(),
+                    value: 0.25,
+                },
+            }],
+        });
+        assert_eq!(tick(false), (vec![(channel, 0.25)], vec![1]));
     }
 
     fn gain_receipt(

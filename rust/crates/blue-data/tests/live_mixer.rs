@@ -704,3 +704,148 @@ fn a_replacement_knob_cannot_inherit_its_predecessors_writer() {
     assert!(plan.manual_preview(&doc, owner, ID, 0.4).is_err());
     assert!(fresh.manual_preview(&doc, owner, ID, 0.4).is_ok());
 }
+
+fn manual_pre_study() -> String {
+    let mut xml = include_str!("../../../fixtures/mixer-insert-study.blue").to_owned();
+    while let Some(start) = xml.find("<opcodeList>") {
+        let end = xml.find("</opcodeList>").unwrap() + "</opcodeList>".len();
+        xml.replace_range(start..end, "");
+    }
+    xml
+}
+
+#[test]
+fn master_pre_stays_in_the_stock_gate_bank_ahead_of_the_live_post_rack() {
+    let mut doc = load(&manual_pre_study(), "both-taps");
+    let disk = doc.to_disk_csd().unwrap();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    let master = doc.mixer_snapshot().channels.pop().unwrap();
+    let pre = &master.pre[0].id;
+    let post = &master.post[0].id;
+    let writer = plan
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == "master-pre-gain")
+        .unwrap();
+    assert_eq!(&writer.owner, pre);
+    assert_eq!(&gain(fixed.initial().clone()).key, post);
+    let body = fixed
+        .csd_text
+        .split_once("instr BlueMixer")
+        .unwrap()
+        .1
+        .split_once("endin")
+        .unwrap()
+        .0;
+    let stock = plan
+        .playback
+        .csd_text
+        .split_once("instr BlueMixer")
+        .unwrap()
+        .1;
+    let pre_start = stock.find("if kMixGateState_").unwrap();
+    let fader_end = stock.find("ga_bluesub_Master_1 *= ktempdb").unwrap()
+        + "ga_bluesub_Master_1 *= ktempdb".len();
+    let span = &stock[pre_start..fader_end];
+    assert_eq!(body.matches("blueEffect0").count(), 1);
+    assert!(span.contains("blueEffect0"));
+    assert!(body.find(span).unwrap() < body.find("kMixCount blueMixerCount").unwrap());
+    assert!(
+        fixed
+            .csd_text
+            .contains(&format!("aout1 = ain1 * {}", writer.channel))
+    );
+    assert_eq!(doc.to_disk_csd().unwrap(), disk);
+
+    let before = plan.running_state(&doc).unwrap();
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: pre.clone(),
+            enabled: false,
+        },
+    );
+    let change = before
+        .update_to(&plan.running_state(&doc).unwrap())
+        .unwrap();
+    let gates = change.gates.unwrap();
+    let bank = plan.playback.mixer_gate_bindings.as_ref().unwrap();
+    for gate in &bank.gates {
+        let is_pre = gate.locator.chain_kind == Some("pre");
+        assert_eq!(gates[gate.ordinal], if is_pre { 0 } else { gate.initial });
+    }
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
+    doc.replay(&bypass.inverse).unwrap();
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+
+    // Even a rewritten literal cannot process the compiled Pre entry twice.
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: pre.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    let rewrite = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: pre.clone(),
+            edits: vec![
+                EffectEdit::Definition {
+                    name: "Gain".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: false,
+                    code: GAIN.into(),
+                    comments: String::new(),
+                },
+                EffectEdit::Widget {
+                    edit: blue_data::project::BsbEdit::RemoveWidgets {
+                        widgets: vec!["pre-knob".into()],
+                    },
+                },
+            ],
+        },
+    );
+    assert!(doc.live_master_rack().is_ok());
+    assert!(doc.live_mixer_candidate(&fixed).is_err());
+    doc.replay(&rewrite.inverse).unwrap();
+    doc.replay(&moved.inverse).unwrap();
+    assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
+}
+
+#[test]
+fn master_pre_requires_a_verified_writer_and_gate_and_fixed_stereo_shape() {
+    let xml = manual_pre_study();
+    let doc = load(&xml, "pre");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut wrong = plan.clone();
+    wrong
+        .controls
+        .iter_mut()
+        .find(|c| c.parameter_id == "master-pre-gain")
+        .unwrap()
+        .owner
+        .push('x');
+    assert!(doc.prepare_live_mixer_startup(&wrong).is_err());
+    let mut missing = plan;
+    missing.playback.mixer_gate_bindings = None;
+    assert!(doc.prepare_live_mixer_startup(&missing).is_err());
+
+    for input in [
+        xml.replace("<mixer>", r#"<mixer panningEnabled="true">"#),
+        xml.replacen("ain1 *", "tanh(ain1) *", 1),
+        xml.replacen("<enabled>true</enabled>\n          <numIns>", "<enabled>false</enabled>\n          <numIns>", 1),
+        xml.replacen(r#"bdresolution="-1"/>"#, r#"bdresolution="-1" automationEnabled="true"><line version="2" min="0" max="1" bdresolution="-1"><points>0,0.25 0.5,0.75</points></line></parameter>"#, 1)
+            .replace(r#"<soundLayer name="Layer 1">"#, r#"<soundLayer name="Layer 1" automationSelectedIndex="0"><parameterId>master-pre-gain</parameterId>"#),
+    ] {
+        assert_ne!(input, xml);
+        let doc = load(&input, "unsupported");
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        assert!(doc.prepare_live_mixer_startup(&ordinary).is_err());
+        assert!(doc.prepare_live_mixer_routing(&ordinary).is_err());
+    }
+}

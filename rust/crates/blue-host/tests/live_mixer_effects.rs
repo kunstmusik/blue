@@ -659,7 +659,10 @@ fn bound_master_gain_keeps_its_control_and_voice_across_live_rack_changes() {
     record(&mut run, &doc, false, [0.0625, 0.25]);
     run.stop().unwrap();
 
-    let bytes = fs::read(capture).unwrap();
+    verify_held_gain(&fs::read(capture).unwrap(), windows);
+}
+
+fn verify_held_gain(bytes: &[u8], windows: Vec<(usize, [f64; 2])>) {
     let dry = 0.16 * 10_f64.powf(-6. / 20.) / 2_f64.sqrt();
     // 22 periods fit in 50 ms. Rotate the startup samples by elapsed frames
     // and check phase as well as RMS to catch a tone restarted at equal level.
@@ -682,7 +685,7 @@ fn bound_master_gain_keeps_its_control_and_voice_across_live_rack_changes() {
         }
     }
     for (frame, expected) in windows {
-        let actual = stereo_rms(&bytes, frame).map(|value| value / dry);
+        let actual = stereo_rms(bytes, frame).map(|value| value / dry);
         eprintln!("Bound gain frame {frame}: relative RMS {actual:?}, expected {expected:?}");
         for lane in 0..2 {
             assert!((actual[lane] - expected[lane]).abs() < 0.005);
@@ -698,4 +701,162 @@ fn bound_master_gain_keeps_its_control_and_voice_across_live_rack_changes() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn master_pre_writer_and_gate_survive_post_changes_on_one_held_voice() {
+    let (_dir, capture, config) = capture_config("pre-gain");
+    let mut doc = bound_gain_study();
+    let master = doc.mixer_snapshot().channels.pop().unwrap();
+    let pre = master.post[0].id.clone();
+    let half = master.post[1].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: pre.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    let writer = plan.controls.iter().find(|c| c.owner == pre).unwrap();
+    let signature = &plan
+        .playback
+        .mixer_gate_bindings
+        .as_ref()
+        .unwrap()
+        .signature;
+    let mut run = EngineSession::start_live_mixer(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let mut windows = vec![(master_windows(&mut run, 0), [0.375, 0.375])];
+    let mut state = plan.running_state(&doc).unwrap();
+    let mut record = |run: &mut EngineSession, doc: &ProjectDocument, expected, adopt: bool| {
+        let next = plan.running_state(doc).unwrap();
+        let update = state.update_to(&next).unwrap();
+        state = next;
+        if let [value] = update.values.as_slice() {
+            assert_eq!(value.owner, pre);
+            assert_eq!(value.channel, writer.channel);
+            run.write_controls(vec![(value.channel.clone(), value.value)])
+                .unwrap();
+        } else {
+            assert!(update.values.is_empty());
+        }
+        if let Some(gates) = update.gates {
+            run.publish_gates(signature.clone(), gates).unwrap();
+        }
+        let candidate = doc.live_mixer_candidate(&startup).unwrap();
+        let receipt = run.publish_mixer(doc.revision(), candidate).unwrap();
+        assert_eq!(receipt.is_some(), adopt);
+        if let Some(applied) = receipt {
+            assert_eq!(applied.revision, doc.revision());
+            assert_eq!(applied.sample_frame % QUANTUM, 0);
+        }
+        let current = run.state().unwrap();
+        assert_eq!(current.pass_id, Some(pass));
+        (master_windows(run, current.sample_frames), expected)
+    };
+    let turn = |value| MixerEdit::EditEffect {
+        target: pre.clone(),
+        edits: vec![EffectEdit::Widget {
+            edit: blue_data::project::BsbEdit::SetValue {
+                widget: "post-knob".into(),
+                value,
+            },
+        }],
+    };
+    // Deliberately bypass the pass-aware projection. A literal Post slot
+    // with the key of the still compiled Pre gain would process it twice.
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: pre.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    let rewritten = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: pre.clone(),
+            edits: vec![
+                gain_definition("aout1 = ain1 * 0.5\naout2 = ain2 * 0.5"),
+                EffectEdit::Widget {
+                    edit: blue_data::project::BsbEdit::RemoveWidgets {
+                        widgets: vec!["post-knob".into()],
+                    },
+                },
+            ],
+        },
+    );
+    let raw = doc.live_master_rack().unwrap();
+    assert!(doc.live_mixer_candidate(&startup).is_err());
+    assert!(matches!(
+        run.publish_mixer(doc.revision(), raw),
+        Err(blue_host::engine::DeliveryError::InvalidInput(reason))
+            if reason.contains("already runs in Master Pre")
+    ));
+    doc.replay(&rewritten.inverse).unwrap();
+    doc.replay(&moved.inverse).unwrap();
+    let now = run.state().unwrap().sample_frames;
+    windows.push((master_windows(&mut run, now), [0.375, 0.375]));
+    edit(&mut doc, turn(0.5));
+    windows.push(record(&mut run, &doc, [0.25, 0.25], false));
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: pre.clone(),
+            enabled: false,
+        },
+    );
+    windows.push(record(&mut run, &doc, [0.5, 0.5], false));
+    doc.replay(&bypass.inverse).unwrap();
+    windows.push(record(&mut run, &doc, [0.25, 0.25], false));
+
+    // The inputs differ by 2:1. Swap before left attenuation, then move
+    // the attenuation before the swap, leaving the Pre control untouched.
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: master.id,
+            tap: MixerTap::Post,
+            edits: vec![gain_definition("aout1 = ain2\naout2 = ain1")],
+        },
+    );
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: half.clone(),
+            tap: MixerTap::Post,
+            index: 2,
+        },
+    );
+    windows.push(record(&mut run, &doc, [0.125, 0.5], true));
+    let unsupported = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: half.clone(),
+            edits: vec![gain_definition("aout1 = tanh(ain1)\naout2 = ain2")],
+        },
+    );
+    assert!(doc.live_mixer_candidate(&startup).is_err());
+    let now = run.state().unwrap().sample_frames;
+    windows.push((master_windows(&mut run, now), [0.125, 0.5]));
+    doc.replay(&unsupported.inverse).unwrap();
+    edit(&mut doc, turn(0.25));
+    windows.push(record(&mut run, &doc, [0.0625, 0.25], false));
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: half,
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    windows.push(record(&mut run, &doc, [0.125, 0.125], true));
+    run.stop().unwrap();
+    verify_held_gain(&fs::read(capture).unwrap(), windows);
 }

@@ -1421,6 +1421,11 @@ effect enabled. Adjust the knob, bypass it or move it among eligible
 Post effects. Adding or replacing a knob, changing its binding or
 introducing automation requires another Play.
 
+One enabled Master Pre effect with the same two gain lines and a manual
+knob can stay in place while you change eligible Post effects. Adjust its
+gain or bypass it during ordinary Play. Moving it to another position
+or routing the mix through a live graph requires replay.
+
 The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
 and destination changes on an existing post-fader send. The [two-tap study](../../rust/fixtures/live-two-tap.blue) adds one pre-fader send on the source. Lower the source fader to hear the Pre return on its own. Both Sends support level, bypass and destination changes on this routed pass. Moving a Send between taps requires replay.
 See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)
