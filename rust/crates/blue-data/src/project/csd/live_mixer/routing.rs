@@ -24,7 +24,9 @@ use std::{
 const BALANCE_INDEX: usize = 1;
 
 mod dynamic;
+mod shared;
 pub use dynamic::{DynamicMixerKind, DynamicMixerTarget, LiveMixerRoutingOwners};
+use shared::{SharedSources, shared_source_owners};
 mod fallback;
 use fallback::{ReturnState, RouteEdit, Shape};
 
@@ -76,7 +78,7 @@ pub(in crate::project) struct Strips {
     // alongside the number without copying any instrument source.
     assignments: Vec<(NodeId, String, bool)>,
     // Numeric writer per compiled source slot, independent of strip labels.
-    shared_sources: Option<[u32; 2]>,
+    shared_sources: Option<SharedSources>,
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
 }
@@ -431,11 +433,27 @@ impl LiveMixerRoutingStartup {
     /// assignment table compiled at startup. For a shared source, keep
     /// checking ownership independently of its linked display name.
     pub fn assignment_layout_changed(&self, doc: &ProjectDocument) -> bool {
-        self.strips.assignment_layout_changed(doc)
-            || self.shared
-                && doc.project().is_some_and(|project| {
-                    shared_source_owners(project) != self.strips.shared_sources
-                })
+        self.strips.assignment_layout_changed(doc) || self.shared_owners_changed(doc)
+    }
+
+    fn shared_owners_changed(&self, doc: &ProjectDocument) -> bool {
+        self.shared
+            && doc.project().is_some_and(|project| {
+                shared_source_owners(project).and_then(|layout| layout.bind(doc))
+                    != self.strips.shared_sources
+            })
+    }
+
+    // Installed controls and independent gates can outlive a rejected route.
+    // A sibling assignment toggle leaves the Track number reserved. Check the
+    // binding and generation here without requiring the entire dispatch table.
+    fn stale_track(&self, doc: &ProjectDocument) -> bool {
+        self.strips
+            .shared_sources
+            .as_ref()
+            .and_then(SharedSources::track_slot)
+            .is_some()
+            && self.shared_owners_changed(doc)
     }
 
     /// Sample rate and control block size for private delay admission.
@@ -553,6 +571,7 @@ impl LiveMixerRoutingStartup {
             || doc.load_failed
             || doc.document != self.strips.document
             || doc.revision < plan.revision
+            || self.stale_track(doc)
         {
             return Err(LiveControlError::StaleDocument);
         }
@@ -1180,64 +1199,6 @@ pub struct LiveMixerRouteStrip {
     pub gate: f64,
 }
 
-// The stock writer falls back to the name even on a differently linked
-// strip. Live edits need ownership as well as the same compiled destination.
-fn shared_source_owners(project: &crate::project::BlueData) -> Option<[u32; 2]> {
-    let mixer = &project.mixer;
-    let assignments = project.assignment.iter();
-    if !(1..=2).contains(&mixer.sources.len()) || assignments.len() != mixer.sources.len() {
-        return None;
-    }
-    // A Track instrument can acquire the next numeric ID at compilation
-    // and write this same strip via the historical name fallback.
-    if !mixer.grouped_sources().is_empty()
-        || project
-            .score
-            .track_instruments()
-            .any(|(_, voice)| voice.enabled())
-    {
-        return None;
-    }
-    // Assignment numbers are positive. A repeated number or destination
-    // cannot establish a one-to-one mapping, even with distinct XML IDs.
-    let mut owners = [0; 2];
-    for assignment in assignments {
-        let number = assignment.number()?;
-        let id = assignment.id.as_str();
-        let slot = mixer.source_slot(id).or_else(|| {
-            let mut named = mixer
-                .sources
-                .iter()
-                .enumerate()
-                .filter(|(_, ch)| ch.name == id);
-            let (slot, _) = named.next()?;
-            named.next().is_none().then_some(slot)
-        })?;
-        if owners.contains(&number) || owners[slot] != 0 {
-            return None;
-        }
-        let source = &mixer.sources[slot];
-        // A Track may also address this channel. Gate labels trim associations,
-        // so an alias on a Subchannel or Master would share its output identity.
-        if !source.association.is_empty()
-            && (source.association != id
-                || project
-                    .score
-                    .track_addresses()
-                    .any(|(_, track)| track == id)
-                || mixer
-                    .subs
-                    .iter()
-                    .chain([&mixer.master])
-                    .any(|channel| channel.association.trim() == id))
-        {
-            return None;
-        }
-        owners[slot] = number;
-    }
-    Some(owners)
-}
-
 pub(in crate::project::csd) fn shared_writers(project: &crate::project::BlueData) -> bool {
     shared_manual_layout(&project.mixer)
         && shared_source_owners(project).is_some()
@@ -1245,6 +1206,9 @@ pub(in crate::project::csd) fn shared_writers(project: &crate::project::BlueData
             assignment.enabled
                 && shared_source(&assignment.instrument.text)
                 && assignment.instrument.always_on.trim().is_empty()
+        })
+        && project.score.track_instruments().all(|(_, voice)| {
+            !voice.enabled() || (shared_source(&voice.text) && voice.always_on.trim().is_empty())
         })
 }
 
@@ -1289,7 +1253,7 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, false, false, false)
+        self.prepare_routing(plan, false, false, None)
     }
 
     /// Opt in to a native schedule with reserved compiled slots, movable
@@ -1298,7 +1262,7 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, true, false, false)
+        self.prepare_routing(plan, true, false, None)
     }
 
     /// Opt in to cold processor placement on an initially empty unpanned stereo rack.
@@ -1307,7 +1271,7 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, true, true, false)
+        self.prepare_routing(plan, true, true, None)
     }
 
     /// Qualify a shared launcher without recompiling or trusting a rebound
@@ -1348,7 +1312,11 @@ impl ProjectDocument {
                 "Shared routing requires the original stereo launcher with manual controls and at most one source Send per tap to empty Subchannels.",
             ));
         }
-        self.prepare_routing(plan, true, cold, true)
+        let sources = shared_source_owners(data)
+            .and_then(|layout| layout.bind(self))
+            .filter(|sources| sources.matches_launcher(score))
+            .ok_or_else(|| error("Shared routing lost its compiled source binding."))?;
+        self.prepare_routing(plan, true, cold, Some(sources))
     }
 
     fn prepare_routing(
@@ -1356,8 +1324,9 @@ impl ProjectDocument {
         plan: &EnginePlan,
         dynamic: bool,
         cold: bool,
-        shared: bool,
+        shared_sources: Option<SharedSources>,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        let shared = shared_sources.is_some();
         let project = self.compilable()?;
         if shared == plan.is_score_writer() || !plan.matches_document(self) {
             return Err(error("Stale Mixer playback compilation."));
@@ -1377,7 +1346,14 @@ impl ProjectDocument {
             ));
         }
         validate_send_profile(self, mixer)?;
-        let graph = project_graph(mixer, true, dynamic, &[], &[])?;
+        let graph = project_graph(
+            mixer,
+            true,
+            dynamic,
+            &[],
+            &[],
+            shared_sources.as_ref().and_then(SharedSources::track_slot),
+        )?;
         let initial = self.startup_post_chain(project)?;
         if cold && !initial.processors.is_empty() {
             return Err(error("Cold routing requires an empty startup rack."));
@@ -1430,11 +1406,7 @@ impl ProjectDocument {
             private_gain: super::private_gain::owner(self, project)?,
             private_gain_ports_clear: cold && super::delay::private_gain_ports_clear(project),
             delay_layout,
-            shared_sources: if shared {
-                shared_source_owners(project)
-            } else {
-                None
-            },
+            shared_sources,
             assignments: project
                 .assignment
                 .iter()
@@ -1619,7 +1591,7 @@ pub(super) fn authored_graph(
     mixer: &Mixer,
     startup: bool,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
-    project_graph(mixer, startup, false, &[], &[])
+    project_graph(mixer, startup, false, &[], &[], None)
 }
 
 fn project_graph(
@@ -1628,6 +1600,7 @@ fn project_graph(
     dynamic: bool,
     qualified: &[&Entry],
     automated_strips: &[MixerChannelSlot],
+    track_slot: Option<usize>,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
     // Routed strips replace the stock gate bank. A stock Pre effect would
     // otherwise read a missing gate state and lose its bypass switch.
@@ -1647,7 +1620,9 @@ fn project_graph(
     let mut names = HashSet::new();
     let mut aliases = HashSet::new();
     for (slot, channel) in &channels {
-        if channel.name.trim().is_empty()
+        // A proven Track source can inherit its display name from the Score.
+        if (channel.name.trim().is_empty()
+            && Some(*slot) != track_slot.map(MixerChannelSlot::Source))
             || (!matches!(slot, MixerChannelSlot::Source(_))
                 && (!names.insert(channel.name.as_str())
                     || !aliases.insert(bus_alias(&channel.name))))

@@ -1,26 +1,61 @@
 //! Two simultaneous Score writers on a shared launcher. The Mixer lists
-//! instrument 7 first, so matching by position swaps both level and gate.
+//! the second writer first, so matching by position swaps both level and gate.
 use super::*;
 use crate::engine::MeterObservation;
 
-fn voices() -> String {
-    let xml = dry_score_with_clips("i1 0 60 1500 0.12\ni7 0 60 2250 0.08\n");
+fn voices(track: bool) -> String {
+    let notes = if track {
+        "i7 0 60 1500 0.12\n"
+    } else {
+        "i1 0 60 1500 0.12\ni7 0 60 2250 0.08\n"
+    };
+    let xml = dry_score_with_clips(notes);
     let (head, rest) = xml.split_once("<arrangement>").unwrap();
     let (first, _) = rest.split_once("</arrangement>").unwrap();
     let (_, tail) = rest.split_once("</mixer>").unwrap();
-    let second = first.replace(r#"arrangementId="1""#, r#"arrangementId="7""#);
-    format!(r#"{head}<arrangement>{first}{second}</arrangement>
+    let seven = first.replace(r#"arrangementId="1""#, r#"arrangementId="7""#);
+    let reed = r#"<outChannel>Master</outChannel><level>-9</level>
+          <parameter name="Volume" uniqueId="reed-gain" min="-96" max="12" value="-9" bdresolution="-1"/>"#;
+    let (orchestra, strips, lead, score) = if track {
+        // Neither the Track note nor its strip names the generated instrument.
+        // Only the unowned First Track uses Orchestra assignment 7 directly.
+        let score = tail.replace("i1 0 60 220", "i7 0 60 220").replace(
+            r#"<track name="Second" uniqueId="second"/>"#,
+            r#"<track name="Second" uniqueId="second">
+              <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                <name>Reed</name><instrumentText>aTone poscil p5, p4
+blueMixerOut aTone, aTone</instrumentText>
+              </instrument>
+              <soundObject type="blue.soundObject.GenericScore">
+                <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration><timeBehavior>2</timeBehavior>
+                <score>i1 0 60 2250 0.08</score>
+              </soundObject>
+            </track>"#,
+        );
+        let strips = format!(
+            r#"<channelListGroups>
+          <channelList association="launcher" listName="Launcher">
+            <channel association="second"><name/>{reed}</channel>
+          </channelList>
+        </channelListGroups><channelList list="channels">"#
+        );
+        (seven, strips, "7", score)
+    } else {
+        let strips = format!(
+            r#"<channelList list="channels">
+          <channel association="7"><name>Reed</name>{reed}</channel>"#
+        );
+        (format!("{first}{seven}"), strips, "1", tail.to_owned())
+    };
+    format!(r#"{head}<arrangement>{orchestra}</arrangement>
     <mixer panningEnabled="false"><enabled>true</enabled><enableMeters>true</enableMeters>
-      <channelList list="channels">
-        <channel association="7"><name>Reed</name><outChannel>Master</outChannel><level>-9</level>
-          <parameter name="Volume" uniqueId="reed-gain" min="-96" max="12" value="-9" bdresolution="-1"/>
-        </channel>
-        <channel association="1"><name>Lead</name><outChannel>Master</outChannel><level>-3</level>
+      {strips}
+        <channel association="{lead}"><name>Lead</name><outChannel>Master</outChannel><level>-3</level>
           <parameter name="Volume" uniqueId="lead-gain" min="-96" max="12" value="-3" bdresolution="-1"/>
         </channel>
       </channelList>
       <channel><name>Master</name><outChannel>Master</outChannel><level>-6</level></channel>
-    </mixer>{tail}"#)
+    </mixer>{score}"#)
         .replace(
             "blueMixerOut aTone, aTone",
             "aAttack linseg 0.03, 0.02, 0\nblueMixerOut aTone, aTone * 0.5 + aAttack",
@@ -34,7 +69,26 @@ fn gain(db: f64) -> f64 {
 #[gpui::test]
 #[ignore = "requires Blue Engine shared routing and paced null PCM"]
 fn score_first_keeps_two_reversed_sources_on_their_own_faders_and_gates(cx: &mut TestAppContext) {
-    let (dir, _, input) = editable(&voices());
+    exercise_sources(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing and paced null PCM"]
+fn score_first_keeps_a_blank_grouped_track_strip_independent_of_the_orchestra(
+    cx: &mut TestAppContext,
+) {
+    exercise_sources(cx, true);
+}
+
+fn exercise_sources(cx: &mut TestAppContext, track: bool) {
+    let mut xml = voices(track);
+    if track {
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&xml, "grouped.blue", "before-save");
+        assert!(report.ok, "{report:?}");
+        xml = doc.project().unwrap().checked_save_xml().unwrap();
+    }
+    let (dir, _, input) = editable(&xml);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("independent.pcm");
     let player = capture(&shell, cx, &pcm);
@@ -44,8 +98,15 @@ fn score_first_keeps_two_reversed_sources_on_their_own_faders_and_gates(cx: &mut
         };
         let doc = project.read(cx).history().unwrap().document();
         let [reed, lead, master] = doc.mixer_snapshot().channels.try_into().unwrap();
-        assert_eq!(reed.association, "7");
-        assert_eq!(lead.association, "1");
+        if track {
+            assert!(reed.name.is_empty());
+            assert_eq!(reed.group_association.as_deref(), Some("launcher"));
+            assert_eq!(reed.association, "second");
+            assert_eq!(lead.association, "7");
+        } else {
+            assert_eq!(reed.association, "7");
+            assert_eq!(lead.association, "1");
+        }
         assert_eq!(
             doc.mixer_control_parameter_id(&reed.id, None),
             Some("reed-gain")
@@ -82,7 +143,10 @@ fn score_first_keeps_two_reversed_sources_on_their_own_faders_and_gates(cx: &mut
     let mut cursor = 0;
     let mut sequence = 0;
     let mut previous = None;
-    let mut measure = |cx: &mut VisualTestContext, label: &str, seven: f64, one: f64| {
+    let mut measure = |cx: &mut VisualTestContext,
+                       label: &str,
+                       reed_level: f64,
+                       lead_level: f64| {
         // Let queued controls and ramps settle before sampling the two
         // independent clocks (the captured PCM and the meter subscription).
         let size = || fs::metadata(&pcm).map_or(0, |m| m.len());
@@ -99,8 +163,8 @@ fn score_first_keeps_two_reversed_sources_on_their_own_faders_and_gates(cx: &mut
                 );
             });
         }
-        let a = 0.08 * seven;
-        let b = 0.12 * one;
+        let a = 0.08 * reed_level;
+        let b = 0.12 * lead_level;
         let output = gain(-6.);
         let expected = [a, b, output * a.hypot(b)].map(|v| v / 2_f64.sqrt());
         // PCM delivery can lead the advisory meter topic. A retained
@@ -206,7 +270,12 @@ fn score_first_keeps_two_reversed_sources_on_their_own_faders_and_gates(cx: &mut
         // Both attacks coincide. Their integrated marker is the sum of
         // the gains, independent of note amplitude. Reject any later attack.
         let attacks = if cursor == 0 { 2 } else { 0 };
-        check_attacks(&pcm, &mut cursor, attacks, output * (seven + one) / 2.);
+        check_attacks(
+            &pcm,
+            &mut cursor,
+            attacks,
+            output * (reed_level + lead_level) / 2.,
+        );
     };
     let saved = gain(-9.);
     let lead_gain = gain(-3.);

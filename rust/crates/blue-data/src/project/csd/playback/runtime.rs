@@ -406,13 +406,15 @@ impl BlueData {
             instruments.prelude
         );
         // The body follows the shared markers, channel seeds, globals and UDOs.
-        // A pair must be two original writers. Extra Track or private voices
-        // in the expanded arrangement cannot acquire launcher metadata.
+        // Keep the existing single non-Track catalog. A generated Track
+        // number alone cannot prove ownership, even with only one strip.
         if clips
-            && ((arrangement.iter().len() == 1 && self.mixer.sources.len() == 1)
-                || (arrangement.iter().len() == 2
-                    && self.assignment.iter().len() == 2
-                    && super::super::live_mixer::shared_writers(self)))
+            && arrangement.iter().len() == self.mixer.sources.len()
+            && match arrangement.iter().as_slice() {
+                [writer] if writer.track.is_none() => true,
+                [_] | [_, _] => super::super::live_mixer::shared_writers(self),
+                _ => false,
+            }
         {
             let body = startup.csd_text.len() + body_offset;
             startup.live_mixer = instruments

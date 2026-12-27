@@ -639,6 +639,7 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
 mod multi;
 mod paired;
 mod source;
+mod track;
 
 mod route_curves {
     use super::*;

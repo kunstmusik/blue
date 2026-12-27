@@ -17,10 +17,40 @@ fn two_sources() -> ProjectDocument {
             r#"<channel association="7"><name>Reed</name><outChannel>Master</outChannel><level>-9</level>
             <effectsChain bin="pre"/><effectsChain bin="post"/></channel>
             <channel association="1"><name>Lead</name><outChannel>Master</outChannel><level>-3</level>"#,
-        ).replace(
-            "blueMixerOut aTone, aTone * 0.5",
-            "aAttack linseg 0.03, 0.02, 0\nblueMixerOut aTone, aTone * 0.5 + aAttack",
         );
+    save_sources(&xml)
+}
+
+fn track_and_orchestra() -> ProjectDocument {
+    // Both cells ask for 7. Only the second Track owns an instrument, so
+    // its 440 Hz note must use the generated voice and linked strip.
+    let xml = study_xml()
+        .replace(r#"arrangementId="1""#, r#"arrangementId="7""#)
+        .replace("i1 0 ", "i7 0 ")
+        .replace("3.9 440", "15.9 440")
+        .replace("<subjectiveDuration>4</subjectiveDuration>\n          <name>High", "<subjectiveDuration>16</subjectiveDuration>\n          <name>High")
+        .replace(r#"<track name="Second" uniqueId="second"/>"#,
+            r#"<track name="Second" uniqueId="second">
+            <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+              <name>Track voice</name>
+              <instrumentText>aTone poscil p5, p4
+blueMixerOut aTone, aTone * 0.5</instrumentText>
+            </instrument></track>"#)
+        .replace(r#"<channelList list="channels">"#,
+            r#"<channelListGroups><channelList association="launcher" listName="Launcher">
+            <channel association="second"><name/><outChannel>Master</outChannel><level>-9</level>
+            <effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+            </channelList></channelListGroups><channelList list="channels">"#)
+        .replace("<channel><name>1</name><outChannel>Master</outChannel><level>0</level>",
+            r#"<channel association="7"><name>Lead</name><outChannel>Master</outChannel><level>-3</level>"#);
+    save_sources(&xml)
+}
+
+fn save_sources(xml: &str) -> ProjectDocument {
+    let xml = xml.replace(
+        "blueMixerOut aTone, aTone * 0.5",
+        "aAttack linseg 0.03, 0.02, 0\nblueMixerOut aTone, aTone * 0.5 + aAttack",
+    );
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(&xml, "sources.blue", "sources").ok);
     apply_edit(&mut doc, MixerEdit::AddSubchannel {});
@@ -67,14 +97,37 @@ fn two_sources() -> ProjectDocument {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn two_held_clips_keep_their_strips_through_reverse_order_sends_and_mute() {
-    let mut doc = two_sources();
+    let doc = two_sources();
     let [high, low, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
     assert_eq!(
         (high.association.as_str(), low.association.as_str()),
         ("7", "1")
     );
+    check_held_sources(doc, [1., 7.], 8);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn a_held_track_voice_follows_its_grouped_send_and_gate_beside_the_orchestra() {
+    let doc = track_and_orchestra();
+    let [track, orchestra, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    assert_eq!(track.association, "second");
+    assert_eq!(track.track_group_start, Some(0));
+    assert!(track.name.is_empty());
+    assert_eq!(orchestra.association, "7");
+    assert!(orchestra.track_group_start.is_none());
+    check_held_sources(doc, [7., 8.], 9);
+}
+
+fn check_held_sources(mut doc: ProjectDocument, targets: [f64; 2], mixer: u32) {
+    let [high, low, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
     let routing = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let header = format!("\tinstr {mixer}\t;Blue Mixer Instrument");
+    let (voices, _) = routing.csd_text.split_once(&header).unwrap();
+    for target in targets {
+        assert!(voices.contains(&format!("instr {target}")));
+    }
     let dir = Capture::new();
     let mut session = EngineSession::prepare_clips_with_routing(
         dir.config("sources.pcm"),
@@ -85,8 +138,9 @@ fn two_held_clips_keep_their_strips_through_reverse_order_sends_and_mute() {
         None,
     )
     .unwrap();
-    let voices = ["low", "high"].map(|id| {
+    let voices = [("low", targets[0]), ("high", targets[1])].map(|(id, target)| {
         let clip = score.clips.iter().find(|clip| clip.clip_id == id).unwrap();
+        assert_eq!(clip.events[0].pfields[0], target);
         ClipLaunch {
             track_key: clip.track_key,
             instance_id: clip.instance_id,

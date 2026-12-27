@@ -112,6 +112,7 @@ impl Startup {
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         if doc.document != startup.strips.document
             || doc.revision < self.revision
+            || startup.stale_track(doc)
             || !self.matches(startup)
         {
             return Err(error(
@@ -310,7 +311,17 @@ impl Startup {
             )
         };
         qualified.extend_from_slice(automated_sends);
-        let graph = project_graph(mixer, true, true, &qualified, automated_strips)?;
+        let graph = project_graph(
+            mixer,
+            true,
+            true,
+            &qualified,
+            automated_strips,
+            strips
+                .shared_sources
+                .as_ref()
+                .and_then(SharedSources::track_slot),
+        )?;
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
         if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources

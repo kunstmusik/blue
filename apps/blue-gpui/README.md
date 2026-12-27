@@ -1365,10 +1365,13 @@ defers a level change, undo that change or restore the last confirmed levels
 before changing the routes. A group edit affecting several automation lines
 can also require the next Play.
 
-For shared Project Audio, use one or two numbered stereo instruments.
-Give each its own Mixer strip, linked to the instrument or named with
-its number. Linked strips can have custom names and appear in either
-order. Route each strip to Master and leave panning and effects off.
+For shared Project Audio, use one or two stereo instruments. Give each
+numbered Orchestra instrument its own Mixer strip, linked to it or
+uniquely named with its number. Linked strips can have custom names
+and appear in either order. You can also use one Track instrument on
+its own or alongside one Orchestra instrument. Keep its Mixer strip
+linked to the Track, even if its label is blank in a Track group.
+Route each strip to Master and leave panning and effects off.
 
 Each source can reopen with one manual Pre Send and one Post Send.
 Use up to two empty Subchannels, each receiving at least one of those
