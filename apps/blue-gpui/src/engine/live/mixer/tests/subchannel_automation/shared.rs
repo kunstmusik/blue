@@ -3,7 +3,7 @@
 mod parallel;
 use super::*;
 
-fn dry_launcher() -> Score {
+fn shared_xml() -> String {
     let mixer = include_str!("../../../../../../../../rust/fixtures/automation-gain.blue")
         .split_once("<mixer>")
         .unwrap()
@@ -11,26 +11,31 @@ fn dry_launcher() -> Score {
         .split_once("</mixer>")
         .unwrap()
         .0;
-    let xml = include_str!(
-        "../../../../../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue"
-    )
-    .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
-    .replace(
-        "</arrangement>",
-        &format!(r#"</arrangement><mixer panningEnabled="false">{mixer}</mixer>"#),
-    )
-    .replacen(
-        "<score>",
-        r#"<score>
+    include_str!("../../../../../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue")
+        .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
+        .replace(
+            "</arrangement>",
+            &format!(r#"</arrangement><mixer panningEnabled="false">{mixer}</mixer>"#),
+        )
+        .replacen(
+            "<score>",
+            r#"<score>
             <soundObject type="blue.soundObject.PolyObject">
                 <startTime>0</startTime><subjectiveDuration>6</subjectiveDuration>
                 <name>Automation</name><timeBehavior>2</timeBehavior>
                 <soundLayer name="Lines"/>
             </soundObject>"#,
-        1,
-    );
+            1,
+        )
+}
+
+fn dry_launcher() -> Score {
+    launch(&shared_xml())
+}
+
+fn launch(xml: &str) -> Score {
     let mut doc = ProjectDocument::default();
-    let report = doc.load_xml(&xml, "shared.blue", "shared");
+    let report = doc.load_xml(xml, "shared.blue", "shared");
     assert!(report.ok, "{report:?}");
     let (clips, plan) = doc.prepare_clips(true, Default::default()).unwrap();
     let layout = Arc::new(doc.prepare_shared_mixer_routing(&clips, &plan).unwrap());
@@ -461,4 +466,68 @@ fn undo_to_shared_startup_retracts_an_unread_deferral_with_its_reason() {
     let undo = score.history.live_change(true).unwrap();
     score.live.commit(score.history.document(), undo);
     assert!(queue.take_notice().is_none());
+}
+
+#[test]
+fn restoring_a_refused_path_ignores_only_compiled_subchannel_levels() {
+    let xml = crate::test_support::saved_shared_send(&shared_xml(), MixerTap::Post);
+    let mut score = launch(&xml);
+    let queue = score.live.queue();
+    compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+    score.route(false);
+    let channels = score.history.document().mixer_snapshot().channels;
+    compiled_edit(
+        &mut score,
+        MixerEdit::AddSend {
+            channel: channels[0].id.clone(),
+            tap: MixerTap::Pre,
+            destination: channels[2].id.clone(),
+        },
+    );
+    score.route(false);
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelLevel {
+            target: channels[2].id.clone(),
+            level: -9.,
+        },
+    );
+    score.route(false);
+
+    let level = score.target(Kind::Level);
+    assert_eq!(level.owner, channels[2].id);
+    assert_eq!(level.amount, -9.);
+    score.automate(assign(&level));
+    compiled_edit(&mut score, MixerEdit::AddSubchannel {});
+    let refused = score.history.document().mixer_snapshot().channels[3]
+        .id
+        .clone();
+    assert_eq!(score.drain(None), [(Kind::Level, Some(-9.))]);
+    assert!(queue.lock().dynamic_lanes.deferred_topology.is_some());
+    score.automate(release(&level));
+    assert_eq!(score.drain(None), [(Kind::Level, None)]);
+
+    compiled_edit(
+        &mut score,
+        MixerEdit::SetChannelLevel {
+            target: channels[1].id.clone(),
+            level: -12.,
+        },
+    );
+    let mut levels = Vec::new();
+    score
+        .worker
+        .drain(&score.live.plan, &queue, |write| {
+            let Write::Controls(values) = write else {
+                panic!("compiled fader published a deferred path")
+            };
+            levels.extend(values.into_iter().map(|(_, value)| value));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(levels, [-12.]);
+    compiled_edit(&mut score, MixerEdit::RemoveSubchannel { target: refused });
+    score.route(false);
+    assert_eq!(score.target(Kind::Level), level);
+    assert!(queue.lock().dynamic_lanes.deferred_topology.is_none());
 }

@@ -1365,9 +1365,16 @@ defers a level change, undo that change or restore the last confirmed levels
 before changing the routes. A group edit affecting several automation lines
 can also require the next Play.
 
-During supported shared Project Audio playback, add the Subchannel and
-Send first. Once they are active, assign automation to the Send amount or
-Subchannel level. A held Clip follows the Score clock through a Score join.
+For shared Project Audio, you can reopen a project with one manual Pre or
+Post Send to an empty Subchannel. Use one numeric stereo instrument routed
+directly to its strip, send both strips to Master and leave panning and
+effects off. You can preview the saved Send amount, cancel the preview,
+edit the amount and add a parallel path while a Clip plays. Wait for
+playback to start before changing the Send’s routing or enabled state.
+
+During supported shared playback you can assign automation to a Send or
+Subchannel level added during that run. Wait for the new path to become
+active first. A held Clip follows the Score clock through a Score join.
 Once both curves are confirmed, you can add and adjust an independent
 parallel path. Undo restores the earlier routing. If an edit arrives while a
 curve or a mute change is still waiting for confirmation, Blue may leave

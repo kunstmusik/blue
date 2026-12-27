@@ -1,5 +1,6 @@
 //! Managed input over a new parallel Send. Held pitches alone cannot distinguish
 //! a restart on a block boundary, so every attack also marks the right channel.
+mod saved;
 use super::*;
 use blue_data::project::MixerTap;
 

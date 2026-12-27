@@ -247,3 +247,43 @@ pub(crate) fn nested_banks() -> String {
     .replace(r#"<setting name="partials">0.75:0.25</setting>"#, r#"<setting name="partials">0.75:0.25</setting><setting name="weights">0.875:0.125</setting>"#)
     .replace(r#"<setting name="wave">id:sine</setting>"#, r#"<setting name="wave">id:sine</setting><setting name="partials">0.25:0.75</setting><setting name="weights">0.25:0.75</setting>"#)
 }
+
+/// Serialize a manual Mixer route before preparing either playback writer.
+/// Loading the result must establish fresh document-local control owners.
+pub(crate) fn saved_shared_send(xml: &str, tap: blue_data::project::MixerTap) -> String {
+    use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(xml, "routing.blue", "before-save").ok);
+    let edit = |doc: &mut ProjectDocument, edit| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+    };
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: room.id.clone(),
+            level: -6.,
+        },
+    );
+    edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap,
+            destination: room.id,
+        },
+    );
+    let [source, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let entry = source.pre.into_iter().chain(source.post).next().unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: entry.id,
+            amount: 0.375,
+        },
+    );
+    doc.project().unwrap().checked_save_xml().unwrap()
+}

@@ -839,6 +839,42 @@ impl EngineLiveState {
         self.advance(after, true)
     }
 
+    /// A shared launcher can temporarily lose a compiled strip during startup or playback.
+    /// Carry its comparison values through the gap, without granting any
+    /// preview or write authority until the same control is projected again.
+    pub fn advance_held_mixer_to(
+        &self,
+        after: &Self,
+        plan: &EnginePlan,
+    ) -> Result<(EngineLiveUpdate, Self), LiveControlError> {
+        if !Arc::ptr_eq(&self.generation, &plan.binding_generation) {
+            return Err(LiveControlError::StaleDocument);
+        }
+        let catalog = plan
+            .shared_mixer
+            .as_ref()
+            .ok_or(LiveControlError::Unsupported)?;
+        let (update, mut held) = self.advance_to(after)?;
+        for old in &self.parameters {
+            if old.kind != "mixer"
+                || old.mixer_entry_index.is_some()
+                || old.enabled
+                || !self.switches.contains_key(&old.id)
+                || held.switches.contains_key(&old.id)
+                || !catalog
+                    .controls
+                    .iter()
+                    .any(|c| c.owner == old.owner && c.parameter_id == old.id)
+            {
+                continue;
+            }
+            held.switches
+                .insert(old.id.clone(), self.switches[&old.id].clone());
+            held.parameters.push(old.clone());
+        }
+        Ok((update, held))
+    }
+
     /// Compare an individual edit for user feedback. Automation can take
     /// over a compiled control even when that makes a replacement rack
     /// ineligible. This edit does not request a replacement. Delivery and

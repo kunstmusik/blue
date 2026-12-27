@@ -1,3 +1,4 @@
+mod saved;
 use super::*;
 
 const FIXTURE: &str =
@@ -1105,9 +1106,9 @@ fn launcher_handoff_orders_held_mutes_before_levels() {
                 }
                 if after_ready {
                     publish();
-                    player.advance_live_input_revision(&doc, Some(false));
+                    player.advance_live_input_revision(&doc, StartupEdit::Controls);
                 } else {
-                    player.advance_live_input_revision(&doc, Some(false));
+                    player.advance_live_input_revision(&doc, StartupEdit::Controls);
                     publish();
                 }
                 player.adopt_live_input();
@@ -1282,9 +1283,9 @@ fn launcher_handoff_never_installs_a_deferred_layout_with_a_fader() {
             let change = edit(&mut doc, layout);
             if after_ready {
                 publish();
-                player.advance_live_input_revision(&doc, Some(true));
+                player.advance_live_input_revision(&doc, StartupEdit::Layout);
             } else {
-                player.advance_live_input_revision(&doc, Some(true));
+                player.advance_live_input_revision(&doc, StartupEdit::Layout);
                 publish();
             }
             player.adopt_live_input();

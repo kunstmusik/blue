@@ -10,6 +10,9 @@ pub(super) struct Compiled {
     /// `None` for a stand-in pass, which no folder moves.
     directory: Option<Option<PathBuf>>,
     waits: bool,
+    /// A pending shared-launcher layout can settle independently of
+    /// changes that still require another compilation.
+    layout_wait: bool,
     /// The range and tempo that the pass runs on.
     transport: Option<Transport>,
     /// Something history can't see, such as repaired media, has changed.
@@ -23,6 +26,7 @@ impl Compiled {
             state: state.clone(),
             directory: Some(directory.map(Path::to_owned)),
             waits: false,
+            layout_wait: false,
             transport: None,
             outside: false,
         }
@@ -73,7 +77,23 @@ impl Player {
             return false;
         };
         compiled.waits = false;
+        compiled.layout_wait = false;
         true
+    }
+
+    pub(super) fn mark_layout_waiting(&mut self) {
+        if let Some(compiled) = &mut self.compiled {
+            compiled.layout_wait = true;
+        }
+    }
+
+    pub(super) fn settle_layout(&mut self) {
+        if let Some(compiled) = &mut self.compiled
+            && std::mem::take(&mut compiled.layout_wait)
+            && !compiled.waits
+        {
+            self.retract_deferred();
+        }
     }
 
     pub(super) fn mark_waiting(&mut self) {
@@ -88,6 +108,7 @@ impl Player {
         self.clips_waiting()
             || (self.compiled.as_ref()).is_some_and(|c| {
                 c.waits
+                    || c.layout_wait
                     || c.directory
                         .as_ref()
                         .is_some_and(|d| d.as_deref() != directory)
@@ -95,7 +116,9 @@ impl Player {
     }
 
     pub(super) fn compiled_waits(&self) -> bool {
-        self.compiled.as_ref().is_some_and(|c| c.waits)
+        self.compiled
+            .as_ref()
+            .is_some_and(|c| c.waits || c.layout_wait)
     }
 
     /// Media was repaired in place, under the same project revision.

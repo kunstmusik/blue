@@ -967,3 +967,51 @@ mod route_curves {
         }
     }
 }
+
+#[test]
+fn held_compiled_strip_keeps_values_without_lending_a_writer_to_an_absent_owner() {
+    let mut doc = saved_send(MixerTap::Post);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let start = layout.live_state(&plan, &doc).unwrap();
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let id = doc
+        .mixer_control_parameter_id(&room, None)
+        .unwrap()
+        .to_owned();
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: room.clone(),
+            level: -18.,
+        },
+    );
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: room.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let removed = mix(
+        &mut doc,
+        MixerEdit::RemoveSubchannel {
+            target: room.clone(),
+        },
+    );
+    let absent = layout.installed_controls(&plan, &doc).unwrap();
+    let (_, held) = start.advance_held_mixer_to(&absent, &plan).unwrap();
+    assert!(held.manual_preview(&room, &id, -3.).is_err());
+    let (_, other) = doc.prepare_clips(false, Default::default()).unwrap();
+    assert!(start.advance_held_mixer_to(&absent, &other).is_err());
+    doc.replay(&removed.inverse).unwrap();
+    let restored = layout.installed_controls(&plan, &doc).unwrap();
+    assert!(held.mixer_switches_changed(&restored));
+    let (delta, advanced) = held.advance_to(&restored).unwrap();
+    assert_eq!(delta.values.len(), 1);
+    assert_eq!(delta.values[0].owner, room);
+    assert_eq!(delta.values[0].parameter_id, id);
+    assert_eq!(delta.values[0].value, -18.);
+    assert!(advanced.update_to(&restored).unwrap().values.is_empty());
+}

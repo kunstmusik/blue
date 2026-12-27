@@ -72,20 +72,7 @@ fn project_routes(
         transfer: candidate.warm_transfer(),
         cold: candidate.cold_placements(),
         private_gain: candidate.cold_private_gain_owner(),
-        dynamic_keys: candidate.is_dynamic().then(|| {
-            let mut keys = Vec::new();
-            for strip in doc.mixer_snapshot().channels {
-                if strip.kind == MixerChannelKind::Submix {
-                    keys.push(strip.id);
-                }
-                for entry in strip.pre.into_iter().chain(strip.post) {
-                    if entry.send.is_some() {
-                        keys.push(entry.id);
-                    }
-                }
-            }
-            keys
-        }),
+        dynamic_keys: candidate.is_dynamic().then(|| doc.dynamic_route_keys()),
         parked: candidate.parked_return(),
         pinned_taps: candidate.pinned_send_taps().to_vec(),
         graph: candidate.graph().clone(),
@@ -123,13 +110,13 @@ pub(super) fn rack(queue: &Queue, doc: &ProjectDocument) -> Rack {
     })
 }
 
-/// Compiled source and Master faders have independent writers. The
-/// dynamic graph still owns Subchannel levels and every attachment.
-fn same_graph(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph, dynamic: bool) -> bool {
+/// Resolved dynamic slots below the startup count retain independent
+/// compiled faders. Unresolved images use authored ordinals instead.
+fn same_graph(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph, compiled: usize) -> bool {
     let unlevelled = |graph: &LiveMixerRoutingGraph| {
         let mut graph = graph.clone();
         for strip in &mut graph.strips {
-            if !dynamic || strip.role != 1 {
+            if strip.role != 1 || usize::from(strip.slot) < compiled {
                 strip.level_db = 0.;
             }
         }
@@ -153,7 +140,15 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         && a.pinned_taps == b.pinned_taps
         && a.mutes == b.mutes
         && a.rack == b.rack
-        && same_graph(&a.graph, &b.graph, a.dynamic_keys.is_some())
+        && same_graph(
+            &a.graph,
+            &b.graph,
+            if a.dynamic_keys.is_some() {
+                0
+            } else {
+                usize::MAX
+            },
+        )
 }
 
 /// Whether the two graphs open and close the same routes.
@@ -412,6 +407,7 @@ impl SharedRouteFeedback {
 // A delayed Undo can restore the last confirmed image behind its own
 // publication barrier. Never treat the pending proposal as a receipt.
 pub(super) struct ParallelOrigin {
+    compiled: usize,
     pending_gate: Option<Box<LiveMixerRoutingCandidate>>,
     owners: Arc<blue_data::project::LiveMixerRoutingOwners>,
     graph: LiveMixerRoutingGraph,
@@ -436,11 +432,12 @@ impl ParallelOrigin {
             return gate
                 .resolve_dynamic(&self.owners, 256, 1024)
                 .is_ok_and(|owners| {
-                    same_graph(gate.graph(), candidate.graph(), true)
+                    same_graph(gate.graph(), candidate.graph(), self.compiled)
                         && owners.same_switches(resolved)
                 });
         }
-        same_graph(&self.graph, candidate.graph(), true) && self.owners.same_switches(resolved)
+        same_graph(&self.graph, candidate.graph(), self.compiled)
+            && self.owners.same_switches(resolved)
     }
 
     fn capture(
@@ -448,6 +445,7 @@ impl ParallelOrigin {
         pending_gate: Option<Box<LiveMixerRoutingCandidate>>,
     ) -> Option<Arc<Self>> {
         Some(Arc::new(Self {
+            compiled: state.routing.as_ref()?.graph.strips.len(),
             pending_gate,
             owners: state.gate_owners.clone()?,
             graph: state.audible_graph.clone()?,
@@ -526,40 +524,44 @@ impl super::Desired {
     }
 
     /// The startup handoff holds one final snapshot, not individual edits.
-    /// Only installed switches can cross here. Never admit structural edits
-    /// from that same snapshot. Queue closures ahead of any ordinary boost.
-    pub(super) fn handover_switches(
+    /// Only installed switches and a saved Send amount can cross here.
+    /// Queue closures ahead of any ordinary boost.
+    pub(super) fn handover_routes(
         &mut self,
         layout: &Arc<LiveMixerRoutingStartup>,
         doc: &ProjectDocument,
         edits: &mut Vec<Pending>,
-    ) -> Result<(), String> {
-        let switches = doc
-            .live_mixer_routing_gates(layout)
+        switches: bool,
+        candidate: LiveMixerRoutingCandidate,
+        previous: Option<&LiveMixerRoutingGraph>,
+    ) -> Result<LiveMixerRoutingGraph, String> {
+        // A pure opening waits for the folded attenuation. A preceding
+        // mute may still be in flight, so compare with the queued image.
+        // The worker resolves again against confirmed owners at delivery.
+        let owners = self
+            .gate_owners
+            .as_ref()
+            .ok_or("Missing shared Mixer owners.")?;
+        let old = previous
+            .or(self.audible_graph.as_ref())
+            .ok_or("Missing shared Mixer graph.")?;
+        let mut resolved = candidate.clone();
+        resolved
+            .resolve_dynamic(owners, 256, 1024)
             .map_err(|e| e.to_string())?;
-        // A pure opening waits for the folded attenuation. Resolve a copy
-        // against confirmed owners. The worker resolves again at delivery.
-        if !edits.is_empty()
-            && let (Some(owners), Some(old)) = (&self.gate_owners, &self.audible_graph)
-        {
-            let mut resolved = switches.clone();
-            resolved
-                .resolve_dynamic(owners, 256, 1024)
-                .map_err(|e| e.to_string())?;
-            if opens_gate(old, resolved.graph()) && !opens_gate(resolved.graph(), old) {
-                self.pending.extend(edits.drain(..));
-            }
+        if switches && opens_gate(old, resolved.graph()) && !opens_gate(resolved.graph(), old) {
+            self.pending.extend(edits.drain(..));
         }
         self.queue_route(
             layout.clone(),
             Box::new(doc.clone()),
+            switches,
             true,
-            true,
-            Some(Box::new(switches)),
+            Some(Box::new(candidate)),
         )?;
         self.routed_queued = None;
         self.changed = true;
-        Ok(())
+        Ok(resolved.graph().clone())
     }
 
     /// Publish a whole step's routes, gates and Sends once the route owner is
@@ -747,6 +749,47 @@ impl Live {
         }
     }
 
+    /// The compiled writer yields every Send to routing. Only an amount
+    /// change on the exact startup graph may join the folded switch write.
+    pub(super) fn handover_candidate(
+        &self,
+        layout: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+        switches: bool,
+        restoring: bool,
+    ) -> Result<Option<LiveMixerRoutingCandidate>, String> {
+        if restoring {
+            return self
+                .queue
+                .compiled(doc.live_mixer_routing_update(layout))
+                .map(Some)
+                .map_err(|e| e.to_string());
+        }
+        if self.catching_up && !self.held_layout && !layout.graph.sends.is_empty() {
+            let previous = self.handover_graph.as_ref().unwrap_or(&layout.graph);
+            match self.queue.compiled(doc.live_mixer_routing_update(layout)) {
+                Ok(candidate)
+                    if candidate.graph().sends.first().map(|s| s.amount)
+                        != previous.sends.first().map(|s| s.amount) =>
+                {
+                    return Ok(Some(candidate));
+                }
+                Ok(_) => {}
+                Err(error) if !switches => return Err(error.to_string()),
+                // Keep the existing switch path even if a sibling edit
+                // prevents preparing the complete image.
+                Err(_) => self.queue.notify(super::SHARED_DEFERRED),
+            }
+        }
+        if !switches {
+            return Ok(None);
+        }
+        self.queue
+            .compiled(doc.live_mixer_routing_gates(layout))
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
     // Keep compiled fader writes independent of a previously refused route.
     // Only a return to the confirmed graph may clear the attachment fence.
     pub(super) fn strict_routes(
@@ -832,7 +875,7 @@ impl Live {
                 && (!desired
                     .audible_graph
                     .as_ref()
-                    .is_some_and(|old| same_graph(old, copy.graph(), true))
+                    .is_some_and(|old| same_graph(old, copy.graph(), layout.graph.strips.len()))
                     || previous.controls() != resolved.controls()
                     || !previous.same_switches(&resolved))
             {
@@ -1087,6 +1130,16 @@ impl Queue {
         }
     }
 
+    /// Seed previews with the host's actual handles before the UI can
+    /// adopt this queue. Reconstructing them from the plan loses authority.
+    pub(in crate::engine) fn seed_shared_controls(
+        &self,
+        session: &EngineSession,
+    ) -> Result<(), String> {
+        self.desired()?.dynamic_controls = session.confirmed_dynamic_routes();
+        Ok(())
+    }
+
     /// Shared sessions have no fixed-rack fallback. Install exactly the
     /// routing layout the running engine acknowledged.
     pub(in crate::engine) fn activate_routing(&self, route: &Arc<LiveMixerRoutingStartup>) {
@@ -1115,7 +1168,7 @@ impl Queue {
         state.routed_queued = match &unadmitted {
             Some(document) => routes(self, route, document),
             None => Some(Routes {
-                dynamic_keys: route.is_dynamic().then(Vec::new),
+                dynamic_keys: route.dynamic_route_keys(),
                 transfer: None,
                 cold: Vec::new(),
                 private_gain: None,
@@ -1380,6 +1433,31 @@ impl Queue {
             Some(proposal) => Ok(*proposal),
             None => self.compiled(document.live_mixer_routing_update(&layout)),
         };
+        // A rejected saved Send must not be retried by an unrelated
+        // queued graph, even without an automation writer. Record intent
+        // before an attenuation failure can reduce the request to gates.
+        let saved_amount = shared
+            && !layout.graph.sends.is_empty()
+            && owners
+                .as_ref()
+                .zip(candidate.as_ref().ok())
+                .is_some_and(|(old, next)| {
+                    if next.gates_only() {
+                        return false;
+                    }
+                    next.clone()
+                        .resolve_dynamic(old, 256, 1024)
+                        .is_ok_and(|proposed| {
+                            old.controls().iter().any(|before| {
+                                layout.owns_send(&before.owner)
+                                    && proposed.controls().iter().any(|after| {
+                                        before.owner == after.owner
+                                            && before.parameter_id == after.parameter_id
+                                            && before.amount != after.amount
+                                    })
+                            })
+                        })
+                });
         // The original request may contain a bypass even when only the
         // safety mute will be sent. Record the attempted switch before
         // discarding the rest of that image. A pure gate has no such intent.
@@ -1487,7 +1565,7 @@ impl Queue {
                     let topology = lanes.deferred_topology.is_some_and(|at| revision > at);
                     if (levels || topology)
                         && !resolved.as_ref().is_some_and(|(next, graph)| {
-                            same_graph(graph, &confirmed_graph, true)
+                            same_graph(graph, &confirmed_graph, layout.graph.strips.len())
                                 && state.gate_owners.as_ref().is_some_and(|old| {
                                     old.controls() == next.controls() && old.same_switches(next)
                                 })
@@ -1655,6 +1733,17 @@ impl Queue {
         });
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
+        }
+        if saved_amount && (outcome.is_err() || gates_only) {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.epoch == epoch
+                && state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &layout))
+            {
+                state.dynamic_lanes.defer_manual(revision);
+            }
         }
         // A rejected publication can be followed by the last lane's
         // handback before the next route proposal. Keep that refusal fenced.
@@ -1859,3 +1948,6 @@ impl Queue {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod handover_test;

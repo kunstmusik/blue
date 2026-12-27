@@ -196,6 +196,7 @@ struct Desired {
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
     notice: Option<String>,
+    held_layout_notice: bool,
     /// The newest revision that raised a notice.
     waits: u32,
     preview: Option<Overlay>,
@@ -286,6 +287,7 @@ impl Queue {
             .notice
             .take()
             .or_else(|| state.shared_routes.as_mut()?.notice.take())
+            .or_else(|| std::mem::take(&mut state.held_layout_notice).then(|| DEFERRED.to_owned()))
     }
 
     pub(super) fn has_pending(&self) -> bool {
@@ -315,6 +317,16 @@ impl Queue {
     }
 }
 
+/// Fold pending startup edits without losing an independent deferral
+/// when Undo restores only the Mixer layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StartupEdit {
+    Current,
+    Controls,
+    Layout,
+    Other,
+}
+
 pub(super) struct Live {
     pub(super) epoch: u64,
     pub(super) live_input: bool,
@@ -322,6 +334,12 @@ pub(super) struct Live {
     /// The launcher accepts gates and controls during compilation, but
     /// never publishes an authored topology as part of that handover.
     held_layout: bool,
+    /// The last handover or restoration successfully projected the
+    /// original layout. Never set for an ordinary fallback pass.
+    layout_ready: bool,
+    /// Last queued handover projection, never a receipt. The worker may
+    /// publish the first snapshot before the UI adopts a second one.
+    handover_graph: Option<blue_data::project::LiveMixerRoutingGraph>,
     pub(super) ordinary_panners: bool,
     pub(super) plan: Arc<EnginePlan>,
     pub(super) applies: machine_apply::Applies,
@@ -347,6 +365,8 @@ impl Live {
             live_input: false,
             catching_up: false,
             held_layout: false,
+            layout_ready: false,
+            handover_graph: None,
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -370,6 +390,8 @@ impl Live {
             live_input: true,
             catching_up: false,
             held_layout: false,
+            layout_ready: false,
+            handover_graph: None,
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -395,12 +417,18 @@ impl Live {
     }
 
     /// Take the edits made while this pass was starting.
-    pub(super) fn catch_up(&mut self, (document, deferred): (Box<ProjectDocument>, bool)) {
+    pub(super) fn catch_up(&mut self, (document, deferred): (Box<ProjectDocument>, StartupEdit)) {
         self.catching_up = true;
         self.advance(&document);
         self.catching_up = false;
-        if deferred {
-            self.queue.notify(DEFERRED);
+        if let Ok(mut desired) = self.queue.desired() {
+            desired.held_layout_notice = self.held_layout;
+            if deferred == StartupEdit::Other
+                || deferred == StartupEdit::Layout
+                    && !desired.routing.as_ref().is_some_and(|r| r.is_dynamic())
+            {
+                desired.notice.get_or_insert_with(|| DEFERRED.to_owned());
+            }
         }
     }
 
@@ -435,6 +463,8 @@ impl Live {
             desired.readback = None;
             desired.notice.take()
         };
+        let checking_layout = self.catching_up || self.held_layout;
+        self.layout_ready = false;
         let result = self.try_commit(doc, kind);
         if let Err(reason) = &result
             && self.queue.check().is_ok()
@@ -471,6 +501,9 @@ impl Live {
         let Ok(mut desired) = self.queue.desired() else {
             return false;
         };
+        if !self.held_layout {
+            desired.held_layout_notice = false;
+        }
         // Only Post-only racks require an inserted owner to return to
         // Master. A source insert may have been installed there originally.
         if matches!(kind, LiveEdit::Bypass | LiveEdit::MixerEffects)
@@ -511,6 +544,15 @@ impl Live {
             earlier = None;
         }
         let waits = desired.notice.is_some();
+        self.layout_ready = checking_layout
+            && self.live_input
+            && !self.held_layout
+            && result.is_ok()
+            && !waits
+            && desired
+                .routing
+                .as_ref()
+                .is_some_and(|layout| layout.is_dynamic());
         if !waits {
             desired.notice = earlier;
         }
@@ -646,24 +688,33 @@ impl Live {
     ) -> Result<(), String> {
         let waiting = routing.is_none();
         let dynamic = routing.as_ref().is_some_and(|r| r.is_dynamic());
+        let was_held = self.held_layout;
         if dynamic
             && self.live_input
             && (self.catching_up || self.held_layout)
             && doc.document_id() == self.plan.document
             && doc.revision() >= self.revision
         {
-            // Shared routing starts with just source and Master, both dry.
-            // A later fader, bypass or mixed edit must not install a deferred
-            // chain or Subchannel. Restoration is independent of fader values.
-            let channels = doc.mixer_snapshot().channels;
-            self.held_layout = channels.len() != 2
-                || channels.iter().any(|c| {
-                    c.kind == blue_data::project::MixerChannelKind::Submix
-                        || !c.pre.is_empty()
-                        || !c.post.is_empty()
-                });
+            // Match the actual admitted owners and tap, including a saved
+            // Send. Ordinary faders cannot release an unconfirmed layout.
+            self.held_layout = !routing
+                .as_ref()
+                .is_some_and(|layout| layout.matches_shared_startup_layout(doc));
         }
+        // A restored compiled strip may bring its own pending attenuation
+        // and mute. Order them together just as during initial adoption.
+        let restoring = was_held
+            && !self.held_layout
+            && !self.catching_up
+            && matches!(
+                original,
+                LiveEdit::MixerStructure
+                    | LiveEdit::MixerRouting
+                    | LiveEdit::MixerSendEnabled
+                    | LiveEdit::Mixed { routes: true, .. }
+            );
         let kind = match original {
+            _ if restoring => LiveEdit::ManagedInput,
             LiveEdit::MixerStructure if dynamic => LiveEdit::MixerRouting,
             LiveEdit::MixerStructure => LiveEdit::Compiled,
             kind => kind,
@@ -749,9 +800,19 @@ impl Live {
             .as_deref()
             .unwrap_or(&self.plan)
             .switches_on_left_out(&self.state, &next);
+        // A saved Subchannel keeps its compiled fader even when removed
+        // during playback. An unrelated Master edit must not discard the
+        // comparison value that Undo will need when the owner returns.
+        let saved_layout = self.live_input
+            && dynamic
+            && routing.as_ref().is_some_and(|r| !r.graph.sends.is_empty());
         let (mut delta, conveyed) = self
             .queue
-            .projection(self.conveyed.advance_to(&next))
+            .projection(if self.held_layout || saved_layout {
+                self.conveyed.advance_held_mixer_to(&next, &self.plan)
+            } else {
+                self.conveyed.advance_to(&next)
+            })
             .map_err(|e| e.to_string())?;
         // Only this edit's knobs are worth a word, not all that stay unsaid.
         delta.curved = change.curved;
@@ -773,7 +834,10 @@ impl Live {
         let structural = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
         // New Subchannel levels have no channel in the compiled orchestra.
         // Keep ordinary writes when the current graph cannot be admitted.
-        let dynamic_level = dynamic && kind == LiveEdit::Manual;
+        let dynamic_level = dynamic && kind == LiveEdit::Manual
+            // Compiled faders on a reopened mix have their own writer.
+            // Never resend a saved amount just because a fader moved.
+            && (!saved_layout || self.state.unprojected_dynamic_manual_to(doc));
         let routes = parallel_routes.or_else(|| {
             routing
                 .as_deref()
@@ -800,6 +864,20 @@ impl Live {
             && routing
                 .as_ref()
                 .is_some_and(|layout| layout.assignment_layout_changed(doc));
+        let switches = self.live_input
+            && kind == LiveEdit::ManagedInput
+            && dynamic
+            && if self.catching_up || restoring {
+                self.conveyed.mixer_switches_changed(&next)
+            } else {
+                self.state.mixer_switches_changed(&next)
+            };
+        let startup_route = routing
+            .as_deref()
+            .filter(|_| dynamic && self.live_input && (switches || self.catching_up || restoring))
+            .map(|layout| self.handover_candidate(layout, doc, switches, restoring))
+            .transpose()?
+            .flatten();
         let mut desired = self.queue.desired()?;
         // Admission may have filtered the old control queue while we were
         // projecting. Nothing from this edit has been published yet. Redo
@@ -834,24 +912,37 @@ impl Live {
         // final mixer image. A control must never pass a startup mute.
         // A merge below may add the *new* gate to the last value batch.
         // Capture its predecessor while it still identifies the old edit.
-        let handover = self.live_input && original == LiveEdit::ManagedInput;
-        let switches = handover && dynamic && self.state.mixer_switches_changed(&next);
         let previous_switch = desired.has_new_switch();
         let reserve = if desired.awaiting_mixer {
             1 + desired.admission_switches.len() + usize::from(previous_switch)
         } else {
             0
         };
-        if desired.pending.len() + edits.len() + reserve + usize::from(switches) > 128
-            && (switches || !merge_values(&mut desired, &mut edits))
+        if desired.pending.len() + edits.len() + reserve + usize::from(startup_route.is_some())
+            > 128
+            && (startup_route.is_some() || !merge_values(&mut desired, &mut edits))
         {
             if republish {
                 desired.fence_unresolved_inserts(doc);
             }
             return Err("Too many pending live controls.".into());
         }
-        if switches && let Some(layout) = &routing {
-            desired.handover_switches(layout, doc, &mut edits)?;
+        if let (Some(layout), Some(candidate)) = (&routing, startup_route) {
+            let previous = self
+                .handover_graph
+                .take()
+                .filter(|_| self.catching_up || restoring && desired.dynamic_pending);
+            let projected = desired.handover_routes(
+                layout,
+                doc,
+                &mut edits,
+                switches,
+                candidate,
+                previous.as_ref(),
+            )?;
+            if self.catching_up {
+                self.handover_graph = Some(projected);
+            }
         }
         desired.shared_gate_batch |= startup_gates;
         let negotiating = desired.awaiting_mixer && transfer && edits.is_empty();
@@ -876,7 +967,10 @@ impl Live {
         } else if assignment_change {
             desired.notice = Some(assignment_notice());
         } else if (!negotiating
-            && ((needs_replay(kind) && !transfers_return) || change.deferred.is_some()))
+            && ((needs_replay(kind) && !transfers_return)
+                // A grouped restore may include unrelated compiled edits.
+                || restoring && matches!(original, LiveEdit::Mixed { structural: true, .. })
+                || change.deferred.is_some()))
             || kind == LiveEdit::Clips && self.live_input
             || left_out
         {
@@ -1134,7 +1228,8 @@ impl Player {
             return None;
         }
         let dynamic = if let Some((owner, id, value)) = dynamic {
-            if desired.dynamic_pending
+            if live.held_layout
+                || desired.dynamic_pending
                 || desired.dynamic_lanes.locked(&id)
                 || !matches!(desired.mixer, mixer::Mailbox::Active(_))
             {
@@ -1286,6 +1381,9 @@ impl Player {
         if let Some(unheard) = unheard {
             live.catch_up(unheard);
         }
+        if live.layout_ready {
+            self.settle_layout();
+        }
         self.live = Some(live);
         self.retire_unavailable_live();
     }
@@ -1329,7 +1427,14 @@ impl Player {
                 return None;
             }
             if let Some((true, _)) = clips {
-                self.advance_live_input_revision(document, (!current).then_some(false));
+                self.advance_live_input_revision(
+                    document,
+                    if current {
+                        StartupEdit::Current
+                    } else {
+                        StartupEdit::Controls
+                    },
+                );
             }
             if let Some(run) = &self.server {
                 run.catch_up(document, kind);
@@ -1357,10 +1462,24 @@ impl Player {
         if self.retire_unavailable_live() {
             return None;
         }
+        if self.live.as_ref().is_some_and(|live| live.layout_ready) {
+            self.settle_layout();
+        }
         match clips {
             Some((true, _)) => {
                 let deferred = needs_replay(kind) || missed;
-                self.advance_live_input_revision(document, (!current).then_some(deferred));
+                self.advance_live_input_revision(
+                    document,
+                    if current {
+                        StartupEdit::Current
+                    } else if !deferred {
+                        StartupEdit::Controls
+                    } else if matches!(kind, LiveEdit::MixerStructure | LiveEdit::MixerRouting) {
+                        StartupEdit::Layout
+                    } else {
+                        StartupEdit::Other
+                    },
+                );
             }
             Some((false, _)) => return None,
             None => {}
@@ -1388,7 +1507,11 @@ impl Player {
         if unheard {
             self.note_deferred();
         } else if waits && !current {
-            self.mark_waiting();
+            if held && matches!(kind, LiveEdit::MixerStructure | LiveEdit::MixerRouting) {
+                self.mark_layout_waiting();
+            } else {
+                self.mark_waiting();
+            }
         }
         (waits || unheard).then_some(DEFERRED)
     }

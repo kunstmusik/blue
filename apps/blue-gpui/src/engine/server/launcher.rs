@@ -359,7 +359,8 @@ impl Job {
 
 pub(super) type LiveReady = crate::engine::live::Live;
 
-pub(super) type Unheard = (Box<ProjectDocument>, bool);
+use crate::engine::live::StartupEdit;
+pub(super) type Unheard = (Box<ProjectDocument>, StartupEdit);
 
 pub(super) struct Handle {
     /// For the command being queued.
@@ -949,8 +950,7 @@ impl Player {
     pub(in crate::engine) fn advance_live_input_revision(
         &mut self,
         document: &ProjectDocument,
-        // `None` once the project is back to what was compiled.
-        deferred: Option<bool>,
+        deferred: StartupEdit,
     ) {
         // A Score pass keeps its own controls until the launcher publishes
         // the graph that replaces them.
@@ -961,8 +961,10 @@ impl Player {
                 && !handle.latest.ordinary
                 && let Ok(mut unheard) = handle.unheard.lock()
             {
-                let earlier = unheard.take().is_some_and(|(_, deferred)| deferred);
-                let deferred = deferred.is_some_and(|new| earlier || new);
+                let deferred = match unheard.take() {
+                    Some((_, earlier)) if deferred != StartupEdit::Current => earlier.max(deferred),
+                    _ => deferred,
+                };
                 *unheard = Some((Box::new(document.clone()), deferred));
             }
             handle.latest.input.advance_revision(document);
@@ -1242,7 +1244,7 @@ impl Player {
             .0
             .as_ref()
             .is_some_and(EngineLiveState::requires_ordinary_writer);
-        // Never trade away a scheduled writer, automation or a loop. A dry
+        // Never trade away a scheduled writer, automation or a loop. A manual
         // Mixer hint still has to pass the worker's exact catalog check.
         let try_mixer = writer
             && !looping
@@ -2358,6 +2360,9 @@ fn perform(
     // Hand the UI the running controls. Edits made since the compile follow.
     let mut live = if let Some(controls) = controls {
         let plan = plan.unwrap_or(controls.plan);
+        if routing.is_some() {
+            queue.seed_shared_controls(&session)?;
+        }
         controls
             .hand_over
             .publish(plan.clone(), controls.state, queue.clone(), routing)?;
