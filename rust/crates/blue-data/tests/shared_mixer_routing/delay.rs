@@ -219,7 +219,8 @@ fn changed_delay_owner_code_site_and_other_topology_require_replay() {
         doc.live_mixer_routing_update(&layout).unwrap();
     }
     let remove = mix(&mut doc, MixerEdit::RemoveEntry { target });
-    assert!(doc.live_mixer_routing_update(&layout).is_err());
+    let removal = doc.live_mixer_routing_update(&layout).unwrap();
+    assert!(removal.effect().processors.is_empty());
     let replace = add(&mut doc, CODE);
     assert!(doc.live_mixer_routing_update(&layout).is_err());
     doc.replay(&replace.inverse).unwrap();
@@ -585,4 +586,134 @@ fn standalone_compiled_fader_edits_do_not_stale_the_delay_route_receipt() {
         assert_eq!(transfer.graph().strips[index].level_db, -9.0);
         assert_eq!(moved.controls(), owners.controls());
     }
+}
+
+#[test]
+fn saved_delay_retirement_changes_presence_only_on_a_full_receipt() {
+    let mut doc = saved(false);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let original = layout.dynamic_owners().unwrap();
+    let target = layout.initial().processors[0].key.clone();
+    assert_eq!(original.saved_delay_present(), Some(true));
+    assert!(!original.saved_delay_restored());
+    let source = &layout.csd_text;
+    assert_eq!(source.matches("opcode blueMixerColdApply,").count(), 1);
+    let cold = source.find("kBlueColdOk blueMixerColdApply").unwrap();
+    let tap = source[..cold].rsplit_once("kBlueSite = ").unwrap().1;
+    assert!(tap.starts_with("kBlueRouteSlot * 2 + 0"));
+    assert!(tap.contains("perf blueWarm0,"));
+    assert_eq!(source.matches("kBlueColdOk blueMixerColdApply").count(), 1);
+
+    let mut confirmed = original.clone();
+    for _ in 0..2 {
+        let removal = mix(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: target.clone(),
+            },
+        );
+        let mut pending = doc.live_mixer_routing_update(&layout).unwrap();
+        assert!(pending.effect().processors.is_empty());
+        assert!(!layout.matches_shared_startup_layout(&doc));
+        let mut gates = doc.live_mixer_routing_gates(&layout).unwrap();
+        assert!(!confirmed.matches_warm_placement(&gates));
+        assert!(gates.resolve_dynamic(&confirmed, 8, 8).is_err());
+        assert!(!confirmed.matches_warm_placement(&pending));
+        let absent = pending.resolve_dynamic(&confirmed, 8, 8).unwrap();
+        assert_eq!(confirmed.saved_delay_present(), Some(true));
+        assert_eq!(absent.saved_delay_present(), Some(false));
+        assert_eq!(absent.warm_placement(), Some((2, 0)));
+        assert_eq!(absent.controls(), original.controls());
+        assert!(absent.matches_warm_placement(&doc.live_mixer_routing_gates(&layout).unwrap()));
+        layout.live_state(&plan, &doc).unwrap();
+        let mut stale = doc.live_mixer_routing_update(&layout).unwrap();
+        doc.replay(&removal.inverse).unwrap();
+        let mut undo = doc.live_mixer_routing_update(&layout).unwrap();
+        assert_eq!(undo.effect().processors, layout.initial().processors);
+        assert!(!absent.matches_warm_placement(&undo));
+        assert!(!absent.matches_warm_placement(&doc.live_mixer_routing_gates(&layout).unwrap()));
+        let (_, cold) = undo.effect().processors[0].cold_definition().unwrap();
+        assert!(cold.contains("delay gaBlueMixerColdIn1 * 0.125, 0.013"));
+        assert!(cold.contains("delay gaBlueMixerColdIn2 * -0.25, 0.019"));
+        confirmed = undo.resolve_dynamic(&absent, 8, 8).unwrap();
+        assert!(confirmed.saved_delay_restored());
+        assert_eq!(confirmed.controls(), original.controls());
+        assert!(stale.resolve_dynamic(&confirmed, 8, 8).is_err());
+    }
+    let moved = move_to_master(&mut doc);
+    assert!(
+        doc.live_mixer_routing_update(&layout)
+            .unwrap()
+            .resolve_dynamic(&confirmed, 8, 8)
+            .is_err()
+    );
+    doc.replay(&moved.inverse).unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target,
+            enabled: false,
+        },
+    );
+    assert!(
+        doc.live_mixer_routing_update(&layout)
+            .unwrap()
+            .resolve_dynamic(&confirmed, 8, 8)
+            .is_err()
+    );
+}
+
+#[test]
+fn saved_delay_unconfirmed_removal_does_not_retire_the_original() {
+    let mut doc = saved(false);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let original = layout.dynamic_owners().unwrap();
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let removal = mix(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: room.pre[0].id.clone(),
+        },
+    );
+    let mut pending = doc.live_mixer_routing_update(&layout).unwrap();
+    let rejected = pending.resolve_dynamic(&original, 8, 8).unwrap();
+    assert_eq!(rejected.saved_delay_present(), Some(false));
+    for edit in [
+        MixerEdit::SetChannelGates {
+            target: room.id,
+            muted: Some(true),
+            solo: None,
+        },
+        MixerEdit::SetSendAmount {
+            target: source.post[0].id.clone(),
+            amount: 0.5,
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        let mut candidate = doc.live_mixer_routing_update(&layout).unwrap();
+        assert!(candidate.resolve_dynamic(&original, 8, 8).is_err());
+        doc.replay(&change.inverse).unwrap();
+    }
+    let replacement = add(&mut doc, CODE);
+    assert!(doc.live_mixer_routing_update(&layout).is_err());
+    doc.replay(&replacement.inverse).unwrap();
+    doc.replay(&removal.inverse).unwrap();
+    let mut undo = doc.live_mixer_routing_update(&layout).unwrap();
+    let still_original = undo.resolve_dynamic(&original, 8, 8).unwrap();
+    assert_eq!(still_original.saved_delay_present(), Some(true));
+    assert!(!still_original.saved_delay_restored());
+    mix(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: room.pre[0].id.clone(),
+            edits: definition(&CODE.replace("0.013", "0.0130")),
+        },
+    );
+    assert!(doc.live_mixer_routing_update(&layout).is_err());
 }

@@ -423,3 +423,266 @@ fn moving_cannot_reenable_the_confirmed_bypassed_delay() {
     check_held(&state_after(&mut session, at + 6400), &initial, &low);
     session.stop().unwrap();
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn removing_and_undoing_a_saved_delay_twice_starts_fresh_stereo_echoes() {
+    let root = Capture::new();
+    let path = "retired.pcm";
+    let mut doc = study_delay(RATE);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let (mut session, low, initial) = launch_delay(&root, path, &score, &plan, &startup);
+    let start = frame(&initial);
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    state_after(&mut session, start + 6400);
+    let target = doc.mixer_snapshot().channels[1].pre[0].id.clone();
+    let removal = apply_edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: target.clone(),
+        },
+    );
+    let publish = |session: &mut EngineSession, doc: &ProjectDocument, desired| {
+        session.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(desired)),
+        )
+    };
+    // Superseded removal must not retire the original owner. Its Undo
+    // still matches the sounding graph and takes no audio revision.
+    assert!(matches!(
+        publish(&mut session, &doc, doc.revision() + 1),
+        Err(DeliveryError::Fenced)
+    ));
+    let mut redo = doc.replay(&removal.inverse).unwrap();
+    assert!(
+        publish(&mut session, &doc, doc.revision())
+            .unwrap()
+            .is_none()
+    );
+    let change = |session: &mut EngineSession, doc: &ProjectDocument, revision| {
+        let at = adopt(
+            session,
+            doc,
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            revision,
+        );
+        let state = state_after(session, at + 6400);
+        check_held(&state, &initial, &low);
+        let current = session.confirmed_dynamic_routes().unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].target(), controls[0].target());
+        at as usize
+    };
+    let mut cycles = [(0, 0); 2];
+    for (i, times) in cycles.iter_mut().enumerate() {
+        let removed = doc.replay(&redo.inverse).unwrap();
+        let off = change(&mut session, &doc, 2 * i as u64 + 1);
+        redo = doc.replay(&removed.inverse).unwrap();
+        assert_eq!(doc.mixer_snapshot().channels[1].pre[0].id, target);
+        let on = change(&mut session, &doc, 2 * i as u64 + 2);
+        *times = (off, on);
+    }
+    // Restoring the author's key does not grant permission to transfer
+    // a new processor as the original warm token.
+    let moved = to_master(&mut doc);
+    assert!(matches!(
+        publish(&mut session, &doc, doc.revision()),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    doc.replay(&moved.inverse).unwrap();
+    assert!(
+        publish(&mut session, &doc, doc.revision())
+            .unwrap()
+            .is_none()
+    );
+    session.stop().unwrap();
+    check_retirement(&root.0.join(path), start as usize, cycles);
+}
+
+fn check_retirement(path: &Path, start: usize, cycles: [(usize, usize); 2]) {
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    let frames = bytes[16..].as_chunks::<16>().0;
+    let sub = 10f64.powf(-6. / 20.);
+    let source = 0.12 * 10f64.powf((-3. - 6.) / 20.);
+    for (lane, scale, lag, gain) in [(0usize, 1., 624, 0.125), (1, 0.5, 912, -0.25)] {
+        let tone = |n: usize| {
+            let phase = std::f64::consts::TAU * 220. * (n - start) as f64 / f64::from(RATE);
+            source * scale * phase.sin()
+        };
+        let sample =
+            |n: usize| f64::from_le_bytes(frames[n][lane * 8..lane * 8 + 8].try_into().unwrap());
+        let ramp = |elapsed: usize| elapsed.min(479) as f64 / 479.;
+        for (off, on) in cycles {
+            assert!(on > off + lag && off > start + lag + 1024 && frames.len() > on + 3200);
+            // Before retirement the delay is already full. After the
+            // second fade the new line must be empty until its exact lag.
+            for n in off - 1024..on + 3200 {
+                let wet = if n < off {
+                    1.
+                } else if n < on {
+                    1. - ramp(n - off)
+                } else {
+                    ramp(n - on)
+                };
+                let echo = if (on..on + lag).contains(&n) {
+                    0.
+                } else {
+                    gain * tone(n - lag)
+                };
+                let dry = tone(n);
+                let expected = dry + 0.5 * sub * (dry + wet * (echo - dry));
+                assert!(
+                    (sample(n) - expected).abs() < 1e-4,
+                    "lane {lane} at {n} off {off} on {on}: {} vs {expected}",
+                    sample(n)
+                );
+            }
+            let first = (on + 480..on + lag + 16)
+                .find(|&n| (sample(n) - tone(n)).abs() > 1e-4)
+                .unwrap();
+            assert!(
+                (on + lag..=on + lag + 6).contains(&first),
+                "lane {lane} first echo at {}",
+                first - on
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn refused_delay_removal_or_restore_requires_returning_to_confirmed_presence() {
+    let root = Capture::new();
+    for restoring in [false, true] {
+        let mut doc = study_delay(RATE);
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let startup = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let foreign = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let path = if restoring {
+            "reject-restore.pcm"
+        } else {
+            "reject-remove.pcm"
+        };
+        let (mut session, low, initial) = launch_delay(&root, path, &score, &plan, &startup);
+        state_after(&mut session, frame(&initial) + 6400);
+        let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let remove = || MixerEdit::RemoveEntry {
+            target: room.pre[0].id.clone(),
+        };
+        let removed = apply_edit(&mut doc, remove());
+        let next = if restoring {
+            let off = adopt(
+                &mut session,
+                &doc,
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                1,
+            );
+            state_after(&mut session, off + 6400);
+            doc.replay(&removed.inverse).unwrap();
+            2
+        } else {
+            1
+        };
+        let held = doc.live_mixer_routing_update(&startup).unwrap();
+        let original_revision = doc.revision();
+        let publish = |session: &mut EngineSession, doc: &ProjectDocument| {
+            session.publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+        };
+        let amount = apply_edit(
+            &mut doc,
+            MixerEdit::SetSendAmount {
+                target: source.post[0].id.clone(),
+                amount: 0.375,
+            },
+        );
+        assert!(matches!(
+            publish(&mut session, &doc),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        // Even the earlier, individually valid candidate cannot reach the
+        // engine after the current revision has been refused.
+        assert!(matches!(
+            session.publish_current_routing_and_effect(
+                held,
+                Arc::new(AtomicU32::new(original_revision))
+            ),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        doc.replay(&amount.inverse).unwrap();
+        assert!(matches!(
+            publish(&mut session, &doc),
+            Err(DeliveryError::Unsupported)
+        ));
+
+        // Restore the actual receipt. Only a full proposal clears the fence.
+        let reset = if restoring {
+            apply_edit(&mut doc, remove())
+        } else {
+            doc.replay(&removed.inverse).unwrap()
+        };
+        assert!(
+            session
+                .publish_current_routing_and_effect(
+                    doc.live_mixer_routing_gates(&startup).unwrap(),
+                    Arc::new(AtomicU32::new(doc.revision()))
+                )
+                .unwrap()
+                .is_none()
+        );
+        let retry = doc.replay(&reset.inverse).unwrap();
+        assert!(matches!(
+            publish(&mut session, &doc),
+            Err(DeliveryError::Unsupported)
+        ));
+        let reset = doc.replay(&retry.inverse).unwrap();
+        assert!(publish(&mut session, &doc).unwrap().is_none());
+        doc.replay(&reset.inverse).unwrap();
+        // A candidate from an independent startup cannot consume the
+        // matching revision of this session.
+        assert!(matches!(
+            session.publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&foreign).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision()))
+            ),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        // A delivery copy resolved outside the worker is spent, even
+        // with the correct binding and current revision. Its rejection
+        // must leave the original proposal usable at the same revision.
+        let mut spent = doc.live_mixer_routing_update(&startup).unwrap();
+        assert!(!spent.dynamic_routes_resolved());
+        spent
+            .resolve_dynamic(&startup.dynamic_owners().unwrap(), 8, 8)
+            .unwrap();
+        assert!(spent.dynamic_routes_resolved());
+        assert!(matches!(
+            session.publish_current_routing_and_effect(
+                spent,
+                Arc::new(AtomicU32::new(doc.revision()))
+            ),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        let at = adopt(
+            &mut session,
+            &doc,
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            next,
+        );
+        check_held(&state_after(&mut session, at + 6400), &initial, &low);
+        session.stop().unwrap();
+    }
+}

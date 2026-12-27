@@ -281,7 +281,7 @@ enum Refusal {
     None,
     Gates,
     Routes,
-    WarmSwitch,
+    RetainedRack,
     Cold,
 }
 
@@ -421,17 +421,23 @@ impl Peer<'_> {
         desired: &AtomicU32,
         deadline: Instant,
     ) -> Result<RoutingReply, DeliveryError> {
+        if matches!(&edit, RoutedMixerEdit::Qualified(candidate) if candidate.dynamic_routes_resolved())
+        {
+            return Err(DeliveryError::InvalidInput(
+                "Mixer routing candidate has already been resolved.".into(),
+            ));
+        }
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
-        let switching = session.switches_warm_owner(&edit);
+        let rack_change = session.changes_retained_rack(&edit);
         let cold_update = cold::placements(session.startup.owners.as_deref()).is_some()
             && matches!(&edit, RoutedMixerEdit::Qualified(candidate) if !candidate.gates_only());
         let result = session
             .publish(self, revision, edit, desired, deadline)
             .map(|applied| (applied, session.startup.controls.clone()));
-        // A current, qualified switch can fail before a wire request, e.g.
-        // when combined with a move. Consume that revision too. Otherwise
-        // undoing only the move would silently retry the declined bypass.
-        if (switching || cold_update)
+        // Consume a definitive refusal even before a wire request. Undoing
+        // just a concurrent edit must not retry a switch, removal or restore.
+        // The caller checked the binding before enqueueing this proposal.
+        if (rack_change || cold_update)
             && revision > session.startup.revision
             && desired.load(Ordering::Acquire) == revision
             && matches!(
@@ -441,8 +447,8 @@ impl Peer<'_> {
                     | DeliveryError::InvalidInput(_))
             )
         {
-            session.refusal = if switching {
-                Refusal::WarmSwitch
+            session.refusal = if rack_change {
+                Refusal::RetainedRack
             } else {
                 Refusal::Cold
             };
@@ -507,24 +513,26 @@ impl RackCapacity {
 }
 
 impl Session {
-    fn switches_warm_owner(&self, edit: &RoutedMixerEdit) -> bool {
-        if self
-            .startup
-            .owners
-            .as_ref()
-            .and_then(|owners| owners.warm_placement())
-            .is_none()
-        {
+    fn changes_retained_rack(&self, edit: &RoutedMixerEdit) -> bool {
+        let Some(owners) = self.startup.owners.as_deref() else {
             return false;
-        }
+        };
         match edit {
             RoutedMixerEdit::Qualified(candidate) => {
-                candidate.is_dynamic()
-                    && !candidate.gates_only()
-                    && !candidate.retain_effect()
-                    && self.effect.owners.iter().any(|owner| {
+                if owners.warm_placement().is_none()
+                    || !candidate.is_dynamic()
+                    || candidate.gates_only()
+                    || candidate.retain_effect()
+                {
+                    return false;
+                }
+                let processors = &candidate.effect().processors;
+                owners
+                    .saved_delay_present()
+                    .is_some_and(|present| present == processors.is_empty())
+                    || self.effect.owners.iter().any(|owner| {
                         owner.slot == 0
-                            && candidate.effect().processors.iter().any(|next| {
+                            && processors.iter().any(|next| {
                                 owner.processor.matches_owner(next)
                                     && owner.processor.enabled != next.enabled
                             })
@@ -650,6 +658,7 @@ impl Session {
         }
         let saved_delay = self.startup.initial_site != self.startup.post_site;
         let master = Some((self.startup.post_site, 0));
+        let mut retirement = None;
         if saved_delay {
             let saved = Some((self.startup.initial_site, 0));
             if (confirmed != saved && confirmed != master)
@@ -658,9 +667,26 @@ impl Session {
             {
                 return Err(DeliveryError::Unsupported);
             }
+            let old = DelayOwner::confirmed(self.startup.owners.as_deref())?;
+            let new = DelayOwner::confirmed(next_owners.as_deref())?;
+            if old != DelayOwner::Original || new != DelayOwner::Original {
+                if confirmed != saved
+                    || placement != saved
+                    || !old.permits(new)
+                    || !old.matches(&self.effect.owners, &self.startup.initial)
+                    || (old != new && (gates_only || self.refusal != Refusal::None))
+                    || (!gates_only
+                        && !rack
+                            .as_ref()
+                            .is_some_and(|rack| new.accepts(rack, &self.startup.initial)))
+                {
+                    return Err(DeliveryError::Unsupported);
+                }
+                retirement = Some((old, new));
+            }
             // A parallel path or retarget is only supported while the delay
             // stays at the original Subchannel Pre site.
-            if (placement == master || confirmed == master)
+            if (placement == master || confirmed == master || retirement.is_some())
                 && (graph.strips.len() != self.startup.graph.strips.len()
                     || !graph.sends[0].enabled
                     || graph.sends[0].destination != self.startup.graph.sends[0].destination)
@@ -672,7 +698,8 @@ impl Session {
         // saved Subchannel delay stays pinned to its original token even
         // while it occupies the Master Post site.
         let away = |position: (usize, usize)| position.0 != self.startup.post_site;
-        let transfer = saved_delay || placement.is_some_and(away) || confirmed.is_some_and(away);
+        let transfer = retirement.is_none()
+            && (saved_delay || placement.is_some_and(away) || confirmed.is_some_and(away));
         if transfer {
             if !installed_warm(&self.effect, &self.startup.initial) {
                 return Err(DeliveryError::Rejected(
@@ -701,7 +728,7 @@ impl Session {
                 }
             }
             if saved_delay
-                && placement != confirmed
+                && (placement != confirmed || retirement.is_some_and(|(old, new)| old != new))
                 && (graph != self.audible || mutes != self.startup.mutes)
             {
                 return Err(DeliveryError::Unsupported);
@@ -771,14 +798,19 @@ impl Session {
             cold_rows = Some(rows);
             moved = changed;
         }
+        if let Some((_, next)) = retirement
+            && (retained_rack || !next.matches(&effect.next, &self.startup.initial))
+        {
+            return Err(DeliveryError::Unsupported);
+        }
         if transfer && (retained_rack || !warm_token(&effect.tokens)) {
             return Err(DeliveryError::Unsupported);
         }
         if saved_delay && placement == master && effect.tokens.as_slice() != [0] {
             return Err(DeliveryError::Unsupported);
         }
-        // Only an explicit restoration to the confirmed rack can clear a
-        // refused bypass. A retained rack or a gate-only receipt is not proof.
+        // Only a full restoration to the confirmed rack can clear a refused
+        // switch or presence change. A gate-only receipt is not proof.
         let warm_switch = confirmed.is_some()
             && self.effect.owners.iter().any(|owner| {
                 owner.slot == 0
@@ -786,8 +818,9 @@ impl Session {
                         next.slot == 0 && owner.processor.enabled != next.processor.enabled
                     })
             });
+        let presence_change = retirement.is_some_and(|(old, new)| old != new);
         if !gates_only
-            && ((self.refusal == Refusal::WarmSwitch
+            && ((self.refusal == Refusal::RetainedRack
                 && (rack.is_none() || retained_rack || !self.effect.unchanged(&effect)))
                 || (warm_switch && self.refusal != Refusal::None))
         {
@@ -868,7 +901,11 @@ impl Session {
             rows
         } else {
             let mut rows = graph.chains.clone();
-            if let Some((site, offset)) = placement.filter(|&position| away(position)) {
+            if retirement.is_some() {
+                // The saved site stays reserved even while silent. The
+                // proposal owns either no token or one fresh cold slot.
+                rows[self.startup.initial_site].clone_from(&effect.tokens);
+            } else if let Some((site, offset)) = placement.filter(|&position| away(position)) {
                 rows[site] = warm_row(&graph, site, offset, &effect.tokens)?;
             } else {
                 rows[self.startup.post_site].clone_from(&effect.tokens);
@@ -911,8 +948,8 @@ impl Session {
             wire::Outcome::Cancelled => {
                 if proposed.is_some() && !gates_only {
                     self.refusal = Refusal::Cold;
-                } else if warm_switch {
-                    self.refusal = Refusal::WarmSwitch;
+                } else if warm_switch || presence_change {
+                    self.refusal = Refusal::RetainedRack;
                 }
                 return Err(DeliveryError::Fenced);
             }
@@ -924,8 +961,8 @@ impl Session {
                 }
                 if self.refusal == Refusal::Cold || (proposed.is_some() && !gates_only) {
                     self.refusal = Refusal::Cold;
-                } else if warm_switch || self.refusal == Refusal::WarmSwitch {
-                    self.refusal = Refusal::WarmSwitch;
+                } else if warm_switch || presence_change || self.refusal == Refusal::RetainedRack {
+                    self.refusal = Refusal::RetainedRack;
                 } else if next_owners.is_some() && (graph != self.audible || placement != confirmed)
                 {
                     // A later edit may still contain the entire declined
@@ -1195,6 +1232,59 @@ impl Session {
     }
 }
 
+/// The authored key survives Undo. Only an uninterrupted receipt chain
+/// may still use the startup processor or move it to Master.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DelayOwner {
+    Original,
+    Absent,
+    Restored,
+}
+
+impl DelayOwner {
+    fn confirmed(owners: Option<&LiveMixerRoutingOwners>) -> Result<Self, DeliveryError> {
+        let owners = owners.ok_or(DeliveryError::Unsupported)?;
+        match owners.saved_delay_present() {
+            Some(false) => Ok(Self::Absent),
+            Some(true) if owners.saved_delay_restored() => Ok(Self::Restored),
+            Some(true) => Ok(Self::Original),
+            None => Err(DeliveryError::Unsupported),
+        }
+    }
+
+    fn permits(self, next: Self) -> bool {
+        self == next || next == Self::Absent || (self == Self::Absent && next == Self::Restored)
+    }
+
+    fn matches(self, owners: &[super::Owner], initial: &LiveMixerCandidate) -> bool {
+        match owners {
+            [] => self == Self::Absent,
+            [owner] => {
+                owner.processor.enabled
+                    && owner.matches(&initial.processors[0])
+                    && match self {
+                        Self::Original => owner.slot == 0,
+                        Self::Restored => owner.slot > 0,
+                        Self::Absent => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    fn accepts(self, rack: &LiveMixerCandidate, initial: &LiveMixerCandidate) -> bool {
+        match rack.processors.as_slice() {
+            [] => self == Self::Absent,
+            [processor] => {
+                self == Self::Restored
+                    && processor.enabled
+                    && processor.matches_owner(&initial.processors[0])
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Undo after retirement can restore the authored key and definition but
 /// must allocate a new cold token with its own, independent memory.
 fn installed_warm(chain: &EffectChain, initial: &LiveMixerCandidate) -> bool {
@@ -1430,6 +1520,42 @@ mod tests {
         chain.reserve(&undo);
         chain.adopt(undo);
         assert!(!installed_warm(&chain, &initial));
+    }
+
+    #[test]
+    fn a_retired_delay_cannot_reuse_the_warm_or_an_abandoned_cold_token() {
+        use DelayOwner::{Absent, Original, Restored};
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "saved-delay").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let mut initial = startup.initial().clone();
+        initial.processors.truncate(1);
+        let mut chain = EffectChain::startup(&initial);
+        chain.delay_layout = startup.cold_delay_layout();
+        assert!(Original.matches(&chain.owners, &initial));
+        assert!(!Restored.matches(&chain.owners, &initial));
+        assert!(!Original.permits(Restored));
+        assert!(!Absent.permits(Original));
+        let mut other = initial.clone();
+        other.processors[0].key.push('x');
+        assert!(!Restored.accepts(&other, &initial));
+        let mut disabled = initial.clone();
+        disabled.processors[0].enabled = false;
+        assert!(!Restored.accepts(&disabled, &initial));
+        let removal = chain.propose(LiveMixerCandidate::default()).unwrap();
+        assert!(Absent.matches(&removal.next, &initial));
+        chain.adopt(removal);
+        let refused = chain.propose(initial.clone()).unwrap();
+        chain.reserve(&refused);
+        assert!(Absent.matches(&chain.owners, &initial));
+        let retry = chain.propose(initial.clone()).unwrap();
+        assert_eq!(refused.tokens, [1]);
+        assert_eq!(retry.tokens, [2]);
+        assert!(Restored.matches(&retry.next, &initial));
+        assert!(!Original.matches(&retry.next, &initial));
+        assert!(!Restored.permits(Original));
     }
 
     #[test]

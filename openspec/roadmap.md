@@ -617,9 +617,10 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 - **294c.** [Switch the saved Send](specs/desktop-workbench/evidence.md#phase-294c-switching-a-held-clip-between-the-saved-delay-and-master) during Clips-first playback and restore it through Undo. An unrecognized delay retains its compiled controls.
 - **294d.** [Add and remove a second path](specs/desktop-workbench/evidence.md#phase-294d-a-parallel-send-alongside-a-saved-delay) without changing the existing Send or resetting its delay.
 - **294e.** [Moving the original delay](specs/desktop-workbench/evidence.md#phase-294e-moving-a-retained-subchannel-delay) between Subchannel Pre and Master Post keeps its queued samples through Undo on one admitted Send path.
+- **294f.** [Removing the original delay](specs/desktop-workbench/evidence.md#phase-294f-retiring-a-saved-subchannel-delay) retires its audio. Undo after that removal starts a fresh delay on the saved Subchannel.
 - **Further live Mixer checks.** Verify Post row visibility at default dock height, larger source counts, handoff between a sounding Track in Score and a launched Clip, simultaneous curve and routing edits, saved processors and broader effect controls. See Electron’s `live-routing-workflow.integration.test.ts`, `live-routing-controls.integration.test.ts` and `live-mixer-playback.integration.test.ts`. Track Pan assignment in the Score chooser as an authoring extension. Electron also omits it. Treat additional panner coordinates, new Orchestra and Track owners, more processor families and Mixer enablement separately. Preserve the [gesture matrix](specs/desktop-workbench/live-mixer-gestures.md), the last confirmed sound and Mixer-last scheduling across each extension.
 
-- **Saved Subchannel follow-ups.** Verify processor removal and restoration as a separate gesture. Extend the covered delay to numeric controls, file-dependent processors and additional layouts with independent audio evidence.
+- **Saved Subchannel follow-ups.** Verify removal of the entire Subchannel with its attached Send, transfer after restoration, numeric controls, file-dependent processors and additional layouts with independent audio evidence.
 
 #### Engineering follow-ups after the current Mixer work
 

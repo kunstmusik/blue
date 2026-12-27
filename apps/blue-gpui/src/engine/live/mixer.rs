@@ -487,9 +487,10 @@ impl super::Desired {
         })
     }
 
-    // Moving a saved delay uses the same placement barrier as bound gain.
+    // For a saved delay, placement includes whether the processor exists.
+    // An empty Subchannel still has its original site after retirement.
     // Bypass changes at its confirmed site keep their own switch barrier.
-    fn tracks_warm_moves(&self) -> bool {
+    fn tracks_warm_changes(&self) -> bool {
         self.bound_gain()
             || self
                 .routing
@@ -498,7 +499,7 @@ impl super::Desired {
     }
 
     pub(super) fn tracks_insert_refusals(&self) -> bool {
-        self.tracks_warm_moves()
+        self.tracks_warm_changes()
             || self
                 .gate_owners
                 .as_ref()
@@ -512,7 +513,7 @@ impl super::Desired {
                 .as_ref()
                 .zip(self.gate_owners.as_ref())
                 .is_some_and(|(layout, owners)| {
-                    if self.tracks_warm_moves() {
+                    if self.tracks_warm_changes() {
                         !doc.live_mixer_routing_gates(layout)
                             .is_ok_and(|proposal| owners.matches_warm_placement(&proposal))
                     } else {
@@ -1533,11 +1534,11 @@ impl Queue {
                         || !c.retain_effect() && rack.as_ref() != Some(c.effect()))
             })
         });
-        let delay_move = layout.startup_warm_transfer().is_some()
+        let delay_change = layout.startup_warm_transfer().is_some()
             && candidate.as_ref().is_ok_and(|c| {
                 !c.gates_only() && !owners.as_ref().is_some_and(|o| o.matches_warm_placement(c))
             });
-        let insert_change = cold_change || gain_change || delay_move;
+        let insert_change = cold_change || gain_change || delay_change;
         let mut deferred_inserts = false;
         if block_open && layout.is_dynamic() {
             if owners.as_ref().and_then(|o| o.warm_placement()).is_some()
@@ -1749,6 +1750,14 @@ impl Queue {
             // confirmed graph. Never install the placeholder as a receipt.
             if gates_only {
                 return Ok(applied);
+            }
+            // A pure route can be a no-op. Changing a saved delay's lifetime
+            // or site needs a matching processor publication, even when all
+            // Sends, strip outputs and gates remain identical.
+            if delay_change && applied.is_none_or(|receipt| receipt.retained_rack) {
+                return Err(DeliveryError::Rejected(
+                    "The saved delay stayed on its previously confirmed path.".into(),
+                ));
             }
             let mut state = self.desired().map_err(delivery_failure)?;
             // A mute under Solo can be a confirmed no-op on the wire.

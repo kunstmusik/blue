@@ -1903,6 +1903,9 @@ fn emit_startup_send_gates(output: &mut String, graph: &LiveMixerRoutingGraph) {
 enum TapProcessors<'a> {
     SendsOnly,
     Warm(Option<&'a str>),
+    // A retired startup delay can still be fading when Undo installs a
+    // fresh cold processor on the same site. Both run in native row order.
+    SavedDelay,
     Cold,
 }
 
@@ -1924,12 +1927,15 @@ fn emit_route_tap(
         kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain blueMixerRouteChainEntry kBlueSite, kBlueIndex",
         tap.slot()
     ).unwrap();
-    if let TapProcessors::Warm(writer) = processors {
+    if matches!(
+        processors,
+        TapProcessors::Warm(_) | TapProcessors::SavedDelay
+    ) {
         writeln!(
             output,
             "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 1 || kBlueMode == 2) && kBlueWarmCount == 0 then"
         ).unwrap();
-        if let Some(channel) = writer {
+        if let TapProcessors::Warm(Some(channel)) = processors {
             writeln!(
                 output,
                 "aMixWet1 = {bus}_0 * {channel}\naMixWet2 = {bus}_1 * {channel}"
@@ -1974,7 +1980,7 @@ fn emit_route_tap(
         writeln!(output, "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate)").unwrap();
     }
     output.push_str("endif\n");
-    if processors == TapProcessors::Cold {
+    if matches!(processors, TapProcessors::Cold | TapProcessors::SavedDelay) {
         // Native validates token uniqueness. Preserve the row order while
         // skipping drained tails and latching failures across every tap.
         writeln!(
@@ -2126,7 +2132,7 @@ fn startup_csd(
         .unwrap();
     }
 
-    if cold {
+    if cold || saved_delay {
         super::emit_cold_opcode(&mut output);
     }
     output.push_str(header);
@@ -2204,7 +2210,12 @@ fn startup_csd(
             // Replace both static Send spans. Preserve the stock fader
             // between them and the output gate and meters after Post.
             if dynamic {
-                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, processors);
+                let pre = if saved_delay && slot == mixer.sources.len() {
+                    TapProcessors::SavedDelay
+                } else {
+                    processors
+                };
+                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, pre);
             } else {
                 emit_sends(&mut output, graph, slot, MixerTap::Pre, bus)?;
             }

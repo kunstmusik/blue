@@ -1418,6 +1418,11 @@ its destination unchanged during the move. Undo returns the delay
 to its previous position. If Blue defers a move, undo it before
 trying again.
 
+You can remove the enabled delay at its original Subchannel Pre
+position. Once that removal has reached the engine, Undo restores the
+effect with an empty delay line. To keep the queued audio, bypass the
+effect instead. Keep the original Send and Subchannel in place.
+
 A delay outside that format can still run in the compiled Mixer, with route changes
 waiting for the next Play.
 

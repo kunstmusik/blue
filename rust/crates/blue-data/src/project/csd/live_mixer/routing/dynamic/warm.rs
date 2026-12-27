@@ -52,7 +52,7 @@ impl LiveMixerRoutingOwners {
             && candidate
                 .dynamic
                 .as_ref()
-                .is_some_and(|p| p.warm == self.confirmed.warm)
+                .is_some_and(|p| self.confirmed.matches_warm(p))
     }
 }
 
@@ -108,7 +108,7 @@ impl Startup {
                 {
                     return false;
                 }
-                if !mixer.master.chains[MixerTap::Post.slot()].is_empty() && site != &saved.site {
+                if mixer.subs[0].chains[MixerTap::Pre.slot()].is_empty() && site != &saved.site {
                     return false;
                 }
                 retained = true;
@@ -149,6 +149,16 @@ impl Startup {
                 mixer.master.chains[MixerTap::Post.slot()].as_slice(),
             ) {
                 ([entry], []) => (home, MixerTap::Pre, entry),
+                ([], [])
+                    if mixer.subs.len() == 1
+                        && matches!(
+                            doc.resolve_mixer_entry(&initial.key),
+                            Err(crate::project::EditError::MissingMixerEntryTarget)
+                        )
+                        && delay::independent_sources(project) =>
+                {
+                    return Ok(None);
+                }
                 ([], [entry]) if mixer.subs.len() == 1 => {
                     (MixerChannelSlot::Master, MixerTap::Post, entry)
                 }
@@ -166,6 +176,7 @@ impl Startup {
                 before: 0,
             };
             if (slot == MixerChannelSlot::Master && !fx.enabled)
+                || self.delay_code.as_deref() != Some(fx.code.as_str())
                 || doc.mixer_entry_id(*key) != initial.key
                 || !delay::independent_sources(project)
                 || LiveMixerDelay::qualify_shared(project, fx).as_ref() != initial.stateful.as_ref()
@@ -262,5 +273,84 @@ impl LiveMixerRoutingStartup {
             .iter()
             .position(|key| *key == placement.strip)?;
         Some((ordinal * 2 + placement.tap.slot(), placement.before))
+    }
+}
+
+// The site remains reserved while empty. Undo restores the authored key,
+// but after a confirmed retirement only a new native instance can use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SavedDelay {
+    Original,
+    Absent,
+    Restored,
+}
+
+impl Confirmed {
+    pub(super) fn matches_warm(&self, projection: &Projection) -> bool {
+        self.warm == projection.warm
+            && (self.delay == Some(SavedDelay::Absent)) == projection.delay_absent
+    }
+}
+
+impl LiveMixerRoutingOwners {
+    /// Presence in the acknowledged rack, independent of the reserved site.
+    pub fn saved_delay_present(&self) -> Option<bool> {
+        self.confirmed
+            .delay
+            .map(|state| state != SavedDelay::Absent)
+    }
+
+    /// A restored entry owns fresh storage, never the compiled token.
+    pub fn saved_delay_restored(&self) -> bool {
+        self.confirmed.delay == Some(SavedDelay::Restored)
+    }
+
+    pub(super) fn resolve_saved_delay(
+        &self,
+        candidate: &LiveMixerRoutingCandidate,
+        projection: &Projection,
+        graph: &LiveMixerRoutingGraph,
+    ) -> Result<Option<SavedDelay>, CompileError> {
+        let Some(current) = self.confirmed.delay else {
+            return Ok(None);
+        };
+        let refusal = || error("Apply the saved delay change separately on its original path.");
+        let changed = !self.confirmed.matches_warm(projection);
+        if changed
+            && (!self.matches_routed_graph(self.confirmed.graph.clone(), graph)
+                || self.confirmed.switches != projection.switches
+                || candidate.retain_effect)
+        {
+            return Err(refusal());
+        }
+        let next = if projection.delay_absent {
+            SavedDelay::Absent
+        } else if current == SavedDelay::Absent {
+            SavedDelay::Restored
+        } else {
+            current
+        };
+        if next != SavedDelay::Original {
+            // No removal from Master, no additional send or retarget, and
+            // no move of a freshly installed processor in this profile.
+            let [send] = projection.bindings.as_slice() else {
+                return Err(refusal());
+            };
+            if self.confirmed.warm != projection.warm
+                || graph.strips.len() != self.startup.0.len()
+                || self.startup_sites.get(&send.parameter_id) != Some(&send.site)
+                || candidate.retain_effect
+            {
+                return Err(refusal());
+            }
+        }
+        if changed || next != SavedDelay::Original {
+            match (next, candidate.effect.processors.as_slice()) {
+                (SavedDelay::Absent, []) => {}
+                (SavedDelay::Original | SavedDelay::Restored, [p]) if p.enabled => {}
+                _ => return Err(refusal()),
+            }
+        }
+        Ok(Some(next))
     }
 }

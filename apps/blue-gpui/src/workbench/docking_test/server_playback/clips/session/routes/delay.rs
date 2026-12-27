@@ -2,6 +2,7 @@
 //! qualified shared routing companion, must match until the Send moves.
 mod movement;
 mod parallel;
+mod retirement;
 use super::*;
 fn saved_delay(routed: bool) -> String {
     // A single attack rises well above the settled right channel even during

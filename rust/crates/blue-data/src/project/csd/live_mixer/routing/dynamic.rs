@@ -45,6 +45,7 @@ pub(super) fn qualify(
 pub(super) struct Startup {
     cold: bool,
     gain_channel: Option<String>,
+    delay_code: Option<String>,
     pub(super) panning: bool,
     warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
@@ -97,6 +98,15 @@ impl Startup {
         }
         Ok(Self {
             cold,
+            delay_code: if delay {
+                let [Entry::Effect(fx)] = mixer.subs[0].chains[MixerTap::Pre.slot()].as_slice()
+                else {
+                    return Err(error("Missing saved delay."));
+                };
+                Some(fx.code.clone())
+            } else {
+                None
+            },
             gain_channel: plan.guarded_gain.as_ref().map(|gain| gain.channel.clone()),
             panning: mixer.panning,
             warm: if delay {
@@ -137,17 +147,24 @@ impl Startup {
         // A warm pass always has a confirmed site. An unqualified rack
         // leaves the proposed site unknown, so with_gates can only tighten
         // existing paths. Never publish the speculative graph or rack here.
+        let mut delay_absent = false;
         let warm = self.warm.and_then(|home| {
             // A valid ordinary Master rack may include cold insertions or
             // retirements. Preserve that path when the graph qualifies.
             if let Ok(candidate) = self.candidate(startup, doc, project) {
-                return candidate.dynamic?.warm;
+                let proposal = candidate.dynamic?;
+                delay_absent = proposal.delay_absent;
+                return proposal.warm;
             }
             // Unrelated edits (e.g. an assignment toggle) can invalidate
             // the graph. Prove just the retained owner and its logical site,
             // still compared with the receipt before any gate can open.
             if let Some((placement, _)) = self.processor(startup, doc, project).ok()? {
                 return Some(placement);
+            }
+            if self.saved_delay() {
+                delay_absent = true;
+                return Some(home);
             }
             let strips = &startup.strips;
             let rack = doc.qualified_post_chain(project, strips.private_gain.as_ref()).ok()?;
@@ -163,6 +180,7 @@ impl Startup {
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
                 warm,
+                delay_absent,
                 // Unknown or pending processors may close, never open,
                 // gates on the acknowledged graph.
                 cold: if self.cold {
@@ -423,6 +441,7 @@ impl Startup {
             dynamic: Some(Box::new(Projection {
                 keys,
                 cold,
+                delay_absent: self.saved_delay() && processor.is_none(),
                 warm: processor.map(|(placement, _)| placement).or(self.warm),
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
@@ -486,6 +505,7 @@ enum GatePolicy {
 
 #[derive(Clone, Debug)]
 pub(super) struct Projection {
+    delay_absent: bool,
     cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
     keys: Keys,
@@ -713,7 +733,6 @@ fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMi
 /// replaces this value, after native status confirms the exact candidate.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingOwners {
-    saved_delay: bool,
     cold_sites: Arc<[(String, usize, usize)]>,
     binding: LiveMixerRoutingBinding,
     startup: Arc<(Bank, Bank)>,
@@ -876,7 +895,6 @@ impl LiveMixerRoutingStartup {
             Arc::default()
         };
         Some(LiveMixerRoutingOwners {
-            saved_delay: profile.saved_delay(),
             cold_sites: Arc::default(),
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
@@ -890,6 +908,7 @@ impl LiveMixerRoutingStartup {
             confirmed: Arc::new(Confirmed {
                 cold: profile.cold.then(cold::Image::default),
                 warm: profile.warm,
+                delay: profile.saved_delay().then_some(warm::SavedDelay::Original),
                 graph: self.graph.clone(),
                 switches: profile.switches.clone(),
             }),
@@ -904,6 +923,7 @@ impl LiveMixerRoutingStartup {
 /// produce identical gates. Neither a preview nor a proposal changes this.
 #[derive(Clone, Debug)]
 struct Confirmed {
+    delay: Option<warm::SavedDelay>,
     cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
@@ -935,6 +955,7 @@ impl LiveMixerRoutingOwners {
         Arc::ptr_eq(&self.binding.0, &other.binding.0)
             && self.confirmed.switches == other.confirmed.switches
             && self.confirmed.warm == other.confirmed.warm
+            && self.confirmed.delay == other.confirmed.delay
     }
 
     /// Controls backed by this receipt, including automated lanes. A gate-only
@@ -1180,7 +1201,7 @@ impl Confirmed {
         let mut enabled = enabled.into_iter();
         // A rejected transfer must never be acknowledged via a gate-only
         // edit. Still allow a safety mute on the original signal path.
-        let pending_move = self.warm != projection.warm || self.cold != projection.cold;
+        let pending_move = !self.matches_warm(projection) || self.cold != projection.cold;
         let mut tightened = false;
         let mut update = |gate: &mut f64| -> Result<(), CompileError> {
             let value = f64::from(
@@ -1233,6 +1254,14 @@ impl LiveMixerRoutingCandidate {
 
     pub fn is_dynamic(&self) -> bool {
         self.dynamic.is_some()
+    }
+
+    /// A resolved delivery copy cannot be submitted again. The host checks
+    /// this before attributing a refusal to a new project edit.
+    pub fn dynamic_routes_resolved(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|projection| projection.resolved)
     }
 
     /// Resolve exactly once, on a delivery copy. Keep both the candidate and
@@ -1326,19 +1355,7 @@ impl LiveMixerRoutingCandidate {
         if !graph.valid_dynamic_layout() {
             return Err(error("Invalid physical Mixer routing layout."));
         }
-        // A saved delay transfer is one edit against the last receipt.
-        // In particular, do not combine it with a gate, bypass or path edit.
-        if owners.saved_delay
-            && projection.warm != owners.confirmed.warm
-            && (!owners.matches_routed_graph(owners.confirmed.graph.clone(), &graph)
-                || owners.confirmed.switches != projection.switches
-                || self.retain_effect
-                || !matches!(self.effect.processors.as_slice(), [p] if p.enabled))
-        {
-            return Err(error(
-                "Apply the saved delay move separately from other Mixer changes.",
-            ));
-        }
+        let delay = owners.resolve_saved_delay(self, projection, &graph)?;
         owners.check_removal(&strips, &graph, projection)?;
         let cold_sites = if let Some(image) = &projection.cold {
             image.resolve(&strips, owners)?
@@ -1371,6 +1388,7 @@ impl LiveMixerRoutingCandidate {
         let confirmed = Arc::new(Confirmed {
             cold: projection.cold.clone(),
             warm: projection.warm,
+            delay,
             graph: graph.clone(),
             switches: projection.switches.clone(),
         });
@@ -1378,7 +1396,6 @@ impl LiveMixerRoutingCandidate {
         self.graph = graph;
         self.dynamic.as_mut().unwrap().resolved = true;
         Ok(LiveMixerRoutingOwners {
-            saved_delay: owners.saved_delay,
             cold_sites,
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),
