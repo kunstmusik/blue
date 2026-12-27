@@ -60,6 +60,7 @@ impl Site {
 #[derive(Clone)]
 pub(super) struct Change {
     pub(super) epoch: u64,
+    shared: bool,
     revision: u32,
     target: DynamicMixerTarget,
     site: Site,
@@ -277,7 +278,7 @@ impl Live {
             let lanes = &desired.dynamic_lanes;
             if desired.epoch != self.epoch
                 || lanes.topology_pending
-                || desired.shared_routes.is_some()
+                || desired.shared_routes.is_some() != self.live_input
                 || !matches!(desired.mixer, Mailbox::Active(_))
             {
                 return Ok(None);
@@ -337,6 +338,7 @@ impl Live {
         };
         Ok(Some(Change {
             epoch: self.epoch,
+            shared: self.live_input,
             revision: doc.revision(),
             target,
             topology,
@@ -395,6 +397,7 @@ impl Delivery {
             !self.failed_dynamic_releases.contains(id)
                 && self.confirmed_dynamic.get(id).is_some_and(|last| {
                     last.epoch == change.epoch
+                        && last.shared == change.shared
                         && Arc::ptr_eq(&last.topology, &change.topology)
                         && last.target == change.target
                         && last.site == change.site
@@ -408,11 +411,11 @@ impl Delivery {
         let lanes = &desired.dynamic_lanes;
         let restored = same
             && matches!(desired.mixer, Mailbox::Active(_))
-            && desired.shared_routes.is_none()
             && desired.pending_switch.is_none()
             && !lanes.awaiting_gate
             && changes.iter().all(|change| {
-                lanes.known.contains(&change.target)
+                desired.shared_routes.is_some() == change.shared
+                    && lanes.known.contains(&change.target)
                     && Arc::ptr_eq(&change.topology, &lanes.topology)
                     && lanes.owns(&change.target, &change.site).ok()
                         == Some(change.definition.is_some())
@@ -421,8 +424,13 @@ impl Delivery {
             self.deferred.retain(|g| !g.is_subset(&ids));
         } else {
             super::automation::fence(&mut self.deferred, ids);
+            let when = if changes[0].shared {
+                super::SHARED_DEFERRED
+            } else {
+                "The lines are saved and heard together on the next Play."
+            };
             desired.notice = Some(format!(
-                "Mixer automation at revision {} was deferred. The lines are saved and heard together on the next Play.",
+                "Mixer automation at revision {} was deferred. {when}",
                 changes[0].revision
             ));
         }
@@ -473,6 +481,7 @@ impl Delivery {
             }
             (
                 matches!(desired.mixer, Mailbox::Active(_))
+                    && desired.shared_routes.is_some() == change.shared
                     && !desired.dynamic_lanes.awaiting_gate
                     && Arc::ptr_eq(&desired.dynamic_lanes.topology, &change.topology)
                     && desired.dynamic_lanes.known.contains(target),
@@ -534,8 +543,13 @@ impl Delivery {
                 DynamicMixerKind::Level => "Subchannel level",
                 DynamicMixerKind::Pan => "Subchannel Balance",
             };
+            let when = if change.shared {
+                super::SHARED_DEFERRED
+            } else {
+                "It is saved and is heard on the next Play."
+            };
             desired.notice = Some(format!(
-                "{control} automation at revision {revision} was deferred. It is saved and is heard on the next Play. {error}"
+                "{control} automation at revision {revision} was deferred. {when} {error}"
             ));
         } else {
             self.failed_dynamic_releases.remove(id);
@@ -565,6 +579,7 @@ mod tests {
     fn change(lanes: &Lanes, revision: u32, assign: bool) -> Change {
         Change {
             epoch: 0,
+            shared: false,
             revision,
             needs_owner: false,
             topology: lanes.topology.clone(),

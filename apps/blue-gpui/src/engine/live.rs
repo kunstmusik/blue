@@ -44,6 +44,7 @@ type RoutedValues = BTreeMap<u16, f64>;
 /// Drains without a successful restore before a refused one is abandoned.
 const RESTORE_LIMIT: u8 = 8;
 
+const SHARED_DEFERRED: &str = "The edit remains in the project. To retry, stop playback, turn Project Audio off and restart playback. Some automation may require ordinary Score playback.";
 const DEFERRED: &str = "Some edits cannot be applied live. They will be heard on the next Play.";
 pub(super) const ORCHESTRA_PENDING: &str = "The instrument was edited in the project. The running pass keeps its current source until Apply to Audio or the next Play.";
 const UNCONFIRMED: &str = "The change was sent to the running pass. If the engine cannot take it, it is heard on the next Play.";
@@ -463,7 +464,7 @@ impl Live {
                 // Removing it must not silently install the refused edit.
                 desired.fence_unresolved_inserts(doc);
             }
-            self.defer(doc, reason);
+            self.defer(doc, kind, reason);
         }
         let Ok(mut desired) = self.queue.desired() else {
             return false;
@@ -499,7 +500,8 @@ impl Live {
         }
         // Undone back to what was compiled, nothing waits any more.
         // Some deferred notices go on to give their reason.
-        let deferred = |notice: &str| notice.starts_with(DEFERRED);
+        let deferred =
+            |notice: &str| notice.starts_with(DEFERRED) || notice.starts_with(SHARED_DEFERRED);
         if desired.notice.as_deref().is_some_and(deferred) && self.plan.compiled_from(doc) {
             desired.notice = None;
         }
@@ -530,7 +532,7 @@ impl Live {
 
     /// Advance the document fence past an edit that has no write. Nothing is
     /// marked as handed over, so the next commit offers it again.
-    fn defer(&mut self, doc: &ProjectDocument, reason: &str) {
+    fn defer(&mut self, doc: &ProjectDocument, kind: LiveEdit, reason: &str) {
         if doc.document_id() != self.plan.document {
             return;
         }
@@ -544,10 +546,15 @@ impl Live {
         if self.queue.check().is_err() {
             return;
         }
-        let deferred_manual = !self.live_input
-            && next
-                .as_ref()
-                .is_ok_and(|next| self.state.deferred_dynamic_manual_to(next));
+        let deferred_manual = routing.as_ref().is_some_and(|layout| layout.is_dynamic())
+            && matches!(
+                kind,
+                LiveEdit::Manual | LiveEdit::MixerSendAmount | LiveEdit::Mixed { .. }
+            )
+            && match &next {
+                Ok(next) => self.state.deferred_dynamic_manual_to(next),
+                Err(_) => self.state.unprojected_dynamic_manual_to(doc),
+            };
         let state = self.state.at_revision(doc.revision());
         // The notice below covers this edit, so a later one needn't repeat it.
         self.state = Arc::new(match &next {
@@ -569,7 +576,12 @@ impl Live {
             desired.dynamic_controls = None;
             desired.routed_queued = None;
         }
-        desired.notice = Some(format!("{DEFERRED} {reason}"));
+        let message = if desired.shared_routes.is_some() {
+            SHARED_DEFERRED
+        } else {
+            DEFERRED
+        };
+        desired.notice = Some(format!("{message} {reason}"));
     }
 
     fn try_commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
@@ -680,7 +692,9 @@ impl Live {
             .queue
             .projection(self.state.changed_automation_ids(&next))
             .map_err(|e| e.to_string())?;
-        let lane = if dynamic && !self.live_input && kind == LiveEdit::Automation {
+        // installed_controls binds the admitted shared layout to project beats.
+        // This does not admit parallel graph changes in a shared session.
+        let lane = if dynamic && kind == LiveEdit::Automation {
             self.dynamic_automation(&next, &owners, doc)?
         } else {
             None
@@ -741,10 +755,9 @@ impl Live {
                 .filter(|_| !self.held_layout && (structural || dynamic_level))
                 .and_then(|layout| mixer::routes(&self.queue, layout, doc))
         });
-        let deferred_manual = dynamic_level
+        let deferred_manual = dynamic
+            && (dynamic_level || matches!(kind, LiveEdit::Mixed { .. }))
             && routes.is_none()
-            && change.deferred.is_some()
-            && !self.live_input
             && self.state.deferred_dynamic_manual_to(&next);
         let republish = structural || dynamic_level && routes.is_some();
         let switches_changed =
@@ -841,6 +854,14 @@ impl Live {
         // curve or graph was awaiting a receipt. Do not let a later whole
         // route publication silently install that deferred amount.
         if deferred_manual {
+            desired.notice = Some(
+                if self.live_input {
+                    SHARED_DEFERRED
+                } else {
+                    DEFERRED
+                }
+                .into(),
+            );
             desired.dynamic_lanes.defer_manual(doc.revision());
             desired.dynamic_floor = doc.revision();
             desired.dynamic_controls = None;
@@ -3535,7 +3556,7 @@ mod tests {
         };
         let patch = doc.mixer_patch(level);
         doc.submit(ProjectOperation::Mixer(patch)).unwrap();
-        live.defer(&doc, "No write.");
+        live.defer(&doc, LiveEdit::Manual, "No write.");
         let patch = doc.clips_patch(blue_data::project::ClipsEdit::CreateScene {});
         doc.submit(ProjectOperation::Clips(patch)).unwrap();
         live.advance(&doc);

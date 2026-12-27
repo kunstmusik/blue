@@ -1365,6 +1365,14 @@ defers a level change, undo that change or restore the last confirmed levels
 before changing the routes. A group edit affecting several automation lines
 can also require the next Play.
 
+During supported shared Project Audio playback, add the Subchannel and
+Send first. Once they are active, assign automation to the Send amount or
+Subchannel level. A held Clip follows the Score clock through a Score join.
+If the transport is parked, the curve stays at the parked beat. Remove the
+assignment to restore the stored value. This does not enable opening a
+Clips session with existing Score automation. For a project that already
+contains those curves, use ordinary Score playback.
+
 Click the output under a strip to choose a
 Subchannel or Master. A warning marks an unresolved or ambiguous destination.
 Select the intended Subchannel by its current name to repair a legacy spelling.

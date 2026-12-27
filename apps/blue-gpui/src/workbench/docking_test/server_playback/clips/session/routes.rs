@@ -154,3 +154,129 @@ fn held_midi_preview_and_blue_live_follow_the_send_without_retriggering(cx: &mut
     click_transport(cx, "blue-audio");
     next.await_retirement(cx, &fresh);
 }
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn powered_clips_follow_new_send_and_subchannel_automation(cx: &mut TestAppContext) {
+    use blue_data::project::AutomationEdit;
+
+    // The two instrument Tracks cannot own Mixer lanes. Start with an
+    // empty SoundLayer and no preassigned automation or extra signal path.
+    let xml = routed_voices().replace(
+        "</trackLayerGroup>",
+        r#"</trackLayerGroup><soundObject type="blue.soundObject.PolyObject">
+          <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration>
+          <timeBehavior>2</timeBehavior><soundLayer name="Curves"/></soundObject>"#,
+    );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("shared-automation.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    let mut witness = Witness::new(cx, &pcm, &player, true);
+    let lease = cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .input
+            .lease()
+            .unwrap()
+    });
+    let master = 10_f64.powf(-6. / 20.);
+    let mix = |amount: f64, db: f64| {
+        let amplitude = 0.12 * master * (1. + amount * 10_f64.powf(db / 20.));
+        [amplitude, amplitude, 0., 0., 0., 0.]
+    };
+    let mut start = 0;
+    witness.measure(cx, "dry Clips", mix(0., 0.));
+    check_attacks(&pcm, &mut start, 2, master);
+    apply(&shell, cx, |doc| {
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSubchannel {})).into()
+    });
+    witness.measure(cx, "empty Subchannel", mix(0., 0.));
+    apply(&shell, cx, |doc| {
+        let strips = doc.mixer_snapshot().channels;
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSend {
+            channel: strips[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: strips[1].id.clone(),
+        }))
+        .into()
+    });
+    let parallel = mix(1., 0.);
+    witness.measure(cx, "manual Send", parallel);
+
+    let (layer, send, level) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let doc = project.read(cx).history().unwrap().document();
+        let strips = doc.mixer_snapshot().channels;
+        let entry = &strips[0].post[0];
+        let room = &strips[1].id;
+        let layer = doc
+            .automation_snapshot()
+            .layers
+            .into_iter()
+            .find(|l| !l.track)
+            .unwrap();
+        (
+            layer.id,
+            (
+                entry.id.clone(),
+                entry.send.as_ref().unwrap().parameter_id.clone(),
+            ),
+            (
+                room.clone(),
+                doc.mixer_control_parameter_id(room, None)
+                    .unwrap()
+                    .to_owned(),
+            ),
+        )
+    });
+    let automate = |cx: &mut VisualTestContext, edit| {
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Automation(doc.automation_patch(layer.clone(), edit)).into()
+        });
+    };
+
+    // Exercise one assignment at a time. The Send spans the Score join,
+    // then the level changes while the Score advances beneath both Clips.
+    for ((owner, id), value, changed) in [(send, 0.25, mix(0.25, 0.)), (level, -6., mix(1., -6.))] {
+        automate(
+            cx,
+            AutomationEdit::Assign {
+                owner: owner.clone(),
+                id: id.clone(),
+                enable: true,
+            },
+        );
+        witness.measure(cx, "assigned at manual value", parallel);
+        automate(
+            cx,
+            AutomationEdit::MovePoint {
+                owner: owner.clone(),
+                id: id.clone(),
+                index: 0,
+                time: 0.,
+                value,
+            },
+        );
+        witness.measure(cx, &id, changed);
+        if witness.score.is_none() {
+            join(&shell, &player, cx);
+            witness.begin_score(cx);
+            witness.measure(cx, "Score joins held Send", changed);
+        }
+        apply(&shell, cx, |_| Command::Undo);
+        witness.measure(cx, "undo point", parallel);
+        apply(&shell, cx, |_| Command::Redo);
+        witness.measure(cx, "redo point", changed);
+        automate(cx, AutomationEdit::Remove { owner, id });
+        witness.measure(cx, "release to manual", parallel);
+    }
+    check_attacks(&pcm, &mut start, 0, master);
+    click_transport(cx, "blue-audio");
+    witness.await_retirement(cx, &lease);
+}

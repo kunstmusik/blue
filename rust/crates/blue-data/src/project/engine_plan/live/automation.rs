@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::{DynamicRoutes, EngineLiveState, EngineManualValue, LiveControlError};
 use crate::project::{
-    AutomationParameter, DynamicMixerKind, DynamicMixerTarget, PlaybackParameter,
+    AutomationParameter, DynamicMixerKind, DynamicMixerTarget, PlaybackParameter, ProjectDocument,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -164,14 +164,14 @@ impl AutomationProjection {
 /// The parameters both projections hold, by identity.
 fn matched<'a>(
     before: &'a EngineLiveState,
-    after: &'a EngineLiveState,
+    after: &'a [AutomationParameter],
 ) -> impl Iterator<Item = (&'a AutomationParameter, &'a AutomationParameter)> {
     let old: HashMap<_, _> = before
         .parameters
         .iter()
         .map(|p| ((p.owner.as_str(), p.id.as_str()), p))
         .collect();
-    after.parameters.iter().filter_map(move |current| {
+    after.iter().filter_map(move |current| {
         let key = (current.owner.as_str(), current.id.as_str());
         Some((*old.get(&key)?, current))
     })
@@ -187,22 +187,34 @@ pub(super) fn same_lane(before: &AutomationParameter, after: &AutomationParamete
 }
 
 impl EngineLiveState {
-    /// A changed amount in a preview-only route image must not ride a later
-    /// graph publication, even after the last automation owner goes away.
+    /// A preview-only or missing route projection cannot publish a changed
+    /// amount. Compare authored revisions: an earlier graph can still land
+    /// after this edit, so comparing only to the last receipt is insufficient.
     pub fn deferred_dynamic_manual_to(&self, after: &Self) -> bool {
-        after.dynamic_routes.preview_only()
-            && matched(self, after).any(|(old, p)| {
-                old.manual.unwrap_or(old.fixed) != p.manual.unwrap_or(p.fixed)
-                    && (after.routed_levels.get(&p.owner) == Some(&p.id)
-                        || after
-                            .routed_pans
-                            .get(&p.owner)
-                            .is_some_and(|ids| ids.contains(&p.id))
-                        || after
-                            .routed_sends
-                            .as_ref()
-                            .is_some_and(|sends| sends.contains(&p.owner)))
-            })
+        (after.dynamic_routes.preview_only() || matches!(after.dynamic_routes, DynamicRoutes::None))
+            && self.changed_route_amount(&after.parameters, &after.automation)
+    }
+
+    /// Only for a rejected routing edit with no usable successor projection.
+    /// Preserve pending route identities even when a sibling invalidated the plan.
+    pub fn unprojected_dynamic_manual_to(&self, doc: &ProjectDocument) -> bool {
+        self.changed_route_amount(&doc.automation_parameters(), &self.automation)
+    }
+
+    fn changed_route_amount(
+        &self,
+        parameters: &[AutomationParameter],
+        bindings: &AutomationProjection,
+    ) -> bool {
+        // Strip faders and Sends have independent manual values. Effect
+        // parameters do not. Startup strip faders retain compiled writers,
+        // while all Sends travel in the routing image after admission.
+        matched(self, parameters).any(|(old, current)| {
+            current.kind == "mixer"
+                && current.manual.is_some()
+                && old.manual != current.manual
+                && (current.mixer_entry_index.is_some() || bindings.binding(current).is_none())
+        })
     }
 
     /// Include every touched owner even if another member of the same
@@ -212,7 +224,7 @@ impl EngineLiveState {
         after: &Self,
     ) -> Result<std::collections::BTreeSet<String>, LiveControlError> {
         self.check_successor(after)?;
-        Ok(matched(self, after)
+        Ok(matched(self, &after.parameters)
             .filter(|(a, b)| !same_lane(a, b))
             .map(|(_, b)| b.id.clone())
             .collect())
@@ -478,7 +490,7 @@ impl EngineLiveState {
     ) -> Result<Vec<EngineAutomationValue>, LiveControlError> {
         self.check_successor(after)?;
         let mut proposals = Vec::new();
-        for (before, current) in matched(self, after) {
+        for (before, current) in matched(self, &after.parameters) {
             if before == current {
                 continue;
             }

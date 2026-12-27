@@ -1,5 +1,6 @@
 //! Exercise the same history classification as the Score editor. Only the
 //! final engine receipt is simulated, using the actual resolved route.
+mod shared;
 use super::*;
 use crate::{
     engine::live::{Delivery, Write},

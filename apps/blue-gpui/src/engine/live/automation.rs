@@ -78,12 +78,15 @@ impl Delivery {
             Err(reason) => {
                 fence(&mut self.deferred, owners);
                 // The next Play would refuse such a curve as well.
-                let when = if reason.starts_with(LiveControlError::UNPLAYABLE) {
+                let mut desired = queue.desired()?;
+                let when = if desired.shared_routes.is_some() {
+                    super::SHARED_DEFERRED
+                } else if reason.starts_with(LiveControlError::UNPLAYABLE) {
                     "It is saved."
                 } else {
                     "It is saved and is heard on the next Play."
                 };
-                queue.desired()?.notice = Some(format!(
+                desired.notice = Some(format!(
                     "Automation edit at revision {revision} was deferred. {when} {reason}"
                 ));
             }

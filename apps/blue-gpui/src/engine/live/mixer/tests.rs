@@ -880,7 +880,11 @@ fn check_deferred_pre_send(xml: &str, index: usize) {
         index: 0,
     });
     let moved = doc.submit(ProjectOperation::Mixer(op)).unwrap().unwrap();
-    player.live.as_mut().unwrap().defer(&doc, "queue saturated");
+    player
+        .live
+        .as_mut()
+        .unwrap()
+        .defer(&doc, LiveEdit::MixerRouting, "queue saturated");
     assert!(!held.update(target(pre)));
     assert_eq!(drain(), [(token, layout.graph.sends[index].amount)]);
     assert!(
@@ -914,7 +918,7 @@ fn check_deferred_pre_send(xml: &str, index: usize) {
         .live
         .as_mut()
         .unwrap()
-        .defer(&doc, "queue still saturated");
+        .defer(&doc, LiveEdit::MixerRouting, "queue still saturated");
     let restored = player
         .preview(&plan.document, doc.revision(), target(pre))
         .unwrap();
