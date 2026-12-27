@@ -11,6 +11,7 @@ import {
   type AutomationRangePreview,
   type BlueLiveBatch,
   type BlueLivePatch,
+  type BlueLivePianoRollPatch,
   type BlueX7Edit,
   type BsbEdit,
   type BsbInterface,
@@ -151,6 +152,22 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error Replacing an occupied Live cell requires its captured identity.
         edit: { kind: 'createSoundObject', slot, objectType: 'pianoRoll' },
       });
+      const liveRoll = project.blueLivePianoRoll(slot, 'cell');
+      const liveRollChange: BlueLivePianoRollPatch = {
+        document: live.document,
+        revision: live.revision,
+        slot,
+        target: 'cell',
+        op: { type: 'setSnap', enabled: liveRoll.snapEnabled, value: liveRoll.snapValue },
+      };
+      const changedLiveRoll: boolean = project.applyBlueLivePianoRoll(liveRollChange);
+      void changedLiveRoll;
+      // @ts-expect-error A Blue Live address needs the object ID as well as the slot.
+      project.applyBlueLivePianoRoll({ document, revision, slot, op: liveRollChange.op });
+      // @ts-expect-error Placed rolls cannot accept Blue Live patches.
+      project.applyPianoRoll(liveRollChange);
+      // @ts-expect-error A Blue Live cell is not a Clips bin.
+      project.applyClipsPianoRoll(liveRollChange);
       const liveBatch: BlueLiveBatch = project.prepareBlueLiveTrigger({ kind: 'enabled' });
       void [changedLive, liveBatch];
       // @ts-expect-error Selection is by a persistent Live object ID.

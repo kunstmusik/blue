@@ -493,6 +493,7 @@ impl IdentityIndex {
         if let Some(clips) = &mut project.clips {
             clips.allocate_note_keys(&index)?;
         }
+        project.live.allocate_note_keys(&index)?;
         index.debug_validate(project);
         Ok(index)
     }
@@ -1050,6 +1051,7 @@ impl IdentityIndex {
         if let Some(clips) = &project.clips {
             clips.validate_note_keys(&mut seen);
         }
+        project.live.validate_note_keys(&mut seen);
         let frontier = self.next.load(Ordering::Relaxed);
         assert!(seen.iter().all(|id| id.0 < frontier));
     }

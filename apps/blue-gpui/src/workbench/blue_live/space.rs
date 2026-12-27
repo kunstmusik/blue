@@ -4,7 +4,7 @@ use gpui_kit::component::{
     Disableable,
     menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 pub(super) struct Grid {
     pub(super) offset: Point<Pixels>,
@@ -82,19 +82,26 @@ impl BlueLive {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        // Let the whole Live Space scroll when wrapped controls or the
+        // inline text editor would otherwise squeeze the cell grid to zero.
         div()
+            .id("blue-live-space")
+            .debug_selector(|| "blue-live-space".into())
             .flex()
             .flex_col()
             .size_full()
             .min_h_0()
             .min_w_0()
+            .overflow_scroll()
             .child(self.toolbar(view, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_h_0()
-                    .min_w_0()
+                    .min_h(unit(104.))
+                    // Saved Sets and one complete grid column, including
+                    // its row labels. More columns scroll inside the grid.
+                    .min_w(unit(140. + 116.))
                     .child(self.sets(view, scope, cx))
                     .child(self.grid(view, scope, window, cx)),
             )
@@ -390,7 +397,10 @@ impl BlueLive {
         let enabled = cell.is_some_and(|cell| cell.enabled);
         let scope = scope.clone();
         let mouse_scope = scope.clone();
-        let context_scope = scope.clone();
+        let context_scope = Rc::new(Cell::new(None));
+        let selected_scope = context_scope.clone();
+        let left = cx.weak_entity();
+        let right = cx.weak_entity();
         let toggle = cell.map(|cell| BlueLiveEdit::SetEnabled {
             id: cell.id.clone(),
             enabled: !enabled,
@@ -428,40 +438,63 @@ impl BlueLive {
             .justify_center()
             .px(unit(4.))
             .child(div().truncate().child(title))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    this.select(&mouse_scope, right_target.clone(), window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if this.select(&scope, target.clone(), window, cx) && event.click_count() == 2 {
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                selected_scope.set(None);
+                if let Some(panel) = right.upgrade()
+                    && Self::select(&panel, &mouse_scope, &right_target, window, cx)
+                    && let Some(doc) = document(&panel.read(cx).project, cx)
+                {
+                    // Kit defers the builder. Accept only the revision reached
+                    // by this press, keeping the original frame and document.
+                    let mut settled = mouse_scope.clone();
+                    settled.revision = doc.revision();
+                    if panel.read(cx).current(&settled, window, cx) {
+                        if settled.revision != mouse_scope.revision {
+                            panel.update(cx, |live, cx| live.refresh_project(cx));
+                        }
+                        selected_scope.set(Some(settled));
+                    }
+                }
+            })
+            .on_click(move |event: &ClickEvent, window, cx| {
+                let Some(panel) = left.upgrade() else { return };
+                if Self::select(&panel, &scope, &target, window, cx) && event.click_count() == 2 {
                     let edit = match (&target, &toggle) {
                         (Target::Empty(slot), _) => Some(BlueLiveEdit::Create { slot: *slot }),
                         (_, edit) => edit.clone(),
                     };
                     if let Some(edit) = edit {
-                        this.apply(&scope, edit, window, cx);
+                        panel.update(cx, |this, cx| this.apply(&scope, edit, window, cx));
                     }
                 }
-            }))
+            })
             .context_menu(move |menu, window, cx| {
-                let Some(panel) = weak.upgrade() else {
+                let (Some(panel), Some(context_scope)) = (weak.upgrade(), context_scope.take())
+                else {
                     return menu;
                 };
                 let cells = {
                     let panel = panel.read(cx);
-                    if !panel.current(&context_scope, window, cx) {
+                    if panel.target.as_ref() != Some(&menu_target)
+                        || !panel.current(&context_scope, window, cx)
+                    {
                         return menu;
                     }
                     let Some(view) = &panel.projection else {
                         return menu;
                     };
+                    let expected = match &menu_target {
+                        Target::Cell(id) => Some(id),
+                        Target::Empty(_) => None,
+                    };
+                    if view.cell(&slot).map(|cell| &cell.id) != expected {
+                        return menu;
+                    }
                     panel.cell_menu(view, slot, cx)
                 };
                 cells.render(
                     menu,
-                    context_scope.clone(),
+                    context_scope,
                     menu_target.clone(),
                     weak.clone(),
                     window,
@@ -470,29 +503,58 @@ impl BlueLive {
             })
     }
 
+    // Selection belongs to Live Space. Opening the editor is explicit so
+    // choosing a trigger never hides the grid, cancels Repeat or steals keys.
+    // Settle outside the panel update: publication checks Live drafts too.
     fn select(
-        &mut self,
+        panel: &Entity<Self>,
         scope: &Scope,
-        target: Target,
+        target: &Target,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> bool {
-        if !self.current(scope, window, cx) {
+        let live = panel.read(cx);
+        if !live.current(scope, window, cx) || live.project.read(cx).prompt_active() {
             return false;
         }
-        if self.target.as_ref() != Some(&target) {
-            if self.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
-                self.report(
+        let switching = live.target.as_ref() != Some(target);
+        if switching && live.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
+            panel.update(cx, |live, cx| {
+                live.report(
                     "Apply or revert the current Live source before selecting another cell.",
                     cx,
-                );
+                )
+            });
+            return false;
+        }
+        let project = live.project.clone();
+        if let Some((_, id)) = project.read(cx).inspected_live_roll() {
+            // Even a press on the current cell moves focus. Settle before
+            // capturing a menu revision so deferred blur cannot stale it.
+            let same_roll = matches!(target, Target::Cell(next) if next == id);
+            let Some(owner) = live.owner.upgrade() else {
+                return false;
+            };
+            if !owner.update(cx, |shell, cx| shell.settle_score_editor(window, cx)) {
                 return false;
             }
-            self.score = None;
+            if !same_roll {
+                project.update(cx, |editor, cx| {
+                    editor.accept_selection(&crate::project::Target::Scores(Vec::new()), window, cx)
+                });
+                if project.read(cx).inspected_live_roll().is_some() {
+                    return false;
+                }
+            }
         }
-        self.target = Some(target);
-        self.focus.focus(window, cx);
-        cx.notify();
+        panel.update(cx, |live, cx| {
+            if switching {
+                live.score = None;
+            }
+            live.target = Some(target.clone());
+            live.focus.focus(window, cx);
+            cx.notify();
+        });
         true
     }
 
@@ -566,6 +628,14 @@ impl BlueLive {
         if let Some(cell) = cell {
             let label = if cell.enabled { "Disable" } else { "Enable" };
             let mut editor = Vec::new();
+            if piano_roll_cell(cell) {
+                // Keep the editor next to Add, before the structural commands
+                // that extend below the initial menu viewport at high zoom.
+                groups[0].insert(
+                    0,
+                    ("Edit Piano Roll", Some(Action::EditScore(cell.id.clone()))),
+                );
+            }
             if cell.score_text.is_some() {
                 editor.push((
                     "Edit GenericScore",

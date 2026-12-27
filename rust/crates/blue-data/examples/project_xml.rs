@@ -124,6 +124,14 @@ struct Case {
 struct BlueLiveCase {
     selected_id: String,
     edits: Vec<blue_data::project::BlueLiveEdit>,
+    roll_move: Option<LiveRollMove>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveRollMove {
+    slot: blue_data::project::BlueLiveSlot,
+    op: PianoRollEdit,
 }
 
 #[derive(Deserialize)]
@@ -1719,6 +1727,25 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             })
         };
         let before = state(doc);
+        if let Some(LiveRollMove { slot, op }) = blue_live.roll_move {
+            let target = &blue_live.selected_id;
+            let original = doc.project().unwrap().save_xml();
+            let roll = |doc: &ProjectDocument| doc.blue_live_piano_roll(&slot, target).unwrap();
+            assert_eq!(roll(doc).notes[0].start, 0.5);
+            let patch = doc.blue_live_piano_roll_patch(slot, target.clone(), op);
+            let change = doc
+                .submit(ProjectOperation::BlueLivePianoRoll(patch))
+                .unwrap()
+                .unwrap();
+            assert_eq!(change.kind, ChangeKind::BlueLive);
+            assert_eq!(roll(doc).notes[0].start, 1.);
+            let edited = state(doc);
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(state(doc), before);
+            assert_eq!(doc.project().unwrap().save_xml(), original);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(state(doc), edited);
+        }
         for edit in blue_live.edits {
             let patch = doc.blue_live_patch(edit);
             assert!(

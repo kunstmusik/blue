@@ -897,6 +897,84 @@ test(
 );
 
 test(
+  'Blue Live PianoRoll edits cannot redirect, enable or overwrite a sibling cell',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../fixtures/blue-live-piano-roll.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'live.blue', 'live').ok);
+    const { document, revision, cells } = doc.blueLive();
+    const { slot, id: target, enabled } = cells.find((cell) => cell.id === 'two');
+    const other = cells.find((cell) => cell.id === 'one').slot;
+    assert.equal(enabled, false);
+    const sibling = () => doc.blueLivePianoRoll(other, 'one').notes;
+    const roll = () => doc.blueLivePianoRoll(slot, target);
+    const selected = () => doc.prepareBlueLiveTrigger({ kind: 'selected', id: target });
+    const batch = () => doc.prepareBlueLiveTrigger({ kind: 'enabled' }).notes;
+    const before = { xml: doc.saveXml(), sibling: sibling(), enabled: batch() };
+    roll().notes[0].start = 2;
+    assert.equal(roll().notes[0].start, 0.5);
+    assert.equal(selected().notes[0].onsetSeconds, 0.5);
+    assert.throws(() => doc.blueLivePianoRoll(other, target));
+    assert.throws(() => doc.blueLivePianoRoll(slot, 2), TypeError);
+    const op = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 0 };
+    const patch = { document, revision, slot, target, op };
+    const apply = (edit) => doc.applyBlueLivePianoRoll(edit);
+    const pending = doc.compile();
+    assert.equal(apply({ ...patch, op: { ...op, start: 0.5 } }), false);
+    assert.throws(() => doc.applyPianoRoll(patch));
+    assert.throws(() => doc.applyClipsPianoRoll(patch));
+    assert.throws(() => apply({ ...patch, slot: other }));
+    assert.throws(() => apply({ ...patch, target: 'one' }));
+    assert.throws(() => apply({ ...patch, row: 'foreign' }));
+    assert.throws(() => apply({ ...patch, op: { ...op, start: Infinity } }), /finite numbers/);
+    const redirect = () => assert.fail('Edit serialization executed user code');
+    assert.throws(() => apply({ ...patch, toJSON: redirect }), TypeError);
+    assert.throws(
+      () =>
+        apply({
+          ...patch,
+          slot: {
+            ...slot,
+            get row() {
+              return redirect();
+            },
+          },
+        }),
+      TypeError,
+    );
+    assert.throws(() => apply({ ...patch, op: { ...op, toJSON: redirect } }), TypeError);
+    await pending;
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before.xml);
+
+    const stale = doc.compile();
+    assert.equal(apply(patch), true);
+    await assert.rejects(stale, aborted);
+    assert.throws(() => apply(patch), /stale/i);
+    assert.equal(doc.revision(), revision + 1);
+    assert.equal(selected().revision, revision + 1);
+    assert.equal(selected().notes[0].onsetSeconds, 1);
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'live.blue', 'reopened').ok);
+    assert.equal(roll().notes[0].start, 1);
+    assert.deepEqual(sibling(), before.sibling);
+    assert.deepEqual(batch(), before.enabled);
+    assert.equal(doc.saveXml(), saved);
+  },
+);
+
+test(
   'PatternObject sources require the owning row through reorder, deletion and reload',
   {
     skip:

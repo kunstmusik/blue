@@ -1,5 +1,10 @@
 # Rust project fixtures
 
+[blue-live-piano-roll.blue](blue-live-piano-roll.blue) adapts Blue’s
+GPL-3.0-or-later Clips source study and live-two-tap mixer for two independent
+same-name Blue Live PianoRoll cells, one disabled, with a saved set, a text
+peer and an empty destination. It requires no external assets.
+
 [clip-source-piano-roll.blue](clip-source-piano-roll.blue) adapts Blue’s
 GPL-3.0-or-later Pattern source study for two independent same-name Clips
 PianoRolls with different starts, a text peer, a Stop cell and an empty scene.

@@ -246,11 +246,55 @@ for (const [name, xml, edits] of cases) {
   );
 }
 
+function moveLiveNote(project, { selectedId, rollMove }) {
+  const bins = project.getLiveData().getLiveObjectBins();
+  const cell = bins.getLiveObjectByUniqueId(selectedId);
+  const roll = cell.getSoundObject();
+  assert.ok(roll instanceof blue.PianoRoll);
+  const { index, start, octave, scaleDegree } = rollMove.op;
+  const note = roll.getNotes()[index];
+  note.setStart(start);
+  note.setOctave(octave);
+  note.setScaleDegree(scaleDegree);
+}
+
+async function directRollCase() {
+  const xml = readFileSync(
+    new URL('../fixtures/blue-live-piano-roll.blue', import.meta.url),
+    'utf8',
+  );
+  const request = {
+    selectedId: 'two',
+    edits: [],
+    rollMove: {
+      slot: { column: 0, row: 1 },
+      op: { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 4 },
+    },
+  };
+  const before = await batches(xml, request.selectedId, []);
+  const project = load(xml);
+  moveLiveNote(project, request);
+  const after = await batches(project.saveToString(), request.selectedId, []);
+  assert.equal(before.selected[0].onsetSeconds, 0.5);
+  assert.equal(after.selected[0].onsetSeconds, 1);
+  assert.notDeepEqual(after.selected[0].pfields, before.selected[0].pfields);
+  assert.equal(before.enabled.length, 2);
+  assert.deepEqual(after.enabled, before.enabled);
+  expected.set(request, {
+    name: 'Blue Live direct disabled PianoRoll edit and selected trigger',
+    xml,
+    states: { before, after },
+  });
+}
+
+await directRollCase();
+
 export function blueLiveCases({ add }) {
   for (const [blueLiveCase, { name, xml }] of expected) add(name, xml, { blueLiveCase });
 }
 
 export function blueLiveReference(project, blueLiveCase) {
+  if (blueLiveCase.rollMove) moveLiveNote(project, blueLiveCase);
   for (const edit of blueLiveCase.edits) applyEdit(project, edit);
   return { ...expected.get(blueLiveCase).states, xml: project.saveToString() };
 }

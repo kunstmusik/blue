@@ -2,11 +2,11 @@
 //! Cache the selected editor projection once per revision, never per paint or player tick.
 use super::ProjectEditor;
 use blue_data::project::{
-    ChangeKind, ClipsPianoRollPatch, ClipsSlot, MachineEdit, MachineSound, ObjectPropertiesKind,
-    PatternGridEdit, PatternGridPatch, PatternGridProjection, PatternRowChange,
-    PatternSourcePianoRollPatch, PianoNoteKey, PianoRollEdit, PianoRollPatch, PianoRollProjection,
-    PlacementKey, PolyObjectChild, ProjectDocument, ProjectOperation, SoundObjectContent,
-    SoundObjectEdit, SoundObjectPatch,
+    BlueLivePianoRollPatch, BlueLiveSlot, ChangeKind, ClipsPianoRollPatch, ClipsSlot, MachineEdit,
+    MachineSound, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection,
+    PatternRowChange, PatternSourcePianoRollPatch, PianoNoteKey, PianoRollEdit, PianoRollPatch,
+    PianoRollProjection, PlacementKey, PolyObjectChild, ProjectDocument, ProjectOperation,
+    SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
 };
 use std::rc::Rc;
 
@@ -58,6 +58,7 @@ pub(crate) enum RollOwner {
     Placement,
     Pattern(String),
     Clip(ClipsSlot),
+    Live(BlueLiveSlot),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +84,13 @@ impl PianoRollChange {
         match self.owner {
             RollOwner::Placement => ProjectOperation::PianoRoll(patch),
             RollOwner::Clip(slot) => ProjectOperation::ClipsPianoRoll(ClipsPianoRollPatch {
+                document: patch.document,
+                revision: patch.revision,
+                slot,
+                target: patch.target,
+                op: patch.op,
+            }),
+            RollOwner::Live(slot) => ProjectOperation::BlueLivePianoRoll(BlueLivePianoRollPatch {
                 document: patch.document,
                 revision: patch.revision,
                 slot,
@@ -190,6 +198,20 @@ impl ProjectEditor {
         Some((slot, &binding.roll.id))
     }
 
+    pub(crate) fn inspected_live_roll(&self) -> Option<(&BlueLiveSlot, &str)> {
+        let ObjectEditor::PianoRoll(binding) = &self.inspection.as_ref()?.editor else {
+            return None;
+        };
+        let RollOwner::Live(slot) = &binding.owner else {
+            return None;
+        };
+        Some((slot, &binding.roll.id))
+    }
+
+    pub(super) fn inspect_live_roll(&self, slot: &BlueLiveSlot, id: &str) -> Option<Inspection> {
+        self.inspect_roll(None, RollOwner::Live(*slot), id)
+    }
+
     pub(super) fn inspect_bin(&self, slot: &ClipsSlot, id: &str) -> Option<Inspection> {
         self.inspect_roll(None, RollOwner::Clip(slot.clone()), id)
     }
@@ -220,6 +242,10 @@ impl ProjectEditor {
             RollOwner::Pattern(row) => (
                 doc.pattern_source_piano_roll(row, id).ok()?,
                 doc.pattern_source_piano_note_keys(row, id).ok()?,
+            ),
+            RollOwner::Live(slot) => (
+                doc.blue_live_piano_roll(slot, id).ok()?,
+                doc.blue_live_piano_note_keys(slot, id).ok()?,
             ),
             RollOwner::Clip(slot) => (
                 doc.clips_piano_roll(slot, id).ok()?,
@@ -336,6 +362,14 @@ impl ProjectEditor {
         {
             self.inspection = if let Some((slot, id)) = self.inspected_bin() {
                 self.inspect_bin(slot, id)
+            } else if let Some((slot, id)) = self.inspected_live_roll() {
+                // A row or column insertion can move the surviving object. Only
+                // a fresh projection may follow its ID, never an in-flight edit.
+                self.inspect_live_roll(slot, id).or_else(|| {
+                    let live = self.history()?.document().blue_live().ok()?;
+                    let cell = live.cells.iter().find(|cell| cell.id == id)?;
+                    self.inspect_live_roll(&cell.slot, id)
+                })
             } else {
                 inspection
                     .key

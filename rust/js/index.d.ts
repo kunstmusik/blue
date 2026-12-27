@@ -97,6 +97,8 @@ export interface ProjectBindings {
     pianoRoll(target: string): string;
     patternSourcePianoRoll(row: string, target: string): string;
     applyPatternSourcePianoRoll(input: string): boolean;
+    blueLivePianoRoll(slot: string, target: string): string;
+    applyBlueLivePianoRoll(input: string): boolean;
     clipsPianoRoll(slot: string, target: string): string;
     applyClipsPianoRoll(input: string): boolean;
     pianoRollTargets(): string;
@@ -1696,6 +1698,12 @@ export interface ClipsPianoRollPatch extends RollPatchBase {
   row?: never;
 }
 
+/** The target is the Live object ID occupying this exact column and row. */
+export interface BlueLivePianoRollPatch extends RollPatchBase {
+  slot: BlueLiveSlot;
+  row?: never;
+}
+
 export interface LoadReport {
   ok: boolean;
   diagnostics: {
@@ -2240,6 +2248,8 @@ export class BlueProject {
   pianoRoll(target: string): PianoRollProjection;
   patternSourcePianoRoll(row: string, target: string): PianoRollProjection;
   applyPatternSourcePianoRoll(patch: PatternSourcePianoRollPatch): boolean;
+  blueLivePianoRoll(slot: BlueLiveSlot, target: string): PianoRollProjection;
+  applyBlueLivePianoRoll(patch: BlueLivePianoRollPatch): boolean;
   clipsPianoRoll(slot: ClipsSlot, target: string): PianoRollProjection;
   applyClipsPianoRoll(patch: ClipsPianoRollPatch): boolean;
   pianoRollTargets(): PianoRollTarget[];

@@ -9,8 +9,8 @@ pub use automation::{
 };
 pub use auxiliary::{
     BlueLiveBatch, BlueLiveCell, BlueLiveEdit, BlueLiveField, BlueLiveNote, BlueLiveOnLoad,
-    BlueLivePatch, BlueLiveRun, BlueLiveRuntimes, BlueLiveSet, BlueLiveSlot, BlueLiveSnapshot,
-    BlueLiveSoundType, BlueLiveTrigger, BlueLiveTriggerRequest,
+    BlueLivePatch, BlueLivePianoRollPatch, BlueLiveRun, BlueLiveRuntimes, BlueLiveSet,
+    BlueLiveSlot, BlueLiveSnapshot, BlueLiveSoundType, BlueLiveTrigger, BlueLiveTriggerRequest,
 };
 mod blue_x7;
 pub use blue_x7::{
@@ -120,7 +120,7 @@ pub use score::piano::{
     PatternSourcePianoRollPatch, PianoAuditionField, PianoAuditionNote, PianoAuditionPitch,
     PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
     PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
-    PianoRollPatch, PianoRollProjection, PianoRollTarget, PianoRollZoom,
+    PianoRollOwner, PianoRollPatch, PianoRollProjection, PianoRollTarget, PianoRollZoom,
 };
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::processors::editing::{

@@ -231,8 +231,8 @@ impl Port {
         }
     }
 
-    /// Take an accepted input edit. A preference keeps the lease and what is
-    /// queued under it; any other edit starts a new lease.
+    /// Preferences and phrase edits keep the lease and accepted work.
+    /// Input routing changes start a new lease.
     pub(crate) fn follow_edit(
         &self,
         document: &blue_data::project::ProjectDocument,
@@ -720,6 +720,98 @@ mod tests {
         assert!(new_voice.active());
         fresh.all_notes_off();
         assert!(!new_voice.active());
+    }
+
+    #[test]
+    fn powered_live_roll_edits_keep_accepted_input_but_reject_late_preparations() {
+        use blue_data::project::{
+            BlueLiveSlot, BlueLiveTrigger, PianoRollEdit, ProjectDocument, ProjectOperation,
+        };
+
+        let xml = include_str!("../../../../rust/fixtures/blue-live-piano-roll.blue");
+        let mut doc = ProjectDocument::default();
+        let loaded = doc.load_xml(xml, "live.blue", "live");
+        assert!(loaded.ok, "{loaded:?}");
+        let port = Port::for_document(&doc);
+        let worker = Performer::new(port.clone());
+        let mut player = crate::engine::Player::default();
+        player.set_test_input_port(Some(port.clone()));
+        let lease = player.input_port(&doc).unwrap();
+        let held = lease
+            .press_midi(MidiTarget::Number(1), 60, 440., 0.2)
+            .unwrap();
+        let prepare = |doc: &ProjectDocument| {
+            doc.prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
+                .unwrap()
+        };
+        lease.trigger(prepare(&doc)).unwrap();
+        let accepted = port.queued_notes();
+        assert_eq!(accepted.len(), 2);
+        lease
+            .evaluate(
+                EvaluationLanguage::Score,
+                "i1 0 1".into(),
+                Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap();
+
+        // The enabled phrase is already queued. Edit the disabled sibling,
+        // including a display preference, without retriggering either one.
+        let slot = BlueLiveSlot { column: 0, row: 1 };
+        let roll = doc.blue_live_piano_roll(&slot, "two").unwrap();
+        for edit in [
+            PianoRollEdit::MoveNote {
+                index: 0,
+                start: 1.,
+                octave: 8,
+                scale_degree: 4,
+            },
+            PianoRollEdit::SetSnap {
+                enabled: !roll.snap_enabled,
+                value: roll.snap_value,
+            },
+        ] {
+            let patch = doc.blue_live_piano_roll_patch(slot, "two".into(), edit);
+            let mut late = prepare(&doc);
+            let mut change = doc
+                .submit(ProjectOperation::BlueLivePianoRoll(patch))
+                .unwrap()
+                .unwrap();
+            for step in 0..3 {
+                if step > 0 {
+                    change = doc.replay(&change.inverse).unwrap();
+                }
+                assert!(
+                    player.follow_test_input(Some((&doc, change.inverse.live_edit().unwrap())))
+                );
+                assert!(held.active());
+                assert!(lease.ready());
+                assert!(lease.trigger(late).is_err());
+                late = prepare(&doc);
+                assert_eq!(
+                    port.0.lock().unwrap().document,
+                    Some((late.document.clone(), late.revision))
+                );
+                assert_eq!(port.queued_notes(), accepted);
+            }
+        }
+        assert!(lease.take_test_evaluation().is_some());
+        lease.trigger(prepare(&doc)).unwrap();
+        drop(worker);
+        assert!(!held.active());
+        assert!(port.queued_notes().is_empty());
+
+        let replay = Port::for_document(&doc);
+        let _worker = Performer::new(replay.clone());
+        player.set_test_input_port(Some(replay.clone()));
+        assert!(lease.trigger(prepare(&doc)).is_err());
+        assert!(replay.queued_notes().is_empty());
+        player
+            .input_port(&doc)
+            .unwrap()
+            .trigger(prepare(&doc))
+            .unwrap();
+        assert_eq!(replay.queued_notes().len(), 1);
     }
 
     #[test]

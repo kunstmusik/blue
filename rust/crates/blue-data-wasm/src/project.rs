@@ -690,6 +690,22 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Inspect a direct Blue Live PianoRoll without enabling or triggering it.
+    #[wasm_bindgen(js_name=blueLivePianoRoll)]
+    pub fn blue_live_piano_roll(&self, slot: &str, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.blue_live_piano_roll(
+            &serde_json::from_str(slot)?,
+            target,
+        )?)?)
+    }
+
+    #[wasm_bindgen(js_name=applyBlueLivePianoRoll)]
+    pub fn apply_blue_live_piano_roll(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::BlueLivePianoRoll(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// List placed PianoRolls in timeline order.
     #[wasm_bindgen(js_name=pianoRollTargets)]
     pub fn piano_roll_targets(&self) -> Result<String, JsError> {

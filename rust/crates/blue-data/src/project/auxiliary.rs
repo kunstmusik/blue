@@ -4,6 +4,8 @@ use super::xml::{Element, Result, Writer};
 use super::{Issue, score::Object};
 use std::collections::HashSet;
 
+mod piano_roll;
+pub use piano_roll::BlueLivePianoRollPatch;
 mod editing;
 pub(super) use editing::BlueLiveAction;
 pub use editing::{
@@ -23,6 +25,8 @@ type Grid = Vec<Vec<Option<LiveObject>>>;
 #[derive(Retained, Clone, Debug)]
 struct LiveObject {
     id: String,
+    // Document-local keys travel with the cell through moves and structural undo.
+    note_keys: Vec<super::editing::identity::NodeId>,
     key: i64,
     midi: i64,
     enabled: bool,
@@ -283,6 +287,7 @@ impl LiveObject {
         };
         Ok(Self {
             id: id.into(),
+            note_keys: Vec::new(),
             key: trigger("keyTrigger", i32::MAX.into())?,
             midi: trigger("midiTrigger", 127)?,
             enabled: node.bool_or("enabled", false)?,

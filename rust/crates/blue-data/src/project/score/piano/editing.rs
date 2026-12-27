@@ -11,7 +11,7 @@ use super::{
     Event, Piano,
 };
 use crate::project::{
-    ChangeKind, ClipsSlot, EditError, PianoNoteKey, ProjectDocument,
+    BlueLiveSlot, ChangeKind, ClipsSlot, EditError, PianoNoteKey, ProjectDocument,
     editing::identity::{NodeId, NoteAllocator},
     midi::Scale,
     operation::{named, named_patch},
@@ -34,9 +34,21 @@ pub struct PianoRollTarget {
     pub name: String,
 }
 
+/// Stable roll IDs are unique within an owner family. Slots can change on a move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PianoRollOwner {
+    Placement,
+    PatternSource,
+    BlueLive,
+    Clips,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoRollProjection {
+    /// Runtime identity for detached note transfers. The wire API selects the owner by operation.
+    #[serde(skip)]
+    pub owner: PianoRollOwner,
     pub id: String,
     /// Notes in authored order. Each index is valid only at this revision.
     pub notes: Vec<PianoNoteProjection>,
@@ -342,7 +354,7 @@ impl ProjectDocument {
 
     pub fn piano_roll(&self, target: &str) -> Result<PianoRollProjection, EditError> {
         let (_, object, piano) = self.placed_piano_roll(target)?;
-        self.roll_projection(target, object, piano)
+        self.roll_projection(PianoRollOwner::Placement, target, object, piano)
     }
 
     pub fn pattern_source_piano_roll_patch(
@@ -366,11 +378,12 @@ impl ProjectDocument {
         target: &str,
     ) -> Result<PianoRollProjection, EditError> {
         let (_, object, piano) = self.resolve_piano_roll(Some(row), target)?;
-        self.roll_projection(target, object, piano)
+        self.roll_projection(PianoRollOwner::PatternSource, target, object, piano)
     }
 
     fn roll_projection(
         &self,
+        owner: PianoRollOwner,
         target: &str,
         object: &Object,
         piano: &Piano,
@@ -413,6 +426,7 @@ impl ProjectDocument {
             )
         };
         Ok(PianoRollProjection {
+            owner,
             id: target.into(),
             notes,
             note_details,
@@ -554,13 +568,37 @@ impl Object {
 }
 
 impl ProjectDocument {
+    pub fn blue_live_piano_roll(
+        &self,
+        slot: &BlueLiveSlot,
+        target: &str,
+    ) -> Result<PianoRollProjection, EditError> {
+        let (object, _) = self.blue_live_roll_source(slot, target)?;
+        self.roll_projection(
+            PianoRollOwner::BlueLive,
+            target,
+            object,
+            object.direct_roll()?,
+        )
+    }
+
+    pub fn blue_live_piano_note_keys(
+        &self,
+        slot: &BlueLiveSlot,
+        target: &str,
+    ) -> Result<Vec<PianoNoteKey>, EditError> {
+        let (object, keys) = self.blue_live_roll_source(slot, target)?;
+        object.direct_roll()?;
+        Ok(self.roll_note_keys(keys))
+    }
+
     pub fn clips_piano_roll(
         &self,
         slot: &ClipsSlot,
         target: &str,
     ) -> Result<PianoRollProjection, EditError> {
         let (object, _) = self.clips_roll_source(slot, target)?;
-        self.roll_projection(target, object, object.direct_roll()?)
+        self.roll_projection(PianoRollOwner::Clips, target, object, object.direct_roll()?)
     }
 
     pub fn clips_piano_note_keys(
@@ -574,16 +612,17 @@ impl ProjectDocument {
     }
 }
 
-pub(in crate::project) fn swap_clip_notes(
+pub(in crate::project) fn swap_direct_notes(
     object: &mut Object,
     allocator: NoteAllocator<'_>,
     keys: &mut Vec<NodeId>,
     action: &mut PianoRollAction,
+    owner: ChangeKind,
 ) -> Result<Option<ChangeKind>, EditError> {
     let Content::Piano(piano) = &mut object.content else {
         return Err(EditError::UnsupportedPianoRollTarget);
     };
-    swap_roll(piano, allocator, keys, action).map(|change| change.map(|_| ChangeKind::Clips))
+    swap_roll(piano, allocator, keys, action).map(|change| change.map(|_| owner))
 }
 
 fn swap_roll(

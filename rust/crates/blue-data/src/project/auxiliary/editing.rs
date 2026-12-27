@@ -425,7 +425,11 @@ impl LiveData {
         self.verify_target(slot, None)
     }
 
-    fn verify_target(&self, slot: BlueLiveSlot, expected: Option<&str>) -> Result<(), EditError> {
+    pub(super) fn verify_target(
+        &self,
+        slot: BlueLiveSlot,
+        expected: Option<&str>,
+    ) -> Result<(), EditError> {
         let cell = self
             .bins
             .get(slot.column)
@@ -706,6 +710,7 @@ fn new_cell(slot: BlueLiveSlot, sound: Object, ids: &IdentityIndex) -> Result<Ac
         slot,
         Box::new(Some(LiveObject {
             id: ids.allocate_live_object()?,
+            note_keys: ids.note_allocator().many(sound.direct_roll_note_count())?,
             key: -1,
             midi: -1,
             enabled: false,

@@ -6,6 +6,7 @@ mod fields;
 mod fields_session;
 mod group_save;
 mod groups;
+mod live;
 mod local_zoom;
 mod menu;
 mod override_session;

@@ -239,6 +239,7 @@ impl UndoOperation {
             | Self::ProjectCode { .. }
             | Self::MidiInput(_)
             | Self::BlueLive(_)
+            | Self::BlueLivePianoRoll { .. }
             | Self::ClipsPlacement(_)
             | Self::AudioRepair(_)
             | Self::ProjectOpcode { .. }

@@ -187,6 +187,18 @@ fn same_target(a: &PianoRollBinding, b: &PianoRollBinding) -> bool {
     a.document == b.document && a.owner == b.owner && a.roll.id == b.roll.id
 }
 
+// Row/column edits can move a surviving Live cell. Keep view state by
+// identity, but require exact coordinates for draft and gesture callbacks.
+fn same_view(a: &PianoRollBinding, b: &PianoRollBinding) -> bool {
+    use crate::project::RollOwner;
+    same_target(a, b)
+        || (matches!(
+            (&a.owner, &b.owner),
+            (RollOwner::Live(_), RollOwner::Live(_))
+        ) && a.document == b.document
+            && a.roll.id == b.roll.id)
+}
+
 impl PianoRollEditor {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
@@ -277,9 +289,9 @@ impl PianoRollEditor {
         let before = self.binding.as_ref();
         let after = binding.as_ref();
         let same_projection = before.zip(after).is_some_and(|(a, b)| Rc::ptr_eq(a, b));
-        let same_placement = before.zip(after).is_some_and(|(a, b)| {
-            same_target(a, b) && (same_projection || a.revision != b.revision)
-        });
+        let same_placement = before
+            .zip(after)
+            .is_some_and(|(a, b)| same_view(a, b) && (same_projection || a.revision != b.revision));
         let pitch_changed = before.zip(after).is_some_and(|(before, after)| {
             before.roll.pch_generation_method != after.roll.pch_generation_method
                 || before.roll.degrees != after.roll.degrees

@@ -830,6 +830,20 @@ export class BlueProject {
     return changed;
   }
 
+  blueLivePianoRoll(slot, target) {
+    if (typeof target !== 'string') throw new TypeError('Expected a Blue Live object ID');
+    const input = JSON.stringify(projectEditData(slot));
+    return JSON.parse(this.#current().blueLivePianoRoll(input, target));
+  }
+
+  applyBlueLivePianoRoll(patch) {
+    const handle = this.#current();
+    const input = JSON.stringify(projectEditData(patch, 0, validatePianoEdit));
+    const changed = handle.applyBlueLivePianoRoll(input);
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   pianoRollTargets() {
     return JSON.parse(this.#current().pianoRollTargets());
   }

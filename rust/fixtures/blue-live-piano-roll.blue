@@ -1,0 +1,87 @@
+<blueData version="2.10.1">
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Tone</name>
+        <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer>
+    <enabled>true</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelList list="channels"/>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>-6</level>
+      <effectsChain bin="pre"/><effectsChain bin="post"/>
+      <parameter name="Volume" label="dB" uniqueId="live-gain" min="-96" max="12" value="-6" bdresolution="-1" automationEnabled="false">
+        <line version="2" min="-96" max="12" bdresolution="-1" rightBound="false">
+          <linePoint x="0" y="-6"/><linePoint x="2" y="-6"/>
+          <linePoint x="4" y="-18"/><linePoint x="6" y="-18"/>
+        </line>
+      </parameter>
+      <parameter name="Pan" label="" uniqueId="live-pan" min="0" max="1" value="0.5" bdresolution="-1"/>
+      <parameter name="Width" label="" uniqueId="live-width" min="0" max="1" value="1" bdresolution="-1"/>
+      <parameter name="Dual Left" label="" uniqueId="live-dual-left" min="0" max="1" value="0" bdresolution="-1"/>
+      <parameter name="Dual Right" label="" uniqueId="live-dual-right" min="0" max="1" value="1" bdresolution="-1"/>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <name>Score</name><subjectiveDuration>12</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <soundLayer name="Placed">
+          <soundObject type="blue.soundObject.PianoRoll">
+            <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <instrumentId>1</instrumentId>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+            <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+          </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+  <liveData>
+    <liveObjectBins columns="2" rows="2">
+      <bin>
+        <liveObject uniqueId="one">
+          <enabled>true</enabled>
+          <soundObject type="blue.soundObject.PianoRoll">
+            <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <instrumentId>1</instrumentId>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+            <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+            <pianoNote>
+              <start>0</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+              <field name="AMP" val="0.25"/>
+            </pianoNote>
+          </soundObject>
+        </liveObject>
+        <liveObject uniqueId="two">
+          <enabled>false</enabled>
+          <soundObject type="blue.soundObject.PianoRoll">
+            <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <instrumentId>1</instrumentId>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+            <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+            <pianoNote>
+              <start>0.5</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+              <field name="AMP" val="0.25"/>
+            </pianoNote>
+          </soundObject>
+        </liveObject>
+      </bin>
+      <bin>
+        <liveObject uniqueId="text">
+          <enabled>true</enabled>
+          <soundObject type="blue.soundObject.GenericScore"><name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior><score>i1 0 .75 660 0.12</score></soundObject>
+        </liveObject>
+        <null/>
+      </bin>
+    </liveObjectBins>
+    <liveObjectSetList>
+      <liveObjectSet name="First"><liveObjectRef>one</liveObjectRef></liveObjectSet>
+    </liveObjectSetList>
+    <commandLineEnabled>false</commandLineEnabled>
+    <commandLineOverride>false</commandLineOverride>
+  </liveData>
+</blueData>

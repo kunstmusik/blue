@@ -1,4 +1,5 @@
 mod audition;
+mod blue_live;
 mod clipboard;
 mod clips;
 mod field_definitions;

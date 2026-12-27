@@ -57,6 +57,10 @@ pub(super) struct BlueLive {
     _activation: Subscription,
 }
 
+fn piano_roll_cell(cell: &BlueLiveCell) -> bool {
+    BlueLiveSoundType::from_kind(&cell.kind) == Some(BlueLiveSoundType::PianoRoll)
+}
+
 struct Projection {
     data: BlueLiveSnapshot,
     cells: HashMap<(usize, usize), usize>,
@@ -611,7 +615,7 @@ impl BlueLive {
         cx.notify();
     }
 
-    fn selected_id(&self) -> Option<String> {
+    pub(in crate::workbench) fn selected_id(&self) -> Option<String> {
         match &self.target {
             Some(Target::Cell(id)) => Some(id.clone()),
             _ => None,
@@ -660,7 +664,17 @@ impl BlueLive {
             if let Some(action) = action {
                 self.act(&scope, action, window, cx);
             }
-        } else if key.key == "enter" && key.modifiers == Modifiers::default() {
+        } else if matches!(key.key.as_str(), "enter" | "space")
+            && key.modifiers == Modifiers::default()
+        {
+            if key.key == "space"
+                && !self
+                    .selected_id()
+                    .and_then(|id| self.projection.as_ref()?.by_id(&id))
+                    .is_some_and(piano_roll_cell)
+            {
+                return;
+            }
             let Some(scope) = self.scope(window, cx) else {
                 return;
             };

@@ -2145,6 +2145,34 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             };
           };
           const before = state();
+          if (blueLiveCase.rollMove) {
+            const { document, revision } = JSON.parse(handle.blueLive());
+            const { slot, op } = blueLiveCase.rollMove;
+            const patch = { document, revision, slot, target: selectedId, op };
+            const apply = (edit) => handle.applyBlueLivePianoRoll(JSON.stringify(edit));
+            const read = (at, id) => JSON.parse(handle.blueLivePianoRoll(JSON.stringify(at), id));
+            const other = { column: 0, row: 0 };
+            const sibling = JSON.stringify(read(other, 'one'));
+            const original = handle.saveXml();
+            expectError(() => read(other, selectedId));
+            expectError(() => read({ column: 1, row: 0 }, 'text'));
+            expectError(() => read([0, 1], selectedId));
+            expectError(() => apply({ ...patch, slot: other }));
+            expectError(() => apply({ ...patch, target: 'one' }));
+            expectError(() => apply({ ...patch, slot: [0, 1] }));
+            expectError(() => apply({ ...patch, slot: { ...slot, extra: true } }));
+            expectError(() => apply({ ...patch, op: { ...op, index: 1 } }));
+            if (handle.revision() !== revision || handle.saveXml() !== original)
+              throw new Error('Rejected Blue Live roll edit changed the document');
+            if (!apply(patch) || handle.revision() !== revision + 1)
+              throw new Error('Blue Live roll edit did not commit once');
+            expectError(() => apply(patch));
+            if (
+              read(slot, selectedId).notes[0].start !== op.start ||
+              JSON.stringify(read(other, 'one')) !== sibling
+            )
+              throw new Error('Blue Live roll edit reached the wrong cell');
+          }
           for (const edit of edits) {
             const { document, revision } = JSON.parse(handle.blueLive());
             const patch = JSON.stringify({ document, revision, edit });

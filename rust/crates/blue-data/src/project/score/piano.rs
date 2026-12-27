@@ -7,10 +7,10 @@ pub use audition::{PianoAuditionField, PianoAuditionNote, PianoAuditionPitch};
 pub use editing::{
     PatternSourcePianoRollPatch, PianoFieldDefinition, PianoFieldType, PianoFieldValue,
     PianoNoteClipboard, PianoNoteDetails, PianoNoteMove, PianoNotePaste, PianoNoteProjection,
-    PianoNoteResize, PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
-    PianoRollZoom,
+    PianoNoteResize, PianoRollEdit, PianoRollOwner, PianoRollPatch, PianoRollProjection,
+    PianoRollTarget, PianoRollZoom,
 };
-pub(in crate::project) use editing::{PianoRollAction, swap_clip_notes};
+pub(in crate::project) use editing::{PianoRollAction, swap_direct_notes};
 use tuning::octave_factor;
 
 use super::super::{

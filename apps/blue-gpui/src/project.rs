@@ -79,6 +79,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::PianoRoll(p) => p.op.label(),
             ProjectOperation::PatternSourcePianoRoll(p) => p.op.label(),
             ProjectOperation::ClipsPianoRoll(p) => p.op.label(),
+            ProjectOperation::BlueLivePianoRoll(p) => p.op.label(),
             ProjectOperation::SoundObject(p) => p.op.label(),
             ProjectOperation::NoteProcessors(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
@@ -543,7 +544,10 @@ impl ProjectEditor {
     }
 
     pub(crate) fn inspected_placement(&self) -> Option<blue_data::project::PlacementKey> {
-        if self.inspected_source_row().is_some() || self.inspected_bin().is_some() {
+        if self.inspected_source_row().is_some()
+            || self.inspected_bin().is_some()
+            || self.inspected_live_roll().is_some()
+        {
             return None;
         }
         if let Some(key) = self.inspected_object() {

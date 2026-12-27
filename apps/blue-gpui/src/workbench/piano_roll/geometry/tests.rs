@@ -26,6 +26,7 @@ fn projection(note: PianoNoteProjection, midi: bool) -> PianoRollProjection {
             field_values: vec![],
             note_template: None,
         }],
+        owner: blue_data::project::PianoRollOwner::Placement,
         id: "roll".into(),
         notes: vec![note],
         degrees: 13,

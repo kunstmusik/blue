@@ -1232,6 +1232,7 @@ impl Workbench {
             Target::Score(_)
                 | Target::PatternSource(..)
                 | Target::BinRoll(..)
+                | Target::LiveRoll(..)
                 | Target::TrackClip(_)
         ) && let Some(panels) = &self.project_panels
             && let Some(editor) = &panels.score_editor
@@ -1240,9 +1241,10 @@ impl Workbench {
         }
         let focused = self.detached_draft_editors(cx);
         let focus_target = match selection.target {
-            Target::Score(_) | Target::PatternSource(..) | Target::BinRoll(..) => {
-                PanelKey::ScoreEditor
-            }
+            Target::Score(_)
+            | Target::PatternSource(..)
+            | Target::BinRoll(..)
+            | Target::LiveRoll(..) => PanelKey::ScoreEditor,
             Target::Instrument(_) => PanelKey::Orchestra,
             Target::Scores(_) | Target::Object(_) | Target::TrackClip(_) => PanelKey::Score,
         };
@@ -1254,7 +1256,7 @@ impl Workbench {
             let editor = project.read(cx);
             if matches!(
                 selection.target,
-                Target::PatternSource(..) | Target::BinRoll(..)
+                Target::PatternSource(..) | Target::BinRoll(..) | Target::LiveRoll(..)
             ) && editor.matches_target(&selection.target)
                 && let Some(binding) = editor.inspected_piano_roll()
             {
@@ -1338,7 +1340,8 @@ impl Workbench {
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::PianoRoll(_)
                 | ProjectOperation::PatternSourcePianoRoll(_)
-                | ProjectOperation::ClipsPianoRoll(_) => !self.piano_property_draft(cx),
+                | ProjectOperation::ClipsPianoRoll(_)
+                | ProjectOperation::BlueLivePianoRoll(_) => !self.piano_property_draft(cx),
                 ProjectOperation::Transport(_)
                 | ProjectOperation::ScoreTiming(_)
                 | ProjectOperation::NoteProcessors(_) => false,

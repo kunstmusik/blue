@@ -9,7 +9,7 @@ use crate::project::{
     operation::{named, named_patch},
     score::{
         Object,
-        piano::{PianoRollAction, swap_clip_notes},
+        piano::{PianoRollAction, swap_direct_notes},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -76,11 +76,12 @@ impl ProjectDocument {
         let Item::Sound(object) = &mut clip.item else {
             return Err(EditError::UnsupportedPianoRollTarget);
         };
-        swap_clip_notes(
+        swap_direct_notes(
             object,
             self.identities.note_allocator(),
             &mut clip.note_keys,
             action,
+            ChangeKind::Clips,
         )
     }
 }

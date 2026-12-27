@@ -278,6 +278,9 @@ impl PianoRollEditor {
                         RollOwner::Pattern(row) => {
                             document.copy_pattern_source_piano_notes(row, &binding.roll.id, notes)
                         }
+                        RollOwner::Live(slot) => {
+                            document.copy_blue_live_piano_notes(slot, &binding.roll.id, notes)
+                        }
                         RollOwner::Clip(slot) => {
                             document.copy_clips_piano_notes(slot, &binding.roll.id, notes)
                         }

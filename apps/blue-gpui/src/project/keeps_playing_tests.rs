@@ -51,9 +51,10 @@ fn family(operation: &ProjectOperation) -> usize {
         Op::ObjectiveDurations(_) => 30,
         Op::PatternSourcePianoRoll(_) => 31,
         Op::ClipsPianoRoll(_) => 32,
+        Op::BlueLivePianoRoll(_) => 33,
     }
 }
-const FAMILIES: usize = 33;
+const FAMILIES: usize = 34;
 
 // Lookups by name, since identities are new on every load.
 
@@ -250,6 +251,14 @@ fn project(directory: &std::path::Path, mixer_enabled: bool, routed: bool) -> Pa
     let mut session = ProjectSession::open(base, true, None, None);
     let s = &mut session;
     run(s, |d| {
+        let edit = BlueLiveEdit::CreateSoundObject {
+            slot: BlueLiveSlot { column: 0, row: 0 },
+            object_type: BlueLiveSoundType::PianoRoll,
+            expected_id: None,
+        };
+        ProjectOperation::BlueLive(d.blue_live_patch(edit))
+    });
+    run(s, |d| {
         let group = group(d, "poly").key.to_opaque_id();
         structure(d, StructureEdit::AddLayer { group, index: 1 })
     });
@@ -432,6 +441,18 @@ fn rows() -> Vec<(&'static str, bool, bool, Make)> {
         ("Blue Live tempo", quiet, |d| {
             let edit = BlueLiveEdit::SetTempo { tempo: 90 };
             ProjectOperation::BlueLive(d.blue_live_patch(edit))
+        }),
+        ("live note", quiet, |d| {
+            let cell = d.blue_live().unwrap().cells.remove(0);
+            let edit = PianoRollEdit::AddNote {
+                start: 0.,
+                duration: 0.5,
+                octave: 8,
+                scale_degree: 1,
+            };
+            ProjectOperation::BlueLivePianoRoll(
+                d.blue_live_piano_roll_patch(cell.slot, cell.id, edit),
+            )
         }),
         ("launch quantization", quiet, |d| {
             let value = ClipLaunchQuantization::Quarter;

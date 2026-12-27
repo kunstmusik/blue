@@ -1,8 +1,8 @@
 //! Detached authored note phrases and validation of their destination payloads.
 use super::super::note_template_override;
 use super::{
-    EditError, Event, NoteSpan, Piano, PianoRollEdit, PianoRollProjection, ProjectDocument,
-    groups::validate_indices, named, validate_grid_pitch, validate_pitch,
+    EditError, Event, NoteSpan, Piano, PianoRollEdit, PianoRollOwner, PianoRollProjection,
+    ProjectDocument, groups::validate_indices, named, validate_grid_pitch, validate_pitch,
 };
 use crate::project::xml::{MAX_NODES, valid_text};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -57,6 +57,7 @@ impl<'de> Deserialize<'de> for PianoNotePaste {
 /// A detached phrase in selection order. It contains no runtime note identities.
 #[derive(Clone, Debug)]
 pub struct PianoNoteClipboard {
+    source_owner: PianoRollOwner,
     source_roll: String,
     source_fields: Vec<String>,
     source_degrees: i64,
@@ -72,7 +73,7 @@ impl ProjectDocument {
         indices: &[usize],
     ) -> Result<PianoNoteClipboard, EditError> {
         let (_, _, piano) = self.placed_piano_roll(target)?;
-        Self::copy_authored_notes(piano, target, indices)
+        Self::copy_authored_notes(piano, PianoRollOwner::Placement, target, indices)
     }
 
     pub fn copy_pattern_source_piano_notes(
@@ -82,7 +83,22 @@ impl ProjectDocument {
         indices: &[usize],
     ) -> Result<PianoNoteClipboard, EditError> {
         let (_, _, piano) = self.resolve_piano_roll(Some(row), target)?;
-        Self::copy_authored_notes(piano, target, indices)
+        Self::copy_authored_notes(piano, PianoRollOwner::PatternSource, target, indices)
+    }
+
+    pub fn copy_blue_live_piano_notes(
+        &self,
+        slot: &crate::project::BlueLiveSlot,
+        target: &str,
+        indices: &[usize],
+    ) -> Result<PianoNoteClipboard, EditError> {
+        let (object, _) = self.blue_live_roll_source(slot, target)?;
+        Self::copy_authored_notes(
+            object.direct_roll()?,
+            PianoRollOwner::BlueLive,
+            target,
+            indices,
+        )
     }
 
     pub fn copy_clips_piano_notes(
@@ -92,11 +108,17 @@ impl ProjectDocument {
         indices: &[usize],
     ) -> Result<PianoNoteClipboard, EditError> {
         let (object, _) = self.clips_roll_source(slot, target)?;
-        Self::copy_authored_notes(object.direct_roll()?, target, indices)
+        Self::copy_authored_notes(
+            object.direct_roll()?,
+            PianoRollOwner::Clips,
+            target,
+            indices,
+        )
     }
 
     fn copy_authored_notes(
         piano: &Piano,
+        owner: PianoRollOwner,
         target: &str,
         indices: &[usize],
     ) -> Result<PianoNoteClipboard, EditError> {
@@ -121,6 +143,7 @@ impl ProjectDocument {
             .reduce(f64::min)
             .expect("validated nonempty selection");
         Ok(PianoNoteClipboard {
+            source_owner: owner,
             source_roll: target.to_owned(),
             source_fields: piano.defs.iter().map(|d| d.field_name.clone()).collect(),
             source_degrees: piano.degree_count() as i64,
@@ -135,7 +158,10 @@ impl PianoNoteClipboard {
     // the same roll preserve a copied column through an unambiguous reorder.
     // Reject missing names rather than silently transferring a deleted field.
     fn source_order(&self, roll: &PianoRollProjection) -> Result<Option<Vec<usize>>, EditError> {
-        if self.source_roll != roll.id || self.source_fields.is_empty() {
+        if self.source_owner != roll.owner
+            || self.source_roll != roll.id
+            || self.source_fields.is_empty()
+        {
             return Ok(None);
         }
         let columns = roll
