@@ -611,9 +611,10 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 - **293a.** [Startup Send ports](specs/host-execution/evidence.md#phase-293a-automation-ports-on-startup-sends) give each retained Send a native automation target from the first routed plan.
 - **293b.** [A saved manual Send](specs/host-execution/evidence.md#phase-293b-assigning-a-curve-to-a-saved-send) can take a curve during shared playback at its original site. Removing the curve restores its manual amount.
 - **293c.** [A saved curve](specs/desktop-workbench/evidence.md#phase-293c-reopening-a-send-with-automation) can own a single Send before the first shared Clip starts, through a Score join and Clip refresh.
+- **294.** [A saved stereo delay](specs/desktop-workbench/evidence.md#phase-294-compiled-subchannel-delay-controls) responds to the original Send, preview cancellation and bypass during a Clips-first run. Route changes need separate support.
 - **Further live Mixer checks.** Verify Post row visibility at default dock height, larger source counts, handoff between a sounding Track in Score and a launched Clip, simultaneous curve and routing edits, saved processors and broader effect controls. See Electron’s `live-routing-workflow.integration.test.ts`, `live-routing-controls.integration.test.ts` and `live-mixer-playback.integration.test.ts`. Track Pan assignment in the Score chooser as an authoring extension. Electron also omits it. Treat additional panner coordinates, new Orchestra and Track owners, more processor families and Mixer enablement separately. Preserve the [gesture matrix](specs/desktop-workbench/live-mixer-gestures.md), the last confirmed sound and Mixer-last scheduling across each extension.
 
-- **294. Saved Subchannel processors.** Reopen a Send feeding a stereo delay and add another path. Compare the retained tail, bypass, movement, removal, Undo, failure and recovery with Electron’s `live-routing-workflow.integration.test.ts`. Qualify numeric controls and file-dependent processors separately.
+- **Saved Subchannel follow-ups.** Extend a saved processor to an additional Send path and test movement, removal, Undo, failure and recovery against Electron’s `live-routing-workflow.integration.test.ts`. Keep numeric controls and file-dependent processors distinct.
 
 #### Engineering follow-ups after the current Mixer work
 
