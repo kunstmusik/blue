@@ -1204,7 +1204,7 @@ impl ProjectDocument {
             send_keys,
         });
         let profile = dynamic
-            .then(|| dynamic::Startup::new(self, project, &strips, &graph, cold))
+            .then(|| dynamic::Startup::new(self, project, &strips, &graph, cold, plan))
             .transpose()?;
         let startup = LiveMixerRoutingStartup {
             dynamic: profile.map(Arc::new),
@@ -1551,20 +1551,20 @@ fn emit_startup_send_gates(output: &mut String, graph: &LiveMixerRoutingGraph) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TapProcessors {
+enum TapProcessors<'a> {
     SendsOnly,
-    Warm,
+    Warm(Option<&'a str>),
     Cold,
 }
 
 // Traverse even initially empty taps. The one movable startup processor
-// shares the same Opcode instance everywhere and updates only this local bus.
+// uses a single private Opcode or bound channel and updates only this local bus.
 fn emit_route_tap(
     output: &mut String,
     graph: &LiveMixerRoutingGraph,
     tap: MixerTap,
     bus: &str,
-    processors: TapProcessors,
+    processors: TapProcessors<'_>,
 ) {
     writeln!(
         output,
@@ -1575,12 +1575,27 @@ fn emit_route_tap(
         kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain blueMixerRouteChainEntry kBlueSite, kBlueIndex",
         tap.slot()
     ).unwrap();
-    if processors == TapProcessors::Warm {
+    if let TapProcessors::Warm(writer) = processors {
         writeln!(
             output,
-            "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 1 || kBlueMode == 2) && kBlueWarmCount == 0 then\n\
-            aMixWet1, aMixWet2 perf blueWarm0, {bus}_0, {bus}_1\n\
-            if kBlueMode == 0 then\n\
+            "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 1 || kBlueMode == 2) && kBlueWarmCount == 0 then"
+        ).unwrap();
+        if let Some(channel) = writer {
+            writeln!(
+                output,
+                "aMixWet1 = {bus}_0 * {channel}\naMixWet2 = {bus}_1 * {channel}"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                output,
+                "aMixWet1, aMixWet2 perf blueWarm0, {bus}_0, {bus}_1"
+            )
+            .unwrap();
+        }
+        writeln!(
+            output,
+            "if kBlueMode == 0 then\n\
             {bus}_0 = aMixWet1\n\
             {bus}_1 = aMixWet2\n\
             else\n\
@@ -1625,7 +1640,7 @@ fn emit_route_tap(
             endif\n\
             endif"
         ).unwrap();
-    } else if processors == TapProcessors::Warm {
+    } else if matches!(processors, TapProcessors::Warm(_)) {
         // Native returns -1 for an expired fade still in the render row.
         // Leave the dry bus untouched and pause the private Opcode.
         output.push_str("elseif kBlueToken != -1 then\nkMixColdOk = 0\nendif\n");
@@ -1640,7 +1655,7 @@ fn emit_fresh_return(
     graph: &LiveMixerRoutingGraph,
     meters: bool,
     panning: bool,
-    processors: TapProcessors,
+    processors: TapProcessors<'_>,
 ) {
     output.push_str(
         "else\n\
@@ -1705,7 +1720,11 @@ fn startup_csd(
         }
         TapProcessors::Cold
     } else if dynamic && dynamic::warm::eligible(mixer, initial) {
-        TapProcessors::Warm
+        let processor = &initial.processors[0];
+        TapProcessors::Warm(match &processor.binding {
+            Some(binding) => Some(binding.channel(plan, &processor.key)?),
+            None => None,
+        })
     } else {
         TapProcessors::SendsOnly
     };
@@ -1767,7 +1786,7 @@ fn startup_csd(
     if dynamic {
         emit_startup_send_gates(&mut output, graph);
     }
-    if processors == TapProcessors::Warm {
+    if matches!(processors, TapProcessors::Warm(_)) {
         output.push_str("kBlueWarmCount = 0\n");
     }
     let buses: Vec<_> = mixer

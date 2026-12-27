@@ -70,7 +70,7 @@ impl Startup {
         } else {
             graph.valid_fixed_layout()
         };
-        // Exactly one enabled private delay at startup owns warm token
+        // Exactly one enabled delay or bound gain at startup owns warm token
         // zero. A fixed or ordinary dynamic rack never opts into relocation.
         if let Some(position) = owners
             .as_deref()
@@ -79,13 +79,13 @@ impl Startup {
                 || !graph.sends.is_empty()
                 || graph.strips.iter().any(|strip| strip.role == 1)
                 || !matches!(startup.initial().processors.as_slice(), [p]
-                    if p.enabled && p.stateful.is_some() && p.binding.is_none())
+                    if p.enabled && (p.stateful.is_some() != p.binding.is_some()))
                 || !startup
                     .initial()
                     .matches_delay_layout(startup.cold_delay_layout()))
         {
             return Err(EngineError::InvalidInput(
-                "Invalid retained Mixer delay.".into(),
+                "Invalid retained Mixer processor.".into(),
             ));
         }
         if cold::placements(owners.as_deref()).is_some_and(|positions| {
@@ -476,7 +476,7 @@ impl Session {
         if transfer {
             if !installed_warm(&self.effect, &self.startup.initial) {
                 return Err(DeliveryError::Rejected(
-                    "Only the original sounding delay can move. Restore the Master Post rack or replay.".into(),
+                    "Only the original sounding processor can move. Restore the Master Post rack or replay.".into(),
                 ));
             }
             // Never let retention of an unavailable replacement authorize
@@ -583,13 +583,13 @@ impl Session {
                 || (warm_switch && self.refusal != Refusal::None))
         {
             return Err(DeliveryError::Rejected(
-                "Restore the confirmed delay switch and routes before applying further edits."
+                "Restore the confirmed processor switch and routes before applying further edits."
                     .into(),
             ));
         }
         if transfer && warm_switch && graph != self.audible {
             return Err(DeliveryError::Rejected(
-                "Apply the delay switch separately from routing changes.".into(),
+                "Apply the processor switch separately from routing changes.".into(),
             ));
         }
         if graph.sends.len() + effect.tokens.len() > self.limits.entries {

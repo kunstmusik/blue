@@ -63,6 +63,14 @@ fn knob_bindings(project: &super::BlueData) -> HashMap<String, KnobIdentity> {
     knobs
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct GuardedGain {
+    pub(super) binding: super::csd::LiveMixerGain,
+    pub(super) owner: String,
+    pub(super) channel: String,
+    pub(super) clear: bool,
+}
+
 /// A single compilation and the host controls qualified against that revision.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +108,8 @@ pub struct EnginePlan {
     /// Both parameter and widget IDs may be reused after removing a knob.
     #[serde(skip)]
     knob_bindings: Arc<HashMap<String, KnobIdentity>>,
+    #[serde(skip)]
+    pub(super) guarded_gain: Option<Arc<GuardedGain>>,
     #[serde(skip)]
     pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
@@ -529,6 +539,7 @@ impl ProjectDocument {
             document: self.document.clone(),
             revision: self.revision,
             render_start: data.render_start,
+            guarded_gain: self.guarded_gain(data, &controls).map(Arc::new),
             controls,
             clock: Arc::new(clock),
             render_end: data.render_end,
@@ -672,6 +683,7 @@ impl ProjectDocument {
             instrument_marks: Arc::new(self.instrument_marks()),
             knob_bindings: Arc::new(knob_bindings(data)),
             track_recordings: Default::default(),
+            guarded_gain: None,
             live_only: true,
             machines: Default::default(),
             machine_code: Default::default(),

@@ -205,7 +205,7 @@ fn dynamic_layout(doc: &ProjectDocument, fixed: Option<&LiveMixerStartup>) -> bo
     let warm = fixed.is_some_and(|startup| {
         matches!(
             startup.initial().processors.as_slice(),
-            [p] if p.enabled && p.stateful.is_some() && p.binding.is_none()
+            [p] if p.enabled && (p.stateful.is_some() != p.binding.is_some())
         )
     });
     doc.mixer_snapshot().channels.iter().all(|strip| {
@@ -360,6 +360,23 @@ pub(super) struct RoutingUpdate {
 }
 
 impl super::Desired {
+    // Initially empty racks and a single movable bound gain are disjoint
+    // startup profiles. Both use the same ordered insert refusal barrier.
+    fn bound_gain(&self) -> bool {
+        self.routing.as_ref().is_some_and(|layout| {
+            layout.is_dynamic()
+                && matches!(layout.initial().processors.as_slice(), [p] if p.binding.is_some())
+        })
+    }
+
+    pub(super) fn tracks_insert_refusals(&self) -> bool {
+        self.bound_gain()
+            || self
+                .gate_owners
+                .as_ref()
+                .is_some_and(|o| o.supports_cold_placements())
+    }
+
     fn unresolved_inserts(&self, doc: &ProjectDocument) -> bool {
         self.pending_inserts.upgrade().is_some()
             || self
@@ -367,10 +384,15 @@ impl super::Desired {
                 .as_ref()
                 .zip(self.gate_owners.as_ref())
                 .is_some_and(|(layout, owners)| {
-                    owners.supports_cold_placements()
-                        && !doc
-                            .live_mixer_routing_gates(layout)
-                            .is_ok_and(|proposal| owners.matches_cold_inserts(&proposal))
+                    if self.bound_gain() {
+                        !doc.live_mixer_routing_gates(layout)
+                            .is_ok_and(|proposal| owners.matches_warm_placement(&proposal))
+                    } else {
+                        owners.supports_cold_placements()
+                            && !doc
+                                .live_mixer_routing_gates(layout)
+                                .is_ok_and(|proposal| owners.matches_cold_inserts(&proposal))
+                    }
                 })
     }
 
@@ -1026,7 +1048,7 @@ impl Queue {
             ..
         } = update;
         let revision = document.revision();
-        let (epoch, owners) = {
+        let (epoch, owners, gain_rack) = {
             let mut state = self.desired().map_err(delivery_failure)?;
             if desired.load(Ordering::Acquire) != revision {
                 // A superseded switch cannot authorize the next gain.
@@ -1036,7 +1058,11 @@ impl Queue {
                 }
                 return Ok(());
             }
-            (state.epoch, state.gate_owners.clone())
+            (
+                state.epoch,
+                state.gate_owners.clone(),
+                state.bound_gain().then(|| state.audible_rack.clone()),
+            )
         };
         let mut deferred_definition = false;
         // The final startup image may combine controls and gates. If
@@ -1057,7 +1083,17 @@ impl Queue {
                     .as_ref()
                     .is_ok_and(|c| !c.gates_only() && !o.matches_cold_inserts(c))
         });
-        let mut deferred_cold = false;
+        // A declined move or enable cannot hitch a ride on a later graph.
+        // Compare stable owners, not physical slots that can be recycled.
+        let gain_change = gain_rack.is_some_and(|rack| {
+            candidate.as_ref().is_ok_and(|c| {
+                !c.gates_only()
+                    && (!owners.as_ref().is_some_and(|o| o.matches_warm_placement(c))
+                        || !c.retain_effect() && rack.as_ref() != Some(c.effect()))
+            })
+        });
+        let insert_change = cold_change || gain_change;
+        let mut deferred_inserts = false;
         if block_open && layout.is_dynamic() {
             if owners.as_ref().and_then(|o| o.warm_placement()).is_some()
                 && let Ok(proposal) = &candidate
@@ -1086,7 +1122,7 @@ impl Queue {
                 }
             }
             if gate {
-                deferred_cold = cold_change;
+                deferred_inserts = insert_change;
                 candidate = self.compiled(document.live_mixer_routing_gates(&layout));
             }
         }
@@ -1173,7 +1209,7 @@ impl Queue {
                         .flatten()
                         .any(|at| revision > at && at >= state.bypasses_confirmed_at)
                         && !gates_only
-                        && (cold_change || state.gate_owners.is_none())
+                        && (insert_change || state.gate_owners.is_none())
                     {
                         return Err(DeliveryError::Rejected(
                             "Restore the confirmed Mixer inserts before applying further edits."
@@ -1192,7 +1228,7 @@ impl Queue {
                                 != site
                         {
                             return Err(DeliveryError::Rejected(
-                                "Restore the confirmed delay switch before applying further edits."
+                                "Restore the confirmed effect switch before applying further edits."
                                     .into(),
                             ));
                         }
@@ -1264,7 +1300,7 @@ impl Queue {
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
         }
-        if (deferred_cold || cold_change && outcome.is_err())
+        if (deferred_inserts || insert_change && outcome.is_err())
             && desired.load(Ordering::Acquire) == revision
         {
             let mut state = self.desired().map_err(delivery_failure)?;
@@ -1327,11 +1363,11 @@ impl Queue {
                 ),
             )));
         }
-        if (deferred_cold || deferred_switch || deferred_definition) && outcome.is_ok() {
-            let detail = if deferred_cold {
+        if (deferred_inserts || deferred_switch || deferred_definition) && outcome.is_ok() {
+            let detail = if deferred_inserts {
                 "The previous Mixer inserts are still in use."
             } else if deferred_switch {
-                "The previous delay bypass setting is still in use."
+                "The previous effect bypass setting is still in use."
             } else {
                 "The previous Master Post effect definition is still in use."
             };

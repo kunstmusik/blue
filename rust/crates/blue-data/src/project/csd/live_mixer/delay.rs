@@ -23,12 +23,90 @@ pub(super) fn uses_private_gain_port(code: &str) -> bool {
 // the numeric cold profile, checking authored sources rather than Blue's
 // own generated channel exports. The sole effect is separately parsed.
 pub(super) fn private_gain_ports_clear(project: &BlueData) -> bool {
-    let clear = |code: &str| {
+    source_ports_clear(project, |code| {
         !uses_private_gain_port(code)
             && !["chn", "invalue", "outvalue"]
                 .iter()
                 .any(|op| code.contains(op))
+    })
+}
+
+// A retained knob uses a generated global and a channel with that name.
+// Check authored code only; the compiler itself must export the channel.
+pub(super) fn bound_gain_ports_clear(project: &BlueData, channel: &str) -> bool {
+    use crate::project::opcode::{OpcodeList, active_code};
+
+    let clear = |code: &str| {
+        let active = active_code(code);
+        if active.contains(['#', '$', '\\']) {
+            return false;
+        }
+        // Use the masked code to locate the argument separator, then read
+        // the literal at the corresponding byte offset in the original.
+        // Expressions, escapes and computed names remain unqualified.
+        active
+            .split(['\r', '\n'])
+            .zip(code.split(['\r', '\n']))
+            .all(|(line, raw)| {
+                let mut words = line
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .filter(|w| !w.is_empty());
+                let first = words.next();
+                if first == Some("chnset") {
+                    let Some((_, tail)) = line.split_once(',') else {
+                        return false;
+                    };
+                    let literal = raw[raw.len() - tail.len()..].trim_start();
+                    let Some((name, rest)) =
+                        literal.strip_prefix('"').and_then(|s| s.split_once('"'))
+                    else {
+                        return false;
+                    };
+                    if name == channel
+                        || name.contains(['\\', '$', '#'])
+                        || !tail.trim().is_empty()
+                        || !(rest.trim().is_empty() || rest.trim_start().starts_with([';', '/']))
+                    {
+                        return false;
+                    }
+                }
+                first
+                    .filter(|word| *word != "chnset")
+                    .into_iter()
+                    .chain(words)
+                    .all(|word| {
+                        word != channel
+                            && !word.starts_with("chnset")
+                            && !word.starts_with("chnexport")
+                            && !word.starts_with("compile")
+                            && !matches!(
+                                word,
+                                "chnclear" | "chnmix" | "chn_k" | "outvalue" | "evalstr"
+                            )
+                    })
+            })
     };
+
+    let opcodes_clear = |ops: &OpcodeList| ops.definitions().all(|op| clear(&op.code));
+    clear(&project.global_orc)
+        && opcodes_clear(&project.opcodes)
+        && source_ports_clear(project, clear)
+        && project
+            .assignment
+            .iter()
+            .map(|item| &item.instrument)
+            .chain(project.score.track_instruments().map(|(_, voice)| voice))
+            .chain(project.machine_instruments())
+            .all(|voice| clear(&voice.global_orc) && opcodes_clear(&voice.opcodes))
+        && project.mixer.channels().all(|(_, channel)| {
+            channel.chains.iter().flatten().all(|entry| match entry {
+                Entry::Effect(effect) => clear(&effect.code) && opcodes_clear(&effect.opcodes),
+                Entry::Send(_) => true,
+            })
+        })
+}
+
+fn source_ports_clear(project: &BlueData, clear: impl Fn(&str) -> bool + Copy) -> bool {
     project.audio_post_code().into_iter().all(clear)
         && project
             .assignment

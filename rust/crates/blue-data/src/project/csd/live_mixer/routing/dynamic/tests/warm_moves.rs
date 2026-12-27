@@ -453,3 +453,402 @@ fn transferred_bypass_only_changes_the_switch_across_undo_and_redo() {
         change = doc.replay(&change.inverse).unwrap();
     }
 }
+
+fn bound_gain_xml() -> String {
+    let mut xml = include_str!("../../../../../../../../../fixtures/mixer-insert-study.blue")
+        .replace("<mixer>", r#"<mixer panningEnabled="false">"#);
+    let start = xml.find(r#"<channelList list="subChannels">"#).unwrap();
+    let end = xml[start..].find("</channelList>").unwrap() + start + "</channelList>".len();
+    xml.replace_range(start..end, "");
+    let pre = xml.find(r#"<effectsChain bin="pre">"#).unwrap();
+    let post = xml[pre..].find(r#"<effectsChain bin="post">"#).unwrap() + pre;
+    xml.replace_range(pre..post, r#"<effectsChain bin="pre"/>"#);
+    let start = xml.find("<opcodeList>").unwrap();
+    let end = xml.find("</opcodeList>").unwrap() + "</opcodeList>".len();
+    xml.replace_range(start..end, "");
+    xml
+}
+
+fn bound_gain() -> ProjectDocument {
+    load(&bound_gain_xml())
+}
+
+#[test]
+fn moved_gain_reads_both_lanes_from_one_compiled_writer_across_sends_and_history() {
+    let mut doc = bound_gain();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let pass = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let start = pass.dynamic_owners().unwrap();
+    let processor = &pass.initial().processors[0];
+    let key = &processor.key;
+    let writer = plan.controls.iter().find(|c| c.owner == *key).unwrap();
+    assert_eq!(writer.parameter_id, "master-post-gain");
+    assert!(processor.binding.is_some() && processor.stateful.is_none());
+    assert!(!pass.csd_text.contains("perf blueWarm0"));
+    for bus in ["ga_bluemix_0", "ga_bluesub_Master", "aBlueReturn"] {
+        for lane in [0, 1] {
+            let line = format!("aMixWet{} = {bus}_{lane} * {}\n", lane + 1, writer.channel);
+            assert_eq!(pass.csd_text.matches(&line).count(), 2);
+        }
+    }
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let room = bus(&doc, 0);
+    edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.clone(),
+            tap: MixerTap::Pre,
+            destination: room.clone(),
+        },
+    );
+    let (_, home) = resolve(&doc, &pass, &start);
+    place(&mut doc, key, &source, MixerTap::Pre, 0);
+    let (_, before) = resolve(&doc, &pass, &home);
+    let change = place(&mut doc, key, &source, MixerTap::Pre, 2);
+    let candidate = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(!before.matches_warm_placement(&candidate));
+    assert_eq!(candidate.effect(), pass.initial());
+    let (_, after) = resolve(&doc, &pass, &before);
+    assert!(after.matches_warm_placement(&candidate));
+    assert_eq!(after.warm_placement(), Some((0, 1)));
+    let undo = doc.replay(&change.inverse).unwrap();
+    let (_, restored) = resolve(&doc, &pass, &after);
+    assert!(restored.same_switches(&before));
+    doc.replay(&undo.inverse).unwrap();
+    let (_, redone) = resolve(&doc, &pass, &restored);
+    assert!(redone.same_switches(&after));
+    place(&mut doc, key, &room, MixerTap::Post, 0);
+    let (_, moved) = resolve(&doc, &pass, &redone);
+    assert_eq!(moved.warm_placement(), Some((5, 0)));
+    let prior = pass.live_state(&plan, &doc).unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: key.clone(),
+            edits: vec![EffectEdit::Widget {
+                edit: crate::project::BsbEdit::SetValue {
+                    widget: "post-knob".into(),
+                    value: 0.5,
+                },
+            }],
+        },
+    );
+    let current = pass.installed_controls(&plan, &doc).unwrap();
+    let update = prior.update_to(&current).unwrap();
+    assert_eq!(update.values.len(), 1);
+    assert_eq!(update.values[0].channel, writer.channel);
+    assert_eq!(update.values[0].value, 0.5);
+    assert_eq!(
+        doc.live_mixer_routing_update(&pass).unwrap().effect(),
+        pass.initial()
+    );
+}
+
+#[test]
+fn bound_gain_hands_off_its_original_writer_and_rejects_definition_changes_and_copies() {
+    for moved in [false, true] {
+        let mut doc = bound_gain();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let pass = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+        let key = &pass.initial().processors[0].key;
+        let id = "master-post-gain";
+        if moved {
+            let source = doc.mixer_snapshot().channels[0].id.clone();
+            place(&mut doc, key, &source, MixerTap::Post, 0);
+        }
+        let before = pass.live_state(&plan, &doc).unwrap();
+        assert!(before.preview_values(key, id, 0.5).is_ok());
+        let snapshot = doc.automation_snapshot();
+        let patch = doc.automation_patch(
+            snapshot.layers[0].id.clone(),
+            crate::project::AutomationEdit::Assign {
+                owner: key.clone(),
+                id: id.into(),
+                enable: true,
+            },
+        );
+        let change = doc
+            .submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        let automated = pass.installed_controls(&plan, &doc).unwrap();
+        let update = before.automation_updates_to(&automated).unwrap();
+        assert_eq!(update.len(), 1);
+        assert_eq!(update[0].owner, *key);
+        assert!(update[0].owned);
+        assert_eq!(update[0].parameter_id, id);
+        assert!(automated.preview_values(key, id, 0.5).is_err());
+        assert_eq!(
+            doc.live_mixer_routing_update(&pass).unwrap().effect(),
+            pass.initial()
+        );
+        let point = doc.automation_patch(
+            snapshot.layers[0].id.clone(),
+            crate::project::AutomationEdit::MovePoint {
+                owner: key.clone(),
+                id: id.into(),
+                index: 0,
+                time: 0.,
+                value: 0.125,
+            },
+        );
+        let point = doc
+            .submit(ProjectOperation::Automation(point))
+            .unwrap()
+            .unwrap();
+        let adjusted = pass.live_state(&plan, &doc).unwrap();
+        let update = automated.automation_updates_to(&adjusted).unwrap();
+        assert_eq!(update.len(), 1);
+        assert_eq!(update[0].value, 0.125);
+        doc.replay(&point.inverse).unwrap();
+        doc.replay(&change.inverse).unwrap();
+        let restored = pass.live_state(&plan, &doc).unwrap();
+        let handback = adjusted.automation_updates_to(&restored).unwrap();
+        assert_eq!(handback.len(), 1);
+        assert!(!handback[0].owned);
+        assert_eq!(update[0].channel, handback[0].channel);
+        assert!(
+            pass.live_state(&plan, &doc)
+                .unwrap()
+                .preview_values(key, id, 0.5)
+                .is_ok()
+        );
+
+        let change = edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: key.clone(),
+                edits: vec![EffectEdit::Definition {
+                    name: "Gain".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 = ain1 * <gain>\naout2 = ain1 * <gain>".into(),
+                    comments: String::new(),
+                }],
+            },
+        );
+        assert!(doc.live_mixer_routing_update(&pass).is_err());
+        assert!(
+            pass.installed_controls(&plan, &doc)
+                .unwrap()
+                .preview_values(key, id, 0.5)
+                .is_err()
+        );
+        doc.replay(&change.inverse).unwrap();
+        assert!(doc.live_mixer_routing_update(&pass).is_ok());
+        edit(
+            &mut doc,
+            MixerEdit::DuplicateEffect {
+                target: key.clone(),
+            },
+        );
+        assert!(doc.live_mixer_routing_update(&pass).is_err());
+    }
+}
+
+#[test]
+fn authored_global_and_computed_channel_writers_cannot_share_a_movable_gain() {
+    let mut doc = bound_gain();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let pass = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let writer = plan
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == "master-post-gain")
+        .unwrap();
+    let owner = doc.instrument_targets().remove(0);
+    let original = owner.text.unwrap();
+    for write in [
+        format!("{} = 0.125", writer.channel),
+        format!("chnset 0.125, \"{}\"", writer.channel),
+        "Sname sprintf \"%s%d\", \"gk_\", 1\nchnset 0.125, Sname".to_owned(),
+    ] {
+        let patch = doc.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(InstrumentEdit {
+                    target: owner.id.clone(),
+                    text: original.replace("blueMixerOut", &format!("{write}\nblueMixerOut")),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let change = doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+        assert!(doc.live_mixer_routing_update(&pass).is_err());
+        let current = pass.installed_controls(&plan, &doc).unwrap();
+        assert!(
+            current
+                .preview_values(&writer.owner, &writer.parameter_id, 0.5)
+                .is_err()
+        );
+        let conflict = doc.to_realtime_engine_plan().unwrap();
+        assert!(doc.prepare_dynamic_mixer_routing(&conflict).is_err());
+        assert!(doc.prepare_live_mixer_startup(&conflict).is_err());
+        doc.replay(&change.inverse).unwrap();
+        assert!(
+            conflict
+                .running_state(&doc)
+                .unwrap()
+                .preview_values(&writer.owner, &writer.parameter_id, 0.5)
+                .is_err()
+        );
+        assert!(
+            pass.live_state(&plan, &doc)
+                .unwrap()
+                .preview_values(&writer.owner, &writer.parameter_id, 0.5)
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn fixed_gain_checks_authored_globals_and_opcodes_without_suppressing_other_controls() {
+    let baseline = bound_gain().to_realtime_engine_plan().unwrap();
+    let gain_id = "master-post-gain";
+    let symbol = &baseline
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == gain_id)
+        .unwrap()
+        .channel;
+    for conflict in [false, true] {
+        let global = if conflict {
+            format!("{symbol} = 0.125")
+        } else {
+            format!("giExample init 1\n; {symbol} = 0.125")
+        };
+        let writer = if conflict {
+            "Sname sprintf \"%s%d\", \"gk_\", 1\nchnset 0.125, Sname"
+        } else {
+            "kChannels = nchnls\n; chnset 0.125, Sname"
+        };
+        let udo = format!(
+            "<opcodeList><udo><opcodeName>StudyScale</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes><codeBody>aIn xin\n{writer}\nxout aIn</codeBody><comments/></udo></opcodeList>"
+        );
+        for (at, addition) in [
+            (
+                "<arrangement>",
+                format!("<globalOrcSco><globalOrc>{global}</globalOrc></globalOrcSco>"),
+            ),
+            (
+                "<instrumentText>",
+                format!("<globalOrc>{global}</globalOrc>"),
+            ),
+            ("<arrangement>", udo.clone()),
+            ("<instrumentText>", udo),
+        ] {
+            let xml = bound_gain_xml().replacen(at, &format!("{addition}{at}"), 1);
+            let doc = load(&xml);
+            let plan = doc.to_realtime_engine_plan().unwrap();
+            let gain = plan
+                .controls
+                .iter()
+                .find(|c| c.parameter_id == gain_id)
+                .unwrap();
+            let fixed = doc.prepare_live_mixer_startup(&plan);
+            assert_eq!(fixed.is_err(), conflict, "{addition}: {fixed:?}");
+            let state = plan.running_state(&doc).unwrap();
+            assert_eq!(
+                state.preview_values(&gain.owner, gain_id, 0.5).is_err(),
+                conflict,
+                "{addition}"
+            );
+            let fader = plan
+                .controls
+                .iter()
+                .find(|c| c.owner != gain.owner && !c.manual_locked)
+                .unwrap();
+            state
+                .preview_values(&fader.owner, &fader.parameter_id, fader.value)
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn unrelated_literal_and_other_generated_channel_do_not_take_the_gain_writer() {
+    let plan = bound_gain().to_realtime_engine_plan().unwrap();
+    let id = "master-post-gain";
+    let other = &plan
+        .controls
+        .iter()
+        .find(|writer| writer.parameter_id != id)
+        .unwrap()
+        .channel;
+    for code in [
+        "chnset 0.125, \"my_meter\" ; independent port".to_owned(),
+        format!("kOther = {other}"),
+    ] {
+        let xml = bound_gain_xml().replace("blueMixerOut", &format!("{code}\nblueMixerOut"));
+        let doc = load(&xml);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let gain = plan
+            .controls
+            .iter()
+            .find(|writer| writer.parameter_id == id)
+            .unwrap();
+        assert_ne!(&gain.channel, other);
+        doc.prepare_live_mixer_startup(&plan).unwrap();
+        let pass = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+        for state in [
+            plan.running_state(&doc).unwrap(),
+            pass.live_state(&plan, &doc).unwrap(),
+        ] {
+            let writes = state.preview_values(&gain.owner, id, 0.5).unwrap();
+            assert_eq!(writes[0].channel, gain.channel);
+        }
+    }
+}
+
+#[test]
+fn a_route_only_gain_move_keeps_the_first_control_write_and_both_history_steps() {
+    let mut doc = bound_gain();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let ordinary = plan.running_state(&doc).unwrap();
+    let pass = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let mut conveyed = pass.live_state(&plan, &doc).unwrap();
+    let key = &pass.initial().processors[0].key;
+    let writer = plan.controls.iter().find(|c| c.owner == *key).unwrap();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    place(&mut doc, key, &source, MixerTap::Pre, 0);
+    // The move and any route barriers carry no manual value. Compare the
+    // first knob change against the original Master Post control image.
+    let mut change = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: key.clone(),
+            edits: vec![EffectEdit::Widget {
+                edit: crate::project::BsbEdit::SetValue {
+                    widget: "post-knob".into(),
+                    value: 0.25,
+                },
+            }],
+        },
+    );
+    let fallback = ordinary
+        .update_to(&plan.running_state(&doc).unwrap())
+        .unwrap();
+    assert!(fallback.values.is_empty());
+    assert!(fallback.deferred.is_some());
+    for (step, value) in [0.25, 0.75, 0.25].into_iter().enumerate() {
+        if step != 0 {
+            change = doc.replay(&change.inverse).unwrap();
+        }
+        assert_eq!(
+            change.inverse.live_edit(),
+            Some(crate::project::LiveEdit::Manual)
+        );
+        let current = pass.installed_controls(&plan, &doc).unwrap();
+        let (update, next) = conveyed.advance_to(&current).unwrap();
+        assert_eq!(update.deferred, None);
+        assert_eq!(update.values.len(), 1);
+        let write = &update.values[0];
+        assert_eq!(write.owner, writer.owner);
+        assert_eq!(write.channel, writer.channel);
+        assert_eq!(write.value, value);
+        conveyed = next;
+    }
+}

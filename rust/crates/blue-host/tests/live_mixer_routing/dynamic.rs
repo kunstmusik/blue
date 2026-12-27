@@ -6,8 +6,12 @@ use blue_host::engine::MixerRouteControlKind;
 const FIXTURE: &str = include_str!("../../../../fixtures/live-terminal-return.blue");
 
 fn held(start_with_send: bool) -> ProjectDocument {
+    held_from(FIXTURE, start_with_send)
+}
+
+fn held_from(xml: &str, start_with_send: bool) -> ProjectDocument {
     let mut doc = ProjectDocument::default();
-    assert!(doc.load_xml(FIXTURE, "dynamic.blue", "dynamic").ok);
+    assert!(doc.load_xml(xml, "dynamic.blue", "dynamic").ok);
     let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
     if !start_with_send {
         edit(
@@ -38,6 +42,7 @@ struct Capture {
     path: PathBuf,
     ramps: Vec<(usize, f64, f64)>,
     changes: Vec<(&'static str, usize, f64)>,
+    plan: blue_data::project::EnginePlan,
     startup: blue_data::project::LiveMixerRoutingStartup,
     _dir: Scratch,
 }
@@ -87,6 +92,7 @@ impl Capture {
             path,
             ramps: Vec::new(),
             changes: vec![("startup", first, gain)],
+            plan,
             startup,
             _dir: dir,
         }
@@ -400,6 +406,7 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
     audio.verify();
 }
 
+mod bound_gain;
 mod cold;
 mod controls;
 mod private_gain;

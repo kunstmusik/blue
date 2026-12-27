@@ -17,7 +17,7 @@ fn post_only() -> ProjectDocument {
             "<csoundBeats>7</csoundBeats>",
         )
         .replace("i1 0 0.5", "i1 0 7");
-    // Qualify the fixed rack without the return, pre insert or unused UDO.
+    // Qualify the movable rack without the Subchannel, Pre insert or unused UDO.
     let subs = xml.find(r#"<channelList list="subChannels">"#).unwrap();
     let end = subs + xml[subs..].find("</channelList>").unwrap() + "</channelList>".len();
     xml.replace_range(subs..end, "");
@@ -45,9 +45,11 @@ fn held_master_post_gain_hands_off_to_one_point_and_undo_restores_manual_audio()
         PlaybackSnapshot::for_test(doc.clone(), true),
     );
     assert!(request.shared.is_none());
-    let Some(MixerStartup::Effects(fixed)) = &request.mixer else {
-        panic!("expected a fixed Master Post rack");
+    let Some(MixerStartup::Routing(layout, fixed, _)) = &request.mixer else {
+        panic!("expected a routed Master Post rack");
     };
+    assert!(layout.is_dynamic());
+    assert_eq!(layout.initial(), fixed.initial());
     let owner = fixed.initial().processors[0].key.clone();
     assert!(fixed.initial().processors[0].binding.is_some());
     let writer = request

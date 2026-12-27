@@ -435,10 +435,7 @@ impl Live {
                 && let Ok(mut desired) = self.queue.desired()
                 && desired.epoch == self.epoch
                 && matches!(desired.mixer, mixer::Mailbox::Active(_))
-                && desired
-                    .gate_owners
-                    .as_ref()
-                    .is_some_and(|o| o.supports_cold_placements())
+                && desired.tracks_insert_refusals()
             {
                 // An invalid sibling can prevent building the whole image.
                 // Removing it must not silently install the refused edit.

@@ -1,5 +1,7 @@
 //! Desktop coordination only. The host independently checks physical slots,
 //! processor identity and the acknowledged native route image.
+mod bound_gain;
+
 use super::*;
 use crate::history::ProjectHistory;
 

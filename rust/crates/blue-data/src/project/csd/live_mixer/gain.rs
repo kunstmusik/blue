@@ -1,7 +1,9 @@
 //! A warm gain reads the existing control from the stock Mixer compilation.
 //! Its value may change independently of chain adoption and is never a literal.
 use super::{Effect, EnginePlan, LiveMixerCandidate, LiveMixerInput, LiveMixerLane};
-use crate::project::{BsbKind, EngineControlPolicy, bsb::KnobIdentity};
+use crate::project::{
+    BsbKind, EngineControl, EngineControlPolicy, bsb::KnobIdentity, engine_plan::GuardedGain,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveMixerGain {
@@ -12,7 +14,90 @@ pub struct LiveMixerGain {
     resolution: String,
 }
 
+impl super::ProjectDocument {
+    // Remember a conflict even if the offending code is later edited out
+    // of the document: that code is still compiled in the running pass.
+    pub(in crate::project) fn guarded_gain(
+        &self,
+        project: &super::BlueData,
+        controls: &[EngineControl],
+    ) -> Option<GuardedGain> {
+        let mixer = &project.mixer;
+        if !mixer.enabled
+            || mixer.panning
+            || !mixer.subs.is_empty()
+            || !mixer.master.chains[super::MixerTap::Pre.slot()].is_empty()
+            || mixer
+                .sources
+                .iter()
+                .any(|c| c.chains.iter().any(|chain| !chain.is_empty()))
+        {
+            return None;
+        }
+        let [super::Entry::Effect(effect)] =
+            mixer.master.chains[super::MixerTap::Post.slot()].as_slice()
+        else {
+            return None;
+        };
+        if !effect.enabled || effect.parameters.is_empty() {
+            return None;
+        }
+        let (_, gain) = super::stereo_lanes(effect)?;
+        let binding = gain?;
+        let writer = controls.iter().find(|c| c.parameter_id == binding.id)?;
+        Some(GuardedGain {
+            binding,
+            owner: writer.owner.clone(),
+            channel: writer.channel.clone(),
+            clear: super::delay::bound_gain_ports_clear(project, &writer.channel),
+        })
+    }
+}
+
+impl EnginePlan {
+    // Applies to ordinary and pre-admission projections as well as a
+    // confirmed dynamic pass. No failed template can retain a preview.
+    pub(in crate::project) fn blocked_gain(
+        &self,
+        doc: &super::ProjectDocument,
+        project: &super::BlueData,
+    ) -> Option<&str> {
+        let guard = self.guarded_gain.as_ref()?;
+        let current = doc
+            .resolve_mixer_entry(&guard.owner)
+            .ok()
+            .and_then(|(_, at)| {
+                let (_, channel) = project
+                    .mixer
+                    .channels()
+                    .find(|(slot, _)| *slot == at.channel)?;
+                let super::Entry::Effect(effect) = channel.chains[at.tap.slot()].get(at.index)?
+                else {
+                    return None;
+                };
+                Some(effect)
+            });
+        (!guard.clear
+            || !super::delay::bound_gain_ports_clear(project, &guard.channel)
+            || !current.is_some_and(|effect| guard.binding.matches_template(effect)))
+        .then_some(guard.binding.id.as_str())
+    }
+}
+
 impl LiveMixerGain {
+    pub(super) fn matches_template(&self, effect: &Effect) -> bool {
+        // Automation can take over only the original manual template.
+        let mut manual;
+        let effect = if matches!(effect.parameters.as_slice(), [p] if p.automation.enabled) {
+            manual = effect.clone();
+            manual.parameters[0].automation.enabled = false;
+            &manual
+        } else {
+            effect
+        };
+        super::stereo_lanes(effect).is_some_and(|(_, gain)| gain.as_ref() == Some(self))
+    }
+
     pub(super) fn qualify(effect: &Effect) -> Option<Self> {
         let [parameter] = effect.parameters.as_slice() else {
             return None;
@@ -87,6 +172,13 @@ impl LiveMixerGain {
     /// Check the actual writer and generated symbol at its original ordinal.
     /// No authored text or caller-provided channel name becomes Csound code.
     pub(super) fn channel<'a>(&self, plan: &'a EnginePlan, key: &str) -> Option<&'a str> {
+        if plan
+            .guarded_gain
+            .as_ref()
+            .is_some_and(|guard| guard.binding.id == self.id && !guard.clear)
+        {
+            return None;
+        }
         let mut writers = plan
             .controls
             .iter()

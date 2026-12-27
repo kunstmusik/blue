@@ -110,6 +110,7 @@ pub struct EngineLiveState {
     routed_levels: HashMap<String, String>,
     routed_pans: HashMap<String, String>,
     dynamic_routes: bool,
+    guarded_gain: Option<Arc<super::GuardedGain>>,
     /// Only startup owners still on their compiled strip and tap may preview.
     previewable_sends: HashSet<String>,
     machines: Arc<Machines>,
@@ -325,6 +326,7 @@ impl EnginePlan {
             .collect();
         let mut writable = HashMap::new();
         let mut automation = AutomationProjection::new(self);
+        let blocked_gain = self.blocked_gain(document, project);
         let mut has_private_controls = false;
         for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
             if compiled.private.is_some() {
@@ -344,6 +346,9 @@ impl EnginePlan {
                 }
                 return Err(LiveControlError::BindingChanged);
             };
+            if blocked_gain == Some(binding.parameter_id.as_str()) {
+                continue;
+            }
             // A running pass leaves out a control that no longer fits what it
             // compiled, and keeps the rest.
             if p.owner != binding.owner
@@ -401,6 +406,7 @@ impl EnginePlan {
             routed_levels: HashMap::new(),
             routed_pans: HashMap::new(),
             dynamic_routes: false,
+            guarded_gain: self.guarded_gain.clone(),
             previewable_sends: HashSet::new(),
         })
     }
@@ -858,6 +864,21 @@ impl EngineLiveState {
             }
             let mut expected = old.clone();
             ignore_live_fields(&mut expected, current);
+            // A route-only move does not advance the handed-over values.
+            // The retained knob can therefore still carry its old strip on
+            // the first actual write. Only a qualified dynamic projection
+            // with the same compiled owner and writable channel may follow.
+            if expected.mixer_channel != current.mixer_channel
+                && after.dynamic_routes
+                && let Some(gain) = &after.guarded_gain
+                && gain.owner == current.owner
+                && after
+                    .writable
+                    .get(&(current.owner.clone(), current.id.clone()))
+                    .is_some_and(|writer| writer.channel == gain.channel)
+            {
+                expected.mixer_channel.clone_from(&current.mixer_channel);
+            }
             let next = if expected != *current {
                 Err(LiveControlError::BindingChanged)
             } else if current.enabled && current.semantic_group.is_some() {
@@ -929,8 +950,14 @@ impl EngineLiveState {
     pub fn told(mut self, after: &Self) -> Self {
         self.uncompiled.clone_from(&after.uncompiled);
         self.waiting_rack = after.waiting_rack;
-        // Keep pending values for the next commit, but a new gesture
-        // must use the document's current Send owners and tap positions.
+        // Keep pending parameter values for the next commit, but a deferred
+        // edit can revoke a binding even when its public IDs have not changed.
+        // A new preview may use only writers still authorized on this pass.
+        self.writable.retain(|key, control| {
+            Arc::ptr_eq(&self.generation, &after.generation)
+                && after.writable.get(key) == Some(control)
+        });
+        // Send previews must also match the current owners and tap positions.
         self.previewable_sends.clone_from(&after.previewable_sends);
         // A deferred move can leave a valid numeric control on the wrong
         // tap. Only a fresh qualifying projection can re-enable preview.

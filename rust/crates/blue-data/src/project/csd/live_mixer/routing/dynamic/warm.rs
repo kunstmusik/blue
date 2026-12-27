@@ -1,7 +1,7 @@
-//! The delay's identity and processor definition belong to the startup rack.
+//! The processor identity and definition belong to the startup rack.
 //! Its placement belongs to a route receipt, never to a speculative edit.
 use super::*;
-use crate::project::csd::live_mixer::{LiveMixerDelay, delay};
+use crate::project::csd::live_mixer::{Effect, LiveMixerDelay, LiveMixerProcessor, delay};
 
 pub(in super::super) fn eligible(mixer: &Mixer, initial: &LiveMixerCandidate) -> bool {
     // Called after startup graph and Master Post qualification.
@@ -10,7 +10,7 @@ pub(in super::super) fn eligible(mixer: &Mixer, initial: &LiveMixerCandidate) ->
             .sources
             .iter()
             .all(|c| c.chains.iter().all(Vec::is_empty))
-        && matches!(initial.processors.as_slice(), [p] if p.enabled && p.stateful.is_some() && p.binding.is_none())
+        && matches!(initial.processors.as_slice(), [p] if p.enabled && (p.stateful.is_some() != p.binding.is_some()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,27 @@ impl Placement {
     }
 }
 
+impl LiveMixerRoutingOwners {
+    /// Compare stable strip identity, tap and preceding Sends even before
+    /// assigning physical slots to a newly proposed graph.
+    pub fn matches_warm_placement(&self, candidate: &LiveMixerRoutingCandidate) -> bool {
+        self.confirmed.warm.is_some()
+            && candidate.matches_binding(&self.binding)
+            && candidate
+                .dynamic
+                .as_ref()
+                .is_some_and(|p| p.warm == self.confirmed.warm)
+    }
+}
+
+fn same_template(project: &BlueData, initial: &LiveMixerProcessor, effect: &Effect) -> bool {
+    match (&initial.stateful, &initial.binding) {
+        (Some(delay), None) => LiveMixerDelay::qualify(project, effect).as_ref() == Some(delay),
+        (None, Some(binding)) => binding.matches_template(effect),
+        _ => false,
+    }
+}
+
 impl Startup {
     /// Return the exact authorized entry so graph construction cannot treat
     /// an unrelated insert as a Send or silently omit it.
@@ -47,17 +68,29 @@ impl Startup {
         if self.warm.is_none() {
             return Ok(None);
         }
-        let refusal = || error("Replay to change the retained Mixer delay or its writers.");
+        let refusal = || error("Replay to change the retained Mixer processor or its writers.");
         let initial = &startup.strips.startup_rack.processors[0];
+        if initial.binding.is_some()
+            && !self
+                .gain_channel
+                .as_ref()
+                .is_some_and(|channel| delay::bound_gain_ports_clear(project, channel))
+        {
+            return Err(refusal());
+        }
         let mut found = None;
         for (slot, channel) in project.mixer.channels() {
             for tap in [MixerTap::Pre, MixerTap::Post] {
-                // Master Post always uses the ordinary rack, including
-                // bypass, cold insertions and a removal followed by Undo.
-                if slot == MixerChannelSlot::Master && tap == MixerTap::Post {
+                let chain = &channel.chains[tap.slot()];
+                // Ordinary Master Post edits keep their rack path. The sole
+                // automated gain must prove its original manual template here.
+                let home = slot == MixerChannelSlot::Master && tap == MixerTap::Post;
+                if home
+                    && !(initial.binding.is_some()
+                        && matches!(chain.as_slice(), [Entry::Effect(fx)] if fx.parameters.iter().any(|p| p.automation.enabled)))
+                {
                     continue;
                 }
-                let chain = &channel.chains[tap.slot()];
                 let keys = doc.identities.mixer_entry_keys(slot, tap);
                 if keys.len() != chain.len() {
                     return Err(refusal());
@@ -67,9 +100,9 @@ impl Startup {
                         continue;
                     };
                     if found.is_some()
-                        || !project.mixer.master.chains[MixerTap::Post.slot()].is_empty()
+                        || (!home && !project.mixer.master.chains[MixerTap::Post.slot()].is_empty())
                         || doc.mixer_entry_id(keys[index]) != initial.key
-                        || LiveMixerDelay::qualify(project, effect) != initial.stateful
+                        || !same_template(project, initial, effect)
                         || !delay::independent_sources(project)
                     {
                         return Err(refusal());

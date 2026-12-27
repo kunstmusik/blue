@@ -606,8 +606,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_compiled_gain_can_move_and_bypass_but_not_retire_or_enter_a_cold_slot() {
+    fn bound_gain_doc() -> blue_data::project::ProjectDocument {
         let mut xml = include_str!("../../../../../fixtures/mixer-insert-study.blue")
             .replace("<mixer>", r#"<mixer panningEnabled="false">"#);
         for (open, close) in [
@@ -620,6 +619,55 @@ mod tests {
         }
         let mut doc = blue_data::project::ProjectDocument::default();
         assert!(doc.load_xml(&xml, "study.blue", "warm-gain").ok);
+        doc
+    }
+
+    #[test]
+    fn a_movable_gain_keeps_token_zero_when_a_replacement_is_refused() {
+        use blue_data::project::{MixerEdit, MixerTap, ProjectOperation};
+        let mut doc = bound_gain_doc();
+        let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let remove = MixerEdit::RemoveSubchannel { target: room.id };
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(remove)))
+            .unwrap()
+            .unwrap();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+        routing::Startup::new("warm-gain", doc.revision(), &startup).unwrap();
+        let initial = startup.initial();
+        let mut chain = EffectChain::startup(initial);
+        let owners = startup.dynamic_owners().unwrap();
+        assert_eq!(owners.warm_placement(), Some((startup.post_site, 0)));
+        let change = MixerEdit::MoveEntryTo {
+            target: master.post[0].id.clone(),
+            channel: source.id,
+            tap: MixerTap::Pre,
+            index: 0,
+        };
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(change)))
+            .unwrap()
+            .unwrap();
+        let mut transfer = doc.live_mixer_routing_update(&startup).unwrap();
+        let next = transfer.resolve_dynamic(&owners, 256, 1024).unwrap();
+        assert_eq!(next.warm_placement(), Some((0, 0)));
+        let moved = chain.propose(transfer.effect().clone()).unwrap();
+        assert_eq!(moved.tokens, [0]);
+        assert_eq!(moved.cold().len(), 0);
+        chain.adopt(moved);
+        let mut replacement = initial.clone();
+        replacement.processors[0].key.push_str("-replacement");
+        assert!(matches!(
+            chain.propose(replacement),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        assert_eq!(chain.next_slot, 1);
+        assert_eq!(chain.owners[0].processor, initial.processors[0]);
+        assert_eq!(chain.owners[0].token(), 0);
+    }
+
+    #[test]
+    fn a_compiled_gain_can_move_and_bypass_but_not_retire_or_enter_a_cold_slot() {
+        let doc = bound_gain_doc();
         let plan = doc.to_realtime_engine_plan().unwrap();
         let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
         let initial = startup.initial();

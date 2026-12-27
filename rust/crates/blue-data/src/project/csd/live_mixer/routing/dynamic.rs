@@ -19,9 +19,11 @@ pub(super) fn qualify(mixer: &Mixer, qualified: &[&Entry]) -> Result<(), Compile
                         slot == MixerChannelSlot::Master || send.automation.enabled
                     }
                     Entry::Effect(effect) => {
+                        // Only the retained writer can prove an automated
+                        // entry. Cold insert qualification excludes bindings.
                         (slot != MixerChannelSlot::Master
-                            && !qualified.iter().any(|item| std::ptr::eq(*item, entry)))
-                            || effect.parameters.iter().any(|p| p.automation.enabled)
+                            || effect.parameters.iter().any(|p| p.automation.enabled))
+                            && !qualified.iter().any(|item| std::ptr::eq(*item, entry))
                     }
                 })
         })
@@ -36,6 +38,7 @@ pub(super) fn qualify(mixer: &Mixer, qualified: &[&Entry]) -> Result<(), Compile
 #[derive(Debug)]
 pub(super) struct Startup {
     cold: bool,
+    gain_channel: Option<String>,
     pub(super) panning: bool,
     warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
@@ -52,6 +55,7 @@ impl Startup {
         strips: &Strips,
         graph: &LiveMixerRoutingGraph,
         cold: bool,
+        plan: &EnginePlan,
     ) -> Result<Self, CompileError> {
         let mixer = &project.mixer;
         // The compiled ingress outlives subsequent code edits. A dormant
@@ -77,6 +81,7 @@ impl Startup {
             .collect();
         Ok(Self {
             cold,
+            gain_channel: plan.guarded_gain.as_ref().map(|gain| gain.channel.clone()),
             panning: mixer.panning,
             warm: warm::eligible(mixer, &strips.startup_rack)
                 .then(|| warm::Placement::startup(strips)),
