@@ -555,6 +555,7 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
   - **271a.** [Retained delay](specs/host-execution/evidence.md#phase-271a-retained-delay-transfer) moves through Master, source and Subchannel taps on the opt-in host path.
   - **271b.** [Running Score](specs/desktop-workbench/evidence.md#phase-271b-score-delay-transfers) covers transfer, Undo, Redo and fallback before admission.
   - **271c.** [Bypass after transfer](specs/host-execution/evidence.md#phase-271c-bypass-and-recovery) covers paused delay memory and recovery after rejected or delayed edits.
+  - **271d.** [New inserts on the host](specs/host-execution/evidence.md#phase-271d-installed-processor-audio) support unbound stereo lanes and a private delay at ordered Pre and Post sites.
 - **272. Dynamic Orchestra and Track ingress.** Admit additions and removals for future notes independently of held voices. Protect named buses, assignment identities and same-number replacements. Cover automated and shared writers, live settings changes and conflicting references.
 - **273. Shared Project Audio.** Exercise these gestures in powered and on-demand sessions across Score, Clips, Blue Live, audition, managed MIDI and Render on Play choices. Test handoff, pending work, fault recovery, stop, retirement and re-entry. Keep device timing, platform checks and remaining processor families visible.
 

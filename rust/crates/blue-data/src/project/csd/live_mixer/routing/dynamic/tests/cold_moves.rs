@@ -1,0 +1,243 @@
+use super::*;
+use crate::project::EffectEdit;
+
+const GAIN: &str = "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25";
+
+fn prepare(doc: &ProjectDocument) -> LiveMixerRoutingStartup {
+    doc.prepare_cold_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
+        .unwrap()
+}
+
+fn definition(code: &str) -> EffectEdit {
+    EffectEdit::Definition {
+        name: "Same name".into(),
+        inputs: 2,
+        outputs: 2,
+        modern: true,
+        code: code.into(),
+        comments: String::new(),
+    }
+}
+
+fn insert(doc: &mut ProjectDocument, channel: &str, tap: MixerTap, code: &str) {
+    edit(
+        doc,
+        MixerEdit::AddEffect {
+            channel: channel.into(),
+            tap,
+            edits: vec![definition(code)],
+        },
+    );
+}
+
+#[test]
+fn cold_order_is_separate_from_send_tokens_and_uses_physical_slots_only_after_resolution() {
+    let mut doc = load(STUDY);
+    let ordinary = startup(&doc);
+    assert!(
+        !ordinary
+            .dynamic_owners()
+            .unwrap()
+            .supports_cold_placements()
+    );
+    let pass = prepare(&doc);
+    let initial = pass.dynamic_owners().unwrap();
+    assert!(initial.supports_cold_placements());
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    insert(&mut doc, &source, MixerTap::Post, GAIN);
+    let first = doc.mixer_snapshot().channels[0].post[1].id.clone();
+    assert!(doc.live_mixer_routing_update(&ordinary).is_err());
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    let copy = doc.mixer_snapshot().channels[0].post[2].id.clone();
+    assert_ne!(first, copy);
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: first.clone(),
+            enabled: false,
+        },
+    );
+    let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(!candidate.effect().processors[0].enabled);
+    let tied = [(first.clone(), 1, 1), (copy.clone(), 1, 1)];
+    assert_eq!(candidate.cold_placements(), tied);
+    let paired = candidate.resolve_dynamic(&initial, 256, 1024).unwrap();
+    assert_eq!(paired.cold_placements(), tied);
+    assert_eq!(candidate.graph().chains, pass.graph.chains);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: copy.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    let (_, split) = resolve(&doc, &pass, &paired);
+    assert_eq!(
+        split.cold_placements(),
+        [(copy.clone(), 1, 0), (first.clone(), 1, 1)]
+    );
+    let room = bus(&doc, 0);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: copy.clone(),
+            channel: room,
+            tap: MixerTap::Post,
+            index: 1,
+        },
+    );
+    let (graph, moved) = resolve(&doc, &pass, &split);
+    assert!(!graph.sends[1].enabled);
+    assert_eq!(
+        moved.cold_placements(),
+        [(first.clone(), 1, 1), (copy.clone(), 3, 1)]
+    );
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let added = bus(&doc, 2);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: copy.clone(),
+            channel: added.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+    assert_eq!(candidate.cold_placements()[1], (copy.clone(), 6, 0));
+    let installed = candidate.resolve_dynamic(&moved, 256, 1024).unwrap();
+    assert_eq!(installed.cold_placements()[1], (copy, 8, 0));
+    let removed = edit(&mut doc, MixerEdit::RemoveSubchannel { target: added });
+    let mut proposal = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(proposal.resolve_dynamic(&installed, 256, 1024).is_err());
+    doc.replay(&removed.inverse).unwrap();
+    let (_, restored) = resolve(&doc, &pass, &installed);
+    assert_eq!(restored.cold_placements(), installed.cold_placements());
+}
+
+#[test]
+fn cold_delay_copy_has_a_distinct_key_and_restoration_needs_a_new_installation() {
+    let xml = include_str!("../../../../../../../../../fixtures/live-delay.blue");
+    let doc = load(xml);
+    assert!(
+        doc.prepare_cold_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
+            .is_err()
+    );
+    let delay = xml
+        .split_once("<code>")
+        .unwrap()
+        .1
+        .split_once("</code>")
+        .unwrap()
+        .0;
+    let mut doc = load(STUDY);
+    let pass = prepare(&doc);
+    let initial = pass.dynamic_owners().unwrap();
+    let master = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+    insert(&mut doc, &master, MixerTap::Post, delay);
+    let owner = doc.mixer_snapshot().channels.last().unwrap().post[0]
+        .id
+        .clone();
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: owner.clone(),
+        },
+    );
+    let copy = doc.mixer_snapshot().channels.last().unwrap().post[1]
+        .id
+        .clone();
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: copy.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    let mut proposal = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(
+        proposal
+            .effect()
+            .processors
+            .iter()
+            .all(|p| p.stateful.is_some() && p.binding.is_none())
+    );
+    let installed = proposal.resolve_dynamic(&initial, 256, 1024).unwrap();
+    assert_eq!(
+        installed.cold_placements(),
+        [(copy.clone(), 6, 0), (owner.clone(), 7, 0)]
+    );
+    let removal = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: copy.clone(),
+        },
+    );
+    let (_, retired) = resolve(&doc, &pass, &installed);
+    assert_eq!(retired.cold_placements(), [(owner, 7, 0)]);
+    doc.replay(&removal.inverse).unwrap();
+    let (_, restored) = resolve(&doc, &pass, &retired);
+    assert_eq!(restored.cold_placements(), installed.cold_placements());
+    assert_ne!(restored.revision, installed.revision);
+}
+
+#[test]
+fn unknown_changed_and_excess_inserts_never_displace_the_confirmed_owner_through_a_gate() {
+    let mut doc = load(STUDY);
+    let pass = prepare(&doc);
+    let initial = pass.dynamic_owners().unwrap();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    insert(&mut doc, &source, MixerTap::Pre, GAIN);
+    let key = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+    let (_, installed) = resolve(&doc, &pass, &initial);
+    for code in [
+        "aout1 = ain2\naout2 = ain1",
+        "aout1 = tanh(ain1)\naout2 = ain2",
+    ] {
+        let changed = edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: key.clone(),
+                edits: vec![definition(code)],
+            },
+        );
+        assert!(
+            doc.live_mixer_routing_update(&pass)
+                .and_then(|mut candidate| candidate.resolve_dynamic(&installed, 256, 1024))
+                .is_err()
+        );
+        let mute = edit(
+            &mut doc,
+            MixerEdit::SetChannelGates {
+                target: source.clone(),
+                muted: Some(true),
+                solo: None,
+            },
+        );
+        let gates = |doc: &ProjectDocument| doc.live_mixer_routing_gates(&pass).unwrap();
+        let mut closing = gates(&doc);
+        assert!(closing.cold_placements().is_empty());
+        let closed = closing.resolve_dynamic(&installed, 256, 1024).unwrap();
+        assert_eq!(closed.cold_placements(), installed.cold_placements());
+        assert_eq!(closing.graph().strips[0].gate, 0.);
+        doc.replay(&mute.inverse).unwrap();
+        assert!(gates(&doc).resolve_dynamic(&closed, 256, 1024).is_err());
+        doc.replay(&changed.inverse).unwrap();
+        assert!(gates(&doc).resolve_dynamic(&closed, 256, 1024).is_ok());
+    }
+    for _ in 0..3 {
+        insert(&mut doc, &source, MixerTap::Post, GAIN);
+    }
+    let (_, full) = resolve(&doc, &pass, &installed);
+    assert_eq!(full.cold_placements().len(), 4);
+    let room = bus(&doc, 0);
+    insert(&mut doc, &room, MixerTap::Pre, GAIN);
+    assert!(doc.live_mixer_routing_update(&pass).is_err());
+}

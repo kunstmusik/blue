@@ -1084,7 +1084,7 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, false)
+        self.prepare_routing(plan, false, false)
     }
 
     /// Opt in to a native schedule with reserved compiled slots, movable
@@ -1093,13 +1093,23 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.prepare_routing(plan, true)
+        self.prepare_routing(plan, true, false)
+    }
+
+    /// Opt in to cold processor placement on an initially empty unpanned stereo rack.
+    /// Startup Sends keep their own identities and remain routing entries.
+    pub fn prepare_cold_mixer_routing(
+        &self,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        self.prepare_routing(plan, true, true)
     }
 
     fn prepare_routing(
         &self,
         plan: &EnginePlan,
         dynamic: bool,
+        cold: bool,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let project = self.compilable()?;
         if !plan.matches_document(self) {
@@ -1107,14 +1117,24 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let mixer = &project.mixer;
+        // A stereo insert makes a previously mono Track stereo. The
+        // compiled panner cannot switch that law when the insert fades.
+        if cold && mixer.panning {
+            return Err(error(
+                "Cold insertion requires panning off at playback start.",
+            ));
+        }
         if mixer.panning && (!dynamic || !super::bare_panned_mixer(mixer)) {
             return Err(error(
                 "Panned routing starts with an empty stereo Mixer rack.",
             ));
         }
         validate_send_profile(self, mixer)?;
-        let graph = project_graph(mixer, true, dynamic, None)?;
+        let graph = project_graph(mixer, true, dynamic, &[])?;
         let initial = self.startup_post_chain(project)?;
+        if cold && !initial.processors.is_empty() {
+            return Err(error("Cold routing requires an empty startup rack."));
+        }
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
             error("Live routing needs stereo output. Start with empty chains when panning is enabled. Otherwise use only fixed Sends outside Master Post (at most two Pre per source, none on Subchannels).")
@@ -1134,8 +1154,10 @@ impl ProjectDocument {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
         let post_site = layout.site_count - 1;
-        let csd_text = startup_csd(plan, layout, mixer, &graph, post_site, &initial, dynamic)
-            .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
+        let csd_text = startup_csd(
+            plan, layout, mixer, &graph, post_site, &initial, dynamic, cold,
+        )
+        .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
         let send_keys: Vec<_> = fixed_send_keys(self, mixer).collect();
         let send_owners = send_keys
             .iter()
@@ -1168,7 +1190,7 @@ impl ProjectDocument {
             send_keys,
         });
         let profile = dynamic
-            .then(|| dynamic::Startup::new(self, project, &strips, &graph))
+            .then(|| dynamic::Startup::new(self, project, &strips, &graph, cold))
             .transpose()?;
         let startup = LiveMixerRoutingStartup {
             dynamic: profile.map(Arc::new),
@@ -1299,20 +1321,20 @@ pub(super) fn authored_graph(
     mixer: &Mixer,
     startup: bool,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
-    project_graph(mixer, startup, false, None)
+    project_graph(mixer, startup, false, &[])
 }
 
 fn project_graph(
     mixer: &Mixer,
     startup: bool,
     dynamic: bool,
-    warm: Option<&Entry>,
+    qualified: &[&Entry],
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
     // Routed strips replace the stock gate bank. A stock Pre effect would
     // otherwise read a missing gate state and lose its bypass switch.
     if mixer.master.chains[MixerTap::Pre.slot()]
         .iter()
-        .any(|entry| !warm.is_some_and(|item| std::ptr::eq(item, entry)))
+        .any(|entry| !qualified.iter().any(|item| std::ptr::eq(*item, entry)))
     {
         return Err(error("Live routing needs an empty Master Pre chain."));
     }
@@ -1335,7 +1357,7 @@ fn project_graph(
         }
     }
     if dynamic {
-        dynamic::qualify(mixer, warm)?;
+        dynamic::qualify(mixer, qualified)?;
     } else if (startup && (!mixer.enabled || mixer.panning))
         || channels.iter().any(|(slot, channel)| {
             (startup && channel.automation[LEVEL_INDEX].enabled)
@@ -1375,7 +1397,7 @@ fn project_graph(
             for (tap, chain) in channel.chains.iter().enumerate() {
                 for entry in chain {
                     let Entry::Send(send) = entry else {
-                        if warm.is_some_and(|item| std::ptr::eq(item, entry)) {
+                        if qualified.iter().any(|item| std::ptr::eq(*item, entry)) {
                             continue;
                         }
                         return Err(error("Unqualified processor on a Mixer route."));
@@ -1514,6 +1536,13 @@ fn emit_startup_send_gates(output: &mut String, graph: &LiveMixerRoutingGraph) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TapProcessors {
+    SendsOnly,
+    Warm,
+    Cold,
+}
+
 // Traverse even initially empty taps. The one movable startup processor
 // shares the same Opcode instance everywhere and updates only this local bus.
 fn emit_route_tap(
@@ -1521,7 +1550,7 @@ fn emit_route_tap(
     graph: &LiveMixerRoutingGraph,
     tap: MixerTap,
     bus: &str,
-    warm: bool,
+    processors: TapProcessors,
 ) {
     writeln!(
         output,
@@ -1532,7 +1561,7 @@ fn emit_route_tap(
         kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain blueMixerRouteChainEntry kBlueSite, kBlueIndex",
         tap.slot()
     ).unwrap();
-    if warm {
+    if processors == TapProcessors::Warm {
         writeln!(
             output,
             "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 1 || kBlueMode == 2) && kBlueWarmCount == 0 then\n\
@@ -1549,6 +1578,8 @@ fn emit_route_tap(
             elseif kBlueToken >= {SEND_OFFSET} then"
         )
         .unwrap();
+    } else if processors == TapProcessors::Cold {
+        writeln!(output, "if kBlueToken >= {SEND_OFFSET} then").unwrap();
     }
     output.push_str("kBlueSendTarget, kBlueSendAmount, kBlueSendGate blueMixerRouteSend kBlueToken\nif kBlueSendTarget >= 0 then\n");
     if !graph.sends.is_empty() {
@@ -1565,7 +1596,22 @@ fn emit_route_tap(
         writeln!(output, "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate)").unwrap();
     }
     output.push_str("endif\n");
-    if warm {
+    if processors == TapProcessors::Cold {
+        // Native validates token uniqueness. Preserve the row order while
+        // skipping drained tails and latching failures across every tap.
+        writeln!(
+            output,
+            "elseif kBlueToken != -1 then\n\
+            aBlueColdL, aBlueColdR, kBlueColdOk blueMixerColdApply {bus}_0, {bus}_1, kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain\n\
+            if kBlueColdOk == 0 then\n\
+            kMixColdOk = 0\n\
+            else\n\
+            {bus}_0 = aBlueColdL\n\
+            {bus}_1 = aBlueColdR\n\
+            endif\n\
+            endif"
+        ).unwrap();
+    } else if processors == TapProcessors::Warm {
         // Native returns -1 for an expired fade still in the render row.
         // Leave the dry bus untouched and pause the private Opcode.
         output.push_str("elseif kBlueToken != -1 then\nkMixColdOk = 0\nendif\n");
@@ -1580,7 +1626,7 @@ fn emit_fresh_return(
     graph: &LiveMixerRoutingGraph,
     meters: bool,
     panning: bool,
-    warm: bool,
+    processors: TapProcessors,
 ) {
     output.push_str(
         "else\n\
@@ -1594,11 +1640,11 @@ fn emit_fresh_return(
         )
         .unwrap();
     }
-    emit_route_tap(output, graph, MixerTap::Pre, "aBlueReturn", warm);
+    emit_route_tap(output, graph, MixerTap::Pre, "aBlueReturn", processors);
     for lane in 0..STEREO {
         writeln!(output, "aBlueReturn_{lane} *= kBlueLevelGain").unwrap();
     }
-    emit_route_tap(output, graph, MixerTap::Post, "aBlueReturn", warm);
+    emit_route_tap(output, graph, MixerTap::Post, "aBlueReturn", processors);
     if panning {
         // Like compiled Balance, neither tap hears the output panner.
         output.push_str(
@@ -1626,6 +1672,7 @@ fn emit_fresh_return(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn startup_csd(
     plan: &EnginePlan,
     layout: &Layout,
@@ -1634,10 +1681,20 @@ fn startup_csd(
     post_site: usize,
     initial: &LiveMixerCandidate,
     dynamic: bool,
+    cold: bool,
 ) -> Option<String> {
     let stock = &plan.playback.csd_text;
     let positions = layout.routing.as_ref()?;
-    let warm = dynamic && dynamic::warm::eligible(mixer, initial);
+    let processors = if cold {
+        if !dynamic || !initial.processors.is_empty() {
+            return None;
+        }
+        TapProcessors::Cold
+    } else if dynamic && dynamic::warm::eligible(mixer, initial) {
+        TapProcessors::Warm
+    } else {
+        TapProcessors::SendsOnly
+    };
     let [insert, bind, output_bus, complete] = layout.insertions;
     let [post, master_end] = layout.master_post;
     let header = stock.get(insert..bind)?;
@@ -1682,6 +1739,9 @@ fn startup_csd(
         .unwrap();
     }
 
+    if cold {
+        super::emit_cold_opcode(&mut output);
+    }
     output.push_str(header);
     initial.emit_bind(&mut output, plan, false)?;
     output.push_str(stock.get(bind..positions.gate_start)?);
@@ -1693,7 +1753,7 @@ fn startup_csd(
     if dynamic {
         emit_startup_send_gates(&mut output, graph);
     }
-    if warm {
+    if processors == TapProcessors::Warm {
         output.push_str("kBlueWarmCount = 0\n");
     }
     let buses: Vec<_> = mixer
@@ -1742,8 +1802,8 @@ fn startup_csd(
         if strip.role == 2 {
             // Keep the full Master rack and its cold runners. The same
             // initialized token can move back here without a second bind.
-            if warm {
-                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, true);
+            if processors != TapProcessors::SendsOnly {
+                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, processors);
             }
             output.push_str(stock.get(start..post)?);
             emit_post(&mut output, post_site, initial, plan)?;
@@ -1752,13 +1812,13 @@ fn startup_csd(
             // Replace both static Send spans. Preserve the stock fader
             // between them and the output gate and meters after Post.
             if dynamic {
-                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, warm);
+                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, processors);
             } else {
                 emit_sends(&mut output, graph, slot, MixerTap::Pre, bus)?;
             }
             output.push_str(stock.get(pre_end..post_start)?);
             if dynamic {
-                emit_route_tap(&mut output, graph, MixerTap::Post, bus, warm);
+                emit_route_tap(&mut output, graph, MixerTap::Post, bus, processors);
             } else {
                 emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
             }
@@ -1779,7 +1839,7 @@ fn startup_csd(
             graph,
             plan.playback.meter_binding_map.is_some(),
             mixer.panning,
-            warm,
+            processors,
         );
     }
     output.push_str("endif\nkBlueRouteOrdinal += 1\nod\n");

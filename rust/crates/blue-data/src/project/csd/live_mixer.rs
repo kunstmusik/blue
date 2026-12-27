@@ -858,7 +858,6 @@ fn emit_post(
     {
         return None;
     }
-    let last = COLD_INSTRUMENT_OFFSET - COLD_SLOTS as isize + 1;
     writeln!(
         out,
         "kMixCount blueMixerCount {site}\n\
@@ -889,6 +888,29 @@ fn emit_post(
         }
         branch = "elseif";
     }
+    emit_cold_mix(out, branch, MASTER_BUS);
+    out.push_str("kMixOrdinal += 1\nod\n");
+    Some(())
+}
+
+// Keep the original inline Master Post path. The opt-in companion uses
+// one additional opcode definition for every other site, including new
+// Subchannels. Processor state stays on the global Instr, not the caller.
+fn emit_cold_opcode(out: &mut String) {
+    out.push_str(
+        "opcode blueMixerColdApply, aak, aakkkk\n\
+        aMixIn1, aMixIn2, kMixEntry, kMixMode, kMixElapsed, kMixHeldGain xin\n\
+        aMixBus_0 = aMixIn1\n\
+        aMixBus_1 = aMixIn2\n\
+        kMixColdStatus = 0\n\
+        kMixColdOk = 1\n",
+    );
+    emit_cold_mix(out, "if", "aMixBus");
+    out.push_str("xout aMixBus_0, aMixBus_1, kMixColdOk\nendop\n");
+}
+
+fn emit_cold_mix(out: &mut String, branch: &str, bus: &str) {
+    let last = COLD_INSTRUMENT_OFFSET - COLD_SLOTS as isize + 1;
     writeln!(
         out,
         "{branch} kMixEntry <= {COLD_INSTRUMENT_OFFSET} && kMixEntry >= {last} then\n\
@@ -900,8 +922,8 @@ fn emit_post(
         writeln!(
             out,
             "{branch} kMixColdSlot == {slot} then\n\
-            gaBlueMixerColdIn1_{slot} = ga_bluesub_Master_0\n\
-            gaBlueMixerColdIn2_{slot} = ga_bluesub_Master_1\n\
+            gaBlueMixerColdIn1_{slot} = {bus}_0\n\
+            gaBlueMixerColdIn2_{slot} = {bus}_1\n\
             kMixColdStatus perf blueMixerColdInstr{slot}\n\
             aMixWet1 = gaBlueMixerColdOut1_{slot}\n\
             aMixWet2 = gaBlueMixerColdOut2_{slot}"
@@ -909,7 +931,8 @@ fn emit_post(
         .unwrap();
     }
     // The engine returns -1 for a drained entry still in the current render row.
-    out.push_str(
+    writeln!(
+        out,
         "endif\n\
         elseif kMixEntry != -1 then\n\
         kMixColdStatus = -1\n\
@@ -918,18 +941,16 @@ fn emit_post(
         kMixColdOk = 0\n\
         elseif kMixEntry != -1 then\n\
         if kMixMode == 0 then\n\
-        ga_bluesub_Master_0 = aMixWet1\n\
-        ga_bluesub_Master_1 = aMixWet2\n\
+        {bus}_0 = aMixWet1\n\
+        {bus}_1 = aMixWet2\n\
         else\n\
         aMixGain blueMixerGain kMixMode, kMixElapsed, kMixHeldGain\n\
-        ga_bluesub_Master_0 += (aMixWet1 - ga_bluesub_Master_0) * aMixGain\n\
-        ga_bluesub_Master_1 += (aMixWet2 - ga_bluesub_Master_1) * aMixGain\n\
+        {bus}_0 += (aMixWet1 - {bus}_0) * aMixGain\n\
+        {bus}_1 += (aMixWet2 - {bus}_1) * aMixGain\n\
         endif\n\
-        endif\n\
-        kMixOrdinal += 1\n\
-        od\n",
-    );
-    Some(())
+        endif",
+    )
+    .unwrap();
 }
 
 fn smooth_master(out: &mut String, bus: &str) {

@@ -94,7 +94,9 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode == "routing-warm" {
+            if mode == "routing-cold-transfer" {
+                assert_eq!(proposed_graph, graph_bytes(warm_graph()));
+            } else if mode == "routing-warm" {
                 let mut image = warm_graph();
                 let header = 2 + usize::from(u16::from_le_bytes(fence[..2].try_into().unwrap()));
                 let request =
@@ -148,7 +150,30 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode == "routing-warm" {
+            if mode == "routing-cold-transfer" {
+                // The declined move and its retry use the acknowledged
+                // processor. Restoration needs a new private definition.
+                let (site, token, cold) = match request {
+                    1 => (0, 0_u16, true),
+                    2 | 3 => (1, 0, false),
+                    4 => (0, 0, false),
+                    5 => (1, 1, true),
+                    6 => (1, 0x8001, false),
+                    _ => panic!("unexpected cold transfer request {request}"),
+                };
+                let mut rows = vec![0; 1024];
+                if request != 4 {
+                    rows[site * 2] = 1;
+                    rows.splice(site * 2 + 2..site * 2 + 2, token.to_le_bytes());
+                }
+                let (actual, definitions) = fence[34..].split_at(rows.len());
+                assert_eq!(actual, rows);
+                if cold {
+                    assert_eq!(&definitions[..4], &[1, token as u8, 0, 1]);
+                } else {
+                    assert!(definitions.is_empty());
+                }
+            } else if mode == "routing-warm" {
                 // First proposal is declined. The subsequent mute may
                 // close a gate, but may not move the delay off Master.
                 let site = match request {
@@ -190,6 +215,7 @@ impl Script {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
+            0x48 if mode == "routing-cold-transfer" && request == 2 => 7,
             0x48 if mode == "routing-warm" && matches!(request, 1 | 5 | 10) => 7,
             0x48 if mode == "routing-dynamic-gates" && request == 2 => 7,
             0x48 if matches!(
@@ -336,7 +362,7 @@ impl Script {
         {
             report.strips[0].incarnation += 1;
         }
-        if mode == "routing-warm" {
+        if matches!(mode, "routing-warm" | "routing-cold-transfer") {
             report = warm_graph();
         }
         bytes.extend_from_slice(&graph_bytes(report));
@@ -1291,4 +1317,109 @@ fn a_declined_warm_move_cannot_ride_a_gate_and_restoration_permits_a_retry() {
     }
     assert_eq!(writes, expected);
     fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn cold_transfer_needs_restoration_after_refusal_and_retirement_never_reuses_the_slot() {
+    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectDocument, ProjectOperation};
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-cold-transfer");
+    let mut doc = ProjectDocument::default();
+    let fixture = include_str!("../../../../../../fixtures/live-delay.blue");
+    let (start, tail) = fixture.split_once("<effect>").unwrap();
+    let (_, end) = tail.split_once("</effectsChain>").unwrap();
+    let xml = format!("{start}</effectsChain>{end}").replace("<ksmps>64", "<ksmps>32");
+    assert!(doc.load_xml(&xml, "cold.blue", "host-test").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
+    let mut run = EngineSession::start_worker(
+        config,
+        pass(1),
+        program(),
+        None,
+        Some(Preparation::LiveRouting(preparation)),
+    )
+    .unwrap();
+    run.routing_binding = Some(startup.binding());
+    let edit = |doc: &mut ProjectDocument, change| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(change)))
+            .unwrap()
+            .unwrap()
+    };
+    let mut publish = |doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+    };
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: source.clone(),
+            tap: MixerTap::Pre,
+            edits: vec![EffectEdit::Definition {
+                name: "Cold gain".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.5".into(),
+                comments: String::new(),
+            }],
+        },
+    );
+    let key = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+    let disable = || MixerEdit::SetEntryEnabled {
+        target: key.clone(),
+        enabled: false,
+    };
+    let off = edit(&mut doc, disable());
+    assert!(publish(&doc).unwrap().is_none());
+    doc.replay(&off.inverse).unwrap();
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 1);
+    let change = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: key.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    assert!(matches!(publish(&doc), Err(DeliveryError::Rejected(_))));
+    assert!(matches!(publish(&doc), Err(DeliveryError::InvalidInput(_))));
+    let unrelated = edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source,
+            level: -3.,
+        },
+    );
+    assert!(matches!(publish(&doc), Err(DeliveryError::Rejected(_))));
+    doc.replay(&unrelated.inverse).unwrap();
+    let retry = doc.replay(&change.inverse).unwrap();
+    assert!(publish(&doc).unwrap().is_none());
+    doc.replay(&retry.inverse).unwrap();
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 2);
+    let remove = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: key.clone(),
+        },
+    );
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 3);
+    doc.replay(&remove.inverse).unwrap();
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 4);
+    edit(&mut doc, disable());
+    assert_eq!(publish(&doc).unwrap().unwrap().audible_revision, 5);
+    run.stop().unwrap();
+    assert_eq!(
+        fs::read(trace)
+            .unwrap()
+            .iter()
+            .filter(|&&code| code == 0x48)
+            .count(),
+        6
+    );
 }

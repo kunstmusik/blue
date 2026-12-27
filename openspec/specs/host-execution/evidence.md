@@ -634,3 +634,11 @@ In `bypass_on_a_subchannel_pauses_the_delay_through_undo_redo_and_silent_input` 
 The routing suite separately exercises native receipts and scripted rejection. In the desktop `warm_transfers` tests an invalid sibling, folded gates, local denial, delayed success or refusal, another invalid edit and a queued restoration cannot silently retry a bypass or prevent an explicit retry after the confirmed state is restored. Review exposed both a stale comparison and a newer refusal erasing the one needed by an older queued command. Each update now carries its own shared view of declined settings. Only a successfully confirmed full image retires prior refusals. Safety gates can close independently.
 
 Verified on macOS arm64 with portable and desktop verification, workspace tests and lint, focused live routing and desktop history checks, silent engine captures and strict OpenSpec checks. No physical audio or other platform claim.
+
+## Phase 271d Installed processor audio
+
+On macOS arm64, `cold_inserts_follow_source_subchannel_and_master_taps_in_send_order` starts a held stereo oscillator on an empty unpanned graph and rejects a stale publication. Confirmed levels then separate a source and parallel Send, a duplicate, Subchannel and Master sites, bypass, deletion and Undo. Two channels are compared against the original phase and expected amplitude in settled windows. This does not establish transitions for arbitrary definition changes.
+
+`cold_delay_moves_with_its_tail_but_undo_after_removal_starts_fresh` separately inserts a running private delay at source Pre, moves it to Post, removes it, restores it through Undo and moves it while ringing. The sample reference distinguishes continuing memory on a move from a new clock on restoration. Both stereo lanes must match within 1e-7 outside the topology correction windows. The scripted routing tests independently exercise refusal, restoration, and not reusing a retired logical slot. No physical output.
+
+The existing GPL scopes and Blue fixtures suffice. No new protocol, dependency or package changes. Locked portable and desktop suites, workspace tests and lint, targeted routing and silent engine tests and strict OpenSpec checks passed. [Portable qualification](../csd-generation/evidence.md#phase-271d-new-insert-placement) is separate from desktop activation.

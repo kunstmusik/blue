@@ -467,4 +467,5 @@ fn restored_legacy_returns_only_offer_previews_that_can_be_cancelled() {
     }
 }
 
+mod cold_moves;
 mod warm_moves;

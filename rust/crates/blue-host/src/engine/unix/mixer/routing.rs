@@ -19,6 +19,8 @@ use std::{
     time::Instant,
 };
 
+mod cold;
+
 const VERSION: u8 = 1;
 const ROUTING: RevisionRequests = RevisionRequests {
     prepare: Request::RoutePrepare,
@@ -85,7 +87,9 @@ impl Startup {
                 "Invalid retained Mixer delay.".into(),
             ));
         }
-        if !wire::document_id(document)
+        if cold::placements(owners.as_deref()).is_some_and(|positions| {
+            !positions.is_empty() || !startup.initial().processors.is_empty()
+        }) || !wire::document_id(document)
             || startup.strip_mutes().len() != graph.strips.len()
             || !valid
             || startup.post_site != graph.strips.len() * 2 - 1
@@ -147,6 +151,7 @@ enum Refusal {
     Gates,
     Routes,
     WarmSwitch,
+    Cold,
 }
 
 pub(in crate::engine::unix) struct Session {
@@ -261,13 +266,15 @@ impl Peer<'_> {
     ) -> Result<RoutingReply, DeliveryError> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
         let switching = session.switches_warm_owner(&edit);
+        let cold_update = cold::placements(session.startup.owners.as_deref()).is_some()
+            && matches!(&edit, RoutedMixerEdit::Qualified(candidate) if !candidate.gates_only());
         let result = session
             .publish(self, revision, edit, desired, deadline)
             .map(|applied| (applied, session.startup.controls.clone()));
         // A current, qualified switch can fail before a wire request, e.g.
         // when combined with a move. Consume that revision too. Otherwise
         // undoing only the move would silently retry the declined bypass.
-        if switching
+        if (switching || cold_update)
             && revision > session.startup.revision
             && desired.load(Ordering::Acquire) == revision
             && matches!(
@@ -277,7 +284,11 @@ impl Peer<'_> {
                     | DeliveryError::InvalidInput(_))
             )
         {
-            session.refusal = Refusal::WarmSwitch;
+            session.refusal = if switching {
+                Refusal::WarmSwitch
+            } else {
+                Refusal::Cold
+            };
             session.startup.revision = revision;
         }
         self.routing = Some(session);
@@ -491,12 +502,35 @@ impl Session {
                 ));
             }
         }
+        let previous = cold::placements(self.startup.owners.as_deref());
+        let proposed = cold::placements(next_owners.as_deref());
+        if previous.is_some() != proposed.is_some() || (gates_only && previous != proposed) {
+            return Err(DeliveryError::Unsupported);
+        }
         let (effect, retained_rack) = self.capacity.prepare(
             &self.effect,
             rack.as_ref(),
             graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
             revision,
         )?;
+        let mut cold_rows = None;
+        let mut moved = false;
+        if let Some((old, new)) = previous.zip(proposed) {
+            if retained_rack
+                || (!gates_only && rack.is_none())
+                || (!gates_only
+                    && self.refusal != Refusal::None
+                    && (old != new || !self.effect.unchanged(&effect)))
+            {
+                return Err(DeliveryError::Rejected(
+                    "Restore the confirmed Mixer inserts before applying further changes.".into(),
+                ));
+            }
+            let (rows, changed) =
+                cold::materialize(&graph, old, new, rack.as_ref(), &self.effect, &effect)?;
+            cold_rows = Some(rows);
+            moved = changed;
+        }
         if transfer && (retained_rack || !warm_token(&effect.tokens)) {
             return Err(DeliveryError::Unsupported);
         }
@@ -540,7 +574,7 @@ impl Session {
         // Compiled strip levels use ordinary channel writes. New Subchannels
         // take their level from the graph, so compare the entire image.
         let unchanged = if next_owners.is_some() {
-            graph == self.audible && placement == confirmed
+            graph == self.audible && placement == confirmed && !moved
         } else {
             graph
                 .strips
@@ -587,15 +621,18 @@ impl Session {
         // Keep the published graph Send-only for gate reconciliation.
         // Both wire encoding and uncertain receipt recovery must see the
         // same physical row including the retained token.
-        let materialized;
-        let (site, row) = if let Some((site, offset)) = placement.filter(|&position| away(position))
-        {
-            materialized = warm_row(&graph, site, offset, &effect.tokens)?;
-            (site, materialized.as_slice())
+        let rows = if let Some(rows) = cold_rows {
+            rows
         } else {
-            (self.startup.post_site, effect.tokens.as_slice())
+            let mut rows = graph.chains.clone();
+            if let Some((site, offset)) = placement.filter(|&position| away(position)) {
+                rows[site] = warm_row(&graph, site, offset, &effect.tokens)?;
+            } else {
+                rows[self.startup.post_site].clone_from(&effect.tokens);
+            }
+            rows
         };
-        let candidate = encode(&fence, &graph, site, row, &effect)
+        let candidate = encode(&fence, &graph, &rows, &effect)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         self.request = request;
         self.startup.revision = revision;
@@ -615,14 +652,16 @@ impl Session {
                 if observed.limits != self.limits {
                     return Err(DeliveryError::Unresolved(malformed()));
                 }
-                exact_snapshot(observed, &fence, &graph, self.rate, site, row)
+                exact_snapshot(observed, &fence, &graph, self.rate, &rows)
                     .ok_or(DeliveryError::Unresolved(malformed()))?
             }
             _ if receipt.audible != self.base => {
                 return Err(DeliveryError::Unresolved(malformed()));
             }
             wire::Outcome::Cancelled => {
-                if warm_switch {
+                if proposed.is_some() && !gates_only {
+                    self.refusal = Refusal::Cold;
+                } else if warm_switch {
                     self.refusal = Refusal::WarmSwitch;
                 }
                 return Err(DeliveryError::Fenced);
@@ -633,7 +672,9 @@ impl Session {
                 {
                     self.capacity.0 = rack.map(|rack| (revision, rack));
                 }
-                if warm_switch || self.refusal == Refusal::WarmSwitch {
+                if self.refusal == Refusal::Cold || (proposed.is_some() && !gates_only) {
+                    self.refusal = Refusal::Cold;
+                } else if warm_switch || self.refusal == Refusal::WarmSwitch {
                     self.refusal = Refusal::WarmSwitch;
                 } else if next_owners.is_some() && (graph != self.audible || placement != confirmed)
                 {
@@ -913,13 +954,12 @@ fn warm_row(
 fn encode(
     fence: &wire::Fence<'_>,
     graph: &LiveMixerRoutingGraph,
-    site: usize,
-    row: &[u16],
+    rows: &[Vec<u16>],
     effect: &EffectProposal,
 ) -> Result<Vec<u8>, EngineError> {
     let mixer = wire::candidate_chains(
         &fence.encode(),
-        chains(graph, site, row),
+        rows.iter().map(Vec::as_slice),
         &effect.tokens,
         effect.cold(),
     )?;
@@ -1059,8 +1099,7 @@ fn exact_snapshot(
     fence: &wire::Fence<'_>,
     desired: &LiveMixerRoutingGraph,
     rate: u32,
-    site: usize,
-    row: &[u16],
+    rows: &[Vec<u16>],
 ) -> Option<wire::Applied> {
     let snapshot = status.mixer.snapshot?;
     (status.mixer.ready
@@ -1072,7 +1111,7 @@ fn exact_snapshot(
         && status.sends == desired.sends
         && snapshot.document == fence.document
         && snapshot.rate == rate
-        && matches_chains(&snapshot.chains, desired, site, row)
+        && snapshot.chains == rows
         && snapshot.applied.request == fence.request
         && snapshot.applied.desired == u64::from(fence.desired))
     .then_some(snapshot.applied)

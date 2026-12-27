@@ -44,6 +44,10 @@ struct Capture {
 
 impl Capture {
     fn start(doc: &ProjectDocument, gain: f64, meters: bool) -> Self {
+        Self::start_with(doc, gain, meters, false)
+    }
+
+    fn start_with(doc: &ProjectDocument, gain: f64, meters: bool, cold: bool) -> Self {
         let (dir, mut config) = two_tap_config();
         let path = config.capture_path.clone().unwrap();
         let plan = blue_host::compile_playback_observed(
@@ -65,7 +69,12 @@ impl Capture {
                 meter_manifest: Some(format!("1:2:{}", keys.join(","))),
             });
         }
-        let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+        let startup = if cold {
+            doc.prepare_cold_mixer_routing(&plan)
+        } else {
+            doc.prepare_dynamic_mixer_routing(&plan)
+        }
+        .unwrap();
         startup.live_state(&plan, doc).unwrap();
         startup.installed_controls(&plan, doc).unwrap();
         plan.running_state(doc).unwrap();
@@ -386,6 +395,7 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
     audio.verify();
 }
 
+mod cold;
 mod controls;
 
 mod meters;

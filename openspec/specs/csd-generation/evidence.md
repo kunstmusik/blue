@@ -599,3 +599,9 @@ Electron’s `live-mixer-reconciliation.ts` and `live-routing-reconciliation.ts`
 ## Phase 271c bypass on a moved delay
 
 The same identified delay can change its bypass state after transfer. Its retained token, position, switch and ordinary gate projections are distinct. No new DSP family, file format or generated export. See [the captured pauses and recovery tests](../host-execution/evidence.md#phase-271c-bypass-and-recovery). The portable tests cover assignment layout, switch and owner qualification and protection of an unconfirmed route. The existing Electron bypass gesture remains the reference. Original Rust within the existing license scope, no dependency changes.
+
+## Phase 271d new insert placement
+
+Electron's live routing and effect reconciliation treat an installed processor separately from its current Send position. `prepare_cold_mixer_routing` qualifies an opt-in empty stereo setup with panning off. The image stores up to four unbound lane processors or supported private delays across the Mixer. Each carries the effect key, strip, Pre or Post and preceding Send count. Only the resolved graph assigns a physical site. Disabled entries preserve authored order without consuming a new token until needed.
+
+`cold_moves` tests cover mixed order, copy identity, invalid or over-capacity batches, delayed restoration and keeping the accepted image during gate changes. Review identified a Track whose mono panner was compiled for the original layout. A stereo insert could invalidate that choice. The Track regression and admission guard keep these panned starts on existing profiles. The ordinary renderer, saved XML and playback with existing startup racks are unchanged. See [controlled host captures](../host-execution/evidence.md#phase-271d-installed-processor-audio).

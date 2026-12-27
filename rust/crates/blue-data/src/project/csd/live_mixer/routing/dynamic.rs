@@ -7,9 +7,10 @@ use crate::project::{
     mixer::{compiled_writer_targets, gates::ChannelRoutes},
 };
 
+mod cold;
 pub(super) mod warm;
 
-pub(super) fn qualify(mixer: &Mixer, warm: Option<&Entry>) -> Result<(), CompileError> {
+pub(super) fn qualify(mixer: &Mixer, qualified: &[&Entry]) -> Result<(), CompileError> {
     if !mixer.enabled
         || mixer.channels().any(|(slot, ch)| {
             ch.automation.iter().any(|lane| lane.enabled)
@@ -19,14 +20,14 @@ pub(super) fn qualify(mixer: &Mixer, warm: Option<&Entry>) -> Result<(), Compile
                     }
                     Entry::Effect(effect) => {
                         (slot != MixerChannelSlot::Master
-                            && !warm.is_some_and(|item| std::ptr::eq(item, entry)))
+                            && !qualified.iter().any(|item| std::ptr::eq(*item, entry)))
                             || effect.parameters.iter().any(|p| p.automation.enabled)
                     }
                 })
         })
     {
         return Err(error(
-            "Dynamic routing requires an enabled Mixer without automation. Sends require sources or Subchannels. Only a qualified retained delay can move outside Master Post.",
+            "Dynamic routing requires an enabled Mixer without automation. Sends require sources or Subchannels. Only qualified live processors can run outside Master Post.",
         ));
     }
     Ok(())
@@ -34,6 +35,7 @@ pub(super) fn qualify(mixer: &Mixer, warm: Option<&Entry>) -> Result<(), Compile
 
 #[derive(Debug)]
 pub(super) struct Startup {
+    cold: bool,
     pub(super) panning: bool,
     warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
@@ -49,6 +51,7 @@ impl Startup {
         project: &BlueData,
         strips: &Strips,
         graph: &LiveMixerRoutingGraph,
+        cold: bool,
     ) -> Result<Self, CompileError> {
         let mixer = &project.mixer;
         // The compiled ingress outlives subsequent code edits. A dormant
@@ -73,6 +76,7 @@ impl Startup {
             .map(|(i, ch)| (strips.strip_keys[mixer.sources.len() + i], ch.name.clone()))
             .collect();
         Ok(Self {
+            cold,
             panning: mixer.panning,
             warm: warm::eligible(mixer, &strips.startup_rack)
                 .then(|| warm::Placement::startup(strips)),
@@ -132,6 +136,15 @@ impl Startup {
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
                 warm,
+                // Unknown or pending processors may close, never open,
+                // gates on the acknowledged graph.
+                cold: if self.cold {
+                    cold::project(doc, project, &startup.strips)
+                        .ok()
+                        .map(|(image, _)| image)
+                } else {
+                    None
+                },
                 keys: Keys {
                     strips,
                     sends: Vec::new(),
@@ -190,7 +203,16 @@ impl Startup {
             ));
         }
         let processor = self.processor(startup, doc, project)?;
-        let graph = project_graph(mixer, true, true, processor.map(|(_, entry)| entry))?;
+        let (cold, qualified) = if self.cold {
+            let (image, entries) = cold::project(doc, project, strips)?;
+            (Some(image), entries)
+        } else {
+            (
+                None,
+                processor.into_iter().map(|(_, entry)| entry).collect(),
+            )
+        };
+        let graph = project_graph(mixer, true, true, &qualified)?;
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
         if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
@@ -207,7 +229,9 @@ impl Startup {
                 "A compiled Mixer input changed. Replay to update its destination.",
             ));
         }
-        let (effect, outside_post) = if let Some((_, Entry::Effect(fx))) = processor {
+        let (effect, outside_post) = if let Some(image) = &cold {
+            (image.rack(), Box::default())
+        } else if let Some((_, Entry::Effect(fx))) = processor {
             // Only the bypass switch belongs to the current projection.
             // The private definition and ordinal still come from startup.
             let mut rack = strips.startup_rack.clone();
@@ -229,6 +253,7 @@ impl Startup {
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
                 keys,
+                cold,
                 warm: processor.map(|(placement, _)| placement).or(self.warm),
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
@@ -292,6 +317,7 @@ enum GatePolicy {
 
 #[derive(Clone, Debug)]
 pub(super) struct Projection {
+    cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
     keys: Keys,
     switches: Vec<(bool, bool)>,
@@ -443,6 +469,7 @@ fn controls(bindings: &[Binding], strips: &Bank, sends: &Bank) -> Arc<[DynamicMi
 /// replaces this value, after native status confirms the exact candidate.
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingOwners {
+    cold_sites: Arc<[(String, usize, usize)]>,
     binding: LiveMixerRoutingBinding,
     startup: Arc<(Bank, Bank)>,
     strips: Bank,
@@ -493,6 +520,7 @@ impl LiveMixerRoutingStartup {
             })
             .collect();
         Some(LiveMixerRoutingOwners {
+            cold_sites: Arc::default(),
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
             controls: controls(&profile.bindings, &strips, &sends),
@@ -500,6 +528,7 @@ impl LiveMixerRoutingStartup {
             strips,
             sends,
             confirmed: Arc::new(Confirmed {
+                cold: profile.cold.then(cold::Image::default),
                 warm: profile.warm,
                 graph: self.graph.clone(),
                 switches: profile.switches.clone(),
@@ -515,6 +544,7 @@ impl LiveMixerRoutingStartup {
 /// produce identical gates. Neither a preview nor a proposal changes this.
 #[derive(Clone, Debug)]
 struct Confirmed {
+    cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
     switches: Vec<(bool, bool)>,
@@ -557,8 +587,7 @@ impl LiveMixerRoutingOwners {
         &self,
         strips: &Bank,
         next: &LiveMixerRoutingGraph,
-        switches: &[(bool, bool)],
-        warm: Option<warm::Placement>,
+        projection: &Projection,
     ) -> Result<(), CompileError> {
         let mut removed = self
             .strips
@@ -574,8 +603,11 @@ impl LiveMixerRoutingOwners {
         };
         if removed.next().is_some()
             || strips.len() + 1 != self.strips.len()
-            || self.confirmed.warm != warm
-            || warm.is_some_and(|placement| !strips.contains_key(&placement.strip))
+            || self.confirmed.warm != projection.warm
+            || self.confirmed.cold != projection.cold
+            || projection
+                .warm
+                .is_some_and(|placement| !strips.contains_key(&placement.strip))
         {
             return Err(refusal());
         }
@@ -595,7 +627,7 @@ impl LiveMixerRoutingOwners {
             || retired.output != master
             || retired.gate == 0.
             || remaining.remove(at) != (false, false)
-            || remaining != switches
+            || remaining != projection.switches
         {
             return Err(refusal());
         }
@@ -736,7 +768,7 @@ impl Confirmed {
         let mut enabled = enabled.into_iter();
         // A rejected transfer must never be acknowledged via a gate-only
         // edit. Still allow a safety mute on the original signal path.
-        let pending_move = self.warm != projection.warm;
+        let pending_move = self.warm != projection.warm || self.cold != projection.cold;
         let mut tightened = false;
         let mut update = |gate: &mut f64| -> Result<(), CompileError> {
             let value = f64::from(
@@ -834,6 +866,11 @@ impl LiveMixerRoutingCandidate {
                 ..owners.clone()
             });
         }
+        if projection.cold.is_some() && self.retain_effect {
+            return Err(error(
+                "Cold Mixer routes require the complete processor image.",
+            ));
+        }
         let keys = &projection.keys;
         let mut last = owners.last_incarnation;
         let strips = allocate(
@@ -877,9 +914,15 @@ impl LiveMixerRoutingCandidate {
         if !graph.valid_dynamic_layout() {
             return Err(error("Invalid physical Mixer routing layout."));
         }
-        owners.check_removal(&strips, &graph, &projection.switches, projection.warm)?;
+        owners.check_removal(&strips, &graph, projection)?;
+        let cold_sites = if let Some(image) = &projection.cold {
+            image.resolve(&strips, owners)?
+        } else {
+            Arc::default()
+        };
         let controls = controls(&projection.bindings, &strips, &sends);
         let confirmed = Arc::new(Confirmed {
+            cold: projection.cold.clone(),
             warm: projection.warm,
             graph: graph.clone(),
             switches: projection.switches.clone(),
@@ -888,6 +931,7 @@ impl LiveMixerRoutingCandidate {
         self.graph = graph;
         self.dynamic.as_mut().unwrap().resolved = true;
         Ok(LiveMixerRoutingOwners {
+            cold_sites,
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),
             controls,

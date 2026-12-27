@@ -270,3 +270,58 @@ fn running_gate_cannot_borrow_a_sibling_output_identity() {
         LiveControlError::StateUnavailable
     );
 }
+
+#[test]
+fn cold_dispatch_uses_the_current_bus_in_chain_order_only_on_opt_in() {
+    let mut doc = ProjectDocument::default();
+    let xml = include_str!("../../../../../../../fixtures/automation-gain.blue");
+    assert!(doc.load_xml(xml, "cold.blue", "cold").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let ordinary = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let csd = &cold.csd_text;
+    for unchanged in [
+        &ordinary.csd_text,
+        &plan.playback.csd_text,
+        &doc.to_disk_csd().unwrap(),
+    ] {
+        assert!(!unchanged.contains("blueMixerColdApply"));
+    }
+    assert!(super::super::uses_reserved_names(
+        "opcode blueMixerColdApply, aak, aakkkk"
+    ));
+    assert_eq!(csd.matches(";@blue-live-mixer-site\n").count(), 4);
+    assert_eq!(csd.matches("opcode blueMixerColdApply,").count(), 1);
+    // One shared dispatcher and the independent Master Post rack.
+    assert_eq!(
+        csd.matches("perf blueMixerColdInstr").count(),
+        2 * super::super::COLD_SLOTS
+    );
+    assert!(csd.contains("kMixCount blueMixerCount 3"));
+    assert!(csd.contains("kMixEntry <= -18 && kMixEntry >= -33 then"));
+    assert!(csd.contains("aMixBus_1 += (aMixWet2 - aMixBus_1) * aMixGain"));
+    assert!(csd.contains("if kMixColdOk == 1 then\nkMixComplete blueMixerEnd"));
+    for (bus, sites) in [
+        ("ga_bluemix_0", 2),
+        ("ga_bluesub_Master", 1),
+        ("aBlueReturn", 2),
+    ] {
+        assert_eq!(
+            csd.matches(&format!("blueMixerColdApply {bus}_0, {bus}_1,"))
+                .count(),
+            sites
+        );
+    }
+    let taps: Vec<_> = csd
+        .split("while kBlueIndex < kBlueCount do\n")
+        .skip(1)
+        .collect();
+    assert_eq!(taps.len(), 5);
+    for tap in taps {
+        let (body, _) = tap.split_once("kBlueIndex += 1\nod").unwrap();
+        assert!(body.contains("if kBlueToken >= 1024 then"));
+        assert!(body.contains("blueMixerRouteSend kBlueToken"));
+        assert!(body.contains("elseif kBlueToken != -1 then\naBlueColdL"));
+        assert!(body.contains("if kBlueColdOk == 0 then\nkMixColdOk = 0"));
+    }
+}

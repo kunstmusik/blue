@@ -611,3 +611,85 @@ fn historical_mixer_enabled_refuses_invalid_or_competing_values_atomically() {
         assert_eq!(doc.project().unwrap().save_xml(), saved);
     }
 }
+
+#[test]
+fn cold_inserts_cannot_reuse_a_verified_mono_pan_law() {
+    use blue_data::project::{EffectEdit, MixerPanControl, MixerTap};
+
+    let mut doc = load(XML);
+    let strip = doc.mixer_snapshot().channels[0].id.clone();
+    let apply = |doc: &mut ProjectDocument, edit| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+    };
+    apply(
+        &mut doc,
+        MixerEdit::SetPanValue {
+            target: strip.clone(),
+            control: MixerPanControl::Position,
+            value: 0.25,
+        },
+    );
+    let plan = doc
+        .compile_playback_with_host(
+            false,
+            &HashMap::new(),
+            CsdOptions::default(),
+            &mut |request| {
+                let HostRequest::Audio { path } = request else {
+                    panic!("{request:?}")
+                };
+                let channels = if path == "mono.wav" { 1 } else { 2 };
+                Ok(audio(path, channels))
+            },
+        )
+        .unwrap();
+    let marker = "ga_bluemix_0_0 *= 1.4142135623730951";
+    assert!(plan.playback.csd_text.contains(marker));
+    assert!(
+        doc.prepare_cold_mixer_routing(&plan)
+            .unwrap_err()
+            .message
+            .contains("panning off")
+    );
+    let routing = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    for tap in [MixerTap::Pre, MixerTap::Post] {
+        let mut changed = doc.clone();
+        apply(
+            &mut changed,
+            MixerEdit::AddEffect {
+                channel: strip.clone(),
+                tap,
+                edits: vec![EffectEdit::Definition {
+                    name: "Stereo gain".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.5".into(),
+                    comments: String::new(),
+                }],
+            },
+        );
+        assert!(!render(&changed, false).contains(marker));
+        assert!(changed.live_mixer_routing_update(&routing).is_err());
+        let channel = &changed.mixer_snapshot().channels[0];
+        let entry = channel
+            .pre
+            .iter()
+            .chain(&channel.post)
+            .next()
+            .unwrap()
+            .id
+            .clone();
+        apply(
+            &mut changed,
+            MixerEdit::SetEntryEnabled {
+                target: entry,
+                enabled: false,
+            },
+        );
+        assert!(render(&changed, false).contains(marker));
+        assert!(changed.live_mixer_routing_update(&routing).is_err());
+    }
+}
