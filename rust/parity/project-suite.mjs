@@ -1,3 +1,4 @@
+import { prepareExchange, reviewedExamples } from './bundled-exchange.mjs';
 import { withHeapDraws } from './jmask.mjs';
 import {
   moveRangeWithAnchors,
@@ -545,6 +546,13 @@ export function projectSuite(matches, prefixes = new Map()) {
         mixerSteps,
       });
       expected.push(mixerReference(name, xml, mixerSteps, load));
+    } else if (options?.exchange) {
+      const { before, change, verifyExchange } = prepareExchange(
+        options.exchange,
+        readProjectXml,
+        compilePair,
+      );
+      evaluate(name, before, { change, verifyExchange });
     } else evaluate(name, xml, options);
   }
   return {
@@ -581,6 +589,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       controlledHeap = false,
       patternOracle,
       historicalFullScale,
+      verifyExchange,
       repairedWidget,
     } = {},
   ) {
@@ -612,7 +621,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       report = readProjectXml(expected, source);
     }
     assert.equal(report.ok, !reject, name + ' ' + JSON.stringify(report.diagnostics));
-    const playback = !!compile && compile !== 'invalidEdit';
+    const playback = !verifyExchange && !!compile && compile !== 'invalidEdit';
     const runtime = runtimeNames.has(name);
     const profiles = (p) => ({
       ...(playback && playbackReference(p)),
@@ -637,7 +646,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       selectionCase,
       objectPropertySteps,
     });
-    const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
+    const result = { report: { ok: report.ok, diagnostics: report.diagnostics }, verifyExchange };
     if (report.ok) {
       const p = report.value;
       if (timeline) result.timeline = timelineReference(p.getScore());
@@ -1112,6 +1121,9 @@ for (const [name, xml] of subset) rejectSubset(name, xml);
 add('historical live object without ID', canonical.replace('<null/>', '<liveObject/>'), {
   missingLiveId: true,
 });
+for (const exchange of reviewedExamples()) {
+  add('bundled exchange ' + exchange.path, exchange.xml, { exchange });
+}
 historicalCases({ add, sparse });
 panningCases({ add, sparse, canonical });
 processorAliasCases({ add, canonical, replace });
@@ -1459,6 +1471,7 @@ function verifyProjects(host, results, cases, expected) {
     const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');
+    reference.verifyExchange?.(fromRust, result, label);
   }
   const compiled = cases.filter(
     (test) =>

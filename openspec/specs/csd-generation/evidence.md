@@ -481,3 +481,13 @@ The [launcher](../../../rust/crates/blue-data/src/project/csd/playback/runtime/l
 [Graph cases](../../../rust/crates/blue-data/tests/clips_graph.rs) exercise mute and solo selection, timing, private isolation, incompatible sibling Tracks, canonical reload and Check Playback agreement. The [TypeScript comparison](../../../rust/parity/clips.mjs) derives Track events independently from the live generator. Native and WASM comparison covers the model. The [real engine test](../desktop-workbench/evidence.md#phase-258f-machine-score-handoff) exercises the host separately. No new host execution grant or serialized value.
 
 Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,451 tests and skipped 137 opt-in tests.
+
+## Phase 260a Exchange reviewed examples
+
+The [input gate](../../../rust/parity/bundled-exchange.mjs) independently pins the Electron package copies of [mixer.blue](../../../packages/blue-app/assets/examples/features/mixer.blue) and [blueLiveMidi.blue](../../../packages/blue-app/assets/examples/features/blueLiveMidi.blue). The digest test rejects altered bytes before TypeScript reads them. Neither project requires a script host for this check. No changes to the examples or generation manifest.
+
+Live TypeScript changes a level field from 80 to 76 in a second placement. Rust edits the first event onset from 0 to 0.125 through the document API. The [project comparison](../../../rust/parity/project-suite.mjs) exercises save, undo, redo and reload. Each forward edit must change both profiles. TypeScript reopens Rust's result, checks both placements and regenerates both complete CSD strings. Reversing the two edits must reproduce the entire intermediate and initial canonical XML. The reverse assertions compare XML rather than claiming new audio measurements.
+
+The focused `bundled exchange` selection and full portable verification ran on native Rust, Node WASM and Chromium WASM. The checks exercise the live data models in memory. They do not launch either UI or a performer. See the [per-project inventory](../rust-development/bundled-project-compatibility.md) for separate desktop and script dispositions.
+
+The filtered run passed the two named examples alongside the comparison harness controls. Full `pnpm rust:verify` compared 1,019 XML cases, 640 CSD cases, 467 playback and Blue Live pairs and 636 standalone resource cases per Rust target. The focused byte-drift rejection, scoped formatting and lint, workspace `pnpm test` and `pnpm lint` passed.
