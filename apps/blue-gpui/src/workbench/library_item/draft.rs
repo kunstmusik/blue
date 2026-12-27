@@ -2,10 +2,14 @@
 //! baseline and typed values, never a GPUI input tied to an obsolete window.
 use super::{Content, Item, Origin};
 use crate::csound::{self, completion};
-use blue_data::project::{ProjectOpcodeStyle, Resource, ResourceFieldKey as Key};
+use blue_data::project::{
+    EditError, PianoRollEdit, ProjectOpcodeStyle, Resource, ResourceFieldKey as Key,
+    ResourcePianoRoll,
+};
 use blue_host::libraries::{LibraryType, Node};
 use gpui_kit::{
     component::{
+        WindowExt,
         highlighter::LanguageRegistry,
         input::{EditorState, TextareaState},
     },
@@ -22,11 +26,23 @@ pub(super) struct Parked {
     pub content: Content,
     values: Values,
     index: usize,
+    roll: Option<ResourcePianoRoll>,
+    roll_view: Option<super::roll_ui::RollView>,
 }
 
 pub(super) type Values = Vec<(Key, String)>;
 
+// The target is unique to one draft lifetime. A generation is never
+// revisited, even when undo restores identical authored notes.
+#[derive(PartialEq)]
+pub(super) struct Submission {
+    pub(super) fields: Values,
+    roll: Option<(String, u32)>,
+}
+
 pub(super) struct Draft {
+    pub roll: Option<ResourcePianoRoll>,
+    pub roll_view: Option<super::roll_ui::RollView>,
     pub kind: LibraryType,
     pub short: Vec<(Key, Entity<TextareaState>)>,
     pub long: Vec<(Key, Entity<EditorState>)>,
@@ -122,6 +138,8 @@ impl Draft {
             }
         }
         Self {
+            roll: None,
+            roll_view: None,
             kind: model
                 .node
                 .as_ref()
@@ -138,12 +156,25 @@ impl Draft {
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
-        self.short.iter().any(|(_, e)| e.read(cx).is_composing())
-            || self.long.iter().any(|(_, e)| e.read(cx).is_composing())
+        self.composition_focus(cx).is_some()
+    }
+
+    fn composition_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.short
+            .iter()
+            .find(|(_, input)| input.read(cx).is_composing())
+            .map(|(_, input)| input.focus_handle(cx))
+            .or_else(|| {
+                self.long
+                    .iter()
+                    .find(|(_, input)| input.read(cx).is_composing())
+                    .map(|(_, input)| input.focus_handle(cx))
+            })
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.composing(cx)
+            || self.roll.as_ref().is_some_and(ResourcePianoRoll::dirty)
             || self.baseline.iter().any(|(key, v)| {
                 if *key == Key::SoundRepeat && !self.repeat_active(cx) {
                     return false;
@@ -195,6 +226,16 @@ impl Draft {
                     .map(|checked| (Key::ProcessOnLoad, bool_text(checked).into())),
             )
             .collect()
+    }
+
+    pub(super) fn submission(&self, cx: &App) -> Submission {
+        Submission {
+            fields: self.values(cx),
+            roll: self
+                .roll
+                .as_ref()
+                .map(|roll| (roll.target().to_owned(), roll.generation())),
+        }
     }
 
     pub(super) fn short_value(&self, key: Key, cx: &App) -> Option<String> {
@@ -317,7 +358,117 @@ impl Item {
             || self.parked.iter().any(|p| p.content.user_id() == Some(id))
     }
 
-    fn park(&mut self, cx: &App) {
+    pub(super) fn edit_roll(
+        &mut self,
+        request: u64,
+        target: &str,
+        generation: u32,
+        edit: PianoRollEdit,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.update_roll_draft(request, |roll| roll.apply(target, generation, edit), cx)
+    }
+
+    pub(super) fn replay_roll(
+        &mut self,
+        request: u64,
+        target: &str,
+        generation: u32,
+        redo: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.update_roll_draft(
+            request,
+            |roll| {
+                if redo {
+                    roll.redo(target, generation)
+                } else {
+                    roll.undo(target, generation)
+                }
+            },
+            cx,
+        )
+    }
+
+    fn update_roll_draft(
+        &mut self,
+        request: u64,
+        change: impl FnOnce(&mut ResourcePianoRoll) -> Result<bool, EditError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if request != self.request || self.busy {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        if draft.index != 0 || draft.composing(cx) {
+            return false;
+        }
+        let Some(roll) = draft.roll.as_mut() else {
+            return false;
+        };
+        match change(roll) {
+            Ok(true) => {
+                cx.notify();
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn can_park(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let draft = self.draft.as_ref();
+        let composition = draft.and_then(|d| d.composition_focus(cx));
+        let (message, focus) = if self.busy || composition.is_some() {
+            (
+                "Finish the current library edit before switching items.".into(),
+                composition,
+            )
+        } else if let Some(draft) = draft
+            && let Some(roll) = &draft.roll
+            && draft.dirty(cx)
+        {
+            let values = draft.values(cx);
+            let Err(error) = roll.edited_xml(&values) else {
+                return true;
+            };
+            // Only on rejection, isolate a bad changed field with the
+            // same validator. Domain errors need not name the field.
+            let focus = draft
+                .short
+                .iter()
+                .find(|(key, _)| {
+                    values.iter().any(|edit| {
+                        edit.0 == *key
+                            && !draft.baseline.contains(edit)
+                            && roll.edited_xml(std::slice::from_ref(edit)).is_err()
+                    })
+                })
+                .map(|(_, input)| input.focus_handle(cx));
+            (error, focus)
+        } else {
+            return true;
+        };
+        if let Some(focus) = focus
+            && draft.is_some_and(|draft| draft.host == window.window_handle())
+            && !window.has_active_dialog(cx)
+        {
+            window.activate_window();
+            window.focus(&focus, cx);
+        }
+        self.notice = Some(message);
+        cx.notify();
+        false
+    }
+
+    fn park(&mut self, cx: &mut Context<Self>) {
+        self.cancel_roll_ui(cx);
         if let Some(draft) = self.draft.take()
             && draft.dirty(cx)
             && let Some(content) = self.content.take()
@@ -326,61 +477,94 @@ impl Item {
                 content,
                 values: draft.values(cx),
                 index: draft.index,
+                roll: draft.roll,
+                roll_view: draft.roll_view,
             });
         }
     }
 
     pub(super) fn switch(
         &mut self,
-        mut content: Content,
+        content: Content,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.busy || self.draft.as_ref().is_some_and(|d| d.composing(cx)) {
-            self.notice = Some("Finish the current library edit before switching items.".into());
-            cx.notify();
-            return;
+    ) -> bool {
+        if !self.can_park(window, cx) {
+            return false;
         }
         self.park(cx);
         self.notice = None;
-        let mut values = Vec::new();
-        let mut index = 0;
         if let Some(at) = self
             .parked
             .iter()
             .position(|p| p.content.origin.same_target(&content.origin))
         {
-            let previous = self.parked.remove(at);
+            let mut previous = self.parked.remove(at);
             if previous.content.origin != content.origin {
-                self.notice =
-                    Some("The saved item changed. Your earlier draft is still open.".into());
+                if previous.content.same_definition(&content) {
+                    previous.content = content;
+                } else {
+                    self.notice =
+                        Some("The saved item changed. Your earlier draft is still open.".into());
+                }
             }
-            content = previous.content;
-            values = previous.values;
-            index = previous.index;
+            self.restore(previous, window, cx);
+        } else {
+            self.mount(content, Vec::new(), 0, window, cx);
         }
-        self.mount(content, values, index, window, cx);
+        if let Some(focus) = self.roll_focus(window, cx) {
+            window.focus(&focus, cx);
+        }
+        true
     }
 
-    pub(super) fn next_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
-            || self.draft.as_ref().is_some_and(|d| d.composing(cx))
-            || self.parked.is_empty()
-        {
+    // A user request must move the visible selection and keyboard history
+    // owner together. Save All also rotates drafts, without moving focus.
+    pub(super) fn show_next_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.next_draft(window, cx) {
             return;
+        }
+        if let Some(Origin::Project { id, .. }) =
+            self.content.as_ref().map(|content| &content.origin)
+            && let Some(owner) = self.owner.upgrade()
+            && let Some(panels) = owner.read(cx).library_panels()
+        {
+            let tree = panels.project.clone();
+            tree.update(cx, |tree, cx| tree.select_definition(id, cx));
+        }
+        if let Some(focus) = self.roll_focus(window, cx) {
+            window.focus(&focus, cx);
+        }
+    }
+
+    pub(super) fn next_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.parked.is_empty() || !self.can_park(window, cx) {
+            return false;
         }
         let old = self.parked.remove(0);
         self.park(cx);
         self.notice = None;
-        self.mount(old.content, old.values, old.index, window, cx);
+        self.restore(old, window, cx);
+        // A neighboring definition may have been published while this one
+        // was parked. Only advance the origin for the same XML and clock.
+        self.follow_definition(&self.project.clone(), window, cx);
+        true
     }
 
-    pub(super) fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.draft
             && !d.composing(cx)
-            && index <= d.long.len()
+            && index <= d.long.len() + usize::from(d.roll.is_some())
+            && index != d.index
         {
             d.index = index;
+            if d.roll.is_some() {
+                self.invalidate();
+                self.sync_roll_ui(window, cx);
+                if let Some(focus) = self.roll_focus(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            }
             cx.notify();
         }
     }
@@ -393,19 +577,78 @@ impl Item {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.draft = content
+        let roll = content
             .model
             .as_ref()
-            .map(|m| Draft::new(m, values, index, window, cx));
+            .filter(|model| model.node.is_none())
+            .and_then(|model| {
+                model
+                    .resource
+                    .piano_roll_draft(format!(
+                        "definition:{}:{}",
+                        cx.entity_id().as_u64(),
+                        self.request
+                    ))
+                    .ok()
+            });
+        self.restore(
+            Parked {
+                content,
+                values,
+                index,
+                roll,
+                roll_view: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn restore(&mut self, parked: Parked, window: &mut Window, cx: &mut Context<Self>) {
+        let Parked {
+            content,
+            values,
+            index,
+            roll,
+            roll_view,
+        } = parked;
+        let focused = self
+            .roll_editor()
+            .is_some_and(|editor| editor.read(cx).focus_handle().is_focused(window));
+        self.cancel_roll_ui(cx);
+        self.draft = content.model.as_ref().map(|m| {
+            let mut draft = Draft::new(m, values, index, window, cx);
+            draft.index = index.min(draft.long.len() + usize::from(roll.is_some()));
+            draft.roll = roll;
+            draft.roll_view = roll_view;
+            draft
+        });
         self.display(content, window, cx);
+        if focused && let Some(focus) = self.roll_focus(window, cx) {
+            window.focus(&focus, cx);
+        }
     }
 
     pub(super) fn remount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(draft) = &self.draft
-            && draft.host != window.window_handle()
+        if self
+            .draft
+            .as_ref()
+            .is_none_or(|draft| draft.host == window.window_handle())
+        {
+            return;
+        }
+        self.cancel_roll_ui(cx);
+        if let Some(draft) = &mut self.draft
             && let Some(content) = self.content.take()
         {
-            self.mount(content, draft.values(cx), draft.index, window, cx);
+            let state = Parked {
+                content,
+                values: draft.values(cx),
+                index: draft.index,
+                roll: draft.roll.take(),
+                roll_view: draft.roll_view.take(),
+            };
+            self.restore(state, window, cx);
         }
     }
 

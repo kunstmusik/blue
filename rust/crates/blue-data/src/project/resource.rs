@@ -7,9 +7,11 @@ use super::{
 use serde::{Deserialize, Serialize};
 
 mod editing;
+mod piano_roll;
 mod preview;
 mod sound_editing;
 pub use editing::{ResourceField, ResourceFieldKey};
+pub use piano_roll::ResourcePianoRoll;
 pub use preview::ResourcePreview;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -43,13 +45,16 @@ impl ResourceKind {
 }
 
 #[derive(Clone, Debug)]
+struct SoundContext {
+    clock: std::sync::Arc<crate::time::TimeContext>,
+    ruler: super::timing::TimeState,
+}
+
+#[derive(Clone, Debug)]
 enum Payload {
     Instrument(Box<GenericInstrument>),
     Effect(Box<Effect>),
-    Sound(
-        Box<Object>,
-        Option<std::sync::Arc<crate::time::TimeContext>>,
-    ),
+    Sound(Box<Object>, Option<Box<SoundContext>>),
     Udo(Opcode),
     Preset(Preset),
 }
@@ -135,15 +140,22 @@ impl Resource {
     pub(super) fn project_sound(
         object: &Object,
         context: std::sync::Arc<crate::time::TimeContext>,
+        ruler: &super::timing::TimeState,
     ) -> Self {
-        Self(Payload::Sound(Box::new(object.clone()), Some(context)))
+        Self(Payload::Sound(
+            Box::new(object.clone()),
+            Some(Box::new(SoundContext {
+                clock: context,
+                ruler: ruler.clone(),
+            })),
+        ))
     }
 
     /// A pending coordinate draft cannot be rebound to a changed tempo map.
     pub fn same_edit_clock(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Payload::Sound(_, Some(a)), Payload::Sound(_, Some(b))) => {
-                std::sync::Arc::ptr_eq(a, b)
+                std::sync::Arc::ptr_eq(&a.clock, &b.clock)
             }
             (Payload::Sound(_, Some(_)), _) | (_, Payload::Sound(_, Some(_))) => false,
             _ => true,

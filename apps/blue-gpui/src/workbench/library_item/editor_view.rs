@@ -22,6 +22,20 @@ const INPUT_FILL: u32 = 0x0a0f1a;
 const EDITOR_FILL: u32 = 0x0d1524;
 
 impl Item {
+    fn editor_action_current(
+        &self,
+        request: u64,
+        generation: Option<u32>,
+        window: &Window,
+    ) -> bool {
+        self.request == request
+            && !self.busy
+            && self.draft.as_ref().is_some_and(|draft| {
+                draft.host == window.window_handle()
+                    && draft.roll.as_ref().map(|roll| roll.generation()) == generation
+            })
+    }
+
     pub(super) fn editor_view(
         &self,
         content: &Content,
@@ -36,14 +50,21 @@ impl Item {
             .map(|(_, editor)| editor);
         let request = self.request;
         let lock_actions = self.busy || draft.composing(cx);
-        let tabs = draft
-            .long
-            .iter()
-            .map(|(key, _)| (field_id(*key), tab_label(content, draft.kind, *key)))
+        let generation = draft.roll.as_ref().map(|roll| roll.generation());
+        let roll = generation.is_some();
+        let source_index = draft.index.checked_sub(usize::from(roll));
+        let tabs = roll
+            .then_some(("piano-roll", "Notes"))
+            .into_iter()
+            .chain(
+                draft
+                    .long
+                    .iter()
+                    .map(|(key, _)| (field_id(*key), tab_label(content, draft.kind, *key))),
+            )
             .chain(xml.map(|_| ("xml", "XML")));
-        let source = draft
-            .long
-            .get(draft.index)
+        let source = source_index
+            .and_then(|index| draft.long.get(index))
             .map(|(key, editor)| {
                 (
                     field_id(*key),
@@ -53,7 +74,7 @@ impl Item {
                 )
             })
             .or_else(|| {
-                xml.filter(|_| draft.index == draft.long.len())
+                xml.filter(|_| source_index == Some(draft.long.len()))
                     .map(|editor| ("xml", "XML", editor, true))
             });
         let text = div()
@@ -106,18 +127,28 @@ impl Item {
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
-                            .on_click(cx.listener(move |item, _, _, cx| {
-                                if item.request == request {
-                                    item.select_tab(index, cx);
+                            .on_click(cx.listener(move |item, _, window, cx| {
+                                if item.editor_action_current(request, generation, window) {
+                                    item.select_tab(index, window, cx);
                                 }
                             }))
                     })),
             )
+            .when_some(self.roll_editor(), |body, editor| {
+                body.child(
+                    div()
+                        .debug_selector(|| "library-editor-piano-roll".into())
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(editor),
+                )
+            })
             .when(
                 draft.kind == LibraryType::SoundObject
-                    && draft
-                        .long
-                        .get(draft.index)
+                    && source_index
+                        .and_then(|index| draft.long.get(index))
                         .is_some_and(|(key, _)| *key == ResourceFieldKey::Code),
                 |body| body.child(self.sound_source_controls(draft, window, cx)),
             )
@@ -157,6 +188,9 @@ impl Item {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                // Preserve space for both columns and the Notes grid when
+                // the library shares the center with a wide side dock.
+                .when(roll, |body| body.min_w(unit(360.)).min_h(unit(224.)))
                 .child(self.editor_fields_view(draft, window, cx))
                 .child(text)
         } else {
@@ -177,6 +211,9 @@ impl Item {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .id(("library-editor-viewport", request))
+            .debug_selector(|| "library-editor-viewport".into())
+            .when(roll, |viewport| viewport.overflow_scroll())
             .child(
                 div()
                     .debug_selector(|| "library-breadcrumb".into())
@@ -209,12 +246,35 @@ impl Item {
                             .child(message.clone())
                     }),
             )
+            .when(roll, |root| {
+                root.on_action(
+                    cx.listener(move |item, _: &crate::SaveProject, window, cx| {
+                        if item.editor_action_current(request, generation, window) {
+                            if item.roll_editor().is_some_and(|editor| {
+                                editor.update(cx, |editor, cx| editor.cancel(cx))
+                            }) {
+                                return;
+                            }
+                            if item.dirty(cx) {
+                                item.save(window, cx);
+                            } else {
+                                cx.propagate();
+                            }
+                        }
+                    }),
+                )
+            })
             .child(body)
             .into_any_element()
     }
 
     fn editor_toolbar(&self, dirty: bool, locked: bool, cx: &Context<Self>) -> Div {
         let request = self.request;
+        let generation = self
+            .draft
+            .as_ref()
+            .and_then(|d| d.roll.as_ref())
+            .map(|r| r.generation());
         let conflict = self.has_library_conflict();
         let status = if self.busy {
             "Working…"
@@ -237,7 +297,7 @@ impl Item {
             .child(
                 toolbar_button("library-save", "Save", locked || !dirty || conflict).on_click(
                     cx.listener(move |item, _, window, cx| {
-                        if item.request == request {
+                        if item.editor_action_current(request, generation, window) {
                             item.save(window, cx);
                         }
                     }),
@@ -246,7 +306,7 @@ impl Item {
             .child(
                 toolbar_button("library-revert", "Revert", locked || !dirty || conflict).on_click(
                     cx.listener(move |item, _, window, cx| {
-                        if item.request == request {
+                        if item.editor_action_current(request, generation, window) {
                             item.revert(window, cx);
                         }
                     }),
@@ -256,7 +316,7 @@ impl Item {
                 bar.child(
                     toolbar_button("library-resolve-conflict", "Resolve conflict", locked)
                         .on_click(cx.listener(move |item, _, window, cx| {
-                            if item.request == request {
+                            if item.editor_action_current(request, generation, window) {
                                 item.show_library_conflict(window, cx);
                             }
                         })),
@@ -293,8 +353,8 @@ impl Item {
                 bar.child(
                     toolbar_button("library-next-draft", "Next Draft", locked).on_click(
                         cx.listener(move |item, _, window, cx| {
-                            if item.request == request {
-                                item.next_draft(window, cx);
+                            if item.editor_action_current(request, generation, window) {
+                                item.show_next_draft(window, cx);
                             }
                         }),
                     ),

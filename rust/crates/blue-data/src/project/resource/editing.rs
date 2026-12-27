@@ -112,7 +112,11 @@ impl Resource {
             return Ok(prepare_udo(OpcodeDefinition::from(opcode.clone()), edits)?.to_xml());
         }
         if let Payload::Sound(sound, context) = &self.0 {
-            return super::sound_editing::edited_xml(sound, edits, context.as_deref());
+            return super::sound_editing::edited_xml(
+                sound,
+                edits,
+                context.as_ref().map(|ctx| ctx.clock.as_ref()),
+            );
         }
         let fields = self.editable_fields();
         let mut seen = BTreeSet::new();

@@ -99,6 +99,15 @@ fn find_splits(node: &PaneNode, group: NodeId, splits: &mut Vec<SplitGeometry>) 
 }
 
 impl ScorePanelDock {
+    pub(super) fn for_panel(&self, id: PanelId) -> Self {
+        Self {
+            id,
+            area: self.area.clone(),
+            rails: self.rails.clone(),
+            main_window: self.main_window,
+        }
+    }
+
     pub(super) fn geometry(&self, cx: &App) -> Option<ScorePanelGeometry> {
         let rails = self.rails.read(cx);
         let (window, area) = match rails.host(self.id) {
@@ -724,6 +733,9 @@ impl Workbench {
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
         self.orchestra_layout_changed(cx);
         self.mixer_layout_changed(cx);
+        if let Some(panels) = self.library_panels() {
+            panels.roll_layout_changed(cx);
+        }
         if let Some(timeline) = &self.timeline {
             let host = self.timeline_host(cx);
             timeline.update(cx, |timeline, cx| {

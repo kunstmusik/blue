@@ -14,6 +14,23 @@ const { PianoNote, PianoRoll, Scale, parseScalaScale, readProjectXml, snapValueT
 const fixture = '../../examples/soundObjects/pianoRoll.blue';
 
 export function pianoRollCases({ add }) {
+  // Run both publication states through the ordinary project XML + dual CSD
+  // comparator. No project-code mutations or desktop draft API cross the wire.
+  const linked = readFileSync(
+    new URL('../fixtures/resource-piano-roll.blue', import.meta.url),
+    'utf8',
+  );
+  const changed = linked.replace(
+    /(<soundObject [^>]*objRefId="two">[\s\S]*?<\/soundObject>)/,
+    (definition) =>
+      definition
+        .replace('<name>Phrase</name>', '<name>Edited</name>')
+        .replace('<start>0.5</start>', '<start>1</start>')
+        .replace('<scaleDegree>0</scaleDegree>', '<scaleDegree>2</scaleDegree>'),
+  );
+  assert.notEqual(changed, linked);
+  add('PianoRoll linked definition before Item Save', linked, { projectCode: [] });
+  add('PianoRoll linked definition after Item Save', changed, { projectCode: [] });
   const sourceMove = { type: 'moveNote', index: 0, start: 1, octave: 8, scaleDegree: 4 };
   const clips = readFileSync(
     new URL('../fixtures/clip-source-piano-roll.blue', import.meta.url),

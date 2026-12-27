@@ -59,6 +59,7 @@ pub(crate) enum RollOwner {
     Pattern(String),
     Clip(ClipsSlot),
     Live(BlueLiveSlot),
+    Resource,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +83,7 @@ impl PianoRollChange {
     pub(crate) fn operation(self) -> ProjectOperation {
         let patch = self.patch;
         match self.owner {
+            RollOwner::Resource => unreachable!("resource notes are local to the library draft"),
             RollOwner::Placement => ProjectOperation::PianoRoll(patch),
             RollOwner::Clip(slot) => ProjectOperation::ClipsPianoRoll(ClipsPianoRollPatch {
                 document: patch.document,
@@ -251,6 +253,7 @@ impl ProjectEditor {
                 doc.clips_piano_roll(slot, id).ok()?,
                 doc.clips_piano_note_keys(slot, id).ok()?,
             ),
+            RollOwner::Resource => return None,
             RollOwner::Placement => (doc.piano_roll(id).ok()?, doc.piano_note_keys(id).ok()?),
         };
         Some(Inspection {

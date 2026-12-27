@@ -41,6 +41,7 @@ pub enum PianoRollOwner {
     PatternSource,
     BlueLive,
     Clips,
+    Resource,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -388,6 +389,23 @@ impl ProjectDocument {
         object: &Object,
         piano: &Piano,
     ) -> Result<PianoRollProjection, EditError> {
+        let state = &self
+            .current
+            .as_ref()
+            .ok_or(EditError::NoProject)?
+            .score
+            .timing
+            .state;
+        Ok(Self::project_roll(owner, target, object, piano, state))
+    }
+
+    fn project_roll(
+        owner: PianoRollOwner,
+        target: &str,
+        object: &Object,
+        piano: &Piano,
+        state: &crate::project::timing::TimeState,
+    ) -> PianoRollProjection {
         let (notes, note_details) = piano
             .events
             .iter()
@@ -407,13 +425,6 @@ impl ProjectDocument {
             })
             .unzip();
         let (primary, secondary) = if piano.global {
-            let state = &self
-                .current
-                .as_ref()
-                .ok_or(EditError::NoProject)?
-                .score
-                .timing
-                .state;
             let [primary, secondary] = state.displays();
             (
                 primary,
@@ -425,7 +436,7 @@ impl ProjectDocument {
                 piano.secondary_enabled.then_some(piano.secondary.as_str()),
             )
         };
-        Ok(PianoRollProjection {
+        PianoRollProjection {
             owner,
             id: target.into(),
             notes,
@@ -451,7 +462,7 @@ impl ProjectDocument {
             pch_generation_method: piano.method,
             transposition: piano.transpose,
             field_definitions: piano.defs.clone(),
-        })
+        }
     }
 
     pub fn piano_roll_targets(&self) -> Vec<PianoRollTarget> {
@@ -555,6 +566,33 @@ impl ProjectDocument {
 }
 
 impl Object {
+    pub(in crate::project) fn direct_roll_projection(
+        &self,
+        target: &str,
+        state: &crate::project::timing::TimeState,
+    ) -> Result<PianoRollProjection, EditError> {
+        Ok(ProjectDocument::project_roll(
+            PianoRollOwner::Resource,
+            target,
+            self,
+            self.direct_roll()?,
+            state,
+        ))
+    }
+
+    pub(in crate::project) fn copy_direct_notes(
+        &self,
+        target: &str,
+        indices: &[usize],
+    ) -> Result<PianoNoteClipboard, EditError> {
+        ProjectDocument::copy_authored_notes(
+            self.direct_roll()?,
+            PianoRollOwner::Resource,
+            target,
+            indices,
+        )
+    }
+
     fn direct_roll(&self) -> Result<&Piano, EditError> {
         match &self.content {
             Content::Piano(piano) => Ok(piano),
@@ -562,8 +600,12 @@ impl Object {
         }
     }
 
+    pub(in crate::project) fn checked_roll_note_count(&self) -> Result<usize, EditError> {
+        self.direct_roll().map(Piano::note_count)
+    }
+
     pub(in crate::project) fn direct_roll_note_count(&self) -> usize {
-        self.direct_roll().map_or(0, Piano::note_count)
+        self.checked_roll_note_count().unwrap_or(0)
     }
 }
 

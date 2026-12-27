@@ -2,7 +2,7 @@
 //! goes through the SQLite publisher.
 use super::{
     Item, Origin, Pick, Workbench,
-    draft::{Model, Values},
+    draft::{Model, Submission},
     project_content,
 };
 use crate::workbench::{Playback, library_transfer, project_sounds::Change};
@@ -35,7 +35,7 @@ impl Origin {
 pub(super) struct Save {
     request: u64,
     origin: Origin,
-    values: Values,
+    values: Submission,
     xml: Option<String>,
 }
 impl EventEmitter<Save> for Item {}
@@ -59,11 +59,15 @@ impl Item {
             return None;
         };
         let model = content.model.as_ref()?;
-        let values = draft.values(cx);
+        let values = draft.submission(cx);
         let xml = if reload {
             None
         } else {
-            match model.resource.edited_xml(&values) {
+            let candidate = match &draft.roll {
+                Some(roll) => roll.edited_xml(&values.fields),
+                None => model.resource.edited_xml(&values.fields),
+            };
+            match candidate {
                 Ok(xml) => Some(xml),
                 Err(e) => {
                     self.notice = Some(e);
@@ -162,7 +166,7 @@ impl Workbench {
         if current.request != event.request
             || content.origin != event.origin
             || draft.composing(cx)
-            || draft.values(cx) != event.values
+            || draft.submission(cx) != event.values
         {
             return;
         }

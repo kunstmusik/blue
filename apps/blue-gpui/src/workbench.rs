@@ -661,9 +661,10 @@ impl Workbench {
                 let inspector = score_editor
                     .is_some()
                     .then(|| Inspector::install(&mut right, &mut subscriptions, window, cx));
-                let libraries = score_editor.is_some().then(|| {
+                let libraries = score_editor.as_ref().map(|editor| {
                     library_item::LibraryPanels::install(
                         &preview,
+                        &editor.piano_roll,
                         &mut center,
                         &mut right,
                         &mut subscriptions,

@@ -76,6 +76,7 @@ impl ProjectDocument {
         Some(crate::project::Resource::project_sound(
             self.library_object(id)?,
             self.project()?.score.context.clone(),
+            &self.project()?.score.timing.state,
         ))
     }
 

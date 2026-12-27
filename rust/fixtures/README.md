@@ -1,5 +1,10 @@
 # Rust project fixtures
 
+[resource-piano-roll.blue](resource-piano-roll.blue) is a synthetic Blue
+GPL-3.0-or-later project with two same-name PianoRoll definitions, a text
+peer, two linked Instances of the second roll and an independent copy. Its
+tone instrument uses the same self-contained setup as the Blue Live study.
+
 [blue-live-piano-roll.blue](blue-live-piano-roll.blue) adapts Blue’s
 GPL-3.0-or-later Clips source study and live-two-tap mixer for two independent
 same-name Blue Live PianoRoll cells, one disabled, with a saved set, a text

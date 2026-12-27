@@ -97,7 +97,7 @@ impl Workbench {
         // Parked values are immutable until another mount changes the request.
         let request = editor.request;
         let origin = editor.content.as_ref().map(|c| c.origin.clone());
-        let values = editor.draft.as_ref().map(|d| d.values(cx));
+        let values = editor.draft.as_ref().map(|d| d.submission(cx));
         let project = project.clone();
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
             return;
@@ -138,7 +138,7 @@ impl Workbench {
                     || editor.request != request
                     || editor.dirty_count(cx) != count
                     || editor.content.as_ref().map(|c| &c.origin) != origin.as_ref()
-                    || editor.draft.as_ref().map(|d| d.values(cx)) != values
+                    || editor.draft.as_ref().map(|d| d.submission(cx)) != values
                 {
                     return;
                 }
@@ -182,9 +182,6 @@ impl Workbench {
                 self.in_panel_window(panel, window, cx, |window, cx| {
                     item.update(cx, |item, cx| {
                         item.next_draft(window, cx);
-                        // An earlier definition save may have advanced the
-                        // document. Only rebase an identical baseline.
-                        item.follow_definition(&project, window, cx);
                     });
                 });
             }

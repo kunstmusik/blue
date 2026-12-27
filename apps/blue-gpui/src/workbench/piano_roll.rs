@@ -7,6 +7,8 @@ mod field_lane;
 mod geometry;
 mod gesture;
 mod menu;
+mod resource;
+pub(super) use resource::{ResourceChange, ResourceView};
 mod settings;
 mod template;
 mod timing;
@@ -44,11 +46,13 @@ use std::{
 };
 
 pub(crate) struct PianoRollEditor {
+    resource: Option<resource::ResourceMount>,
     project: Entity<ProjectEditor>,
     player: Entity<crate::engine::Player>,
     audition: Option<audition::Audition>,
     header_pitch: Option<i64>,
     pitch_focus: FocusHandle,
+    _project_observer: Subscription,
     _audition_observer: Subscription,
     host: AnyWindowHandle,
     inputs_host: AnyWindowHandle,
@@ -207,16 +211,30 @@ impl PianoRollEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project)
-            .detach();
+        let mut editor = Self::initialize(project, player, dock, window, cx);
+        editor.sync_project(window, cx);
+        editor
+    }
+
+    fn initialize(
+        project: Entity<ProjectEditor>,
+        player: Entity<crate::engine::Player>,
+        dock: ScorePanelDock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let project_observer =
+            super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project);
         let audition_observer =
             cx.observe(&player, |editor: &mut Self, _, cx| editor.sync_audition(cx));
-        let mut editor = Self {
+        Self {
+            resource: None,
             project,
             player,
             audition: None,
             header_pitch: None,
             pitch_focus: cx.focus_handle().tab_stop(true),
+            _project_observer: project_observer,
             _audition_observer: audition_observer,
             host: window.window_handle(),
             inputs_host: window.window_handle(),
@@ -252,9 +270,7 @@ impl PianoRollEditor {
             _property_keys: Self::watch_property_keys(cx),
             _timing_keys: Self::watch_timing_keys(cx),
             generation: 0,
-        };
-        editor.sync_project(window, cx);
-        editor
+        }
     }
 
     pub(super) fn set_host(&mut self, host: AnyWindowHandle, cx: &mut Context<Self>) {
@@ -282,8 +298,21 @@ impl PianoRollEditor {
     }
 
     pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let binding = if self.resource.is_some() {
+            self.binding.clone()
+        } else {
+            self.project.read(cx).inspected_piano_roll()
+        };
+        self.refresh(binding, window, cx);
+    }
+
+    fn refresh(
+        &mut self,
+        binding: Option<Rc<PianoRollBinding>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let project = self.project.read(cx);
-        let binding = project.inspected_piano_roll();
         let prompt_epoch = project.prompt_epoch();
         let editable = binding.is_some() && project.can_set_range(cx);
         let before = self.binding.as_ref();
@@ -460,7 +489,6 @@ impl PianoRollEditor {
         Some(self.scroll.measured.get()?.extent_end())
     }
 
-    #[cfg(test)]
     pub(crate) fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
@@ -532,6 +560,22 @@ impl PianoRollEditor {
     }
 
     fn current_binding(&self, binding: &Rc<PianoRollBinding>, cx: &App) -> bool {
+        self.binding_available(binding, true, cx)
+    }
+
+    fn binding_available(
+        &self,
+        binding: &Rc<PianoRollBinding>,
+        needs_edit: bool,
+        cx: &App,
+    ) -> bool {
+        if self.resource.is_some() {
+            return self
+                .binding
+                .as_ref()
+                .is_some_and(|b| Rc::ptr_eq(b, binding))
+                && self.item(binding, needs_edit, cx).is_some();
+        }
         self.project
             .read(cx)
             .inspected_piano_roll()
@@ -611,7 +655,7 @@ impl PianoRollEditor {
         };
         let space = geometry.space;
         if !space.contains_grid(event.position)
-            || !self.current_binding(&binding, cx)
+            || !self.binding_available(&binding, false, cx)
             || self
                 .binding
                 .as_ref()
@@ -689,7 +733,9 @@ impl PianoRollEditor {
             preview,
             guards: self.edit_guards(window, cx),
         });
-        self.begin_canvas_audition(hit.map(|hit| hit.index), cx);
+        if self.resource.is_none() {
+            self.begin_canvas_audition(hit.map(|hit| hit.index), cx);
+        }
     }
 
     fn edit_guards(&self, window: &mut Window, cx: &mut Context<Self>) -> [Subscription; 3] {
@@ -738,7 +784,7 @@ impl PianoRollEditor {
         let project = self.project.read(cx);
         self.focus.is_focused(window)
             && window.is_window_active()
-            && self.current_binding(binding, cx)
+            && self.binding_available(binding, needs_edit, cx)
             && project.can_read_piano_notes()
             && project.prompt_epoch() == self.prompt_epoch
             && (!needs_edit || (!self.inspector_pending && project.can_set_range(cx)))
@@ -861,7 +907,7 @@ impl PianoRollEditor {
             .and_then(|next| drag.edit(&next))
         {
             let request = self.queue_gesture(drag, op);
-            cx.emit(request);
+            self.submit(request, window, cx);
         }
     }
 
@@ -899,10 +945,14 @@ impl PianoRollEditor {
                     scroll.offset.get(),
                     center,
                 );
+                // A restored resource can have a selection and an offset
+                // from another frame, but no measurement in this one yet.
                 if !center
-                    && let Some(previous) = scroll.measured.get()
-                    && space.viewport_changed(previous)
                     && let Some(note) = &selected
+                    && scroll
+                        .measured
+                        .get()
+                        .is_none_or(|previous| space.viewport_changed(previous))
                 {
                     space = space.reveal_note(note);
                 }
@@ -1114,7 +1164,10 @@ impl Render for PianoRollEditor {
                     });
                 }
             });
-        self.sync_template(window, cx);
+        let resource = self.resource.is_some();
+        if !resource {
+            self.sync_template(window, cx);
+        }
         let (Some(binding), Some(domain)) = (&self.binding, self.domain) else {
             return panel
                 .items_center()
@@ -1128,7 +1181,11 @@ impl Render for PianoRollEditor {
             .map(|height| pixels(height) / f64::from(visual_scale));
         // Leave room for a useful grid at high zoom without hiding navigation.
         // The minimum tab height depends on the pane, not imported note heights.
-        let tab_height = height.map_or(30., |height| (height - 25.).clamp(14., 30.));
+        let tab_height = if resource {
+            0.
+        } else {
+            height.map_or(30., |height| (height - 25.).clamp(14., 30.))
+        };
         if self.tab == RollTab::Properties {
             return panel
                 .child(self.property_tabs(tab_height as f32, cx))
@@ -1145,7 +1202,7 @@ impl Render for PianoRollEditor {
         let secondary = binding.roll.effective_secondary_time_display.as_deref();
         // Keep the configuration button reachable if the dock is too
         // shallow for both rows. Restore the saved second row on expansion.
-        let show_details = fits_with_grid(50.);
+        let show_details = !resource && fits_with_grid(50.);
         if !show_details {
             self.hide_timing_controls(window, cx);
         }
@@ -1167,7 +1224,9 @@ impl Render for PianoRollEditor {
         let secondary_row = secondary.map(|format| drawing::ruler(space, transport, format, true));
         panel
             .children(self.render_note_menu(cx))
-            .child(self.property_tabs(tab_height as f32, cx))
+            .when(!resource, |panel| {
+                panel.child(self.property_tabs(tab_height as f32, cx))
+            })
             .children(show_details.then(|| details(self, binding, cx)))
             .children(primary_row)
             .children(secondary_row)
@@ -1193,10 +1252,13 @@ impl Render for PianoRollEditor {
                         .id("piano-roll-pitch")
                         .role(Role::Group)
                         .aria_label("Piano Roll pitches")
-                        .track_focus(&self.pitch_focus)
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::header_press))
-                        .on_key_down(cx.listener(Self::header_key_down))
-                        .on_key_up(cx.listener(Self::header_key_up)),
+                        .when(!resource, |header| {
+                            header
+                                .track_focus(&self.pitch_focus)
+                                .on_mouse_down(MouseButton::Left, cx.listener(Self::header_press))
+                                .on_key_down(cx.listener(Self::header_key_down))
+                                .on_key_up(cx.listener(Self::header_key_up))
+                        }),
                     )
                     .child(
                         div()
@@ -1206,6 +1268,26 @@ impl Render for PianoRollEditor {
                             .aria_label("Piano roll notes")
                             .track_focus(&self.focus)
                             .on_key_down(cx.listener(Self::editor_key))
+                            .when(resource, |grid| {
+                                grid.on_action(cx.listener(
+                                    |editor, _: &input::Undo, window, cx| {
+                                        editor.replay_resource(false, window, cx)
+                                    },
+                                ))
+                                .on_action(cx.listener(|editor, _: &input::Redo, window, cx| {
+                                    editor.replay_resource(true, window, cx)
+                                }))
+                                .on_action(cx.listener(
+                                    |editor, _: &crate::UndoProject, window, cx| {
+                                        editor.replay_resource(false, window, cx)
+                                    },
+                                ))
+                                .on_action(cx.listener(
+                                    |editor, _: &crate::RedoProject, window, cx| {
+                                        editor.replay_resource(true, window, cx)
+                                    },
+                                ))
+                            })
                             .on_action(cx.listener(|editor, _: &input::SelectAll, window, cx| {
                                 editor.focused_note_command(NoteCommand::SelectAll, window, cx);
                             }))

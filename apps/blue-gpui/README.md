@@ -57,6 +57,8 @@ Use **Manage** to sign in for this app session. **Export** prepares a saved user
 
 In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the storage helper and can trigger migration. Opening Project SoundObjects alone does not start it.
 
+Select a direct PianoRoll in Project SoundObjects to edit its notes in Library Item. Undo and Redo operate on the roll while you edit. **Next Draft** returns to a parked edit. **Save** in Library Item updates all linked Instances together as one project action. Independent copies keep their own notes. Save the project separately to write the file. Changes to linked Score phrases are heard on the next Play.
+
 Use the user tree’s context menu to create a folder, rename, duplicate, move, reorder or delete an entry. Cut waits for Paste. Use **Save** in Library Item to write an edited resource to SQLite. **Revert** reloads its saved revision. Selecting another item keeps a dirty draft in this window. Use **Next Draft** to return to it.
 
 Before closing, reverting or quitting, Blue counts the current editor and

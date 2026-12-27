@@ -294,6 +294,30 @@ impl PianoRollEditor {
                 return;
             }
             let _ = editor.update(cx, |editor, cx| {
+                if editor.resource.is_some() {
+                    if editor.zoom_focus(window, cx).is_some() {
+                        cx.stop_propagation();
+                        if editor.zoom_idle(cx)
+                            && let Some(binding) = editor.binding.clone()
+                            && editor.valid_target(&binding, true, window, cx)
+                        {
+                            let op = match zoom {
+                                Some(direction) => PianoRollEdit::Zoom { direction },
+                                None => PianoRollEdit::SetSnap {
+                                    enabled: !binding.roll.snap_enabled,
+                                    value: binding.roll.snap_value.clone(),
+                                },
+                            };
+                            editor.change_resource(
+                                &binding,
+                                super::ResourceChange::Edit(op),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    return;
+                }
                 if let Some(direction) = zoom {
                     if let Some(root) = editor.zoom_focus(window, cx) {
                         // A focused roll owns these keys even at a bound or

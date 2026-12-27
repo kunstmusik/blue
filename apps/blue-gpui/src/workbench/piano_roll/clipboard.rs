@@ -84,7 +84,7 @@ impl PianoRollEditor {
         self.cancel(cx);
         let geometry = self.measured_geometry(window, cx)?;
         let binding = self.binding.clone()?;
-        if !geometry.space.contains_grid(position) || !self.current_binding(&binding, cx) {
+        if !geometry.space.contains_grid(position) || !self.binding_available(&binding, false, cx) {
             return None;
         }
         window.focus(&self.focus, cx);
@@ -114,7 +114,7 @@ impl PianoRollEditor {
         window.is_window_active()
             && window.window_handle() == scope.window
             && crate::window_content_id(window, cx) == scope.owner
-            && self.current_binding(&scope.binding, cx)
+            && self.binding_available(&scope.binding, false, cx)
             && project.can_read_piano_notes()
             && project.prompt_epoch() == scope.prompt_epoch
             && Rc::ptr_eq(&self.selected, &scope.selection)
@@ -175,7 +175,7 @@ impl PianoRollEditor {
         cx: &mut Context<Self>,
     ) {
         if let Some(request) = self.prepare_note_command(command, target, window, cx) {
-            cx.emit(request);
+            self.submit(request, window, cx);
         }
     }
 
@@ -271,10 +271,16 @@ impl PianoRollEditor {
             NoteEdit::Operation(op) => op,
             NoteEdit::Copy | NoteEdit::Cut(_) => {
                 let contents = {
+                    let needs_edit = pending.action.is_mutation();
                     let document = self.project.read(cx).history()?.document();
                     let binding = &pending.binding;
                     let notes = &pending.selection.order;
                     match &binding.owner {
+                        RollOwner::Resource => self
+                            .item(binding, needs_edit, cx)?
+                            .read(cx)
+                            .current_roll(cx.entity_id(), binding, self.host, needs_edit, cx)?
+                            .copy_piano_notes(notes),
                         RollOwner::Pattern(row) => {
                             document.copy_pattern_source_piano_notes(row, &binding.roll.id, notes)
                         }
@@ -320,6 +326,20 @@ impl PianoRollEditor {
                 }
             }
         };
+        if self.resource.is_some() {
+            if self.change_resource(
+                &pending.binding,
+                super::ResourceChange::Edit(op),
+                window,
+                cx,
+            ) && let Some(contents) = cut
+            {
+                self.project.update(cx, |project, cx| {
+                    project.set_piano_note_clipboard(contents, cx)
+                });
+            }
+            return None;
+        }
         Some(NoteSubmission {
             change: pending.binding.patch(op),
             cut,

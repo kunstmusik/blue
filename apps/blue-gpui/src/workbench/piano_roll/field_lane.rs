@@ -38,6 +38,20 @@ impl FieldLane {
         }
     }
 
+    pub(super) fn selected_name(&self, roll: &PianoRollProjection) -> Option<String> {
+        Some(roll.field_definitions.get(self.field?)?.field_name.clone())
+    }
+
+    pub(super) fn restore_name(&mut self, roll: &PianoRollProjection, name: &str) {
+        if let Some(index) = roll
+            .field_definitions
+            .iter()
+            .position(|field| field.field_name == name)
+        {
+            self.field = Some(index);
+        }
+    }
+
     pub(super) fn reset_height(&mut self) {
         self.resize = None;
         self.height = MIN_LANE;

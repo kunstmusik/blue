@@ -84,7 +84,7 @@ pub use properties::{
 mod resource;
 pub use resource::{
     Resource, ResourceField, ResourceFieldKey, ResourceKind, ResourceLoad, ResourceOrigin,
-    ResourcePreview, ResourceSnapshot, ResourceSource, read_resource_xml,
+    ResourcePianoRoll, ResourcePreview, ResourceSnapshot, ResourceSource, read_resource_xml,
 };
 mod score;
 pub use score::ProjectSoundObject;

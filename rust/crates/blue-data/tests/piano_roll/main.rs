@@ -8,6 +8,7 @@ mod note_groups;
 mod note_placement;
 mod note_structure;
 mod pattern_source;
+mod resource;
 mod roll_settings;
 mod scale;
 mod timing;

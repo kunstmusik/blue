@@ -7,6 +7,7 @@ mod draft;
 mod editing_tests;
 mod editor_view;
 mod publish;
+mod roll_ui;
 mod shutdown;
 #[cfg(test)]
 mod tests;
@@ -57,10 +58,27 @@ struct Content {
     warning: Option<String>,
 }
 
+impl Content {
+    fn same_definition(&self, next: &Self) -> bool {
+        matches!(self.origin, Origin::Project { .. })
+            && self.origin.same_target(&next.origin)
+            && next.xml == self.xml
+            && next.preview == self.preview
+            && match (&self.model, &next.model) {
+                (Some(a), Some(b)) => a.resource.same_edit_clock(&b.resource),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 pub(super) struct Item {
+    project: Entity<ProjectEditor>,
     user: Entity<Libraries>,
     owner: WeakEntity<Workbench>,
     draft: Option<draft::Draft>,
+    roll_ui: Option<roll_ui::RollUi>,
+    roll_host: Option<(Entity<super::piano_roll::PianoRollEditor>, PanelId)>,
     parked: Vec<draft::Parked>,
     notice: Option<String>,
     busy: bool,
@@ -80,11 +98,19 @@ impl Item {
             || !self.parked.is_empty()
             || self.draft.as_ref().is_some_and(|d| d.composing(cx))
     }
-    fn new(user: Entity<Libraries>, owner: WeakEntity<Workbench>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        project: Entity<ProjectEditor>,
+        user: Entity<Libraries>,
+        owner: WeakEntity<Workbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
+            project,
             user,
             owner,
             draft: None,
+            roll_ui: None,
+            roll_host: None,
             parked: Vec::new(),
             notice: None,
             busy: false,
@@ -135,12 +161,14 @@ impl Item {
         }
         add("XML", &content.xml, false);
         self.content = Some(content);
+        self.sync_roll_ui(window, cx);
         cx.notify();
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.retire_library_conflict(cx);
         self.invalidate();
+        self.cancel_roll_ui(cx);
         self.draft = None;
         self.content = None;
         self.tabs.clear();
@@ -191,17 +219,21 @@ impl Item {
         };
         match project_content(project, &pick) {
             Some(next)
-                if self.content.as_ref().is_some_and(|old| {
-                    next.xml == old.xml
-                        && next.preview == old.preview
-                        && match (&old.model, &next.model) {
-                            (Some(a), Some(b)) => a.resource.same_edit_clock(&b.resource),
-                            (None, None) => true,
-                            _ => false,
-                        }
-                }) =>
+                if self
+                    .content
+                    .as_ref()
+                    .is_some_and(|old| old.same_definition(&next)) =>
             {
                 self.content = Some(next);
+                if self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.roll.is_some())
+                {
+                    self.invalidate();
+                    self.sync_roll_ui(window, cx);
+                    cx.notify();
+                }
             }
             _ if pending => self.definition_conflict(cx),
             Some(next) => self.mount(next, Vec::new(), 0, window, cx),
@@ -313,6 +345,7 @@ fn user_content(event: &Preview) -> impl std::future::Future<Output = Content> +
 impl LibraryPanels {
     pub(super) fn install(
         project: &Entity<ProjectEditor>,
+        score_roll: &Entity<super::piano_roll::PianoRollEditor>,
         center: &mut Vec<Entity<Pane>>,
         right: &mut Vec<Entity<Pane>>,
         subscriptions: &mut Vec<Subscription>,
@@ -322,7 +355,7 @@ impl LibraryPanels {
         let user = cx.new(|cx| Libraries::new(window, cx));
         let sounds = cx.new(|cx| ProjectSounds::new(project.clone(), cx));
         let owner = cx.weak_entity();
-        let item = cx.new(|cx| Item::new(user.clone(), owner, cx));
+        let item = cx.new(|cx| Item::new(project.clone(), user.clone(), owner, cx));
         user.update(cx, |panel, _| panel.item = Some(item.downgrade()));
         sounds.update(cx, |panel, _| panel.item = Some(item.downgrade()));
         let user_tab = pane(
@@ -346,6 +379,9 @@ impl LibraryPanels {
         let user_id = user_tab.entity_id().into();
         let project_id = project_tab.entity_id().into();
         let item_id = item_tab.entity_id().into();
+        item.update(cx, |item, _| {
+            item.roll_host = Some((score_roll.clone(), item_id))
+        });
         subscriptions.push(Workbench::subscribe_panel(
             &user_tab,
             user_id,
@@ -444,16 +480,33 @@ impl LibraryPanels {
             cx,
             &sounds,
             window,
-            move |owner, _, pick: &Pick, window, cx| {
+            move |owner, sounds, pick: &Pick, window, cx| {
                 if owner.active_panel(project_id, cx)
                     && let Some(content) = project_content(source.read(cx), pick)
                 {
-                    if let Some(panels) = owner.library_panels() {
-                        panels
-                            .user
-                            .update(cx, |view, cx| view.invalidate_preview(cx));
+                    let Some(panels) = owner.library_panels() else {
+                        return;
+                    };
+                    panels
+                        .user
+                        .update(cx, |view, cx| view.invalidate_preview(cx));
+                    let switched = owner.present_item(content, window, cx);
+                    let item = panels.item.read(cx);
+                    // A rejected keyboard pick can already have moved the tree
+                    // cursor. Restore the actual owner, even for duplicate names.
+                    if let Some(Origin::Project { document, id, .. }) =
+                        item.content.as_ref().map(|c| &c.origin)
+                        && *document == pick.document
+                    {
+                        let id = id.clone();
+                        let focus_tree = switched && item.roll_editor().is_none();
+                        sounds.update(cx, |tree, cx| tree.select_definition(&id, cx));
+                        if focus_tree {
+                            owner.in_panel_window(project_id, window, cx, |window, cx| {
+                                window.focus(&sounds.focus_handle(cx), cx);
+                            });
+                        }
                     }
-                    owner.present_item(content, window, cx);
                 }
             },
         ));
@@ -489,7 +542,11 @@ impl LibraryPanels {
                 self.user.focus_handle(cx)
             }
             PanelKey::ProjectSounds => self.project.focus_handle(cx),
-            _ => self.item.read(cx).focus.clone(),
+            _ => {
+                let item = self.item.read(cx);
+                item.roll_focus(window, cx)
+                    .unwrap_or_else(|| item.focus.clone())
+            }
         }
     }
 }
@@ -521,16 +578,17 @@ impl Workbench {
         }
     }
 
-    fn present_item(&self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+    fn present_item(&self, content: Content, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(panels) = self.library_panels() else {
-            return;
+            return false;
         };
         self.show_panel(panels.item_id, window, cx);
         self.in_panel_window(panels.item_id, window, cx, |window, cx| {
             panels
                 .item
-                .update(cx, |item, cx| item.switch(content, window, cx));
-        });
+                .update(cx, |item, cx| item.switch(content, window, cx))
+        })
+        .unwrap_or(false)
     }
 
     fn preview_user(
@@ -558,7 +616,19 @@ impl Workbench {
         else {
             return;
         };
-        let request = panels.item.update(cx, |item, _| item.invalidate());
+        // The preview receipt already orders competing reads. Do not retire
+        // a mounted roll until a new item actually replaces it.
+        let request = panels.item.update(cx, |item, _| {
+            if item
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.roll.is_some())
+            {
+                item.request
+            } else {
+                item.invalidate()
+            }
+        });
         let next = cx.background_executor().spawn(user_content(event));
         let main = self.main_window;
         cx.spawn(async move |owner, cx| {

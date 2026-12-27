@@ -1,0 +1,64 @@
+<blueData version="2.10.1">
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Tone</name>
+        <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <soundObjectLibrary>
+    <soundObject type="blue.soundObject.PianoRoll" objRefId="one">
+      <name>Phrase</name><startTime>0</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <instrumentId>1</instrumentId>
+      <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+      <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+      <pianoNote>
+        <start>0</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+        <field name="AMP" val="0.125"/>
+        <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt; 7</noteTemplate>
+      </pianoNote>
+    </soundObject>
+    <soundObject type="blue.soundObject.PianoRoll" objRefId="two">
+      <name>Phrase</name><startTime>0</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <instrumentId>1</instrumentId>
+      <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+      <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+      <pianoNote>
+        <start>0.5</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+        <field name="AMP" val="0.125"/>
+        <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt; 7</noteTemplate>
+      </pianoNote>
+    </soundObject>
+    <soundObject type="blue.soundObject.GenericScore" objRefId="text">
+      <name>Text</name><subjectiveDuration>4</subjectiveDuration><score>i1 0 1 440 0.1</score>
+    </soundObject>
+  </soundObjectLibrary>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <name>Score</name><subjectiveDuration>12</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <soundLayer name="Linked and independent">
+        <soundObject type="blue.soundObject.Instance">
+          <name>Linked</name><startTime>0</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <soundObjectReference soundObjectLibraryID="two"/>
+        </soundObject>
+        <soundObject type="blue.soundObject.Instance">
+          <name>Linked</name><startTime>4</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <soundObjectReference soundObjectLibraryID="two"/>
+        </soundObject>
+        <soundObject type="blue.soundObject.PianoRoll">
+          <name>Phrase</name><startTime>8</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <instrumentId>1</instrumentId>
+          <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+          <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+          <pianoNote>
+            <start>0.5</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+            <field name="AMP" val="0.125"/>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt; 7</noteTemplate>
+          </pianoNote>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

@@ -116,7 +116,7 @@ impl ProjectDocument {
         )
     }
 
-    fn copy_authored_notes(
+    pub(super) fn copy_authored_notes(
         piano: &Piano,
         owner: PianoRollOwner,
         target: &str,

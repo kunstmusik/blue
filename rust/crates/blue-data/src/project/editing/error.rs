@@ -296,6 +296,7 @@ pub enum EditError {
     PatternGridDimension,
     PatternGridLimit,
     PatternGridXmlLimit,
+    PianoRollDraftHistoryLimit,
     InvalidPianoRollTarget,
     MissingPianoRollTarget,
     UnsupportedPianoRollTarget,
@@ -611,6 +612,7 @@ impl fmt::Display for EditError {
             Self::PatternGridXmlLimit => {
                 "Pattern grid does not support new rows within project XML limits"
             }
+            Self::PianoRollDraftHistoryLimit => "This edit exceeds the Piano Roll draft undo limit. Edit fewer notes at a time.",
             Self::InvalidPianoRollTarget => "Invalid PianoRoll target",
             Self::MissingPianoRollTarget => "Missing placed PianoRoll",
             Self::UnsupportedPianoRollTarget => "Target is not an editable placed PianoRoll",

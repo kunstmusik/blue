@@ -137,7 +137,11 @@ pub(in crate::project) fn allocate_id(next: &mut u64) -> Result<NodeId, EditErro
 /// Score and Clips rolls allocate in the same document namespace.
 pub(in crate::project) struct NoteAllocator<'a>(&'a AtomicU64);
 
-impl NoteAllocator<'_> {
+impl<'a> NoteAllocator<'a> {
+    pub(in crate::project) fn detached(next: &'a AtomicU64) -> Self {
+        Self(next)
+    }
+
     pub(in crate::project) fn one(&self) -> Result<NodeId, EditError> {
         allocate_from(self.0, allocate_id)
     }

@@ -43,6 +43,7 @@ impl Render for Item {
         if let (Some(content), Some(draft)) = (&self.content, &self.draft) {
             return self.editor_view(content, draft, window, cx);
         }
+        let request = self.request;
         let root = div()
             .size_full()
             .flex()
@@ -60,7 +61,11 @@ impl Render for Item {
                         .id("parked-library-draft")
                         .cursor_pointer()
                         .child("Return to unsaved library item")
-                        .on_click(cx.listener(|item, _, window, cx| item.next_draft(window, cx))),
+                        .on_click(cx.listener(move |item, _, window, cx| {
+                            if item.request == request {
+                                item.show_next_draft(window, cx);
+                            }
+                        })),
                 )
             });
         let Some(content) = &self.content else {

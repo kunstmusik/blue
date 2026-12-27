@@ -1306,3 +1306,221 @@ fn library_shutdown_keeps_invalid_duration_and_marker_rename_before_prompt(
     view.run_until_parked();
     assert!(cx.read(|cx| item.read(cx).dirty(cx)));
 }
+
+#[gpui::test]
+fn definition_roll_parks_local_history_and_saves_one_guarded_replacement(cx: &mut TestAppContext) {
+    use crate::workbench::Playback;
+    use blue_data::project::{PianoRollEdit, ResourceFieldKey as Key};
+
+    let xml = include_str!("../../../../../rust/fixtures/resource-piano-roll.blue");
+    let (_dir, shell, mut view) = test_support::open_score(cx, xml, true);
+    view.simulate_keystrokes("f4");
+    view.run_until_parked();
+    click(&mut view, "project-sound-object-1");
+    let (project, item) = cx.read(|cx| {
+        let owner = shell.read(cx);
+        let Playback::Project(project) = &owner.playback else {
+            panic!()
+        };
+        (
+            project.clone(),
+            owner.library_panels().unwrap().item.clone(),
+        )
+    });
+    let check = |cx: &TestAppContext, saved: bool| {
+        cx.read(|cx| {
+            let history = project.read(cx).history().unwrap();
+            assert_eq!(history.dirty(), saved);
+            let doc = history.document();
+            let rows = doc.project_sound_objects();
+            assert_eq!(rows[0].name, "Phrase");
+            assert_eq!(rows[1].name, if saved { "Second" } else { "Phrase" });
+            assert_eq!(rows[1].linked_instance_count, 2);
+            let notes = doc
+                .project_sound_object_resource("two")
+                .unwrap()
+                .piano_roll_draft("inspect".into())
+                .unwrap()
+                .projection()
+                .notes;
+            assert_eq!(notes[0].start, if saved { 1.5 } else { 0.5 });
+            let copy = doc.piano_roll(&doc.piano_roll_targets()[0].id).unwrap();
+            assert_eq!(copy.notes[0].start, 0.5);
+        });
+    };
+    let (mount, target) = view.update(|_, cx| {
+        item.update(cx, |item, cx| {
+            let draft = item.draft.as_ref().unwrap();
+            let target = draft.roll.as_ref().unwrap().target().to_owned();
+            let edit = PianoRollEdit::MoveNote {
+                index: 0,
+                start: 1.5,
+                octave: 8,
+                scale_degree: 2,
+            };
+            assert!(item.edit_roll(item.request, &target, 0, edit, cx));
+            assert!(item.dirty(cx));
+            (item.request, target)
+        })
+    });
+    check(cx, false);
+    click(&mut view, "project-sound-object-0");
+    cx.read(|cx| {
+        let item = item.read(cx);
+        assert_eq!(item.parked.len(), 1);
+        assert!(!item.dirty(cx));
+        assert_ne!(
+            item.draft.as_ref().unwrap().roll.as_ref().unwrap().target(),
+            target
+        );
+    });
+    click(&mut view, "library-next-draft");
+    view.update(|window, cx| {
+        let tree = shell.read(cx).library_panels().unwrap().project.clone();
+        assert_eq!(tree.read(cx).selected_id(), Some("two"));
+        item.update(cx, |item, cx| {
+            assert!(item.roll_focus(window, cx).unwrap().is_focused(window));
+            assert!(!item.replay_roll(mount, &target, 1, false, cx));
+        });
+    });
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.simulate_keystrokes(&format!("{modifier}-z"));
+    view.run_until_parked();
+    assert!(!cx.read(|cx| item.read(cx).dirty(cx)));
+    view.simulate_keystrokes(&format!("{modifier}-shift-z"));
+    view.run_until_parked();
+    assert!(cx.read(|cx| item.read(cx).dirty(cx)));
+    check(cx, false);
+    let set = |view: &mut VisualTestContext, key: Key, text: &'static str| {
+        view.update(|window, cx| {
+            let input = item
+                .read(cx)
+                .draft
+                .as_ref()
+                .unwrap()
+                .short
+                .iter()
+                .find(|(k, _)| *k == key)
+                .unwrap()
+                .1
+                .clone();
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        view.run_until_parked();
+    };
+    set(&mut view, Key::Name, "Second");
+    set(&mut view, Key::SoundDuration, "NaN");
+    view.update(|window, cx| {
+        item.update(cx, |item, cx| {
+            assert!(item.prepare_definition(false, cx).is_none());
+            let request = item.request;
+            item.switch(content(super::tests::user_node()), window, cx);
+            assert_eq!(item.request, request);
+            assert!(item.dirty(cx));
+        })
+    });
+    set(&mut view, Key::SoundDuration, "4");
+    view.update(|window, cx| {
+        let stale = item.update(cx, |item, cx| {
+            let save = item.prepare_definition(false, cx).unwrap();
+            // Same values and authored XML, but the note generation has advanced.
+            assert!(item.replay_roll(item.request, &target, 3, false, cx));
+            assert!(item.replay_roll(item.request, &target, 4, true, cx));
+            save
+        });
+        shell.update(cx, |owner, cx| {
+            owner.save_definition(&item, &stale, window, cx)
+        });
+        assert!(item.read(cx).dirty(cx));
+    });
+    check(cx, false);
+    view.update(|window, cx| item.update(cx, |item, cx| item.save(window, cx)));
+    view.run_until_parked();
+    assert!(!cx.read(|cx| item.read(cx).dirty(cx)));
+    check(cx, true);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    check(cx, false);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    check(cx, true);
+}
+
+#[gpui::test]
+fn library_shutdown_does_not_discard_a_newer_note_edit(cx: &mut TestAppContext) {
+    use crate::workbench::Playback;
+    use blue_data::project::PianoRollEdit;
+
+    let xml = include_str!("../../../../../rust/fixtures/resource-piano-roll.blue");
+    let (dir, shell, mut view) = test_support::open_score(cx, xml, true);
+    view.simulate_keystrokes("f4");
+    view.run_until_parked();
+    click(&mut view, "project-sound-object-1");
+    let item = cx.read(|cx| shell.read(cx).library_panels().unwrap().item.clone());
+    let move_note = |view: &mut VisualTestContext, start| {
+        view.update(|_, cx| {
+            item.update(cx, |item, cx| {
+                let roll = item.draft.as_ref().unwrap().roll.as_ref().unwrap();
+                let target = roll.target().to_owned();
+                let generation = roll.generation();
+                let edit = PianoRollEdit::MoveNote {
+                    index: 0,
+                    start,
+                    octave: 8,
+                    scale_degree: 0,
+                };
+                assert!(item.edit_roll(item.request, &target, generation, edit, cx));
+            })
+        });
+        view.run_until_parked();
+    };
+    move_note(&mut view, 1.0);
+    view.dispatch_action(crate::CloseProject);
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("Library editor"));
+    // Simulate a queued completion from a second frame during the prompt.
+    move_note(&mut view, 1.5);
+    cx.simulate_prompt_answer("Discard");
+    view.run_until_parked();
+    assert!(cx.read(|cx| item.read(cx).dirty(cx)));
+    assert!(cx.pending_prompt().is_none());
+    view.dispatch_action(crate::CloseProject);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Save All");
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap().0,
+        "Save changes before proceeding?"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("score.blue")).unwrap(),
+        xml
+    );
+    cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let history = project.read(cx).history().unwrap();
+        assert!(history.dirty());
+        assert!(!item.read(cx).dirty(cx));
+        let resource = history
+            .document()
+            .project_sound_object_resource("two")
+            .unwrap();
+        assert_eq!(
+            resource
+                .piano_roll_draft("inspect".into())
+                .unwrap()
+                .projection()
+                .notes[0]
+                .start,
+            1.5
+        );
+    });
+}

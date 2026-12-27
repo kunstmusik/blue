@@ -142,14 +142,34 @@ impl ProjectSounds {
         {
             return;
         }
-        self.selected = Some(id.to_owned());
-        window.focus(&self.focus, cx);
+        // A hosted editor can refuse the switch. Wait for its actual
+        // definition before changing the highlight or taking field focus.
+        if self.item.is_none() {
+            self.select_definition(id, cx);
+            window.focus(&self.focus, cx);
+        }
         cx.emit(Pick {
             document: stamp.document.clone(),
             id: id.to_owned(),
             revision: stamp.revision,
         });
-        cx.notify();
+    }
+
+    pub(super) fn select_definition(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() != Some(id)
+            && self
+                .definitions
+                .as_ref()
+                .is_some_and(|view| view.rows.iter().any(|row| row.id == id))
+        {
+            self.selected = Some(id.to_owned());
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_id(&self) -> Option<&str> {
+        self.selected.as_deref()
     }
 
     fn transfer(&self, stamp: &Stamp, id: &str, cx: &App) -> Option<Transfer> {
@@ -362,6 +382,7 @@ impl ProjectSounds {
             .cursor_pointer()
             .child(div().min_w_0().flex_1().truncate().child(item.name.clone()))
             .on_drag(drag, ProjectDrag::start)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
