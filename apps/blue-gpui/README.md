@@ -1455,7 +1455,8 @@ For a stereo Score with just one supported delay under Master Post and no
 Sends or Subchannels at startup, move that delay to a source strip while it
 rings. Add a Subchannel and Send, then move the delay before or after the
 Send, or onto the Subchannel. Moving it, including Undo and Redo of the
-move, keeps its echoes. Deleting it ends that instance.
+move, keeps its echoes. Bypass pauses the delay after the fade. Enable it
+again to resume the stored echoes. Deleting it ends that instance.
 
 For a live code edit, open the [private gain study](../../rust/fixtures/live-private-gain.blue)
 and start Play. Under Master Post, open **Edit Effect Definition** for Post gain.

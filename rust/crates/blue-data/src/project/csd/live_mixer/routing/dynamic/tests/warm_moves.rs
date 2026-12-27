@@ -172,7 +172,7 @@ fn removal_cannot_silently_evict_a_return_resident_or_publish_a_refused_move() {
 }
 
 #[test]
-fn warm_projection_rejects_changed_definition_bypass_competing_owner_and_identical_replacement() {
+fn warm_projection_rejects_changed_definition_competing_owner_and_identical_replacement() {
     let mut doc = one_delay();
     let pass = startup(&doc);
     let key = &pass.initial().processors[0].key;
@@ -196,10 +196,6 @@ fn warm_projection_rejects_changed_definition_bypass_competing_owner_and_identic
                 code: code.replace("0.04", "0.08"),
                 comments: String::new(),
             }],
-        },
-        MixerEdit::SetEntryEnabled {
-            target: key.clone(),
-            enabled: false,
         },
         MixerEdit::DuplicateEffect {
             target: key.clone(),
@@ -425,5 +421,35 @@ fn an_unqualified_warm_rack_can_only_close_gates_on_the_last_confirmed_graph() {
             doc.replay(&invalid.inverse).unwrap();
             assert!(gates(&doc).resolve_dynamic(&closed, 256, 1024).is_ok());
         }
+    }
+}
+
+#[test]
+fn transferred_bypass_only_changes_the_switch_across_undo_and_redo() {
+    let mut doc = one_delay();
+    let pass = startup(&doc);
+    assert!(pass.csd_text.contains("kBlueMode == 1"));
+    assert!(pass.csd_text.contains("elseif kBlueToken != -1 then"));
+    let key = &pass.initial().processors[0].key;
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    place(&mut doc, key, &source, MixerTap::Pre, 0);
+    let (graph, mut owners) = resolve(&doc, &pass, &pass.dynamic_owners().unwrap());
+    let mut change = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: false,
+        },
+    );
+    for enabled in [false, true, false] {
+        let mut proposal = doc.live_mixer_routing_update(&pass).unwrap();
+        assert!(!proposal.retain_effect());
+        let processor = &proposal.effect().processors[0];
+        assert!(processor.matches_owner(&pass.initial().processors[0]));
+        assert_eq!(processor.enabled, enabled);
+        owners = proposal.resolve_dynamic(&owners, 256, 1024).unwrap();
+        assert_eq!(owners.warm_placement(), Some((0, 0)));
+        assert_eq!(proposal.graph(), &graph);
+        change = doc.replay(&change.inverse).unwrap();
     }
 }

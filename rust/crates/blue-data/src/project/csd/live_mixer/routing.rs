@@ -1535,7 +1535,7 @@ fn emit_route_tap(
     if warm {
         writeln!(
             output,
-            "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 2) && kBlueWarmCount == 0 then\n\
+            "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 1 || kBlueMode == 2) && kBlueWarmCount == 0 then\n\
             aMixWet1, aMixWet2 perf blueWarm0, {bus}_0, {bus}_1\n\
             if kBlueMode == 0 then\n\
             {bus}_0 = aMixWet1\n\
@@ -1566,7 +1566,9 @@ fn emit_route_tap(
     }
     output.push_str("endif\n");
     if warm {
-        output.push_str("else\nkMixColdOk = 0\nendif\n");
+        // Native returns -1 for an expired fade still in the render row.
+        // Leave the dry bus untouched and pause the private Opcode.
+        output.push_str("elseif kBlueToken != -1 then\nkMixColdOk = 0\nendif\n");
     }
     output.push_str("kBlueIndex += 1\nod\n");
 }

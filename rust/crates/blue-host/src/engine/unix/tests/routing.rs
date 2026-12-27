@@ -102,6 +102,9 @@ impl Script {
                 if request > 1 {
                     image.strips[0].gate = 0.;
                 }
+                if request >= 6 {
+                    image.strips[1].gate = 0.;
+                }
                 assert_eq!(proposed_graph, graph_bytes(image));
             } else if mode == "routing-dynamic-gates" {
                 let mut expected = graph(2);
@@ -149,11 +152,15 @@ impl Script {
                 // First proposal is declined. The subsequent mute may
                 // close a gate, but may not move the delay off Master.
                 let site = match request {
-                    1 | 3 => 0,
-                    2 | 4 => 3,
+                    1 | 3 | 9..=12 => 0,
+                    2 | 4..=8 => 3,
                     _ => panic!("unexpected warm request {request}"),
                 };
-                assert_eq!(&fence[34..], warm_rows(site));
+                let mut expected = warm_rows(site);
+                if matches!(request, 5 | 7 | 10 | 11) {
+                    expected[site * 2 + 3] = 0x80;
+                }
+                assert_eq!(&fence[34..], expected);
             } else if mode == "routing-pre-retry" || mode.starts_with("routing-control-moved-") {
                 assert_eq!(&fence[34..38], &[1, 0, 0, 4]);
                 assert_eq!(&fence[38..], &[0; 1022]);
@@ -183,7 +190,7 @@ impl Script {
             assert_eq!(fence.len(), 32);
         }
         let outcome = match kind {
-            0x48 if mode == "routing-warm" && request == 1 => 7,
+            0x48 if mode == "routing-warm" && matches!(request, 1 | 5 | 10) => 7,
             0x48 if mode == "routing-dynamic-gates" && request == 2 => 7,
             0x48 if matches!(
                 mode,
@@ -1192,12 +1199,96 @@ fn a_declined_warm_move_cannot_ride_a_gate_and_restoration_permits_a_retry() {
             .audible_revision,
         3
     );
+    let switch = |enabled| MixerEdit::SetEntryEnabled {
+        target: master.post[0].id.clone(),
+        enabled,
+    };
+    // Both at home and on a source, a later full image must not retry
+    // a declined bypass, even if its other values have ordinary writers.
+    for away in [false, true] {
+        if away {
+            assert!(
+                submit(move_delay(&source.id, MixerTap::Pre), false)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(matches!(
+            submit(switch(false), false),
+            Err(DeliveryError::Rejected(_))
+        ));
+        if !away {
+            // Request 6 closes the Master on the retained enabled token.
+            assert!(
+                submit(
+                    MixerEdit::SetChannelGates {
+                        target: master.id.clone(),
+                        muted: Some(true),
+                        solo: None,
+                    },
+                    true
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
+        assert!(matches!(
+            submit(
+                MixerEdit::SetChannelLevel {
+                    target: source.id.clone(),
+                    level: if away { -3. } else { -6. },
+                },
+                false
+            ),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert!(submit(switch(true), false).unwrap().is_none());
+        assert!(submit(switch(false), false).unwrap().is_some());
+        assert!(submit(switch(true), false).unwrap().is_some());
+    }
+    // A locally refused switch cannot ride an unrelated Undo, either.
+    // Request 12 left the enabled token on source Pre. Neither refusal,
+    // partial restoration nor exact restoration may send request 13.
+    for operation in [
+        MixerEdit::AddSubchannel {},
+        move_delay(&source.id, MixerTap::Post),
+    ] {
+        let bypass = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(switch(false))))
+            .unwrap()
+            .unwrap();
+        let other = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(operation)))
+            .unwrap()
+            .unwrap();
+        let mut publish = |doc: &ProjectDocument| {
+            run.publish_current_routing_and_effect(
+                doc.live_mixer_routing_update(&startup).unwrap(),
+                Arc::new(AtomicU32::new(doc.revision())),
+            )
+        };
+        assert!(matches!(
+            publish(&doc),
+            Err(DeliveryError::Rejected(_) | DeliveryError::Unsupported)
+        ));
+        doc.replay(&other.inverse).unwrap();
+        assert!(matches!(publish(&doc), Err(DeliveryError::Rejected(_))));
+        doc.replay(&bypass.inverse).unwrap();
+        assert!(publish(&doc).unwrap().is_none());
+    }
     run.stop().unwrap();
     let writes: Vec<_> = fs::read(trace)
         .unwrap()
         .into_iter()
         .filter(|code| (0x48..=0x4c).contains(code))
         .collect();
-    assert_eq!(writes, [0x48, 0x48, 0x49, 0x48, 0x49, 0x48, 0x49]);
+    let mut expected = Vec::new();
+    for request in 1..=12 {
+        expected.push(0x48);
+        if !matches!(request, 1 | 5 | 10) {
+            expected.push(0x49);
+        }
+    }
+    assert_eq!(writes, expected);
     fs::remove_dir_all(&private.dir).unwrap();
 }

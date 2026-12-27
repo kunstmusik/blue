@@ -327,7 +327,12 @@ fn return_decision(routes: &Option<Routes>) -> Option<Box<LiveMixerRoutingCandid
     routes.as_ref()?.return_decision.clone()
 }
 
+pub(super) type DeclinedBypasses = Arc<std::collections::BTreeMap<String, (u32, bool)>>;
+
 pub(super) struct RoutingUpdate {
+    // Freeze the refusal in force at this barrier. A later invalid toggle
+    // cannot release an earlier edit still awaiting delivery.
+    declined_bypasses: DeclinedBypasses,
     decision: Option<Box<LiveMixerRoutingCandidate>>,
     pub(super) block_open: bool,
     layout: Arc<LiveMixerRoutingStartup>,
@@ -450,6 +455,7 @@ impl super::Desired {
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
         self.dynamic_pending |= layout.is_dynamic();
         let update = Pending::Routing(RoutingUpdate {
+            declined_bypasses: self.declined_bypasses.clone(),
             decision,
             block_open: false,
             layout,
@@ -471,6 +477,33 @@ impl super::Desired {
 }
 
 impl Live {
+    /// An incompatible sibling can prevent even constructing a candidate.
+    /// Preserve that refusal independently of the next valid route image.
+    pub(super) fn remember_declined_bypass(&self, doc: &ProjectDocument) {
+        let channels = doc.mixer_snapshot().channels;
+        let Ok(mut state) = self.queue.desired() else {
+            return;
+        };
+        if state.epoch != self.epoch
+            || !matches!(state.mixer, Mailbox::Active(_))
+            || !state.routing.as_ref().is_some_and(|r| r.is_dynamic())
+        {
+            return;
+        }
+        for entry in channels
+            .into_iter()
+            .flat_map(|c| c.pre.into_iter().chain(c.post))
+        {
+            // A queued switch can still fail, and a gate-only edit can hide
+            // an in-flight processor from the projected rack. Remember the
+            // authored bits and compare them with confirmed owners at delivery.
+            if entry.send.is_none() {
+                Arc::make_mut(&mut state.declined_bypasses)
+                    .insert(entry.id, (doc.revision(), entry.enabled));
+            }
+        }
+    }
+
     pub(super) fn commit_mixer(
         &mut self,
         doc: &ProjectDocument,
@@ -701,6 +734,9 @@ impl Queue {
         state.routing = Some(route.clone());
         state.audible_graph = Some(route.graph.clone());
         state.gate_owners = route.dynamic_owners().map(Arc::new);
+        state.declined_bypasses = Default::default();
+        state.bypasses_confirmed_at = 0;
+        state.blocked_warm_switch = false;
         state.confirmed_mutes = route.strip_mutes().to_vec();
         state.return_transferred = false;
         state.routed_queued = match &unadmitted {
@@ -737,6 +773,7 @@ impl Queue {
                     continue;
                 };
                 let update = RoutingUpdate {
+                    declined_bypasses: state.declined_bypasses.clone(),
                     decision: Some(Box::new(switch)),
                     block_open: false,
                     layout: route.clone(),
@@ -921,6 +958,7 @@ impl Queue {
     ) -> Result<(), DeliveryError> {
         self.delivery_check()?;
         let RoutingUpdate {
+            declined_bypasses,
             decision,
             layout,
             document,
@@ -945,13 +983,45 @@ impl Queue {
         let mut deferred_definition = false;
         // The final startup image may combine controls and gates. If
         // attenuation failed, keep only closures on the confirmed buses.
-        let candidate = match decision {
-            _ if gate && block_open && layout.is_dynamic() => {
-                self.compiled(document.live_mixer_routing_gates(&layout))
-            }
+        let mut candidate = match decision {
             Some(proposal) => Ok(*proposal),
             None => self.compiled(document.live_mixer_routing_update(&layout)),
         };
+        // The original request may contain a bypass even when only the
+        // safety mute will be sent. Record the attempted switch before
+        // discarding the rest of that image. A pure gate has no such intent.
+        let mut deferred_switch = false;
+        if block_open && layout.is_dynamic() {
+            if owners.as_ref().and_then(|o| o.warm_placement()).is_some()
+                && let Ok(proposal) = &candidate
+                && !proposal.gates_only()
+                && let [initial] = layout.initial().processors.as_slice()
+            {
+                let mut state = self.desired().map_err(delivery_failure)?;
+                if state.epoch == epoch
+                    && state
+                        .routing
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &layout))
+                    && desired.load(Ordering::Acquire) == revision
+                    && let Some(audible) = &state.audible_rack
+                    && audible.processors.iter().any(|old| {
+                        old.matches_owner(initial)
+                            && proposal
+                                .effect()
+                                .processors
+                                .iter()
+                                .any(|p| p.matches_owner(old) && p.enabled != old.enabled)
+                    })
+                {
+                    state.blocked_warm_switch = true;
+                    deferred_switch = true;
+                }
+            }
+            if gate {
+                candidate = self.compiled(document.live_mixer_routing_gates(&layout));
+            }
+        }
         let gates_only = candidate.as_ref().is_ok_and(|c| c.gates_only());
         // Classify the unrestricted switch on a detached copy. A blocked
         // unmute must still let a corrected attenuation through, but a mixed
@@ -1004,6 +1074,48 @@ impl Queue {
                 let transferred = candidate.transferred_after_receipt(transferred);
                 let mutes = candidate.strip_mutes().to_vec();
                 let rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
+                if layout.is_dynamic() {
+                    let state = self.desired().map_err(delivery_failure)?;
+                    let site = state
+                        .gate_owners
+                        .as_ref()
+                        .and_then(|owners| owners.warm_placement());
+                    if let (Some(next), Some(audible)) = (&rack, &state.audible_rack)
+                        && next.processors.iter().any(|p| {
+                            declined_bypasses.get(&p.key).is_some_and(|&(at, enabled)| {
+                                revision > at
+                                    && at >= state.bypasses_confirmed_at
+                                    && p.enabled == enabled
+                                    && audible
+                                        .processors
+                                        .iter()
+                                        .any(|old| old.matches_owner(p) && old.enabled != enabled)
+                            })
+                        })
+                    {
+                        return Err(DeliveryError::Rejected(
+                            "Restore the declined effect bypass before applying further edits."
+                                .into(),
+                        ));
+                    }
+                    if state.blocked_warm_switch {
+                        if gates_only {
+                            candidate.restrict_gate_openings();
+                        } else if rack.is_none()
+                            || rack != state.audible_rack
+                            || site.is_none()
+                            || resolved
+                                .as_ref()
+                                .and_then(|(owners, _)| owners.warm_placement())
+                                != site
+                        {
+                            return Err(DeliveryError::Rejected(
+                                "Restore the confirmed delay switch before applying further edits."
+                                    .into(),
+                            ));
+                        }
+                    }
+                }
                 if let Some(next) = &rack {
                     self.check_open(next, block_open)?;
                 }
@@ -1092,6 +1204,14 @@ impl Queue {
                 }
                 if desired.load(Ordering::Acquire) == revision {
                     state.pending_switch = None;
+                    if !gates_only && !deferred_definition {
+                        state.bypasses_confirmed_at = state.bypasses_confirmed_at.max(revision);
+                        if !state.declined_bypasses.is_empty() {
+                            Arc::make_mut(&mut state.declined_bypasses)
+                                .retain(|_, (at, _)| *at >= revision);
+                        }
+                        state.blocked_warm_switch = false;
+                    }
                 }
             }
         }
@@ -1108,11 +1228,13 @@ impl Queue {
                 ),
             )));
         }
-        if deferred_definition && outcome.is_ok() {
-            let message = format!(
-                "{} The previous Master Post effect definition is still in use.",
-                super::DEFERRED
-            );
+        if (deferred_switch || deferred_definition) && outcome.is_ok() {
+            let detail = if deferred_switch {
+                "The previous delay bypass setting is still in use."
+            } else {
+                "The previous Master Post effect definition is still in use."
+            };
+            let message = format!("{} {detail}", super::DEFERRED);
             self.desired().map_err(delivery_failure)?.notice = Some(message.clone());
             log.lock()
                 .unwrap_or_else(PoisonError::into_inner)

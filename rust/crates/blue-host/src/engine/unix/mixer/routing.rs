@@ -146,6 +146,7 @@ enum Refusal {
     None,
     Gates,
     Routes,
+    WarmSwitch,
 }
 
 pub(in crate::engine::unix) struct Session {
@@ -259,9 +260,26 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<RoutingReply, DeliveryError> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
+        let switching = session.switches_warm_owner(&edit);
         let result = session
             .publish(self, revision, edit, desired, deadline)
             .map(|applied| (applied, session.startup.controls.clone()));
+        // A current, qualified switch can fail before a wire request, e.g.
+        // when combined with a move. Consume that revision too. Otherwise
+        // undoing only the move would silently retry the declined bypass.
+        if switching
+            && revision > session.startup.revision
+            && desired.load(Ordering::Acquire) == revision
+            && matches!(
+                result,
+                Err(DeliveryError::Rejected(_)
+                    | DeliveryError::Unsupported
+                    | DeliveryError::InvalidInput(_))
+            )
+        {
+            session.refusal = Refusal::WarmSwitch;
+            session.startup.revision = revision;
+        }
         self.routing = Some(session);
         result
     }
@@ -321,6 +339,34 @@ impl RackCapacity {
 }
 
 impl Session {
+    fn switches_warm_owner(&self, edit: &RoutedMixerEdit) -> bool {
+        if self
+            .startup
+            .owners
+            .as_ref()
+            .and_then(|owners| owners.warm_placement())
+            .is_none()
+        {
+            return false;
+        }
+        match edit {
+            RoutedMixerEdit::Qualified(candidate) => {
+                candidate.is_dynamic()
+                    && !candidate.gates_only()
+                    && !candidate.retain_effect()
+                    && self.effect.owners.iter().any(|owner| {
+                        owner.slot == 0
+                            && candidate.effect().processors.iter().any(|next| {
+                                owner.processor.matches_owner(next)
+                                    && owner.processor.enabled != next.enabled
+                            })
+                    })
+            }
+            #[cfg(test)]
+            RoutedMixerEdit::Fixture { .. } => false,
+        }
+    }
+
     fn publish(
         &mut self,
         peer: &mut Peer<'_>,
@@ -420,7 +466,10 @@ impl Session {
             match (gates_only, &rack) {
                 (true, None) => {}
                 (false, Some(candidate))
-                    if candidate.processors == self.startup.initial.processors => {}
+                    if matches!(candidate.processors.as_slice(), [next]
+                        if next.matches_owner(&self.startup.initial.processors[0])
+                            && (placement == confirmed || (next.enabled && self.effect.owners[0].processor.enabled))) =>
+                    {}
                 _ => return Err(DeliveryError::Unsupported),
             }
         }
@@ -448,8 +497,32 @@ impl Session {
             graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
             revision,
         )?;
-        if transfer && (retained_rack || effect.tokens != [0]) {
+        if transfer && (retained_rack || !warm_token(&effect.tokens)) {
             return Err(DeliveryError::Unsupported);
+        }
+        // Only an explicit restoration to the confirmed rack can clear a
+        // refused bypass. A retained rack or a gate-only receipt is not proof.
+        let warm_switch = confirmed.is_some()
+            && self.effect.owners.iter().any(|owner| {
+                owner.slot == 0
+                    && effect.next.iter().any(|next| {
+                        next.slot == 0 && owner.processor.enabled != next.processor.enabled
+                    })
+            });
+        if !gates_only
+            && ((self.refusal == Refusal::WarmSwitch
+                && (rack.is_none() || retained_rack || !self.effect.unchanged(&effect)))
+                || (warm_switch && self.refusal != Refusal::None))
+        {
+            return Err(DeliveryError::Rejected(
+                "Restore the confirmed delay switch and routes before applying further edits."
+                    .into(),
+            ));
+        }
+        if transfer && warm_switch && graph != self.audible {
+            return Err(DeliveryError::Rejected(
+                "Apply the delay switch separately from routing changes.".into(),
+            ));
         }
         if graph.sends.len() + effect.tokens.len() > self.limits.entries {
             return Err(DeliveryError::InvalidInput(
@@ -548,14 +621,22 @@ impl Session {
             _ if receipt.audible != self.base => {
                 return Err(DeliveryError::Unresolved(malformed()));
             }
-            wire::Outcome::Cancelled => return Err(DeliveryError::Fenced),
+            wire::Outcome::Cancelled => {
+                if warm_switch {
+                    self.refusal = Refusal::WarmSwitch;
+                }
+                return Err(DeliveryError::Fenced);
+            }
             wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
                 if matches!(receipt.outcome, wire::Outcome::Capacity)
                     && !effect.definitions.is_empty()
                 {
                     self.capacity.0 = rack.map(|rack| (revision, rack));
                 }
-                if next_owners.is_some() && (graph != self.audible || placement != confirmed) {
+                if warm_switch || self.refusal == Refusal::WarmSwitch {
+                    self.refusal = Refusal::WarmSwitch;
+                } else if next_owners.is_some() && (graph != self.audible || placement != confirmed)
+                {
                     // A later edit may still contain the entire declined
                     // opening. Wait for a confirmed return to the safe graph.
                     self.refusal = if gates_only && self.refusal != Refusal::Routes {
@@ -798,7 +879,11 @@ impl Session {
 /// must allocate a new cold token with its own, independent memory.
 fn installed_warm(chain: &EffectChain, initial: &LiveMixerCandidate) -> bool {
     matches!((chain.owners.as_slice(), initial.processors.as_slice()),
-        ([owner], [startup]) if owner.token() == 0 && owner.processor == *startup)
+        ([owner], [startup]) if owner.slot == 0 && owner.matches(startup))
+}
+
+fn warm_token(tokens: &[u16]) -> bool {
+    matches!(tokens, [0] | [wire::BYPASS])
 }
 
 /// A validated route graph contains only Send tokens. Count disabled
@@ -810,7 +895,7 @@ fn warm_row(
     tokens: &[u16],
 ) -> Result<Vec<u16>, DeliveryError> {
     let row = graph.chains.get(site).ok_or(DeliveryError::Unsupported)?;
-    if tokens != [0]
+    if !warm_token(tokens)
         || offset > row.len()
         || !graph
             .strips
@@ -1013,7 +1098,7 @@ mod tests {
         let bypass = chain.propose(off).unwrap();
         assert_eq!(bypass.tokens, [wire::BYPASS]);
         chain.adopt(bypass);
-        assert!(!installed_warm(&chain, &initial));
+        assert!(installed_warm(&chain, &initial));
         let restore = chain.propose(initial.clone()).unwrap();
         assert_eq!(restore.tokens, [0]);
         chain.adopt(restore);
@@ -1064,7 +1149,12 @@ mod tests {
         for (site, offset) in [(4, 0), (512, 0), (14, 3)] {
             assert!(warm_row(&graph, site, offset, &[0]).is_err());
         }
-        for wrong in [&[][..], &[1], &[wire::BYPASS], &[0, 0]] {
+        let disabled = warm_row(&graph, 14, 1, &[wire::BYPASS]).unwrap();
+        assert_eq!(disabled, [1026, wire::BYPASS, 1024]);
+        let observed: Vec<_> = chains(&graph, 14, &disabled).map(<[u16]>::to_vec).collect();
+        assert!(matches_chains(&observed, &graph, 14, &disabled));
+        assert!(!matches_chains(&observed, &graph, 14, &[1026, 0, 1024]));
+        for wrong in [&[][..], &[1], &[wire::BYPASS | 1], &[0, 0]] {
             assert!(warm_row(&graph, 14, 0, wrong).is_err());
         }
         graph.chains[14].push(0);

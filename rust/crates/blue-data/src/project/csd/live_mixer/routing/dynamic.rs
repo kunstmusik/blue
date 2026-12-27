@@ -207,9 +207,12 @@ impl Startup {
                 "A compiled Mixer input changed. Replay to update its destination.",
             ));
         }
-        let (effect, outside_post) = if processor.is_some() {
-            // This single owner has already been independently qualified.
-            (strips.startup_rack.clone(), Box::default())
+        let (effect, outside_post) = if let Some((_, Entry::Effect(fx))) = processor {
+            // Only the bypass switch belongs to the current projection.
+            // The private definition and ordinal still come from startup.
+            let mut rack = strips.startup_rack.clone();
+            rack.processors[0].enabled = fx.enabled;
+            (rack, Box::default())
         } else {
             let effect = doc.qualified_post_chain(project, strips.private_gain.as_ref())?;
             strips.startup_rack.check_post_placement(doc)?;

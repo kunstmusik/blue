@@ -264,7 +264,64 @@ fn selecting_the_transfer_profile_preserves_master_rack_edits() {
 }
 
 #[test]
-fn undo_of_an_unsupported_bypass_restores_the_confirmed_transfer_without_a_notice() {
+fn transferred_bypass_and_history_keep_the_confirmed_owner_without_replay_notices() {
+    let (mut history, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let [source, master] = history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .try_into()
+        .unwrap();
+    let key = &master.post[0].id;
+    assert!(perform(&mut history, transfer(key, &source.id, 0)));
+    for step in 0..4 {
+        let enabled = step % 2 == 0;
+        if step == 1 {
+            assert!(perform(
+                &mut history,
+                MixerEdit::SetEntryEnabled {
+                    target: key.clone(),
+                    enabled
+                }
+            ));
+        } else if step > 1 {
+            history.travel(step == 3).unwrap().unwrap();
+        }
+        let kind = history.live_change(step == 2).unwrap();
+        if step > 0 {
+            assert_eq!(kind, LiveEdit::Bypass);
+        }
+        assert!(!live.commit(history.document(), kind));
+        assert!(
+            queue.take_notice().is_none(),
+            "unexpected replay notice at step {step}"
+        );
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+                assert_eq!(candidate.warm_transfer(), Some((0, 0)));
+                assert!(!candidate.retain_effect());
+                assert_eq!(candidate.effect().processors[0].enabled, enabled);
+                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+            })
+            .unwrap();
+        assert!(queue.take_notice().is_none());
+        let state = queue.lock();
+        let owner = &state.audible_rack.as_ref().unwrap().processors[0];
+        assert_eq!(&owner.key, key);
+        assert_eq!(owner.enabled, enabled);
+    }
+}
+
+#[test]
+fn blocked_bypass_cannot_ride_an_unrelated_subchannel_undo() {
+    for fold_gates in [false, true] {
+        check_declined_bypass(fold_gates);
+    }
+}
+
+fn check_declined_bypass(fold_gates: bool) {
     let (mut history, mut live, startup) = start();
     let queue = live.queue();
     queue.activate_mixer(&startup);
@@ -279,11 +336,9 @@ fn undo_of_an_unsupported_bypass_restores_the_confirmed_transfer_without_a_notic
     assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
     queue
         .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
-            assert_eq!(candidate.warm_transfer(), Some((0, 0)));
-            gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+            gain_receipt(candidate.revision(), 1)
         })
         .unwrap();
-    assert!(queue.take_notice().is_none());
     assert!(perform(
         &mut history,
         MixerEdit::SetEntryEnabled {
@@ -291,19 +346,267 @@ fn undo_of_an_unsupported_bypass_restores_the_confirmed_transfer_without_a_notic
             enabled: false,
         }
     ));
-    assert!(live.commit(history.document(), LiveEdit::Bypass));
-    assert!(queue.take_notice().unwrap().contains("next Play"));
-    assert!(queue.lock().pending.is_empty());
+    assert!(perform(&mut history, MixerEdit::AddSubchannel {}));
+    for blocked in [true, false] {
+        if !blocked {
+            history.travel(false).unwrap().unwrap();
+        }
+        assert!(!live.commit(history.document(), history.live_change(!blocked).unwrap()));
+        let mut update = pop(&queue);
+        update.block_open = blocked;
+        update.gate = blocked && fold_gates;
+        let mut sent_gate = false;
+        queue
+            .deliver_routing_with(update, &Log::default(), |candidate, _| {
+                assert!(blocked && fold_gates && candidate.gates_only());
+                sent_gate = true;
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(sent_gate, blocked && fold_gates);
+        assert!(queue.lock().blocked_warm_switch);
+        assert!(queue.take_notice().is_some());
+        assert!(queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled);
+    }
     history.travel(false).unwrap().unwrap();
-    assert_eq!(history.live_change(true), Some(LiveEdit::Bypass));
-    assert!(!live.commit(history.document(), LiveEdit::Bypass));
-    assert!(queue.take_notice().is_none());
+    assert!(!live.commit(history.document(), history.live_change(true).unwrap()));
     queue
         .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
-            assert_eq!(candidate.warm_transfer(), Some((0, 0)));
             assert!(candidate.effect().processors[0].enabled);
             Ok(None)
         })
         .unwrap();
-    assert!(queue.take_notice().is_none());
+    assert!(!queue.lock().blocked_warm_switch);
+    history.travel(true).unwrap().unwrap();
+    assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert!(!candidate.effect().processors[0].enabled);
+            gain_receipt(candidate.revision(), 2)
+        })
+        .unwrap();
+    assert!(!queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled);
+}
+
+#[test]
+fn removing_an_incompatible_sibling_does_not_retry_a_declined_bypass() {
+    check_sibling_removal(false);
+}
+
+#[test]
+fn a_later_refusal_cannot_release_an_earlier_queued_bypass() {
+    check_sibling_removal(true);
+}
+
+fn check_sibling_removal(overlap: bool) {
+    let (mut history, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let [source, master] = history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .try_into()
+        .unwrap();
+    let key = &master.post[0].id;
+    assert!(perform(&mut history, transfer(key, &source.id, 0)));
+    assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+            gain_receipt(c.revision(), 1)
+        })
+        .unwrap();
+    let switch = |enabled| MixerEdit::SetEntryEnabled {
+        target: key.clone(),
+        enabled,
+    };
+    let add_sibling = || MixerEdit::AddEffect {
+        channel: master.id.clone(),
+        tap: MixerTap::Post,
+        edits: vec![],
+    };
+    for operation in [add_sibling(), switch(false)] {
+        assert!(perform(&mut history, operation));
+        assert!(live.commit(history.document(), history.live_change(false).unwrap()));
+        assert!(queue.take_notice().is_some());
+        assert!(queue.lock().pending.is_empty());
+    }
+    let sibling = history.document().mixer_snapshot().channels[1].post[0]
+        .id
+        .clone();
+    assert!(perform(
+        &mut history,
+        MixerEdit::RemoveEntry { target: sibling }
+    ));
+    live.commit(history.document(), history.live_change(false).unwrap());
+    if overlap {
+        for operation in [add_sibling(), switch(true)] {
+            assert!(perform(&mut history, operation));
+            assert!(live.commit(history.document(), history.live_change(false).unwrap()));
+            assert!(queue.take_notice().is_some());
+        }
+    }
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |_, _| {
+            panic!("retried declined bypass")
+        })
+        .unwrap();
+    assert!(queue.take_notice().unwrap().contains("Restore"));
+    assert!(queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled);
+    if overlap {
+        assert_eq!(
+            queue.lock().declined_bypasses.get(key),
+            Some(&(history.document().revision(), true))
+        );
+        return;
+    }
+    for muted in [true, false] {
+        assert!(perform(
+            &mut history,
+            MixerEdit::SetChannelGates {
+                target: master.id.clone(),
+                muted: Some(muted),
+                solo: None
+            }
+        ));
+        assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+                assert!(c.gates_only());
+                gain_receipt(c.revision(), u64::from(c.revision()))
+            })
+            .unwrap();
+        assert!(queue.lock().declined_bypasses.contains_key(key));
+    }
+    // Both barriers capture the refusal. The first full receipt must
+    // release the explicit retry already waiting behind the restoration.
+    for enabled in [true, false] {
+        assert!(perform(&mut history, switch(enabled)));
+        assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+    }
+    for enabled in [true, false] {
+        let mut sent = false;
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+                sent = true;
+                assert_eq!(c.effect().processors[0].enabled, enabled);
+                if enabled {
+                    Ok(None)
+                } else {
+                    gain_receipt(c.revision(), u64::from(c.revision()))
+                }
+            })
+            .unwrap();
+        assert!(sent);
+        assert!(queue.lock().declined_bypasses.is_empty());
+    }
+}
+
+#[test]
+fn a_refused_switch_allows_restoring_the_confirmed_delay() {
+    for delayed in [false, true] {
+        check_switch_receipt(delayed, false);
+    }
+}
+
+#[test]
+fn a_delayed_switch_before_a_safety_mute_cannot_authorize_a_declined_restore() {
+    check_switch_receipt(true, true);
+}
+
+fn check_switch_receipt(delayed: bool, applied: bool) {
+    let (mut history, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let [source, master] = history
+        .document()
+        .mixer_snapshot()
+        .channels
+        .try_into()
+        .unwrap();
+    let key = &master.post[0].id;
+    let switch = |enabled| MixerEdit::SetEntryEnabled {
+        target: key.clone(),
+        enabled,
+    };
+    let mut commit = |edit| {
+        assert!(perform(&mut history, edit));
+        live.commit(history.document(), history.live_change(false).unwrap())
+    };
+    assert!(!commit(transfer(key, &source.id, 0)));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+            gain_receipt(c.revision(), 1)
+        })
+        .unwrap();
+    assert!(!commit(switch(false)));
+    let deliver_off = || {
+        let mut update = pop(&queue);
+        update.block_open = !applied;
+        queue
+            .deliver_routing_with(update, &Log::default(), |c, _| {
+                assert!(applied && !c.effect().processors[0].enabled);
+                gain_receipt(c.revision(), 2)
+            })
+            .unwrap();
+        assert_eq!(queue.take_notice().is_some(), !applied);
+    };
+    if !delayed {
+        deliver_off();
+    }
+    assert!(commit(MixerEdit::AddEffect {
+        channel: master.id.clone(),
+        tap: MixerTap::Post,
+        edits: vec![],
+    }));
+    assert!(queue.take_notice().is_some());
+    if applied {
+        assert!(!commit(MixerEdit::SetChannelGates {
+            target: master.id.clone(),
+            muted: Some(true),
+            solo: None,
+        }));
+    }
+    assert!(commit(switch(true)));
+    assert!(queue.take_notice().is_some());
+    let sibling = history.document().mixer_snapshot().channels[1].post[0]
+        .id
+        .clone();
+    assert!(perform(
+        &mut history,
+        MixerEdit::RemoveEntry { target: sibling }
+    ));
+    live.commit(history.document(), history.live_change(false).unwrap());
+    // Separate any project deferral from delivery notices.
+    let _ = queue.take_notice();
+    if delayed {
+        deliver_off();
+    }
+    if applied {
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+                assert!(c.gates_only());
+                gain_receipt(c.revision(), 3)
+            })
+            .unwrap();
+    }
+    let mut restored = false;
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+            assert!(!applied && c.effect().processors[0].enabled);
+            restored = true;
+            Ok(None)
+        })
+        .unwrap();
+    assert_eq!(restored, !applied);
+    assert_eq!(
+        queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled,
+        !applied
+    );
+    if applied {
+        assert!(queue.take_notice().unwrap().contains("Restore"));
+    } else {
+        assert!(!queue.lock().blocked_warm_switch);
+        assert!(queue.lock().declined_bypasses.is_empty());
+    }
 }

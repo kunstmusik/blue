@@ -152,6 +152,12 @@ struct Desired {
     /// An unconfirmed switch leaves the old mix audible. The host consumes
     /// rejected revisions, so only a newer confirmed graph can release it.
     pending_switch: Option<u32>,
+    /// A declined attenuation held a bypass back before host delivery.
+    blocked_warm_switch: bool,
+    /// A bypass declined before queueing, by owner, revision and authored state.
+    declined_bypasses: mixer::DeclinedBypasses,
+    /// A full receipt retires earlier refusals even for already queued edits.
+    bypasses_confirmed_at: u32,
     /// Resolve gate direction against the last acknowledged routes, never
     /// against a gate-only candidate's placeholder graph.
     gate_owners: Option<Arc<blue_data::project::LiveMixerRoutingOwners>>,
@@ -402,6 +408,12 @@ impl Live {
         if let Err(reason) = &result
             && self.queue.check().is_ok()
         {
+            if kind == LiveEdit::Bypass
+                && doc.document_id() == self.plan.document
+                && doc.revision() > self.revision
+            {
+                self.remember_declined_bypass(doc);
+            }
             self.defer(doc, reason);
         }
         let Ok(mut desired) = self.queue.desired() else {

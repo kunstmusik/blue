@@ -47,9 +47,7 @@ impl Startup {
         if self.warm.is_none() {
             return Ok(None);
         }
-        let refusal = || {
-            error("Replay to change the retained Mixer delay, its writers or its enabled state.")
-        };
+        let refusal = || error("Replay to change the retained Mixer delay or its writers.");
         let initial = &startup.strips.startup_rack.processors[0];
         let mut found = None;
         for (slot, channel) in project.mixer.channels() {
@@ -71,7 +69,6 @@ impl Startup {
                     if found.is_some()
                         || !project.mixer.master.chains[MixerTap::Post.slot()].is_empty()
                         || doc.mixer_entry_id(keys[index]) != initial.key
-                        || !effect.enabled
                         || LiveMixerDelay::qualify(project, effect) != initial.stateful
                         || !delay::independent_sources(project)
                     {

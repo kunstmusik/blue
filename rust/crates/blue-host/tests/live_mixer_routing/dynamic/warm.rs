@@ -73,6 +73,12 @@ fn input(n: usize) -> Pair {
 // *opposite* echo one additional control block earlier. Keep a timeline
 // of those samples, independent of the native operator's delay buffers.
 fn reference(moves: &[(usize, Site)], reset: bool) -> Vec<Pair> {
+    render(moves, reset, |_| Some(1.))
+}
+
+// None stops the private clock. A zero gain still runs the processor
+// through the rest of the final control block of a bypass fade.
+fn render(moves: &[(usize, Site)], reset: bool, mix: impl Fn(usize) -> Option<f64>) -> Vec<Pair> {
     let mut echoes = vec![[0.; 2]; FRAMES];
     let mut output = Vec::with_capacity(FRAMES);
     let mut next = moves.iter().peekable();
@@ -80,28 +86,33 @@ fn reference(moves: &[(usize, Site)], reset: bool) -> Vec<Pair> {
     let mut path = gains(Site::Master);
     let mut ingress = Vec::with_capacity(FRAMES);
     for n in 0..FRAMES {
-        if let Some(&(frame, site)) = next.next_if(|change| change.0 == n) {
+        if let Some(&(_, site)) = next.next_if(|change| change.0 == n) {
             path = gains(site);
             if reset {
-                start = frame;
+                start = ingress.len();
             }
         }
         let dry = input(n);
+        let Some(wet) = mix(n) else {
+            output.push(dry.map(|v| v * path[0]));
+            continue;
+        };
+        let clock = ingress.len();
         ingress.push(dry.map(|v| v * path[1]));
         let mut out = [0.; 2];
         for lane in 0..2 {
-            let echo = if n < start + TAP {
+            let echo = if clock < start + TAP {
                 0.
             } else {
-                let cross = if n < start + TAP + BLOCK {
+                let cross = if clock < start + TAP + BLOCK {
                     0.
                 } else {
-                    echoes[n - TAP - BLOCK][1 - lane]
+                    echoes[clock - TAP - BLOCK][1 - lane]
                 };
-                ingress[n - TAP][lane] + 0.5 * cross
+                ingress[clock - TAP][lane] + 0.5 * cross
             };
-            echoes[n][lane] = echo;
-            out[lane] = dry[lane] * path[0] + echo * path[2];
+            echoes[clock][lane] = echo;
+            out[lane] = dry[lane] * path[0] + echo * path[2] * wet;
         }
         output.push(out);
     }
@@ -139,7 +150,7 @@ fn study() -> ProjectDocument {
     doc
 }
 
-fn verify_capture(bytes: &[u8], moves: &[(usize, Site)]) {
+fn verify_capture(bytes: &[u8], moves: &[(usize, Site)], expected: &[Pair]) {
     assert_eq!(&bytes[..8], b"BLUEMAST");
     assert_eq!(
         u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
@@ -148,7 +159,6 @@ fn verify_capture(bytes: &[u8], moves: &[(usize, Site)]) {
     assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
     let pcm = &bytes[16..];
     assert!(pcm.len() >= FRAMES * 16 && pcm.len().is_multiple_of(16));
-    let expected = reference(moves, false);
     let mut start = 0;
     for (end, site) in moves.iter().copied().chain([(FRAMES, Site::Master)]) {
         // New Send gates settle in five ms. At ten ms the output
@@ -300,5 +310,7 @@ fn retained_delay_follows_sends_return_and_history_including_the_tail() {
         thread::sleep(Duration::from_millis(10));
     }
     run.stop().unwrap();
-    verify_capture(&fs::read(path).unwrap(), &moves);
+    verify_capture(&fs::read(path).unwrap(), &moves, &reference(&moves, false));
 }
+
+mod bypass;
