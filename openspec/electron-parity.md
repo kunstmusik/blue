@@ -220,6 +220,8 @@ The [Electron Add SoundObject menu](../packages/blue-app/src/renderer/components
 
 ### Live Mixer checks by workflow
 
+The [shared Mixer architecture](roadmap.md#shared-mixer-architecture-before-additional-gestures) takes priority over new gestures after Phase 303. Track indexed startup processing, physical capacity, ordered placement and the optional growth experiment separately. A supported gesture in one graph does not establish it in another.
+
 #### Effects and performance controls
 
 [Ringing Master Post reorder and bypass](specs/desktop-workbench/evidence.md#phase-261-ringing-master-post-effects) on Score. [Positioned effect and Send edits](specs/project-editing/evidence.md#phase-262a-positioned-mixer-moves) and [Mixer row drag and keyboard moves](specs/desktop-workbench/evidence.md#phase-262b-mixer-drag-and-keyboard-moves). [Live delay insertion, removal and restoration](specs/desktop-workbench/evidence.md#phase-263-adding-and-removing-a-running-delay). [Effect UDO confirmation](specs/desktop-workbench/evidence.md#phase-264-confirming-a-private-effect-edit). [Automation writer handoff](specs/desktop-workbench/evidence.md#phase-264b-confirmed-automation-handoff). [Pre and Post Send moves](specs/desktop-workbench/evidence.md#phase-265-moving-a-send-across-the-fader). [Compiled assignments](specs/desktop-workbench/evidence.md#phase-266a-compiled-assignments-during-playback). [Faders and stereo meters](specs/desktop-workbench/evidence.md#phase-266b-fader-and-pan-attribution). [Shared Mixer transitions](specs/desktop-workbench/evidence.md#phase-267-shared-mixer-transitions).

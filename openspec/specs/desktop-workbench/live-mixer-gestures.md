@@ -4,6 +4,19 @@ The target is a fully dynamic Mixer. A composer should be able to build a Subcha
 
 This matrix starts from the Phase 256e baseline. The Electron column records source paths and intended behavior from [live effects](../../../specs/130-live-mixer-effects/spec.md), [routing](../../../specs/132-dynamic-mixer-routing/spec.md) and the [Mixer manual](../../../docs/manual/mixer.qmd). It does not certify every build or gesture. Rust audio results below are selected silent-backend measurements. They do not establish hardware or cross-platform parity.
 
+## Shared execution model
+
+Phases 303a–303d precede the remaining gestures. [Electron’s storage and site loop](../../../packages/blue-data/src/blue-data/csd-mixer-codegen.ts#L1198) and [the engine lifecycle](../../../docs/blue-engine.md#how-an-effect-moves-starts-and-retires) provide distinct comparisons for four aspects of each edit.
+
+| Aspect               | What to prove                                                                                                                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity and storage | A project key identifies the effect. Its audio token and initialized memory survive moves. Copies and restoration after retirement receive fresh memory.                                                  |
+| Ordered sites        | Run each enabled processor once at its confirmed strip, tap and position relative to Sends. Keep paused owners through bypass and keep Master last.                                                       |
+| Resource limits      | Check up to 1,024 logical effect tokens separately from sixteen reusable installation positions, in-flight and fading owners and the compiler budget. Check 48 startup effects against direct processing. |
+| Atomic publication   | Verify the actual adopted block, old and new samples, gate and parameter bindings, control and meter lifetime, undo and failure recovery. Reject a stale owner before affecting another instance.         |
+
+Use the shared placement model for Subchannel removal and subsequent gestures. Carry forward the unverified combinations, including multiple enabled and disabled incoming Sends, outgoing routes and a startup insert alongside a live addition. Any experiment beyond sixteen reusable positions is outside the Electron parity claim.
+
 ## Interaction and sound
 
 Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][send] as the interaction reference. Compare the [GPUI chain commands][commands], [transfers][transfer] and [routing][routing]. Cmd/Ctrl means the platform command modifier.
