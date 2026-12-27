@@ -30,7 +30,7 @@ const SEND_OFFSET: u16 = 1024;
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
-    delay_source: Option<u64>,
+    startup_source: Option<u64>,
     pub graph: LiveMixerRoutingGraph,
     mutes: Vec<bool>,
     pub post_site: usize,
@@ -59,6 +59,7 @@ pub(in crate::project) struct Strips {
     // Projection can precede admission or never reach the engine. Only the
     // startup definitions are known here. Delivery checks later owners.
     startup_rack: LiveMixerCandidate,
+    private_gain: Option<super::private_gain::Owner>,
     delay_layout: Option<(u32, u32)>,
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
@@ -312,7 +313,7 @@ impl Strips {
             })
             .map_err(|_| LiveControlError::BindingChanged)?;
         let chain = doc
-            .master_post_chain(project)
+            .qualified_post_chain(project, self.private_gain.as_ref())
             .ok()
             .filter(|_| rack.check_post_placement(doc).is_ok())
             .filter(|candidate| candidate.matches_delay_layout(self.delay_layout))
@@ -345,7 +346,7 @@ impl LiveMixerRoutingStartup {
 
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
-            && super::valid_sources(plan, &self.csd_text, self.delay_source)
+            && super::valid_sources(plan, &self.csd_text, self.startup_source)
     }
 
     pub fn binding(&self) -> LiveMixerRoutingBinding {
@@ -404,14 +405,20 @@ impl LiveMixerRoutingStartup {
             }
         }
         if staged.chain.is_none() {
-            // Without names, so that renaming an effect says nothing.
-            let chain: Vec<_> = (project.mixer.master.chains[MixerTap::Post.slot()].iter())
-                .filter_map(|entry| match entry {
-                    Entry::Effect(fx) => Some((fx.enabled, &fx.code)),
-                    Entry::Send(_) => None,
-                })
-                .collect();
-            staged.waiting.push(format!("rack:{chain:?}"));
+            // A subsequent unsupported body also waits for Play, even if
+            // the call sites have not changed. Keep large drafts, display
+            // names and comments out of the diagnostic identity.
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut rack = DefaultHasher::new();
+            for entry in &project.mixer.master.chains[MixerTap::Post.slot()] {
+                if let Entry::Effect(fx) = entry {
+                    (fx.enabled, &fx.code, fx.opcodes.len()).hash(&mut rack);
+                    for op in fx.opcodes.definitions() {
+                        op.code.hash(&mut rack);
+                    }
+                }
+            }
+            staged.waiting.push(format!("rack:{}", rack.finish()));
         }
         let state = plan
             .validate_controls(doc, Some(&self.startup_sends), true)?
@@ -847,6 +854,7 @@ impl ProjectDocument {
             shape: Mutex::new((self.revision, mixer.clone())),
             rack: Mutex::new(initial.clone()),
             startup_rack: initial.clone(),
+            private_gain: super::private_gain::owner(self, project)?,
             delay_layout: super::delay::startup_layout(project, plan),
             strip_keys: mixer
                 .channels()
@@ -855,8 +863,12 @@ impl ProjectDocument {
             send_keys,
         });
         let startup = LiveMixerRoutingStartup {
-            delay_source: (initial.has_delay() || strips.delay_layout.is_some())
-                .then(|| super::source_version(&csd_text)),
+            startup_source: super::startup_source(
+                project,
+                plan,
+                &csd_text,
+                initial.has_delay() || strips.delay_layout.is_some(),
+            )?,
             csd_text,
             mutes: mixer.channels().map(|(_, ch)| ch.muted).collect(),
             graph,

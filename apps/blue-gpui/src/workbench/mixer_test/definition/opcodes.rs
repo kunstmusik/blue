@@ -8,6 +8,83 @@ const HALF: &str = "kValue, kGain xin\nxout kValue * kGain * 0.5";
 const CALLER: &str = "kLevel PreScale 1, <gain>\naout1 = ain1 * kLevel\naout2 = ain2 * kLevel";
 
 #[gpui::test]
+fn private_post_gain_reaches_the_rack_only_after_definition_ok(cx: &mut TestAppContext) {
+    private_post_gain(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn private_post_gain_definition_during_score_playback(cx: &mut TestAppContext) {
+    private_post_gain(cx, true);
+}
+
+fn private_post_gain(cx: &mut TestAppContext, play: bool) {
+    use super::super::live_delay::Performance;
+    let xml = include_str!("../../../../../../rust/fixtures/live-private-gain.blue");
+    const POST: &str = "mixer-entry-2-post-0";
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, xml, POST);
+    let document =
+        |cx: &TestAppContext| cx.read(|cx| project.read(cx).history().unwrap().document().clone());
+    let before = document(cx);
+    let startup = before
+        .prepare_live_mixer_startup(&before.to_realtime_engine_plan().unwrap())
+        .unwrap();
+    let original = &startup.initial().processors[0];
+    let gains = |cx: &TestAppContext| {
+        let candidate = document(cx).live_mixer_candidate(&startup).unwrap();
+        let processor = &candidate.processors[0];
+        assert_eq!(processor.key, original.key);
+        processor.lanes.map(|lane| lane.gain)
+    };
+    let playing =
+        play.then(|| Performance::start(&shell, &mut view, &dir.path().join("private-gain.pcm")));
+    let check = |view: &mut VisualTestContext, step, gain| {
+        let revision = before.revision() + step;
+        assert_eq!(document(cx).revision(), revision);
+        assert_eq!(gains(cx), [gain; 2]);
+        if let Some(performance) = &playing {
+            if step == 0 {
+                performance.assert_unpublished(view);
+            } else {
+                performance.wait(view, revision, step);
+            }
+        }
+    };
+    for confirm in [false, true] {
+        open_definition(&mut view, POST);
+        click(&mut view, UDO);
+        click(&mut view, ROW);
+        replace(&mut view, SOURCE, "aValue xin\nxout aValue * 0.25");
+        click(&mut view, NAME);
+        assert_history(cx, &project, false, None);
+        assert_eq!(gains(cx), [0.5; 2]);
+        if confirm {
+            key(&mut view, "shift-tab enter");
+        } else {
+            click(&mut view, CANCEL);
+            check(&mut view, 0, 0.5);
+            assert_history(cx, &project, false, None);
+        }
+        assert!(view.debug_bounds(FIELDS).is_none());
+    }
+    check(&mut view, 1, 0.25);
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().live_change(false)),
+        Some(blue_data::project::LiveEdit::MixerEffects)
+    );
+    assert_history(cx, &project, true, Some(EDIT));
+    project_key(&mut view, "z");
+    check(&mut view, 2, 0.5);
+    assert_history(cx, &project, false, None);
+    project_key(&mut view, "shift-z");
+    check(&mut view, 3, 0.25);
+    assert_history(cx, &project, true, Some(EDIT));
+    if let Some(performance) = playing {
+        performance.finish(&mut view, 6.1);
+    }
+}
+
+#[gpui::test]
 fn effect_completion_stays_in_its_candidate(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx);
     for (selector, prefix, expected) in [

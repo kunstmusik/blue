@@ -1,5 +1,10 @@
 # Rust project fixtures
 
+[live-private-gain.blue](live-private-gain.blue) adapts Blue’s GPL-3.0-or-later
+[automation gain study](automation-gain.blue) with one Master Post UDO. The held
+stereo tone exposes changes of level and phase through edits and replay.
+The empty Room return also qualifies the same fixture for routed playback.
+
 [live-delay.blue](live-delay.blue) is a Blue-authored GPL-3.0-or-later
 stereo study using the XML conventions of [automation-gain.blue](automation-gain.blue).
 Two independent cross-feedback delays surround an unequal gain. A pulse at each

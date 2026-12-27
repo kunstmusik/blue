@@ -1435,6 +1435,13 @@ Bypass instead to keep the existing delay memory. If the engine runs out
 of slots it keeps the last working chain. Play again to start fresh.
 Other delay designs and user opcodes can require another Play.
 
+For a live code edit, open the [private gain study](../../rust/fixtures/live-private-gain.blue)
+and start Play. Under Master Post, open **Edit Effect Definition** for Post gain.
+In **UDO**, change the multiplier in ScalePost from `0.5` to `0.25`. Choose **OK**
+to halve the level or **Cancel** to leave it alone. Undo and Redo also update
+the running gain. This works for a single isolated stereo gain with a private
+mono opcode and no parameters. Other bodies can wait until the next Play.
+
 If you move an effect out of a running Master Post rack to a chain that
 cannot take it live, the original rack keeps sounding. Other bypass
 changes in that rack wait too. Return the effect or start playback again

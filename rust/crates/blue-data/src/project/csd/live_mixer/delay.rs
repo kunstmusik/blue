@@ -9,8 +9,16 @@ use std::fmt::Write;
 /// Check the same authored sources for every projection, including voices
 /// that the ordinary compiler appends to a temporary Arrangement.
 pub(super) fn independent_sources(project: &BlueData) -> bool {
+    independent_with(project, None)
+}
+
+/// A private local gain may carry one UDO. Its name must not occur in
+/// any other owner, and it cannot coexist with a delay or other insert.
+pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &str)>) -> bool {
     let plain = |code: &str| {
-        !code.contains(['#', '$', '\\'])
+        private.is_none_or(|(_, name)| !code.contains(name))
+            && !super::uses_reserved_names(code)
+            && !code.contains(['#', '$', '\\'])
             && ![
                 "blueEffect",
                 "blueWarm",
@@ -29,7 +37,10 @@ pub(super) fn independent_sources(project: &BlueData) -> bool {
         && project.audio_post_code().into_iter().all(plain)
         && project.mixer.channels().all(|(_, channel)| {
             channel.chains.iter().flatten().all(|entry| match entry {
-                Entry::Effect(fx) => fx.opcodes.len() == 0 && plain(&fx.code),
+                Entry::Effect(fx) => match private {
+                    Some((owner, _)) => std::ptr::eq(owner, fx.as_ref()),
+                    None => fx.opcodes.len() == 0 && plain(&fx.code),
+                },
                 Entry::Send(_) => true,
             })
         })

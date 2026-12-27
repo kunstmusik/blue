@@ -6,6 +6,7 @@ mod live_mixer;
 mod live_mixer_effects {
     pub(super) use super::{capture_config, edit};
     mod delay;
+    mod private_gain;
 }
 
 use live_mixer::*;

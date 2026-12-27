@@ -111,8 +111,7 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
     key(&mut view, "alt-down");
     check(&mut view, 5, true);
     if let Some(performance) = playing {
-        let (status, log, _) = finish(&performance.player, &mut view, 6.1);
-        assert_eq!(status, "Finished", "{log}");
+        performance.finish(&mut view, 6.1);
     }
     project_key(&mut view, "s");
     assert_history(cx, &project, false, Some(MOVE));
@@ -148,13 +147,17 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
     }
 }
 
-struct Performance {
+pub(super) struct Performance {
     player: Entity<Player>,
     token: Arc<AtomicBool>,
 }
 
 impl Performance {
-    fn start(shell: &Entity<Workbench>, view: &mut VisualTestContext, path: &Path) -> Self {
+    pub(super) fn start(
+        shell: &Entity<Workbench>,
+        view: &mut VisualTestContext,
+        path: &Path,
+    ) -> Self {
         let player = capture(shell, view, path);
         click_transport(view, "blue-play");
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -172,7 +175,38 @@ impl Performance {
             }
         }
     }
-    fn wait(&self, view: &mut VisualTestContext, revision: u32, step: u32) {
+    pub(super) fn assert_unpublished(&self, view: &mut VisualTestContext) {
+        // Let the worker advance past the cancelled dialog on this same pass.
+        // The first confirmed edit must still receive audible revision one.
+        let until = view.update(|_, cx| self.player.read(cx).elapsed().unwrap()) + 0.1;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            drive(view);
+            if view.update(|_, cx| {
+                let p = self.player.read(cx);
+                assert!(
+                    p.active() && p.runs_score(&self.token) && Instant::now() < deadline,
+                    "{}",
+                    p.messages()
+                );
+                assert!(
+                    !p.messages().contains("Live mixer revision"),
+                    "{}",
+                    p.messages()
+                );
+                p.elapsed().is_some_and(|t| t >= until)
+            }) {
+                return;
+            }
+        }
+    }
+
+    pub(super) fn finish(self, view: &mut VisualTestContext, limit: f64) {
+        let (status, log, _) = finish(&self.player, view, limit);
+        assert_eq!(status, "Finished", "{log}");
+    }
+
+    pub(super) fn wait(&self, view: &mut VisualTestContext, revision: u32, step: u32) {
         let receipt = format!("Live mixer revision {revision} · audible revision {step} at frame ");
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {

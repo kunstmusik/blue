@@ -2,7 +2,7 @@
 use super::{UndoOperation, UndoRecord};
 use crate::project::{
     ArrangementEdit, BlueX7Edit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
-    ProjectDocument,
+    ProjectDocument, ProjectOpcodeEdit,
     editing::target_key,
     instrument::{BSB, GENERIC, editing::ArrangementAction},
     mixer::{Entry, MixerAction, MixerChannelSlot},
@@ -151,13 +151,25 @@ impl UndoOperation {
                 }
                 MixerEdit::EditEffect { target, edits }
                     if master_post_effect(document, target)
-                        && edits
-                            .iter()
-                            .all(|edit| matches!(edit, EffectEdit::Definition { .. })) =>
+                        && edits.iter().all(|edit| {
+                            matches!(
+                                edit,
+                                EffectEdit::Definition { .. }
+                                    | EffectEdit::Opcode {
+                                        edit: ProjectOpcodeEdit::Edit {
+                                            code: Some(_),
+                                            name: None,
+                                            inputs: None,
+                                            out_types: None,
+                                            ..
+                                        }
+                                    }
+                            )
+                        }) =>
                 {
                     Some(LiveEdit::MixerEffects)
                 }
-                // Only widget changes of an effect can reach a running pass.
+                // Only widget changes can use the separate continuous control path.
                 MixerEdit::EditEffect { target, edits } => Some(
                     (document.effect_snapshot(target).ok())
                         .and_then(|effect| {

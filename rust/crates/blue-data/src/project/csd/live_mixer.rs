@@ -3,6 +3,7 @@
 //! corresponding @blue/data CSD generation (MIT).
 mod delay;
 mod gain;
+mod private_gain;
 mod routing;
 use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
@@ -75,6 +76,38 @@ pub(super) fn source_version(source: &str) -> u64 {
     stamp.finish()
 }
 
+// After rack qualification only a private gain can own a Post UDO.
+// Startup retains the authored definition, but the rack uses generated
+// lanes from the first block. Fence both the stock and companion text.
+fn startup_source(
+    project: &BlueData,
+    plan: &EnginePlan,
+    startup: &str,
+    delay: bool,
+) -> Result<Option<u64>, CompileError> {
+    let private = project.mixer.master.chains[MixerTap::Post.slot()]
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::Effect(fx) if fx.opcodes.len() != 0 => Some(fx),
+            _ => None,
+        });
+    if !delay && private.is_none() {
+        // Ordinary closed effects can still use the reduced startup.
+        return Ok(None);
+    }
+    if private.is_some_and(|fx| !fx.enabled) {
+        return Err(error("Live private gain needs an enabled startup effect."));
+    }
+    if plan.stock_mixer_source.is_none()
+        || plan.stock_mixer_source != plan.playback.mixer_source_version()
+    {
+        return Err(error(
+            "Live Mixer definitions no longer match the playback compilation.",
+        ));
+    }
+    Ok(Some(source_version(startup)))
+}
+
 fn valid_sources(plan: &EnginePlan, startup: &str, stamp: Option<u64>) -> bool {
     stamp.is_none_or(|expected| {
         source_version(startup) == expected
@@ -120,7 +153,8 @@ impl RoutingPositions {
 #[derive(Clone, Debug)]
 pub struct LiveMixerStartup {
     pub csd_text: String,
-    delay_source: Option<u64>,
+    startup_source: Option<u64>,
+    private_gain: Option<private_gain::Owner>,
     delay_layout: Option<(u32, u32)>,
     pub site_count: usize,
     pub post_site: usize,
@@ -148,7 +182,7 @@ impl LiveMixerStartup {
     /// This companion belongs to the exact compilation used for the pass.
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
-            && valid_sources(plan, &self.csd_text, self.delay_source)
+            && valid_sources(plan, &self.csd_text, self.startup_source)
     }
 }
 
@@ -362,8 +396,13 @@ impl ProjectDocument {
         let delay_layout = delay::startup_layout(project, plan);
         Ok(LiveMixerStartup {
             delay_layout,
-            delay_source: (initial.has_delay() || delay_layout.is_some())
-                .then(|| source_version(&csd_text)),
+            private_gain: private_gain::owner(self, project)?,
+            startup_source: startup_source(
+                project,
+                plan,
+                &csd_text,
+                initial.has_delay() || delay_layout.is_some(),
+            )?,
             csd_text,
             site_count: layout.site_count,
             post_site,
@@ -387,7 +426,7 @@ impl ProjectDocument {
             ));
         }
         startup.initial.check_post_placement(self)?;
-        let mut candidate = self.master_post_chain(project)?;
+        let mut candidate = self.qualified_post_chain(project, startup.private_gain.as_ref())?;
         if candidate
             .processors
             .iter()
@@ -473,6 +512,22 @@ impl ProjectDocument {
         Ok(chain)
     }
 
+    fn qualified_post_chain(
+        &self,
+        project: &BlueData,
+        startup: Option<&private_gain::Owner>,
+    ) -> Result<LiveMixerCandidate, CompileError> {
+        let chain = self.master_post_chain(project)?;
+        if let Some(owner) = private_gain::owner(self, project)?
+            && Some(&owner) != startup
+        {
+            return Err(error(
+                "The private gain owner changed. Replay to hear this effect.",
+            ));
+        }
+        Ok(chain)
+    }
+
     fn master_post_chain(&self, project: &BlueData) -> Result<LiveMixerCandidate, CompileError> {
         let mixer = &project.mixer;
         let tap = MixerTap::Post;
@@ -496,7 +551,7 @@ impl ProjectDocument {
             let (lanes, binding) = if stateful.is_some() {
                 (LiveMixerGain::lanes(), None)
             } else {
-                stereo_lanes(fx).ok_or_else(|| {
+                stereo_lanes(fx).or_else(|| private_gain::lanes(project, fx).map(|lanes| (lanes, None))).ok_or_else(|| {
                     error(format!(
                         "{} is outside the supported live stereo lane format. Replay to hear this effect.",
                         fx.name
@@ -670,7 +725,9 @@ fn stereo_input(value: &str) -> Option<LiveMixerInput> {
 }
 
 fn uses_reserved_names(csd: &str) -> bool {
-    csd.contains(";@blue-live-mixer-") || csd.contains("blueMixerCold")
+    csd.contains(";@blue-live-mixer-")
+        || csd.contains("blueMixerCold")
+        || csd.contains("gaBlueMixerCold")
 }
 
 fn build_startup(
