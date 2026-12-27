@@ -108,3 +108,8 @@ unmodified XML string from the Blue Mixer writer at 0ecaf5ad3. This
 synthetic study uses one source at −6 dB and a post-fader Send to Master
 at 0.25. Their disabled linear lanes have two points at times 0 and 2,
 ending at −3 and 0.75 respectively. No user project was executed.
+
+[scheduled-stretch-boundaries.blue](scheduled-stretch-boundaries.blue) derives
+from the repository's [scheduled-track-excerpt.blue](scheduled-track-excerpt.blue).
+The opt-in comparison generates the synthetic stereo source in an isolated
+directory, with different pitches on either side of the selected region.

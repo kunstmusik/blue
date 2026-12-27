@@ -19,7 +19,7 @@ const fixture = readFileSync(
 const directory = mkdtempSync(join(tmpdir(), 'blue-track-tempo-pcm-'));
 const source = join(directory, 'source.wav');
 
-function wave() {
+function wave(stereo = false) {
   const data = Buffer.alloc(44 + rate * 4);
   data.write('RIFF', 0);
   data.writeUInt32LE(data.length - 8, 4);
@@ -34,9 +34,12 @@ function wave() {
   data.write('data', 36);
   data.writeUInt32LE(rate * 4, 40);
   for (let i = 0; i < rate; i++) {
-    const sample = Math.round(3500 * Math.sin((2 * Math.PI * 439 * i) / rate));
-    data.writeInt16LE(sample, 44 + i * 4);
-    data.writeInt16LE(-sample, 46 + i * 4);
+    const tone = (hz) => Math.round(3500 * Math.sin((2 * Math.PI * hz * i) / rate));
+    // A misplaced half-second selection must include a different pitch.
+    const offset = i < rate / 4 ? 440 : i >= (3 * rate) / 4 ? 880 : 0;
+    const left = stereo ? tone(440 + offset) : tone(439);
+    data.writeInt16LE(left, 44 + i * 4);
+    data.writeInt16LE(stereo ? tone(660 + offset) : -left, 46 + i * 4);
   }
   return data;
 }
@@ -85,6 +88,117 @@ function rms(signal, from, through) {
   return Math.sqrt(power / ((end - start) / 2));
 }
 
+function compile(name, xml, layout, rejected = false) {
+  const project = join(directory, name + '.blue');
+  writeFileSync(project, xml);
+  const parsed = readProjectXml(xml);
+  assert.ok(parsed.ok, JSON.stringify(parsed.diagnostics));
+  const electron = () => parsed.value.toDiskCSD(undefined, layout);
+  const rust = () =>
+    execFileSync(host, ['--audio-root', directory, '--disk', project], {
+      encoding: 'utf8',
+      timeout: 20_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  if (rejected) {
+    assert.throws(electron, { code: 'UNSUPPORTED_AUDIO_CLIP_TEMPO' }, name);
+    assert.throws(rust, { status: 1, stdout: '', stderr: /constant project tempo/ }, name);
+    return;
+  }
+  return { reference: electron(), native: rust() };
+}
+
+// The readers use different attack and interpolation algorithms. Compare
+// timing and sustained pitch independently against the authored passage.
+function observe(name, signal, onset, ratio) {
+  const start = onset * rate;
+  const end = start + rate;
+  const channels = [440, 660].map((pitch, ch) => {
+    const sample = (i) => signal.readInt16LE(i * 4 + ch * 2);
+    let first;
+    let last;
+    let crossings = 0;
+    for (let i = 0; i < signal.length / 4; i++) {
+      const value = sample(i);
+      if (Math.abs(value) > 100) {
+        first ??= i;
+        last = i;
+      }
+      if (i >= start + rate / 4 && i < end - rate / 4 && value >= 0 && sample(i - 1) < 0)
+        crossings++;
+    }
+    const hz = crossings * 2;
+    const label = name + ' channel ' + ch;
+    // Allow one control period outside the note and one 1024-frame
+    // analysis window for the attack and release inside the note.
+    assert.ok(first >= start - 64 && first <= start + 1024, label + ' onset ' + first);
+    assert.ok(last >= end - 1024 && last < end + 64, label + ' tail ' + last);
+    assert.ok(Math.abs(hz - pitch * ratio) <= 4, label + ' pitch ' + hz);
+    const width = rate / 20;
+    let minRms = Infinity;
+    for (let from = start + width; from < end - width; from += width) {
+      let power = 0;
+      for (let i = from; i < from + width; i++) power += sample(i) ** 2;
+      minRms = Math.min(minRms, Math.sqrt(power / width));
+    }
+    assert.ok(minRms > 1000, label + ' minimum 50 ms RMS ' + minRms);
+    return { first, last, hz, minRms: Math.round(minRms), finalSample: sample(end - 1) };
+  });
+  assert.ok(rms(signal, 0, onset - 0.01) <= 1, name + ' pre-roll');
+  assert.ok(rms(signal, onset + 1.01, onset + 1.2) <= 1, name + ' post-roll');
+  console.log(name, channels);
+  return channels;
+}
+
+function stretchBoundaries(layout) {
+  const study = readFileSync(
+    new URL('../fixtures/scheduled-stretch-boundaries.blue', import.meta.url),
+    'utf8',
+  );
+  const input = wave(true);
+  writeFileSync(source, input);
+  // Beats 0 to 2 take 1 second at 120 BPM or 1.5 seconds when
+  // seconds per beat ramp linearly from 0.5 to 1. Beat 3 ends the pass.
+  for (const [curve, onset] of [
+    ['CONSTANT', 1],
+    ['LINEAR', 1.5],
+  ]) {
+    for (const [mode, ratio] of [
+      ['sync', 1],
+      ['repitch', 0.5],
+    ]) {
+      const name = curve + '-' + mode;
+      const xml = study.replace('LINEAR', curve).replace('sync', mode);
+      const { reference, native } = compile(name, xml, layout);
+      observe(name + '-electron', render(name + '-electron', reference), onset, ratio);
+      const measured = observe(name + '-rust', render(name + '-rust', native), onset, ratio);
+      // Both selected channels end on a nonzero sample. Electron applies
+      // closing silence, while the Rust Re-Pitch reader retains that sample.
+      if (mode === 'repitch') {
+        for (const [ch, channel] of measured.entries()) {
+          const expected = input.readInt16LE(44 + (rate * 0.75 - 1) * 4 + ch * 2);
+          assert.equal(channel.last, (onset + 1) * rate - 1, name);
+          assert.ok(Math.abs(channel.finalSample - expected) <= 1, name + ' final sample ' + ch);
+        }
+      }
+      for (const delta of [0.01, 1 / rate]) {
+        compile(
+          name + '-late-' + delta,
+          xml.replace('beat="2"', `beat="${2 + delta}"`),
+          layout,
+          true,
+        );
+        compile(
+          name + '-early-' + delta,
+          xml.replace('beat="3"', `beat="${3 - delta}"`),
+          layout,
+          true,
+        );
+      }
+    }
+  }
+}
+
 try {
   writeFileSync(source, wave());
   const layout = createAudioLayoutManifest({
@@ -113,16 +227,7 @@ try {
       )
       .replace('<renderStartTime>1.25</renderStartTime>', '<renderStartTime>0</renderStartTime>')
       .replace('<renderEndTime>1.625</renderEndTime>', '<renderEndTime>0.9</renderEndTime>');
-    const project = join(directory, curve + '.blue');
-    writeFileSync(project, xml);
-    const parsed = readProjectXml(xml);
-    assert.ok(parsed.ok, JSON.stringify(parsed.diagnostics));
-    const reference = parsed.value.toDiskCSD(undefined, layout);
-    const native = execFileSync(host, ['--audio-root', directory, '--disk', project], {
-      encoding: 'utf8',
-      timeout: 20_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const { reference, native } = compile(curve, xml, layout);
     const referenceAudio = render(curve + '-electron', reference);
     const nativeAudio = render(curve + '-rust', native);
     assert.ok(referenceAudio.equals(nativeAudio), curve + ': Rust and Electron PCM differ');
@@ -132,6 +237,7 @@ try {
     assert.ok(rms(nativeAudio, 0.67, 0.74) > 1000, curve + ': second clip missing');
     console.log(curve + ': Electron and Rust match for ' + nativeAudio.length / 4 + ' PCM frames');
   }
+  stretchBoundaries(layout);
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

@@ -1617,7 +1617,9 @@ can use up to 64 prepared clips. Overlapping clips play independently.
 Blue prepares Sync and Re-Pitch excerpts in private WAVs for each run.
 Starting partway through Sync uses ordinary playback to preserve the
 analysis startup. Tempo steps and ramps also use ordinary playback for
-Original clips. Stretched clips cannot cross a tempo change.
+Original clips. For Sync and Re-Pitch, ordinary playback and disk render can
+use a constant-tempo interval between changes. Changes exactly at the start
+or end are allowed. Stretched clips cannot cross a tempo change.
 
 Prepared playback allows up to 64 MiB per source, 128 MiB of retained audio
 and 128 MiB of staged reader files. Blue checks the authorized recordings

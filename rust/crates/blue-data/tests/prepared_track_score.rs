@@ -692,3 +692,43 @@ fn constant_tempo_region_in_multi_tempo_project_compiles_stretched_clip() {
         );
     }
 }
+
+#[test]
+fn stretch_accepts_exact_tempo_edges_only_in_ordinary_profiles() {
+    const STUDY: &str = include_str!("../../../fixtures/scheduled-stretch-boundaries.blue");
+    for (mode, reader) in [("sync", "mincer"), ("repitch", "aReadFraction")] {
+        for curve in ["LINEAR", "CONSTANT"] {
+            let base = STUDY.replace("LINEAR", curve).replace("sync", mode);
+            let frame = 1.0 / 48_000.;
+            for (xml, supported) in [
+                (base.clone(), true),
+                (
+                    base.replace(r#"beat="2""#, &format!(r#"beat="{}""#, 2. + frame)),
+                    false,
+                ),
+                (
+                    base.replace(r#"beat="3""#, &format!(r#"beat="{}""#, 3. - frame)),
+                    false,
+                ),
+                (base.replace(r#"beat="2""#, r#"beat="2.01""#), false),
+                (base.replace(r#"beat="3""#, r#"beat="2.99""#), false),
+            ] {
+                let doc = document(&xml);
+                let err = doc
+                    .prepare_track_score(&mut |_| panic!("unexpected media access"))
+                    .unwrap_err();
+                assert!(err.message.contains("steps and ramps"), "{err}");
+                for disk in [false, true] {
+                    let result = doc.compile_with_host(disk, &mut |_| Ok(long_recording()));
+                    if supported {
+                        let csd = result.unwrap();
+                        assert!(csd.contains(reader), "{csd}");
+                    } else {
+                        let err = result.unwrap_err();
+                        assert!(err.message.contains("constant project tempo"), "{err}");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -132,7 +132,7 @@ BLUE_ENGINE_PATH=/absolute/path/to/blue-engine \
 node rust/parity/scheduled-media-audio.mjs
 ```
 
-The probe renders live Electron TypeScript and native Rust disk CSD for two overlapping Original-speed clips under a small tempo step and ramp. It compares the resulting PCM in a temporary directory.
+The probe renders live Electron TypeScript and native Rust disk CSD for two overlapping Original-speed clips under a small tempo step and ramp. It compares the resulting PCM in a temporary directory. It also measures stereo timing, pitch and release samples for Sync and Re-Pitch between two tempo changes and checks both compilers reject changes moved inside the excerpt.
 
 ## Compatibility report
 

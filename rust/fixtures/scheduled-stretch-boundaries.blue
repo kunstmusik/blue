@@ -1,0 +1,39 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Stretch at tempo boundaries</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement/>
+  <mixer>
+    <enabled>false</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelListGroups>
+      <channelList listName="Media" association="media-group">
+        <channel association="media-track">
+          <name>Signal</name><outChannel>Master</outChannel><level>0</level>
+          <effectsChain bin="pre"/><effectsChain bin="post"/>
+        </channel>
+      </channelList>
+    </channelListGroups>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <timeContext><tempoMap><enabled>true</enabled>
+      <tempoPoint beat="0" tempo="120" curve="LINEAR"/>
+      <tempoPoint beat="2" tempo="60" curve="CONSTANT"/>
+      <tempoPoint beat="3" tempo="120"/>
+    </tempoMap></timeContext>
+    <trackLayerGroup name="Media" uniqueId="media-group">
+      <tracks>
+        <track name="Signal" uniqueId="media-track">
+          <audioClip>
+            <name>Source</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.25</fileStart><startTime>2</startTime><duration>1</duration>
+            <audioTiming version="1" mode="sync" sourceBpm="120" endSeconds="0.75"/>
+          </audioClip>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <renderStartTime>0</renderStartTime><renderEndTime>4</renderEndTime>
+</blueData>
