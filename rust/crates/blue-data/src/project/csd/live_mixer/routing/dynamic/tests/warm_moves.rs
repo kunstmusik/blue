@@ -33,16 +33,36 @@ fn one_initialization_and_one_guarded_dispatch_per_tap() {
     let doc = one_delay();
     let pass = startup(&doc);
     let csd = &pass.csd_text;
-    assert_eq!(csd.matches("blueWarm0:Opcode = create(").count(), 1);
-    assert_eq!(csd.matches("init blueWarm0,").count(), 1);
-    for bus in ["ga_bluemix_0", "ga_bluesub_Master", "aBlueReturn"] {
+    assert_eq!(csd.matches("blueWarm[0] create opcoderef(").count(), 1);
+    assert_eq!(csd.matches("init blueWarm[0],").count(), 1);
+    for (bus, count) in [
+        ("ga_bluemix_0", 2),
+        ("ga_bluesub_Master", 1),
+        ("aBlueReturn", 2),
+    ] {
         assert_eq!(
-            csd.matches(&format!("perf blueWarm0, {bus}_0, {bus}_1"))
+            csd.matches(&format!("perf blueWarm[kBlueToken], {bus}_0, {bus}_1"))
                 .count(),
-            2
+            count
         );
     }
-    assert_eq!(csd.matches("kBlueWarmCount == 0 then").count(), 5);
+    assert_eq!(
+        csd.matches("perf blueWarm[kMixEntry], ga_bluesub_Master_0, ga_bluesub_Master_1")
+            .count(),
+        1
+    );
+    assert_eq!(
+        csd.matches("kBlueWarmSeen[kBlueToken] != kBlueWarmCycle")
+            .count(),
+        5
+    );
+    assert_eq!(csd.matches("kBlueWarmCycle += 1").count(), 1);
+    assert_eq!(
+        csd.matches("kBlueWarmSeen[kMixEntry] != kBlueWarmCycle")
+            .count(),
+        1
+    );
+    assert_eq!(csd.matches("kMixColdOk = 1").count(), 1);
     assert!(csd.contains("kMixCount blueMixerCount 3"));
     assert!(csd.contains("kMixColdStatus perf blueMixerColdInstr0"));
     assert!(csd.contains("aMixGain blueMixerGain kBlueMode"));
@@ -56,7 +76,7 @@ fn one_initialization_and_one_guarded_dispatch_per_tap() {
     );
     let full = startup(&load(DELAYS));
     assert!(full.dynamic_owners().unwrap().warm_placement().is_none());
-    assert!(!full.csd_text.contains("kBlueWarmCount"));
+    assert!(!full.csd_text.contains("perf blueWarm[kBlueToken]"));
     assert!(
         startup(&load(STUDY))
             .dynamic_owners()
@@ -484,12 +504,17 @@ fn moved_gain_reads_both_lanes_from_one_compiled_writer_across_sends_and_history
     let writer = plan.controls.iter().find(|c| c.owner == *key).unwrap();
     assert_eq!(writer.parameter_id, "master-post-gain");
     assert!(processor.binding.is_some() && processor.stateful.is_none());
-    assert!(!pass.csd_text.contains("perf blueWarm0"));
-    for bus in ["ga_bluemix_0", "ga_bluesub_Master", "aBlueReturn"] {
-        for lane in [0, 1] {
-            let line = format!("aMixWet{} = {bus}_{lane} * {}\n", lane + 1, writer.channel);
-            assert_eq!(pass.csd_text.matches(&line).count(), 2);
-        }
+    assert_eq!(
+        pass.csd_text.matches("opcode blueMixerWarmStage0,").count(),
+        1
+    );
+    assert_eq!(
+        pass.csd_text.matches("perf blueWarm[kBlueToken]").count(),
+        5
+    );
+    for (out, input) in [(1, "aLeft"), (2, "aRight")] {
+        let line = format!("aMixWet{out} = {input} * {}\n", writer.channel);
+        assert_eq!(pass.csd_text.matches(&line).count(), 1);
     }
     let source = doc.mixer_snapshot().channels[0].id.clone();
     edit(&mut doc, MixerEdit::AddSubchannel {});

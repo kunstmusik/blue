@@ -95,8 +95,8 @@ fn reopened_delay_is_bound_once_at_subchannel_pre_and_never_at_master_post() {
             assert_eq!(sites[site], " 0");
             assert_eq!(sites[site - 1], " 1024");
             assert!(sites[layout.post_site].is_empty());
-            assert_eq!(source.matches("blueWarm0:Opcode = create(").count(), 1);
-            assert_eq!(source.matches("init blueWarm0,").count(), 1);
+            assert_eq!(source.matches("blueWarm[0] create opcoderef(").count(), 1);
+            assert_eq!(source.matches("init blueWarm[0],").count(), 1);
             assert!(stock.contains("aBlueWet0_0, aBlueWet0_1 = blueEffect0("));
             assert!(!source.contains("aBlueWet0_0, aBlueWet0_1 = blueEffect0("));
             assert_eq!(
@@ -604,7 +604,7 @@ fn saved_delay_retirement_changes_presence_only_on_a_full_receipt() {
     let cold = source.find("kBlueColdOk blueMixerColdApply").unwrap();
     let tap = source[..cold].rsplit_once("kBlueSite = ").unwrap().1;
     assert!(tap.starts_with("kBlueRouteSlot * 2 + 0"));
-    assert!(tap.contains("perf blueWarm0,"));
+    assert!(tap.contains("perf blueWarm[kBlueToken],"));
     assert_eq!(source.matches("kBlueColdOk blueMixerColdApply").count(), 1);
 
     let (_, post) = source

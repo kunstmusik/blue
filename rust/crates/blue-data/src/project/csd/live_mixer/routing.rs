@@ -1924,9 +1924,9 @@ fn emit_startup_send_gates(output: &mut String, graph: &LiveMixerRoutingGraph) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TapProcessors<'a> {
+enum TapProcessors {
     SendsOnly,
-    Warm(Option<&'a str>),
+    Warm,
     // A retired startup delay can still be fading when Undo installs a
     // fresh cold processor on the same site. Both run in native row order.
     SavedDelay,
@@ -1940,7 +1940,7 @@ fn emit_route_tap(
     graph: &LiveMixerRoutingGraph,
     tap: MixerTap,
     bus: &str,
-    processors: TapProcessors<'_>,
+    processors: TapProcessors,
 ) {
     writeln!(
         output,
@@ -1951,27 +1951,9 @@ fn emit_route_tap(
         kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain blueMixerRouteChainEntry kBlueSite, kBlueIndex",
         tap.slot()
     ).unwrap();
-    if matches!(
-        processors,
-        TapProcessors::Warm(_) | TapProcessors::SavedDelay
-    ) {
-        writeln!(
-            output,
-            "if kBlueToken == 0 && (kBlueMode == 0 || kBlueMode == 1 || kBlueMode == 2) && kBlueWarmCount == 0 then"
-        ).unwrap();
-        if let TapProcessors::Warm(Some(channel)) = processors {
-            writeln!(
-                output,
-                "aMixWet1 = {bus}_0 * {channel}\naMixWet2 = {bus}_1 * {channel}"
-            )
-            .unwrap();
-        } else {
-            writeln!(
-                output,
-                "aMixWet1, aMixWet2 perf blueWarm0, {bus}_0, {bus}_1"
-            )
-            .unwrap();
-        }
+    if matches!(processors, TapProcessors::Warm | TapProcessors::SavedDelay) {
+        super::startup::dispatch(output, "kBlueToken", "kBlueMode", bus);
+        output.push_str("if kMixColdStatus != 0 then\nkMixColdOk = 0\nelse\n");
         writeln!(
             output,
             "if kBlueMode == 0 then\n\
@@ -1982,7 +1964,7 @@ fn emit_route_tap(
             {bus}_0 += (aMixWet1 - {bus}_0) * aMixGain\n\
             {bus}_1 += (aMixWet2 - {bus}_1) * aMixGain\n\
             endif\n\
-            kBlueWarmCount = 1\n\
+            endif\n\
             elseif kBlueToken >= {SEND_OFFSET} then"
         )
         .unwrap();
@@ -2019,7 +2001,7 @@ fn emit_route_tap(
             endif\n\
             endif"
         ).unwrap();
-    } else if matches!(processors, TapProcessors::Warm(_)) {
+    } else if matches!(processors, TapProcessors::Warm) {
         // Native returns -1 for an expired fade still in the render row.
         // Leave the dry bus untouched and pause the private Opcode.
         output.push_str("elseif kBlueToken != -1 then\nkMixColdOk = 0\nendif\n");
@@ -2034,7 +2016,7 @@ fn emit_fresh_return(
     graph: &LiveMixerRoutingGraph,
     meters: bool,
     panning: bool,
-    processors: TapProcessors<'_>,
+    processors: TapProcessors,
 ) {
     output.push_str(
         "else\n\
@@ -2100,11 +2082,7 @@ fn startup_csd(
         }
         TapProcessors::Cold
     } else if saved_delay || dynamic && dynamic::warm::eligible(mixer, initial) {
-        let processor = &initial.processors[0];
-        TapProcessors::Warm(match &processor.binding {
-            Some(binding) => Some(binding.channel(plan, &processor.key)?),
-            None => None,
-        })
+        TapProcessors::Warm
     } else {
         TapProcessors::SendsOnly
     };
@@ -2159,6 +2137,7 @@ fn startup_csd(
     if cold || saved_delay {
         super::emit_cold_opcode(&mut output);
     }
+    super::startup::definitions(&mut output, initial, plan)?;
     output.push_str(header);
     if saved_delay {
         let bus = format!("ga_bluesub_{}", bus_alias(&mixer.subs[0].name));
@@ -2174,9 +2153,6 @@ fn startup_csd(
     );
     if dynamic {
         emit_startup_send_gates(&mut output, graph);
-    }
-    if matches!(processors, TapProcessors::Warm(_)) {
-        output.push_str("kBlueWarmCount = 0\n");
     }
     let buses: Vec<_> = mixer
         .channels()
@@ -2228,7 +2204,7 @@ fn startup_csd(
                 emit_route_tap(&mut output, graph, MixerTap::Pre, bus, processors);
             }
             output.push_str(stock.get(start..post)?);
-            emit_post(&mut output, post_site, initial, plan)?;
+            emit_post(&mut output, post_site, initial);
             output.push_str(stock.get(master_end..end)?);
         } else {
             // Replace both static Send spans. Preserve the stock fader

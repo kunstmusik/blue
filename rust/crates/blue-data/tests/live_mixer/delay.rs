@@ -35,14 +35,17 @@ fn equal_delays_keep_distinct_startup_slots_for_either_move_and_history() {
     for live in [&fixed.csd_text, &routed.csd_text] {
         for slot in [0, 2] {
             for instruction in [
-                format!("blueWarm{slot}:Opcode = create(opcoderef(\"blueEffect{slot}\"))"),
-                format!("init blueWarm{slot},"),
-                format!("perf blueWarm{slot},"),
+                format!("blueWarm[{slot}] create opcoderef(\"blueEffect{slot}\")"),
+                format!("init blueWarm[{slot}],"),
             ] {
                 assert_eq!(live.matches(&instruction).count(), 1, "{instruction}");
             }
         }
-        assert!(!live.contains("blueWarm1"));
+        assert_eq!(live.matches("blueWarm:Opcode[] init 3").count(), 1);
+        assert!(live.contains("blueWarm[1] create opcoderef(\"blueMixerWarmStage1\")"));
+        assert_eq!(live.matches("init blueWarm[").count(), 3);
+        assert_eq!(live.matches("perf blueWarm[kMixEntry],").count(), 1);
+        assert!(!live.contains("if kMixEntry == "));
         assert!(live.contains(";@blue-live-mixer-site 0 1 2\n"));
     }
     assert!(!plan.playback.csd_text.contains("blueWarm"));
@@ -202,7 +205,7 @@ fn startup_slots_are_independent_of_pre_and_reject_later_layout_changes() {
     assert!(
         fixed
             .csd_text
-            .contains("blueWarm1:Opcode = create(opcoderef(\"blueEffect2\"))")
+            .contains("blueWarm[1] create opcoderef(\"blueEffect2\")")
     );
     for change in [
         blue_data::project::ProjectPropertiesEdit {

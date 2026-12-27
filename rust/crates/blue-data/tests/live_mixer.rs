@@ -224,11 +224,7 @@ fn stereo_sum_and_difference_have_the_same_startup_and_cold_lanes() {
         processor.lanes.map(|lane| lane.input),
         [LiveMixerInput::Sum, LiveMixerInput::LeftMinusRight]
     );
-    assert!(
-        startup
-            .csd_text
-            .contains("(ga_bluesub_Master_0 + ga_bluesub_Master_1) * 0.5")
-    );
+    assert!(startup.csd_text.contains("(aLeft + aRight) * 0.5"));
     assert!(
         processor
             .cold_definition()
@@ -378,8 +374,26 @@ fn qualified_initial_chain_is_emitted_in_authored_order_with_only_enabled_owners
     let live = live.split_once("endin").unwrap().0;
     assert!(stock.contains("blueEffect0("));
     assert!(!live.contains("blueEffect0("));
-    assert!(live.contains("aMixWet1 = ga_bluesub_Master_1 * 1"));
-    assert!(live.contains("aMixWet2 = ga_bluesub_Master_0 * 1"));
+    assert!(startup.csd_text.contains("aMixWet1 = aRight * 1"));
+    assert!(startup.csd_text.contains("aMixWet2 = aLeft * 1"));
+    assert!(!startup.csd_text.contains("opcode blueMixerWarmStage0,"));
+    assert!(!live.contains("blueWarm[0] create"));
+    assert!(live.contains("blueWarm[1] create opcoderef(\"blueMixerWarmStage1\")"));
+    assert!(live.contains("kBlueWarmOwned[] init 2"));
+    assert!(!live.contains("kBlueWarmOwned[0] = 1"));
+    assert!(live.contains("if kBlueWarmCycle == 0 then\nkBlueWarmOwned[1] = 1\nendif"));
+    let bounds = live
+        .find("if kMixEntry >= 0 && kMixEntry < iBlueWarmSize then")
+        .unwrap();
+    let valid = live
+        .find("if kBlueWarmOwned[kMixEntry] == 1 && kBlueWarmSeen[kMixEntry] != kBlueWarmCycle")
+        .unwrap();
+    let perform = live.find("perf blueWarm[kMixEntry]").unwrap();
+    let cold = live
+        .find("kMixColdStatus perf blueMixerColdInstr0")
+        .unwrap();
+    assert!(bounds < valid && valid < perform && perform < cold);
+    assert!(live.contains("if kMixColdOk == 1 then\nkMixComplete blueMixerEnd"));
     doc.replay(&change.inverse).unwrap();
     assert!(doc.live_mixer_candidate(&startup).unwrap().processors[0].enabled);
     assert!(doc.prepare_live_mixer_startup(&plan).is_err());
@@ -431,11 +445,13 @@ fn manual_master_gain_reads_the_same_writer_through_edits_and_replay() {
         .unwrap();
     assert_eq!(writer.owner, initial.key);
     for csd in [&fixed.csd_text, &routed.csd_text] {
-        for (out, bus) in [(1, 0), (2, 1)] {
-            assert!(csd.contains(&format!(
-                "aMixWet{out} = ga_bluesub_Master_{bus} * {}\n",
-                writer.channel
-            )));
+        let (globals, wrappers) = csd.split_once("opcode blueMixerWarmStage0,").unwrap();
+        assert!(globals.contains(&writer.channel));
+        assert!(
+            wrappers.find("endop").unwrap() < wrappers.find("iMixAttached blueMixerBind").unwrap()
+        );
+        for (out, bus) in [(1, "aLeft"), (2, "aRight")] {
+            assert!(csd.contains(&format!("aMixWet{out} = {bus} * {}\n", writer.channel)));
         }
     }
     assert_eq!(plan.playback.csd_text, stock);
@@ -918,4 +934,50 @@ fn only_exact_reduced_companions_match_the_retry_and_later_passes() {
     routed.csd_text.push(' ');
     assert!(!fixed.matches_plan(&plan));
     assert!(!routed.matches_plan(&plan));
+}
+
+#[test]
+fn indexed_storage_rejects_a_colliding_user_opcode_before_live_binding() {
+    let xml = PROJECT.replace("<mixer>", "<globalOrcSco><globalOrc>opcode blueMixerWarmStage0, aa, aa\naL, aR xin\nxout aL, aR\nendop</globalOrc></globalOrcSco><mixer>");
+    let mut doc = load(&xml, "reserved");
+    add(&mut doc, MixerTap::Post, GAIN);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(
+        plan.playback
+            .csd_text
+            .contains("opcode blueMixerWarmStage0,")
+    );
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    assert!(doc.prepare_dynamic_mixer_routing(&plan).is_err());
+    assert!(!doc.to_disk_csd().unwrap().contains("blueWarm:Opcode[]"));
+}
+
+#[test]
+fn startup_names_do_not_reserve_unrelated_text_or_an_unused_wrapper() {
+    let xml = PROJECT.replace(
+        "<mixer>",
+        r#"<globalOrcSco><globalOrc>gkBlueWarmth init 0
+SFile = "sounds/blueMixerWarmStage0.wav"
+; blueMixerWarmStage0
+opcode blueMixerWarmStage01, aa, aa
+aL, aR xin
+xout aL, aR
+endop</globalOrc></globalOrcSco><mixer>"#,
+    );
+    let mut doc = load(&xml, "unrelated");
+    for occupied in [false, true] {
+        if occupied {
+            add(&mut doc, MixerTap::Post, GAIN);
+        }
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        assert!(plan.playback.csd_text.contains("gkBlueWarmth"));
+        doc.prepare_live_mixer_startup(&plan).unwrap();
+        // Dynamic routes separately exclude all authored global orchestra code.
+    }
+
+    let exact = xml.replace("blueMixerWarmStage01,", "blueMixerWarmStage0,");
+    let empty = load(&exact, "unused");
+    empty
+        .prepare_live_mixer_startup(&empty.to_realtime_engine_plan().unwrap())
+        .unwrap();
 }

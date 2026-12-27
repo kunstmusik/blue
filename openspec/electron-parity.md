@@ -260,6 +260,8 @@ The [shared Mixer architecture](roadmap.md#shared-mixer-architecture-before-addi
 
 [Restored delay movement](specs/desktop-workbench/evidence.md#phase-303-moving-a-restored-delay) uses the confirmed nonzero token, preserving both echoes on a simulated drag to Master Post, Undo and Redo during real shared playback. Movement during an earlier drain remains a deliberate refusal.
 
+[Startup effects](specs/csd-generation/evidence.md#phase-303a-indexed-startup-processing) use indexed storage in eligible fixed and routed playback. Real-engine captures cover stereo gain, delay, retained movement, bypass and Clips. Broader startup layouts and new installations have separate admission checks.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

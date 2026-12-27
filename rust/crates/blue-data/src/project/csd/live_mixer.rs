@@ -5,6 +5,7 @@ mod delay;
 mod gain;
 mod private_gain;
 mod routing;
+mod startup;
 use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
     EnginePlan, MixerTap,
@@ -977,11 +978,12 @@ fn build_startup(
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..bank)?);
     emit_bank(&mut output, layout.site_count, post_site, initial, None);
+    startup::definitions(&mut output, initial, plan)?;
     output.push_str(header);
     initial.emit_bind(&mut output, plan, has_pre)?;
     output.push_str("kBlueSmoothTopology blueMixerTopologyChanged\n");
     output.push_str(stock.get(bind..post_start)?);
-    emit_post(&mut output, post_site, initial, plan)?;
+    emit_post(&mut output, post_site, initial);
     output.push_str(stock.get(post_end..output_bus)?);
     smooth_master(&mut output, MASTER_BUS);
     output.push_str(stock.get(output_bus..complete)?);
@@ -1045,19 +1047,7 @@ fn emit_bank(
     }
 }
 
-fn emit_post(
-    out: &mut String,
-    site: usize,
-    initial: &LiveMixerCandidate,
-    plan: &EnginePlan,
-) -> Option<()> {
-    if initial
-        .processors
-        .iter()
-        .any(|p| p.binding.is_some() && !p.enabled)
-    {
-        return None;
-    }
+fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
     writeln!(
         out,
         "kMixCount blueMixerCount {site}\n\
@@ -1067,30 +1057,14 @@ fn emit_post(
     )
     .unwrap();
     out.push_str("kMixColdStatus = 0\n");
-    let mut branch = "if";
-    for (slot, processor) in initial_owners(initial) {
-        writeln!(out, "{branch} kMixEntry == {slot} then").unwrap();
-        if processor.stateful.is_some() {
-            writeln!(
-                out,
-                "aMixWet1, aMixWet2 perf blueWarm{slot}, ga_bluesub_Master_0, ga_bluesub_Master_1"
-            )
-            .unwrap();
-        } else if let Some(binding) = &processor.binding {
-            let channel = binding.channel(plan, &processor.key)?;
-            writeln!(out, "aMixWet1 = ga_bluesub_Master_0 * {channel}\naMixWet2 = ga_bluesub_Master_1 * {channel}").unwrap();
-        } else {
-            processor.emit(
-                out,
-                ["ga_bluesub_Master_0", "ga_bluesub_Master_1"],
-                ["aMixWet1", "aMixWet2"],
-            );
-        }
-        branch = "elseif";
-    }
+    let branch = if initial_owners(initial).next().is_some() {
+        startup::dispatch(out, "kMixEntry", "kMixMode", MASTER_BUS);
+        "elseif"
+    } else {
+        "if"
+    };
     emit_cold_mix(out, branch, MASTER_BUS);
     out.push_str("kMixOrdinal += 1\nod\n");
-    Some(())
 }
 
 // Keep the original inline Master Post path. The opt-in companion uses

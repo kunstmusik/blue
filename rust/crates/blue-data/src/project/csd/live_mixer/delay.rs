@@ -403,6 +403,7 @@ impl LiveMixerCandidate {
     ) -> Option<()> {
         out.push_str(BIND);
         if !self.has_delay() {
+            super::startup::storage(out, self, 0);
             return Some(());
         }
         // The generated span contains only stock Master Post calls. The
@@ -452,9 +453,6 @@ impl LiveMixerCandidate {
         first: usize,
     ) -> Option<()> {
         let calls = plan.playback.csd_text.get(start..end)?;
-        out.push_str(
-            "igoto BlueWarmInit\nkgoto BlueWarmReady\nBlueWarmInit:\naBlueWarmZero init 0\n",
-        );
         for (slot, processor) in self.processors.iter().enumerate() {
             if processor.stateful.is_none() {
                 continue;
@@ -464,14 +462,8 @@ impl LiveMixerCandidate {
             if calls.lines().filter(|line| *line == call).count() != 1 {
                 return None;
             }
-            writeln!(
-                out,
-                "blueWarm{slot}:Opcode = create(opcoderef(\"blueEffect{id}\"))\n\
-                aMixWet1, aMixWet2 init blueWarm{slot}, aBlueWarmZero, aBlueWarmZero"
-            )
-            .unwrap();
         }
-        out.push_str("BlueWarmReady:\n");
+        super::startup::storage(out, self, first);
         Some(())
     }
 }
