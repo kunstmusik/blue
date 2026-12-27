@@ -85,6 +85,9 @@ impl DimensionInput {
                 };
                 match event {
                     InputEvent::Change | InputEvent::Focus => {
+                        if matches!(event, InputEvent::Focus) {
+                            editor.reveal_input(state, window, cx);
+                        }
                         editor.text_changed(false, cx);
                         cx.notify();
                     }
@@ -155,7 +158,7 @@ impl PatternEditor {
     ) {
         if !retain {
             if self.focused_dimension(window, cx).is_some() {
-                window.focus(&self.focus, cx);
+                self.focus_grid(window, cx);
             }
             self.dimensions = None;
         }
@@ -187,7 +190,11 @@ impl PatternEditor {
         })
     }
 
-    pub(super) fn cancel_focused_dimension(&mut self, window: &mut Window, cx: &mut App) -> bool {
+    pub(super) fn cancel_focused_dimension(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(dimension) = self.focused_dimension(window, cx) else {
             return false;
         };
@@ -198,7 +205,7 @@ impl PatternEditor {
         if field.state.read(cx).text() != &field.clean {
             field.replace(field.canonical.to_string(), window, cx);
         }
-        window.focus(&self.focus, cx);
+        self.focus_grid(window, cx);
         true
     }
 

@@ -14,6 +14,7 @@ use crate::{
 };
 use blue_data::project::{PatternCell, PatternGridEdit, PatternGridPatch, PatternRowChange};
 use gpui_kit::{
+    base::input::{InputBaseState, InputModeKind},
     component::{
         Disableable, Icon, IconName,
         button::{Button, ButtonVariants},
@@ -34,6 +35,7 @@ pub(crate) struct PatternEditor {
     editable: bool,
     row: usize,
     scroll: Scroll,
+    outer_scroll: ScrollHandle,
     viewport: Rc<Cell<Option<GridSpace>>>,
     focus: FocusHandle,
     gesture: Option<Paint>,
@@ -113,6 +115,7 @@ impl PatternEditor {
             editable: false,
             row: 0,
             scroll: Scroll::default(),
+            outer_scroll: ScrollHandle::new(),
             viewport: Default::default(),
             focus: cx.focus_handle(),
             gesture: None,
@@ -133,7 +136,71 @@ impl PatternEditor {
         self.sync_project(window, cx);
         self.rehost_inputs(window, cx);
         window.activate_window();
+        self.focus_grid(window, cx);
+    }
+
+    // A grid press uses the existing geometry for the whole stroke. Only
+    // explicit focus transfers should move the viewport back to the grid.
+    fn focus_grid(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.host == window.window_handle() {
+            self.scroll_outer_to(point(self.outer_scroll.offset().x, px(0.)), cx);
+        }
+    }
+
+    fn scroll_outer_to(&self, offset: Point<Pixels>, cx: &mut Context<Self>) {
+        let max = self.outer_scroll.max_offset();
+        let next = point(
+            offset.x.clamp(-max.x, px(0.)),
+            offset.y.clamp(-max.y, px(0.)),
+        );
+        if next != self.outer_scroll.offset() {
+            self.outer_scroll.set_offset(next);
+            cx.notify();
+        }
+    }
+
+    // Reveal once on keyboard entry. Scrolling while a field stays focused
+    // belongs to the user, including the score editor's own text scroll.
+    fn reveal_input<M: InputModeKind>(
+        &self,
+        input: &Entity<InputBaseState<M>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.host != window.window_handle()
+            || !window.last_input_was_keyboard()
+            || !input.focus_handle(cx).is_focused(window)
+        {
+            return;
+        }
+        let viewport = self.outer_scroll.bounds();
+        let input = input.read(cx);
+        let bounds = input.input_bounds();
+        let margin = px(8.) * crate::style::scale(window.rem_size());
+        let mut target = bounds.dilate(margin);
+        // A narrow detached frame may only fit part of a multiline field.
+        // On each oversized axis prefer the active caret to either far edge.
+        let caret = input
+            .prepaint_caret_geometry()
+            .map(|geometry| geometry.cursor_bounds())
+            .unwrap_or_else(|| Bounds::new(bounds.origin, size(px(0.), px(0.))))
+            .dilate(margin);
+        if target.size.width > viewport.size.width {
+            target.origin.x = caret.origin.x;
+            target.size.width = caret.size.width;
+        }
+        if target.size.height > viewport.size.height {
+            target.origin.y = caret.origin.y;
+            target.size.height = caret.size.height;
+        }
+        let delta = point(
+            (viewport.left() - target.left()).max(px(0.))
+                + (viewport.right() - target.right()).min(px(0.)),
+            (viewport.top() - target.top()).max(px(0.))
+                + (viewport.bottom() - target.bottom()).min(px(0.)),
+        );
+        self.scroll_outer_to(self.outer_scroll.offset() + delta, cx);
     }
 
     pub(super) fn set_host(&mut self, host: AnyWindowHandle, cx: &mut Context<Self>) {
@@ -185,6 +252,7 @@ impl PatternEditor {
         if changed && !same_placement {
             self.row = 0;
             self.scroll = Scroll::default();
+            self.outer_scroll = ScrollHandle::new();
         }
         if let Some(next) = next_ref {
             self.row = row_change
@@ -835,6 +903,7 @@ impl Render for PatternEditor {
                 .debug_selector(|| "pattern-viewport".into())
                 .size_full()
                 .overflow_scroll()
+                .track_scroll(&self.outer_scroll)
                 .child(content),
         )
     }

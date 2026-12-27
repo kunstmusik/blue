@@ -3100,3 +3100,13 @@ A powered session can look idle while the performer still owes a reply. [Workben
 The focused audition, preparation and pause suites exercise both directions of the race. They cover pending Score and Scene starts, refusal and retry, deferred Pattern input, a disappearing port and a late positive reply after Stop. A reserved handoff retires its session on Stop. An ordinary idle Stop keeps the powered input available. A blocked Repeat request does not enter project history. The tests use controlled in-process replies on macOS. They do not measure hardware release latency or change the existing shared audition path.
 
 The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,471 ordinary tests and 139 opt-in tests skipped.
+
+## Phase 259f Pattern field focus
+
+Open the first Pulse cell in [the Blue Live fixture](../../../rust/fixtures/blue-live-pattern.blue) with Enter, then use Tab to reach the row name and score. A macOS GPUI capture before the change reproduced invisible focus at 900 × 650 and 120%, with the dock ending at y = 607 and the focused score starting at y = 623. [The earlier comparison](#phase-259a-live-pattern-rows) shows why the same row text starts visible in Electron.
+
+The [shared Pattern view](../../../apps/blue-gpui/src/workbench/pattern_editor.rs) responds to a change of keyboard focus. The outer scroll handle remains with the view. A focus event from a displaced frame cannot move it. [Constrained editor tests](../../../apps/blue-gpui/src/workbench/timeline/tests/pattern_grid/live.rs) cover both navigation directions, editing, cancellation and a manual scroll. Independent review prompted a second case in a 200 × 450 detached frame at 120%. A field that fits needs its full width. A larger one needs its caret visible.
+
+Compared rendered dark macOS views at 2× with the same Electron baseline as Phase 259a, and GPUI `34eeffcf7` plus this change. At 1200 × 768 and 100% both show the name and score immediately. At 900 × 650 and 120% the initial split and extra Live row in GPUI are unchanged. In the instrumented GPUI window, Tab reached Name on the second press from the grid, then Score on the next press. The focused score moved to y = 581.5 through 607, completely within the dock. Its text, cell and clean revision stayed unchanged. No transport or grant prompt started. A separate wheel and click run exposed and focused the same line. The 39 focused desktop checks include the detached 200-pixel case. Native window placement, physical input and other platforms were not checked.
+
+The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,473 ordinary tests and 139 opt-in tests skipped.

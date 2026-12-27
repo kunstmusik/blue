@@ -352,3 +352,144 @@ fn live_pattern_row_selection_follows_cell_but_old_gestures_do_not(cx: &mut Test
         }
     }
 }
+
+fn tab_to(view: &mut VisualTestContext, key: &str, target: &gpui::FocusHandle) {
+    for _ in 0..16 {
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        if view.update(|window, _| target.is_focused(window)) {
+            return;
+        }
+    }
+    panic!("failed to reach field with {key}");
+}
+
+#[gpui::test]
+fn tab_reveals_live_pattern_fields_in_a_short_dock(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, LIVE);
+    show_live(&mut view, &shell);
+    view.simulate_resize(size(px(900.), px(650.)));
+    for _ in 0..2 {
+        view.dispatch_action(zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(zoom::percent), 120);
+    click(&mut view, ONE);
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    let (name, score) = cx.read(|cx| {
+        let editor = shell.read(cx).score_panel().unwrap().pattern.read(cx);
+        (editor.row_name_focus(cx), editor.row_score_buffer())
+    });
+    let viewport = view.debug_bounds("pattern-viewport").unwrap();
+    let visible = |view: &mut VisualTestContext, id: &'static str| {
+        let field = view.debug_bounds(id).unwrap();
+        assert!(
+            field.size.height > px(0.)
+                && field.top() >= viewport.top() - px(1.)
+                && field.bottom() <= viewport.bottom() + px(1.),
+            "{id}: {field:?} in {viewport:?}"
+        );
+    };
+    let wheel_up = |view: &mut VisualTestContext| {
+        let position = viewport.center();
+        view.simulate_mouse_move(position, None, Modifiers::default());
+        view.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(500.))),
+            ..Default::default()
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("pattern-row-score").unwrap().bottom() > viewport.bottom());
+    };
+    visible(&mut view, GRID);
+    click(&mut view, "pattern-beats");
+    let beats = view.update(|window, cx| window.focused(cx).unwrap());
+    tab_to(&mut view, "tab", &name);
+    visible(&mut view, "pattern-row-name");
+    // The user can still wheel up while focused. Tab must reveal the score
+    // independently of the previous name reveal.
+    wheel_up(&mut view);
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    assert!(view.update(|window, cx| score.focus_handle(cx).is_focused(window)));
+    visible(&mut view, "pattern-row-score");
+    view.simulate_input("7");
+    view.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).pattern_draft(cx)));
+    visible(&mut view, "pattern-row-score");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    // The multiline editor owns indentation. Navigate back from its name.
+    click(&mut view, "pattern-row-name");
+    tab_to(&mut view, "shift-tab", &beats);
+    visible(&mut view, "pattern-beats");
+    visible(&mut view, GRID);
+    assert!(!cx.read(|cx| shell.read(cx).pattern_draft(cx)));
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn detached_pattern_reveals_beats_and_the_caret_in_a_wide_score(cx: &mut TestAppContext) {
+    let (_dir, shell, _, mut main) = setup(cx, LIVE);
+    show_live(&mut main, &shell);
+    for _ in 0..2 {
+        main.dispatch_action(zoom::ZoomIn);
+    }
+    main.run_until_parked();
+    click(&mut main, ONE);
+    main.simulate_keystrokes("enter");
+    main.run_until_parked();
+    let pane = cx.read(|cx| shell.read(cx).score_panel().unwrap().id);
+    main.update(|window, cx| shell.update(cx, |s, cx| s.float_panels(pane, false, window, cx)));
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(pane).unwrap().0);
+    let mut view = VisualTestContext::from_window(host, cx);
+    view.update(|window, _| window.activate_window());
+    view.simulate_resize(size(px(200.), px(450.)));
+    view.run_until_parked();
+    assert_eq!(cx.read(zoom::percent), 120);
+    let viewport = view.debug_bounds("pattern-viewport").unwrap();
+    click(&mut view, "pattern-beats");
+    let beats = view.update(|window, cx| window.focused(cx).unwrap());
+    let position = viewport.origin + point(px(2.), px(2.));
+    view.simulate_mouse_move(position, None, Modifiers::default());
+    view.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(-500.), px(0.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("pattern-beats").unwrap().left() < viewport.left());
+    click(&mut view, "pattern-subdivisions");
+    tab_to(&mut view, "shift-tab", &beats);
+    let field = view.debug_bounds("pattern-beats").unwrap();
+    assert!(
+        field.is_contained_within(&viewport),
+        "{field:?} in {viewport:?}"
+    );
+
+    let score = cx.read(|cx| {
+        shell
+            .read(cx)
+            .score_panel()
+            .unwrap()
+            .pattern
+            .read(cx)
+            .row_score_buffer()
+    });
+    tab_to(&mut view, "tab", &cx.read(|cx| score.focus_handle(cx)));
+    let field = view.debug_bounds("pattern-row-score").unwrap();
+    assert!(field.size.width > viewport.size.width);
+    let caret = cx.read(|cx| {
+        score
+            .read(cx)
+            .prepaint_caret_geometry()
+            .unwrap()
+            .cursor_bounds()
+    });
+    assert!(
+        caret.is_contained_within(&viewport),
+        "{caret:?} in {viewport:?}"
+    );
+}

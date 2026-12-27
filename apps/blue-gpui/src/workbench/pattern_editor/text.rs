@@ -66,6 +66,11 @@ impl EventEmitter<PatternTextRequest> for PatternEditor {}
 
 impl PatternEditor {
     #[cfg(test)]
+    pub(crate) fn row_name_focus(&self, cx: &App) -> FocusHandle {
+        self.text.buffers.as_ref().unwrap().name.focus_handle(cx)
+    }
+
+    #[cfg(test)]
     pub(crate) fn row_score_buffer(&self) -> Entity<EditorState> {
         self.text.buffers.as_ref().unwrap().score.clone()
     }
@@ -145,6 +150,7 @@ impl PatternEditor {
                     return;
                 }
                 match event {
+                    InputEvent::Focus => s.reveal_input(input, window, cx),
                     InputEvent::Change => s.text_changed(true, cx),
                     InputEvent::Blur | InputEvent::PressEnter { .. }
                         if !input.read(cx).is_composing() =>
@@ -171,6 +177,7 @@ impl PatternEditor {
                     return;
                 }
                 match event {
+                    InputEvent::Focus => s.reveal_input(input, window, cx),
                     InputEvent::Change => s.text_changed(false, cx),
                     InputEvent::Blur
                         if !input.read(cx).is_composing()
@@ -202,12 +209,12 @@ impl PatternEditor {
         }
     }
 
-    fn blur_text(&self, window: &mut Window, cx: &mut App) {
+    fn blur_text(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(buffers) = &self.text.buffers
             && (buffers.name.focus_handle(cx).is_focused(window)
                 || buffers.score.focus_handle(cx).is_focused(window))
         {
-            window.focus(&self.focus, cx);
+            self.focus_grid(window, cx);
         }
     }
 
@@ -449,7 +456,7 @@ impl PatternEditor {
             }
             TextAction::FinishDimension(dimension) => {
                 if self.focused_dimension(window, cx) == Some(*dimension) {
-                    window.focus(&self.focus, cx);
+                    self.focus_grid(window, cx);
                 }
             }
             TextAction::Select { row, inline_name } => {
@@ -570,7 +577,7 @@ impl PatternEditor {
                 .update(cx, |input, cx| input.set_value(canonical, window, cx));
             if self.text.inline_name {
                 self.text.inline_name = false;
-                window.focus(&self.focus, cx);
+                self.focus_grid(window, cx);
             }
         } else if score_focused && !score.is_composing() && score.text() != &buffers.clean_score {
             let canonical = buffers.clean_score.to_string();
