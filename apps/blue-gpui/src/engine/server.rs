@@ -1517,6 +1517,7 @@ impl Player {
             return;
         }
         let mut run = self.server.take().expect("observed server run");
+        self.cancel_machine_compilations();
         self.position = None;
         self.live = None;
         match run.worker.take().expect("active server worker").join() {

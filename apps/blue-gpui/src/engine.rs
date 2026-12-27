@@ -751,6 +751,14 @@ impl Player {
         }
     }
 
+    // A Player has one active run. A host already compiling for it watches
+    // its own flag so grant revocation can cancel individual requests.
+    fn cancel_machine_compilations(&mut self) {
+        for (_, cancel, _) in self.machine_apply_cancels.drain(..) {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
     pub fn stop(&mut self) {
         #[cfg(test)]
         {
@@ -767,9 +775,7 @@ impl Player {
             self.outcome = Some("Stopped".into());
         }
         self.pending_runs = [false; 4];
-        for (_, cancel, _) in self.machine_apply_cancels.drain(..) {
-            cancel.store(true, Ordering::Release);
-        }
+        self.cancel_machine_compilations();
         self.monitor = None;
         self.live = None;
         self.compiled = None;

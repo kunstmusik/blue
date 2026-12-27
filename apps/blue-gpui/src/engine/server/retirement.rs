@@ -260,6 +260,77 @@ fn observation_fault_retires_only_its_pass_and_ignores_late_updates() {
 }
 
 #[test]
+fn machine_apply_compilation_is_cancelled_on_worker_success_and_failure() {
+    let mut document = ProjectDocument::default();
+    let xml = test_support::machine_project();
+    assert!(document.load_xml(&xml, "apply.blue", "apply").ok);
+    let target = document
+        .object_properties_targets()
+        .into_iter()
+        .find(|target| target.kind == blue_data::project::ObjectPropertiesKind::Machine)
+        .unwrap()
+        .id;
+    for failed in [false, true] {
+        let mut player = Player::default();
+        player.enable_apply_test(&document);
+        let old = player.begin_machine_apply(&document, &target).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        player.register_machine_apply_cancel(old.request(), cancel.clone(), [false; 4]);
+
+        // Stand in for a host already past the initial run check. Hold its
+        // reply until another Apply for exactly the same source is pending.
+        let (started, ready) = mpsc::sync_channel(0);
+        let (release, resume) = mpsc::sync_channel(0);
+        let host_flag = cancel.clone();
+        let host = thread::spawn(move || {
+            assert!(!host_flag.load(Ordering::Acquire));
+            started.send(()).unwrap();
+            resume.recv().unwrap();
+            host_flag.load(Ordering::Acquire)
+        });
+        ready.recv().unwrap();
+        let worker = thread::spawn(move || {
+            if failed {
+                Err("injected playback failure".into())
+            } else {
+                Ok(())
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "playback worker stalled");
+            thread::yield_now();
+        }
+        player.server.as_mut().unwrap().worker = Some(worker);
+        player.poll_server();
+        assert!(!player.active());
+        assert_eq!(player.failed, failed);
+        assert_eq!(
+            player.outcome.as_deref(),
+            Some(if failed { "Failed" } else { "Finished" })
+        );
+        assert!(old.cancelled().load(Ordering::Acquire));
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(player.machine_apply_cancels.is_empty());
+
+        player.enable_apply_test(&document);
+        let fresh = player.begin_machine_apply(&document, &target).unwrap();
+        let pending = Arc::new(AtomicBool::new(false));
+        player.register_machine_apply_cancel(fresh.request(), pending.clone(), [false; 4]);
+        release.send(()).unwrap();
+        assert!(host.join().unwrap(), "host did not observe cancellation");
+        player.finish_machine_apply(old, Some(&document), Err("late failure".into()));
+        assert_eq!(
+            player.machine_apply_status(&document, &target),
+            MachineApplyStatus::Applying
+        );
+        assert!(!pending.load(Ordering::Acquire));
+        player.stop();
+        assert!(pending.load(Ordering::Acquire));
+    }
+}
+
+#[test]
 fn failed_live_queue_cannot_pause_or_target_the_next_score() {
     let mut document = blue_data::project::ProjectDocument::default();
     assert!(

@@ -2155,15 +2155,17 @@ impl Workbench {
         ) {
             return;
         }
-        let Some(snapshot) = project.read(cx).playback_snapshot() else {
+        let editor = project.read(cx);
+        if editor.history().is_none() {
+            return;
+        }
+        let Some(snapshot) = editor.playback_snapshot() else {
             return;
         };
-        let Some(document) = project.read(cx).history().map(|h| h.document().clone()) else {
-            return;
-        };
+        let document = snapshot.document();
         let Some(ticket) = self.player.update(cx, |player, cx| {
             cx.notify();
-            player.begin_machine_apply(&document, &target)
+            player.begin_machine_apply(document, &target)
         }) else {
             return;
         };
@@ -2197,9 +2199,9 @@ impl Workbench {
                 } else {
                     candidate
                 };
-                let document = project.read(cx).history().map(|h| h.document().clone());
                 shell.player.update(cx, |player, cx| {
-                    player.finish_machine_apply(ticket, document.as_ref(), candidate);
+                    let document = project.read(cx).history().map(|h| h.document());
+                    player.finish_machine_apply(ticket, document, candidate);
                     cx.notify();
                 });
             });

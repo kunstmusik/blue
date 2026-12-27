@@ -3129,3 +3129,11 @@ At `fc23d862b` plus the test changes, the local release engine had SHA-256 `8d2e
 The Mixer example loops and uses a configured disk filename in its temporary directory. The other example uses a simulated output picker. Neither case enables a legacy Live command line. The checked-in [observations](../rust-development/desktop-examples.json) apply only to the two named paths. Joining them to the compatibility report with Chromium enabled verifies two compile, two playback and two offline observations. Each stage stays unrun for the other 132 paths, including same-byte aliases.
 
 The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,474 ordinary tests and 141 opt-in tests skipped.
+
+## Phase 260d Machine compilation retirement
+
+The [server observer](../../../apps/blue-gpui/src/engine/server.rs) and [Stop](../../../apps/blue-gpui/src/engine.rs) release pending Machine compilation registrations through the same path. A successful pass still completes normally. A failed pass keeps its own diagnostic. Starting Apply now borrows the document from the one owned playback snapshot after checking for editable history. No whole-project snapshot or history design change.
+
+The [retirement regression](../../../apps/blue-gpui/src/engine/server/retirement.rs) holds a simulated compilation until a second run has requested the identical placement. Worker success and injected failure must both signal cancellation to the first host, invalidate its reply and leave the next registration untouched. Cancellation is cooperative. This tests the handoff and flags, with no claim about process or physical device latency.
+
+The locked desktop verification (`pnpm rust:ui:verify`) passed with 2,475 ordinary tests and 141 opt-in tests skipped.

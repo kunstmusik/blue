@@ -3809,6 +3809,13 @@ The Machine editor SHALL offer Apply to Audio for Audio and Both Machines and sh
 - **THEN** the matching visible source shows Failed or Next Play with its reason and dismissing the reason preserves the indication
 - **AND** a stale compilation result cannot label another revision, placement or playback pass
 
+#### Scenario: Retire a run during Machine compilation
+
+- **WHEN** a running Machine Apply compilation outlasts the playback run because the run finishes, fails or is stopped
+- **THEN** Player SHALL signal cancellation to every pending Machine compilation for that run on retirement without waiting for a host response
+- **AND** a late reply MUST NOT affect another run, including a new Apply for the same placement and revision
+- **AND** the playback outcome SHALL remain the outcome of the retired run
+
 ### Requirement: Live controls during Clips playback
 
 Compatible instrument and mixer controls SHALL act on a healthy Clips performance without ending it. Loss of trusted state MUST retire that performance without discarding the edit.
