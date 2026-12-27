@@ -359,3 +359,162 @@ fn reopened_pair_preserves_each_tap_and_destination_when_editing_the_second_send
         }
     }
 }
+
+// Start with a stored manual Send and let its project clock, rather than
+// elapsed engine time, cross the two breakpoints. The fixed faders make a
+// missing, doubled or wrong-side path distinguishable in the recording.
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn a_saved_send_uses_the_shared_clock_and_releases_to_its_own_amount() {
+    use blue_host::engine::{Curve, CurveKind};
+
+    let doc = saved_mix(MixerTap::Post);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    assert_eq!(score.tempo[0].bpm, 240.);
+    let routing = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let root = Capture::new();
+    let path = "parked-saved.pcm";
+    let mut session = EngineSession::prepare_clips_with_routing(
+        root.config(path),
+        &score,
+        &plan,
+        &routing,
+        1,
+        None,
+    )
+    .unwrap();
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    let send = controls
+        .iter()
+        .find(|c| c.target().kind == blue_data::project::DynamicMixerKind::Send)
+        .unwrap();
+    assert_eq!(send.target().amount, 0.375);
+    assert!(
+        routing
+            .graph
+            .sends
+            .iter()
+            .any(|s| s.token == send.target().token && s.incarnation == send.target().incarnation)
+    );
+    let curve = Curve {
+        kind: CurveKind::Step,
+        resolution: "-1".into(),
+        points: vec![(0., 0.125), (1., 0.75), (2., 0.25)],
+    };
+    session
+        .set_dynamic_mixer_automation(send, Some(curve))
+        .unwrap();
+    assert!(matches!(
+        session.write_dynamic_mixer_control(send, 0.9),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let parked = session.clips_state().unwrap();
+    assert_eq!(parked.transport, ScheduledTransport::Parked);
+    assert_eq!(state_after(&mut session, parked.frame + 30_000).beat, 0.);
+    let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let ticket = session
+        .reserve_clips(
+            &[ClipLaunch {
+                track_key: low.track_key,
+                instance_id: low.instance_id,
+                entry: ClipEntry::FromStart,
+            }],
+            ClipGrid::Immediate,
+            true,
+        )
+        .unwrap();
+    let initial = applied(&mut session, ticket);
+    let start = frame(&initial);
+    check_held(&state_after(&mut session, start + 36_000), &initial, low);
+    session.set_dynamic_mixer_automation(send, None).unwrap();
+    let release = session.clips_state().unwrap().frame;
+    check_held(&state_after(&mut session, release + 12_000), &initial, low);
+    session.write_dynamic_mixer_control(send, 0.625).unwrap();
+    let manual = session.clips_state().unwrap().frame;
+    check_held(&state_after(&mut session, manual + 12_000), &initial, low);
+    session.stop().unwrap();
+    let pcm = mono(&root.0.join(path));
+    let db = |level: f64| 10_f64.powf(level / 20.);
+    for (frame, amount) in [
+        (start, 0.125),
+        (start + 12_000, 0.75),
+        (start + 24_000, 0.25),
+        (release, 0.375),
+        (manual, 0.625),
+    ] {
+        let measured = gain(&pcm, frame + 4800, 220.);
+        let expected = 0.12 * db(-6.) * db(-3.) * (1. + amount * db(-6.));
+        assert!(
+            (measured - expected).abs() < 1e-5,
+            "at {frame}: measured {measured}, expected {expected}"
+        );
+    }
+}
+
+// The engine retains a token across a manual move, but assignment on
+// a saved Send is qualified only at its original attachment.
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn a_confirmed_manual_move_does_not_transfer_startup_automation_authority() {
+    use blue_host::engine::{Curve, CurveKind};
+    let mut doc = saved_mix(MixerTap::Post);
+    let root = Capture::new();
+    let (mut session, startup, low, first) = start_saved(&doc, &root, "moved.pcm", None);
+    let handle = |session: &EngineSession| {
+        session
+            .confirmed_dynamic_routes()
+            .unwrap()
+            .iter()
+            .find(|c| c.target().kind == blue_data::project::DynamicMixerKind::Send)
+            .unwrap()
+            .clone()
+    };
+    let original = handle(&session);
+    let assignment = || {
+        Some(Curve {
+            kind: CurveKind::Step,
+            resolution: "-1".into(),
+            points: vec![(0., 0.125), (1., 0.25)],
+        })
+    };
+    let change = apply_edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: original.target().owner.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        1,
+    );
+    let moved = handle(&session);
+    assert_eq!(moved.target(), original.target());
+    assert!(matches!(
+        session.set_dynamic_mixer_automation(&original, assignment()),
+        Err(DeliveryError::Fenced)
+    ));
+    assert!(matches!(
+        session.set_dynamic_mixer_automation(&moved, assignment()),
+        Err(DeliveryError::Unsupported)
+    ));
+    session
+        .write_dynamic_mixer_control(&moved, moved.target().amount)
+        .unwrap();
+    doc.replay(&change.inverse).unwrap();
+    let at = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        2,
+    );
+    let restored = handle(&session);
+    session
+        .set_dynamic_mixer_automation(&restored, assignment())
+        .unwrap();
+    check_held(&state_after(&mut session, at + 12_000), &first, &low);
+    session.stop().unwrap();
+}

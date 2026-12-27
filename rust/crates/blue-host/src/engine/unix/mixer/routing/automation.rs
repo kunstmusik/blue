@@ -1,7 +1,7 @@
 //! One worker owns both the route locks and the ordinary automation budget.
 //! Channel names stay private even after a successful install.
 use super::{DynamicMixerKind, Peer, Session};
-use crate::engine::unix::automation::InstalledAutomations;
+use crate::engine::unix::automation::{InstalledAutomations, RouteAutomation};
 use crate::engine::{
     AutomationUpdate, Curve, CurveKind, DeliveryError, DeliveryResult, DynamicMixerControl,
 };
@@ -9,14 +9,14 @@ use blue_data::project::DynamicMixerTarget;
 use std::time::Instant;
 
 pub(super) struct Lanes {
-    supported: bool,
+    support: RouteAutomation,
     locked: Vec<DynamicMixerControl>,
 }
 
 impl Lanes {
-    pub(super) fn new(supported: bool) -> Self {
+    pub(super) fn new(support: RouteAutomation) -> Self {
         Self {
-            supported,
+            support,
             locked: Vec::new(),
         }
     }
@@ -77,16 +77,26 @@ impl Lanes {
         startup: &super::LiveMixerRoutingGraph,
         control: &DynamicMixerControl,
     ) -> Result<String, DeliveryError> {
-        if !self.supported {
+        if self.support == RouteAutomation::Unavailable {
             return Err(DeliveryError::Unsupported);
         }
         let target = control.target();
-        let compiled = match target.kind {
-            DynamicMixerKind::Send => startup.sends.iter().any(|s| s.token == target.token),
-            _ => startup.strips.iter().any(|s| s.slot == target.token),
-        };
-        if compiled {
-            return Err(DeliveryError::Unsupported);
+        match target.kind {
+            DynamicMixerKind::Send => {
+                if let Some(original) = startup.sends.iter().find(|s| s.token == target.token) {
+                    // The active control handle is checked by confirmed_kind.
+                    // A reused token must never inherit the startup endpoint.
+                    if self.support != RouteAutomation::SharedWithSavedSends
+                        || original.incarnation != target.incarnation
+                    {
+                        return Err(DeliveryError::Unsupported);
+                    }
+                }
+            }
+            _ if startup.strips.iter().any(|s| s.slot == target.token) => {
+                return Err(DeliveryError::Unsupported);
+            }
+            _ => {}
         }
         let field = match target.kind {
             DynamicMixerKind::Send => "send",
@@ -197,6 +207,24 @@ impl Session {
         }
         let assigned = curve.is_some();
         let result = if let Some(curve) = curve {
+            // A fresh handle can refer to a saved Send moved manually to
+            // another site. A curve may bind only at its original attachment.
+            // Release remains possible even when admission has changed.
+            if target.kind == DynamicMixerKind::Send
+                && self
+                    .startup
+                    .graph
+                    .sends
+                    .iter()
+                    .any(|s| s.token == target.token)
+                && !self
+                    .startup
+                    .owners
+                    .as_ref()
+                    .is_some_and(|owners| owners.retains_automation_site(owners, target))
+            {
+                return Err(DeliveryError::Unsupported);
+            }
             let curve = prepare_route_curve(target, curve, peer.clips.is_some())?;
             let installed = peer.automations.contains(&channel);
             let entry = AutomationUpdate { channel, curve };
@@ -311,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_admitted_noncompiled_lane_gets_a_private_name() {
+    fn saved_sends_require_the_negotiated_feature_and_original_incarnation() {
         let mut graph = LiveMixerRoutingGraph {
             ingress_epoch: 1,
             strips: vec![],
@@ -320,10 +348,10 @@ mod tests {
         };
         let send = lane(DynamicMixerKind::Send);
         assert!(matches!(
-            Lanes::new(false).channel(&graph, &send),
+            Lanes::new(RouteAutomation::Unavailable).channel(&graph, &send),
             Err(DeliveryError::Unsupported)
         ));
-        let lanes = Lanes::new(true);
+        let lanes = Lanes::new(RouteAutomation::AddedControls);
         assert_eq!(
             lanes.channel(&graph, &send).unwrap(),
             "blue_route_send_1024_42"
@@ -346,10 +374,20 @@ mod tests {
             amount: 0.5,
             gate: 1.,
         });
+        let shared = Lanes::new(RouteAutomation::SharedWithSavedSends);
+        assert!(matches!(
+            shared.channel(&graph, &send),
+            Err(DeliveryError::Unsupported)
+        ));
+        graph.sends[0].incarnation = send.target().incarnation;
         assert!(matches!(
             lanes.channel(&graph, &send),
             Err(DeliveryError::Unsupported)
         ));
+        assert_eq!(
+            shared.channel(&graph, &send).unwrap(),
+            "blue_route_send_1024_42"
+        );
     }
 
     #[test]
@@ -361,7 +399,7 @@ mod tests {
             chains: vec![],
         };
         let mut catalog = InstalledAutomations::default();
-        let mut lanes = Lanes::new(true);
+        let mut lanes = Lanes::new(RouteAutomation::AddedControls);
         let send = lane(DynamicMixerKind::Send);
         let pan = lane(DynamicMixerKind::Pan);
         let required = [send.target().clone(), pan.target().clone()];
@@ -409,7 +447,7 @@ mod tests {
                 .is_err()
         );
         assert!(lanes.require_matching(&[], &startup, &catalog).is_err());
-        lanes.supported = false;
+        lanes.support = RouteAutomation::Unavailable;
         assert!(
             lanes
                 .require_matching(&required, &startup, &catalog)
@@ -419,7 +457,7 @@ mod tests {
 
     #[test]
     fn refusal_and_incomplete_restore_never_unlock_or_retarget_a_lane() {
-        let mut lanes = Lanes::new(true);
+        let mut lanes = Lanes::new(RouteAutomation::AddedControls);
         let original = lane(DynamicMixerKind::Send);
         let refreshed = lane(DynamicMixerKind::Send);
         let declined = || Err(DeliveryError::Rejected("declined".into()));

@@ -59,7 +59,8 @@ pub(super) struct AutomationProjection {
 struct SharedRoutes {
     binding: Arc<()>,
     startup_strips: usize,
-    startup_sends: usize,
+    startup_sends: Arc<HashMap<String, u16>>,
+    attached: Vec<DynamicMixerTarget>,
 }
 
 #[derive(Clone, Debug)]
@@ -249,8 +250,8 @@ impl EngineLiveState {
             })
     }
 
-    /// Check the authored control without assigning it a compiled channel.
-    /// The routing owner separately proves it was added to this pass.
+    /// Only a saved Send in the shared routing companion can hand a
+    /// compiled parameter to a route. The candidate must also prove its site.
     fn route_parameter(
         &self,
         kind: DynamicMixerKind,
@@ -258,6 +259,12 @@ impl EngineLiveState {
         id: &str,
         amount: f64,
     ) -> Option<&AutomationParameter> {
+        let saved_send = kind == DynamicMixerKind::Send
+            && self
+                .automation
+                .shared_routes
+                .as_ref()
+                .is_some_and(|clock| clock.startup_sends.contains_key(owner));
         self.parameters.iter().find(|p| {
             p.owner == owner
                 && p.id == id
@@ -269,7 +276,7 @@ impl EngineLiveState {
                 && (p.min..=p.max) == kind.range()
                 && p.resolution == "-1"
                 && p.manual == Some(amount)
-                && self.automation.binding(p).is_none()
+                && self.automation.binding(p).is_some() == saved_send
         })
     }
 
@@ -277,13 +284,20 @@ impl EngineLiveState {
         &mut self,
         binding: Arc<()>,
         startup_strips: usize,
-        startup_sends: usize,
+        startup_sends: Arc<HashMap<String, u16>>,
     ) {
         self.automation.shared_routes = Some(SharedRoutes {
             binding,
             startup_strips,
             startup_sends,
+            attached: Vec::new(),
         });
+    }
+
+    pub(in crate::project) fn bind_shared_send(&mut self, target: DynamicMixerTarget) {
+        if let Some(clock) = &mut self.automation.shared_routes {
+            clock.attached.push(target);
+        }
     }
 
     pub(in crate::project) fn can_automate_route(
@@ -335,7 +349,11 @@ impl EngineLiveState {
                 None,
             ) if !self.automation.live_only => (startup_strips, startup_sends),
             (DynamicRoutes::Shared { .. }, Some(clock)) if target.kind != DynamicMixerKind::Pan => {
-                (clock.startup_strips, clock.startup_sends)
+                // Never let a forged fresh token bypass the startup owner.
+                if clock.startup_sends.contains_key(&target.owner) {
+                    return clock.attached.contains(target);
+                }
+                (clock.startup_strips, clock.startup_sends.len())
             }
             _ => return false,
         };
@@ -406,14 +424,22 @@ impl EngineLiveState {
             )
             .ok_or(LiveControlError::BindingChanged)?;
         let before = if retained {
-            // Only the previous lane identity and its authored points are
-            // reliable here. Never use this exception to assign a new lane.
+            // told() revokes previews but retains the qualified attachments.
+            // A compiled Send must still match the same shared clock and
+            // original site, token and incarnation on both sides.
+            let saved = target.kind == DynamicMixerKind::Send
+                && after.automation.shared_routes.is_some()
+                && self.automation.shared_routes.as_ref().is_some_and(|clock| {
+                    clock.startup_sends.get(&target.owner) == Some(&target.token)
+                        && clock.attached.contains(target)
+                });
+            // Never use this exception to assign a new lane.
             self.parameters.iter().find(|p| {
                 p.enabled
                     && p.kind == "mixer"
                     && p.owner == target.owner
                     && p.id == target.parameter_id
-                    && self.automation.binding(p).is_none()
+                    && self.automation.binding(p).is_some() == saved
             })
         } else {
             self.route_parameter(
@@ -509,6 +535,14 @@ impl EngineLiveState {
             }
             if same_lane(before, current) {
                 continue;
+            }
+            if after
+                .automation
+                .shared_routes
+                .as_ref()
+                .is_some_and(|clock| clock.startup_sends.contains_key(&current.owner))
+            {
+                return Err(LiveControlError::UnqualifiedAutomation);
             }
             let Some(binding) = after.automation.binding(current) else {
                 // A disabled or blocked owner has no channel to hand over.

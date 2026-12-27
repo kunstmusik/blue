@@ -1284,7 +1284,7 @@ impl<'a> Peer<'a> {
                 deadline,
             )?;
         }
-        let route_automation = automation::supports_route_automation(has, routed_clips);
+        let route_automation = automation::RouteAutomation::negotiate(has, routed_clips);
         let writer = self.private.writer;
         let mut create = writer.to_vec();
         create.extend_from_slice(self.private.name.as_bytes());

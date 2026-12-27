@@ -1937,9 +1937,11 @@ impl EngineSession {
         self.dynamic_controls.clone()
     }
 
-    /// Install or replace an elapsed-time curve on a confirmed, noncompiled
-    /// route. Times are elapsed seconds for ordinary Score and project beats
-    /// for shared Score and Clips (Send and Subchannel level only). Curves
+    /// Install or replace a curve on a confirmed route. Shared playback
+    /// also accepts a saved Send at its original site when the negotiated
+    /// engine supports startup Send automation. Times are elapsed seconds
+    /// for ordinary Score and project beats for shared Score and Clips
+    /// (Send and Subchannel level only). Curves
     /// start at zero and use continuous resolution ("-1"). None restores the
     /// stored amount. A refused restore keeps the lane locked for retry.
     /// Submit in document order. A handle identifies an endpoint, not an

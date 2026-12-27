@@ -187,7 +187,7 @@ impl Peer<'_> {
         &mut self,
         startup: Startup,
         mut state: EngineState,
-        route_automation: bool,
+        route_automation: crate::engine::unix::automation::RouteAutomation,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut effect = EffectChain::startup(&startup.initial);

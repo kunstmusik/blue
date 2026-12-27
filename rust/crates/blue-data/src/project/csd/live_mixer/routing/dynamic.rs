@@ -250,7 +250,7 @@ impl Startup {
                     }
                     let key = *doc.identities.mixer_entry_keys(slot, tap).get(index)?;
                     let owner = doc.mixer_entry_id(key);
-                    if startup.owns_send(&owner)
+                    if (!startup.shared && startup.owns_send(&owner))
                         || !state.can_automate_route(
                             DynamicMixerKind::Send,
                             &owner,
@@ -268,6 +268,47 @@ impl Startup {
             return None;
         }
         self.project(startup, doc, project, &sends, &strips).ok()
+    }
+
+    // A manual amount may change without changing the writer. A moved,
+    // disabled or substituted entry cannot borrow its former attachment.
+    pub(super) fn bind_shared_sends(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        candidate: &LiveMixerRoutingCandidate,
+        state: &mut EngineLiveState,
+    ) -> bool {
+        let Some(projection) = &candidate.dynamic else {
+            return false;
+        };
+        for binding in &projection.bindings {
+            let Some(token) = startup.send_token(&binding.owner) else {
+                continue;
+            };
+            if binding.kind != DynamicMixerKind::Send
+                || !matches!(binding.site.send, Some((_, _, _, true)))
+                || !self.bindings.iter().any(|original| {
+                    original.owner == binding.owner
+                        && original.parameter_id == binding.parameter_id
+                        && original.kind == binding.kind
+                        && original.site == binding.site
+                })
+            {
+                if binding.automated {
+                    return false;
+                }
+                continue;
+            }
+            state.bind_shared_send(DynamicMixerTarget {
+                owner: binding.owner.clone(),
+                parameter_id: binding.parameter_id.clone(),
+                amount: binding.amount,
+                kind: binding.kind,
+                token,
+                incarnation: SLOT_EPOCH,
+            });
+        }
+        true
     }
 
     fn project<'a>(
@@ -662,6 +703,7 @@ pub struct LiveMixerRoutingOwners {
     controls: Arc<[DynamicMixerTarget]>,
     required: Arc<[DynamicMixerTarget]>,
     sites: Arc<HashMap<String, Site>>,
+    startup_sites: Arc<HashMap<String, Site>>,
     fresh_returns: Arc<[(NodeId, String)]>,
     revision: u32,
     last_incarnation: u64,
@@ -792,14 +834,26 @@ impl LiveMixerRoutingStartup {
                 )
             })
             .collect();
+        let startup_sites: Arc<HashMap<_, _>> = if self.shared {
+            Arc::new(
+                profile
+                    .bindings
+                    .iter()
+                    .filter(|b| b.kind == DynamicMixerKind::Send)
+                    .map(|b| (b.parameter_id.clone(), b.site.clone()))
+                    .collect(),
+            )
+        } else {
+            Arc::default()
+        };
         Some(LiveMixerRoutingOwners {
             cold_sites: Arc::default(),
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
             controls: controls(&profile.bindings, &strips, &sends),
             required: Arc::default(),
-            // No startup control may acquire a dynamic automation writer.
-            sites: Arc::default(),
+            sites: startup_sites.clone(),
+            startup_sites,
             fresh_returns: Arc::default(),
             strips,
             sends,
@@ -870,7 +924,6 @@ impl LiveMixerRoutingOwners {
     pub fn retains_automation_site(&self, previous: &Self, target: &DynamicMixerTarget) -> bool {
         if !Arc::ptr_eq(&self.binding.0, &previous.binding.0)
             || self.revision < previous.revision
-            || !target.is_new_control(self.startup.0.len(), self.startup.1.len())
             || !self.controls.contains(target)
             || !previous.controls.contains(target)
         {
@@ -879,6 +932,17 @@ impl LiveMixerRoutingOwners {
         let Some(site) = self.sites.get(&target.parameter_id) else {
             return false;
         };
+        let attached = target.kind == DynamicMixerKind::Send
+            && target.incarnation == SLOT_EPOCH
+            && self.startup_sites.get(&target.parameter_id) == Some(site)
+            && self
+                .startup
+                .1
+                .get(&site.key)
+                .is_some_and(|owner| owner.slot == target.token);
+        if !attached && !target.is_new_control(self.startup.0.len(), self.startup.1.len()) {
+            return false;
+        }
         let same_strip = |key: NodeId| {
             self.strips
                 .get(&key)
@@ -1229,13 +1293,23 @@ impl LiveMixerRoutingCandidate {
             Arc::default()
         };
         let controls = controls(&projection.bindings, &strips, &sends);
-        let required = projection
+        let required: Arc<[DynamicMixerTarget]> = projection
             .bindings
             .iter()
             .zip(controls.iter())
             .filter(|(binding, _)| binding.automated)
             .map(|(_, target)| target.clone())
             .collect();
+        // A removed startup Send can return on the same physical token
+        // with a new incarnation. It must not inherit the earlier curve.
+        if required.iter().any(|target| {
+            owners.startup_sites.contains_key(&target.parameter_id)
+                && target.incarnation != SLOT_EPOCH
+        }) {
+            return Err(error(
+                "The saved Send requires its original playback owner.",
+            ));
+        }
         let sites = projection
             .bindings
             .iter()
@@ -1254,6 +1328,7 @@ impl LiveMixerRoutingCandidate {
             cold_sites,
             binding: owners.binding.clone(),
             startup: owners.startup.clone(),
+            startup_sites: owners.startup_sites.clone(),
             controls,
             required,
             sites: Arc::new(sites),

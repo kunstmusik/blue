@@ -642,6 +642,7 @@ mod source;
 mod track;
 
 mod route_curves {
+    mod attached;
     mod duplicate;
 
     use super::*;

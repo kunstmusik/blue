@@ -1,4 +1,5 @@
 //! Start from serialized manual controls, before any dynamic route receipt.
+mod automation;
 mod independent;
 mod pair;
 use super::*;

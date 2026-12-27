@@ -12,10 +12,26 @@ use std::{
 // Older peers can drain a queued preview after installing a constant curve.
 // They retain manual routing. Require explicit automation support on shared
 // playback while preserving the existing ordinary Score capability contract.
-pub(super) fn supports_route_automation(has: impl Fn(&str) -> bool, shared: bool) -> bool {
-    has("live-mixer-route-automation-v1")
-        && has("live-mixer-route-automation-handoff-v1")
-        && (!shared || has("automation-v1"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RouteAutomation {
+    Unavailable,
+    AddedControls,
+    SharedWithSavedSends,
+}
+
+impl RouteAutomation {
+    pub(super) fn negotiate(has: impl Fn(&str) -> bool, shared: bool) -> Self {
+        if !has("live-mixer-route-automation-v1")
+            || !has("live-mixer-route-automation-handoff-v1")
+            || (shared && !has("automation-v1"))
+        {
+            Self::Unavailable
+        } else if shared && has("live-mixer-startup-send-automation-v1") {
+            Self::SharedWithSavedSends
+        } else {
+            Self::AddedControls
+        }
+    }
 }
 
 struct Definition {
@@ -280,16 +296,25 @@ mod tests {
             "live-mixer-route-automation-v1",
             "live-mixer-route-automation-handoff-v1",
         ];
-        assert!(supports_route_automation(
-            |name| required.contains(&name),
-            true
-        ));
+        use RouteAutomation::*;
+        let feature = "live-mixer-startup-send-automation-v1";
+        let all = |name: &str| required.contains(&name) || name == feature;
+        assert_eq!(RouteAutomation::negotiate(all, true), SharedWithSavedSends);
+        assert_eq!(RouteAutomation::negotiate(all, false), AddedControls);
+        assert_eq!(
+            RouteAutomation::negotiate(|name| required.contains(&name), true),
+            AddedControls
+        );
         for missing in required {
-            let has = |name: &str| required.contains(&name) && name != missing;
-            assert!(!supports_route_automation(has, true));
+            let has = |name: &str| all(name) && name != missing;
+            assert_eq!(RouteAutomation::negotiate(has, true), Unavailable);
             assert_eq!(
-                supports_route_automation(has, false),
-                missing == "automation-v1"
+                RouteAutomation::negotiate(has, false),
+                if missing == "automation-v1" {
+                    AddedControls
+                } else {
+                    Unavailable
+                }
             );
         }
     }

@@ -1,5 +1,5 @@
-//! Sends and Subchannels added after Play have no compiled channels. Only
-//! the worker's receipt can lend a control to one Score automation edit.
+//! Only a worker receipt can lend a control to one Score automation edit.
+//! A shared launcher can supply it for a saved Send before the first edit.
 use super::{
     Arc, BTreeMap, Delivery, DeliveryError, DynamicMixerControl, EngineLiveState, Live, Queue,
     Write, automation::Group, mixer::Mailbox,
@@ -201,6 +201,11 @@ impl Lanes {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn applied_revision(&self, id: &str) -> Option<u32> {
+        self.active.get(id).map(|change| change.revision)
+    }
+
     pub(super) fn locked(&self, id: &str) -> bool {
         self.pending.contains_key(id) || self.active.contains_key(id)
     }
@@ -291,7 +296,7 @@ impl Live {
         id: &str,
         doc: &ProjectDocument,
     ) -> Result<Option<Change>, String> {
-        let (target, topology, retained, needs_owner) = {
+        let (target, topology, retained, needs_owner, before) = {
             let desired = self.queue.desired()?;
             let lanes = &desired.dynamic_lanes;
             if desired.epoch != self.epoch
@@ -322,11 +327,28 @@ impl Live {
             if lanes.restricted && retained.is_none() && !lanes.released.contains(id) {
                 return Ok(None);
             }
+            // Before the first shared edit only the admitted projection
+            // carries the launcher's project clock. Never borrow another
+            // layout's clock, even for an identical parameter.
+            let before = match &self.routed {
+                Some((layout, state)) if self.live_input => {
+                    if !desired
+                        .routing
+                        .as_ref()
+                        .is_some_and(|r| Arc::ptr_eq(r, layout))
+                    {
+                        return Ok(None);
+                    }
+                    state
+                }
+                _ => &self.state,
+            };
             (
                 target.clone(),
                 lanes.topology.clone(),
                 retained.cloned(),
                 pending.map_or(active.is_some(), |p| p.assigning),
+                before,
             )
         };
         let Some(site) = Site::resolve(doc, &target) else {
@@ -340,11 +362,11 @@ impl Live {
         // Undo of a failed release re-enables a disabled authored lane,
         // even when the host still reserves its control. Only a retained
         // writer can recover from a stale preceding route projection.
-        let projection = match self.state.dynamic_automation_to(next, &target) {
+        let projection = match before.dynamic_automation_to(next, &target) {
             Err(blue_data::project::LiveControlError::StateUnavailable) => {
                 return Err(self.queue.fail());
             }
-            Err(_) if needs_owner => self.state.retained_dynamic_automation_to(next, &target),
+            Err(_) if needs_owner => before.retained_dynamic_automation_to(next, &target),
             result => result,
         };
         let definition = match self.queue.projection(projection) {

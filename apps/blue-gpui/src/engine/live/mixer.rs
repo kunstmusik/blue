@@ -1169,13 +1169,18 @@ impl Queue {
         }
     }
 
-    /// Seed previews with the host's actual handles before the UI can
+    /// Seed previews and automation with the host's actual handles before the UI can
     /// adopt this queue. Reconstructing them from the plan loses authority.
     pub(in crate::engine) fn seed_shared_controls(
         &self,
         session: &EngineSession,
     ) -> Result<(), String> {
-        self.desired()?.dynamic_controls = session.confirmed_dynamic_routes();
+        let handles = session.confirmed_dynamic_routes();
+        let mut desired = self.desired()?;
+        if handles.is_some() {
+            desired.dynamic_lanes.receipt(false, true, handles.clone());
+        }
+        desired.dynamic_controls = handles;
         Ok(())
     }
 

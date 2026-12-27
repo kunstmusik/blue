@@ -1381,7 +1381,8 @@ changing the Send’s routing or enabled state.
 
 During supported shared playback you can assign automation to a Send or
 Subchannel level added during that run. Wait for the new path to become
-active first. A held Clip follows the Score clock through a Score join.
+active first. On engines with startup Send automation, you can also assign a
+curve to a saved manual Send. Keep it enabled at its original position. A held Clip follows the Score clock through a Score join.
 Once both curves are confirmed, you can add and adjust an independent
 parallel path. Undo restores the earlier routing. If an edit arrives while a
 curve or a mute change is still waiting for confirmation, Blue may leave

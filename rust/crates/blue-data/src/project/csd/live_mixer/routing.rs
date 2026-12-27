@@ -600,7 +600,7 @@ impl LiveMixerRoutingStartup {
                 state.bind_shared_route_clock(
                     self.binding.0.clone(),
                     self.strips.strip_keys.len(),
-                    self.send_owners.len(),
+                    self.send_tokens.clone(),
                 );
             }
             let publishable = candidate.is_ok() || retain;
@@ -611,7 +611,9 @@ impl LiveMixerRoutingStartup {
                 }
                 Err(_) => None,
             };
-            let Some(candidate) = candidate else {
+            let Some(candidate) = candidate.filter(|candidate| {
+                !self.shared || profile.bind_shared_sends(self, candidate, &mut state)
+            }) else {
                 if retain {
                     return Err(LiveControlError::BindingChanged);
                 }

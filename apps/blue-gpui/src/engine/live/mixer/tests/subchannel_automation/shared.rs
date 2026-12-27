@@ -1,6 +1,7 @@
 //! Exercise the shared launcher handoff with a real clip plan and history.
 //! Only delivery to the native session and the route receipts are simulated.
 mod parallel;
+mod saved;
 use super::*;
 
 fn shared_xml() -> String {
