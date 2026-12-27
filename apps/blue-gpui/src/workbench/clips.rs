@@ -366,7 +366,7 @@ impl Clips {
                     cx.notify();
                     if this.check_generation != generation || this.selected != selection || !this.current(&scope, window, cx) || this.player.read(cx).active() || this.player.read(cx).transport_epoch() != transport_epoch { return; }
                     let message = match result {
-                        Ok(reasons) if reasons.is_empty() => "No supported-clip problems found. Csound compilation, full Score and media checks are deferred until launch.".to_owned(),
+                        Ok(reasons) if reasons.is_empty() => "This check found no clip problems.\nFull Score and media checks run at launch.\nCsound compilation waits until launch.".to_owned(),
                         Ok(reasons) => {
                             let truncated = reasons.len() > 64;
                             let mut lines: Vec<_> = reasons.into_iter().take(64).map(|reason| format!("{}: {}", names.get(&reason.clip_id).map(String::as_str).filter(|name| !name.is_empty()).unwrap_or(&label), reason.message.chars().take(1024).collect::<String>())).collect();

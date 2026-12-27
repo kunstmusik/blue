@@ -518,6 +518,84 @@ fn copying_a_track_instance_keeps_both_score_and_clips_paste(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn check_playback_reports_selected_clip_and_launch_checks_without_playing(cx: &mut TestAppContext) {
+    let xml = include_str!("../../../../../rust/fixtures/clip-source-piano-roll.blue");
+    let (_dir, shell, mut view) = open_score(cx, xml, true);
+    view.simulate_scale_factor_change(2.);
+    for _ in 0..2 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(crate::zoom::percent), 120);
+    // Match the 900 × 650 content viewport on hosts with an in-window menu.
+    let menu_height = crate::menus::ROW_REM * crate::style::BASE_REM * 1.2;
+    view.simulate_resize(gpui::size(gpui::px(900.), gpui::px(650. + menu_height)));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::Clips, window, cx)
+        })
+    });
+    view.run_until_parked();
+    let state = |cx: &gpui::App| {
+        let shell = shell.read(cx);
+        let Playback::Project(project) = &shell.playback else {
+            panic!()
+        };
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        // Both Music clips have the same display path.
+        let snapshot = doc.clips_snapshot().unwrap();
+        assert!(matches!(
+            &snapshot.scenes[0].cells[0].content,
+            ClipsCellContent::Clip { id, .. } if id == "one"
+        ));
+        let player = shell.player.read(cx);
+        assert!(!player.active());
+        assert!(!history.dirty());
+        (
+            doc.revision(),
+            doc.project().unwrap().save_xml(),
+            player.transport_epoch(),
+        )
+    };
+    let before = cx.read(state);
+    click(&mut view, "clips-slot-0-0");
+    right_click(&mut view, "clips-slot-0-0");
+    click(&mut view, "clips-menu-Check Playback");
+    assert_eq!(cx.read(state), before);
+    let controls = view.debug_bounds("clips-controls").unwrap();
+    let first_row = view.debug_bounds("clips-create-scene").unwrap();
+    let score = view.debug_bounds("clips-score-actions").unwrap();
+    let grid = view.debug_bounds("clips-grid").unwrap();
+    assert!(score.top() >= first_row.bottom(), "{first_row:?} {score:?}");
+    assert!(
+        score.bottom() <= grid.top() + gpui::px(1.),
+        "{score:?} {grid:?}"
+    );
+    assert!(
+        score.top() >= controls.top() && score.bottom() <= controls.bottom(),
+        "{score:?} {controls:?}"
+    );
+    assert!(
+        grid.size.height + gpui::px(1.) >= controls.size.height,
+        "{grid:?} {controls:?}"
+    );
+    cx.read(|cx| {
+        let shell = shell.read(cx);
+        let output = shell.pane_for(PanelKey::Output, cx).unwrap();
+        assert!(shell.active_panel(output.entity_id().into(), cx));
+        assert_eq!(
+            shell.player.read(cx).messages().trim(),
+            "Check Playback — Same / Music / Phrase\n\
+             This check found no clip problems.\n\
+             Full Score and media checks run at launch.\n\
+             Csound compilation waits until launch."
+        );
+    });
+}
+
+#[gpui::test]
 fn check_playback_is_reachable_and_does_not_start_audio(cx: &mut TestAppContext) {
     let xml = SINE.replace(
         "</blueData>",

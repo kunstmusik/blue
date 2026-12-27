@@ -1196,7 +1196,7 @@ impl Render for Clips {
             .id("clips-controls")
             .debug_selector(|| "clips-controls".into())
             .flex_none()
-            .max_h(relative(0.45))
+            .max_h(relative(0.5))
             .overflow_scroll()
             .child(self.toolbar(view, &scope, cx))
             .when_some(self.playback_message(), |root, message| {
