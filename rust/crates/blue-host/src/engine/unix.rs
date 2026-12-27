@@ -874,6 +874,13 @@ impl Cancellation {
     }
 }
 
+fn shared_routing_error(error: EngineError) -> EngineError {
+    match error {
+        EngineError::UnsupportedCapability(reason) => EngineError::Protocol(reason),
+        other => other,
+    }
+}
+
 struct Peer<'a> {
     child: &'a mut OwnedChild,
     private: &'a mut Private,
@@ -1173,7 +1180,14 @@ impl<'a> Peer<'a> {
         let live_mixer = matches!(preparation, Some(Preparation::LiveMixer(_)));
         let live_routing = matches!(preparation, Some(Preparation::LiveRouting(_)));
         let shared = preparation.is_some() && !live_mixer && !live_routing;
-        if live_routing
+        let routed_clips = matches!(
+            preparation,
+            Some(Preparation::Clips {
+                routing: Some(_),
+                ..
+            })
+        );
+        if (live_routing || routed_clips)
             && (!has("qualified-live-mixer-start-v1")
                 || !has("live-mixer-v2")
                 || !has("live-mixer-routing-v1")
@@ -1264,10 +1278,12 @@ impl<'a> Peer<'a> {
         // layout occurs before Play. Only that refusal may fall back to
         // the already qualified scheduled score after reaping this peer.
         match self.send(Request::Compile, program.orchestra.as_bytes(), deadline) {
-            Err(EngineError::Rejected { .. }) if orchestra => {
-                return Err(EngineError::UnsupportedCapability(
-                    "Live Orchestra layout declined by compiler",
-                ));
+            Err(EngineError::Rejected { .. }) if orchestra || routed_clips => {
+                return Err(EngineError::UnsupportedCapability(if orchestra {
+                    "Live Orchestra layout declined by compiler"
+                } else {
+                    "Shared Mixer routing declined by compiler"
+                }));
             }
             result => protocol::ack(result?)?,
         }
@@ -1307,7 +1323,19 @@ impl<'a> Peer<'a> {
                 score,
                 loop_range,
                 media,
+                routing,
             }) => {
+                if let Some(startup) = routing {
+                    // The parked graph and Mixer are one admission. Once the
+                    // graph could have been sent, never request a second launch.
+                    self.meter_buffer.resize(meters::STEREO_BUFFER, 0);
+                    self.admit_clips(*score, loop_range, media, &program, deadline)
+                        .map_err(shared_routing_error)?;
+                    let state = self.state(deadline).map_err(shared_routing_error)?;
+                    return self
+                        .admit_routing(*startup, state, deadline)
+                        .map_err(shared_routing_error);
+                }
                 self.admit_clips(*score, loop_range, media, &program, deadline)?;
                 return self.state(deadline);
             }

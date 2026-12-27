@@ -172,6 +172,14 @@ pub(in crate::engine::unix) struct Session {
     capacity: RackCapacity,
 }
 
+impl Session {
+    /// Shared transactions check completedRevision() (appliedMixer),
+    /// distinct from the Orchestra's stable compiled ingress epoch.
+    pub(in crate::engine::unix) fn applied_revision(&self) -> u64 {
+        self.base
+    }
+}
+
 impl Peer<'_> {
     pub(in crate::engine::unix) fn admit_routing(
         &mut self,

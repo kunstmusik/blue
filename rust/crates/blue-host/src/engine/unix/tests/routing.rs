@@ -1559,3 +1559,32 @@ fn scoped_gain_needs_both_flags_and_a_distinct_staging_receipt() {
         assert_eq!(writes, expected, "{mode}");
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn routed_launcher_requires_both_feature_sets_before_creating_a_performer() {
+    let private = Private::new().unwrap();
+    let (_, score) = pause_audition::scheduled_score();
+    for mode in ["clips-audition-valid", "routing-valid"] {
+        let (config, trace) = scripted(&private, mode);
+        let result = EngineSession::start_worker(
+            config,
+            pass(1),
+            program(),
+            None,
+            Some(Preparation::Clips {
+                score: Box::new(score.clone().into()),
+                media: None,
+                loop_range: None,
+                routing: Some(Box::new(LiveRoutingPreparation::fixture(graph(2)))),
+            }),
+        );
+        assert!(
+            matches!(result, Err(EngineError::UnsupportedCapability(_))),
+            "{mode}"
+        );
+        assert_eq!(fs::read(&trace).unwrap(), [9, 0x13]);
+        assert_reaped(&trace);
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}

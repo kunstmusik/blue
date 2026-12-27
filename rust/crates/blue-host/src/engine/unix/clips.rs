@@ -438,7 +438,10 @@ impl Peer<'_> {
             run,
             project,
             orchestra: 0,
-            mixer: 0,
+            mixer: self
+                .routing
+                .as_ref()
+                .map_or(0, |route| route.applied_revision()),
             dependency: 0,
         };
         if let Ok(payload) = tx::decide(TxAction::Cancel, header, 0.0) {
@@ -535,7 +538,10 @@ impl Peer<'_> {
             run: initial_tx.run,
             project: initial_tx.project,
             orchestra: 0,
-            mixer: 0,
+            mixer: self
+                .routing
+                .as_ref()
+                .map_or(0, |route| route.applied_revision()),
             dependency: 0,
         };
         let stage_payload = tx::stage_audition(
@@ -684,7 +690,10 @@ impl Peer<'_> {
             run: snap.run,
             project: snap.project,
             orchestra: 0,
-            mixer: 0,
+            mixer: self
+                .routing
+                .as_ref()
+                .map_or(0, |route| route.applied_revision()),
             dependency: 0,
         };
         let payload = tx::decide(TxAction::Stop, header, 0.0)?;

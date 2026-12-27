@@ -554,6 +554,7 @@ enum Preparation {
     TrackMedia(Box<crate::PreparedTrackMedia>),
     Clips {
         score: Box<blue_data::project::PreparedClipScore>,
+        routing: Option<Box<unix::LiveRoutingPreparation>>,
         media: Option<Box<crate::PreparedTrackMedia>>,
         loop_range: Option<(f64, f64)>,
     },
@@ -1006,7 +1007,6 @@ impl EngineSession {
                 ));
             }
             program.orchestra = engine_orchestra(plan, orchestra);
-            let binding = startup.binding();
             let preparation =
                 unix::LiveRoutingPreparation::new(&plan.document, plan.revision, startup)?;
             let controls = preparation.controls.clone();
@@ -1022,16 +1022,7 @@ impl EngineSession {
                 Some(Preparation::LiveRouting(preparation)),
                 plan,
             )?;
-            // Routed sends consume graph snapshots, not the ordinary Csound
-            // channels. Reject even a mixed batch before writing any fader.
-            for control in &plan.controls {
-                if startup.owns_send(&control.owner) {
-                    session.writable_controls.remove(&control.channel);
-                    session.routed_channels.insert(control.channel.clone());
-                }
-            }
-            session.routing_binding = Some(binding);
-            session.dynamic_controls = controls;
+            session.bind_routing(plan, startup, controls);
             Ok(session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -1143,6 +1134,25 @@ impl EngineSession {
             let _ = (config, score, plan, id, play_score);
             Err(EngineError::UnsupportedPlatform)
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    fn bind_routing(
+        &mut self,
+        plan: &blue_data::project::EnginePlan,
+        startup: &blue_data::project::LiveMixerRoutingStartup,
+        controls: DynamicControls,
+    ) {
+        // Routed sends consume graph snapshots, not the ordinary Csound
+        // channels. Reject even a mixed batch before writing any fader.
+        for control in &plan.controls {
+            if startup.owns_send(&control.owner) {
+                self.writable_controls.remove(&control.channel);
+                self.routed_channels.insert(control.channel.clone());
+            }
+        }
+        self.routing_binding = Some(startup.binding());
+        self.dynamic_controls = controls;
     }
 
     /// Qualify an explicit live Orchestra pass on the existing scheduled Score
@@ -1372,7 +1382,28 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
     ) -> Result<Self, EngineError> {
-        Self::open_launcher(config, score, plan, id, loop_range, None)
+        Self::open_launcher(config, score, plan, id, loop_range, None, None)
+    }
+
+    /// Start one shared launcher with its compiler-owned routing companion.
+    /// Only capability refusal before publication permits ordinary fallback.
+    pub fn prepare_clips_with_routing(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        plan: &blue_data::project::EnginePlan,
+        routing: &blue_data::project::LiveMixerRoutingStartup,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<Self, EngineError> {
+        Self::open_launcher(
+            config,
+            score,
+            Some(plan),
+            id,
+            loop_range,
+            None,
+            Some(routing),
+        )
     }
 
     /// Install captured audio in a fresh, parked launcher. The launch mode controls repetition.
@@ -1388,6 +1419,7 @@ impl EngineSession {
             id,
             None,
             Some(Box::new(media.recording.clone())),
+            None,
         )
     }
 
@@ -1398,13 +1430,36 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
         media: Option<Box<crate::PreparedTrackMedia>>,
+        routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
     ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             check_clips_catalog(score, plan)?;
             let (channels, gates) = shared_catalog(plan);
-            let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
-            Self::start_worker(
+            let (mut orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
+            let preparation = if let Some(startup) = routing {
+                if media.is_some() || !plan.is_some_and(|p| startup.matches_shared_plan(score, p)) {
+                    return Err(EngineError::InvalidInput(
+                        "Stale shared Mixer routing layout".into(),
+                    ));
+                }
+                let (companion, events) = split_csd(&startup.csd_text)?;
+                if events != startup_score {
+                    return Err(EngineError::InvalidInput(
+                        "Shared routing changed the startup Score".into(),
+                    ));
+                }
+                orchestra = companion;
+                Some(Box::new(unix::LiveRoutingPreparation::new(
+                    &score.document,
+                    score.revision,
+                    startup,
+                )?))
+            } else {
+                None
+            };
+            let controls = preparation.as_ref().and_then(|p| p.controls.clone());
+            let mut session = Self::start_worker(
                 config,
                 Pass {
                     document: score.document.clone(),
@@ -1416,17 +1471,24 @@ impl EngineSession {
                     score: startup_score.into(),
                     channels,
                 },
-                gates,
+                // The companion gates inside the confirmed routing graph.
+                // Only the fixed launcher compiles the stock gate banks.
+                gates.filter(|_| preparation.is_none()),
                 Some(Preparation::Clips {
                     score: Box::new(score.clone()),
+                    routing: preparation,
                     media,
                     loop_range,
                 }),
-            )
+            )?;
+            if let (Some(startup), Some(plan)) = (routing, plan) {
+                session.bind_routing(plan, startup, controls);
+            }
+            Ok(session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
-            let _ = (config, score, plan, id, loop_range, media);
+            let _ = (config, score, plan, id, loop_range, media, routing);
             Err(EngineError::UnsupportedPlatform)
         }
     }

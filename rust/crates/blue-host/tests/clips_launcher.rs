@@ -2159,3 +2159,7 @@ fn mixed_publication_waits_for_ready_retrigger_and_quantized_stop_all() {
     );
     session.stop().unwrap();
 }
+
+mod clips_launcher {
+    mod routing;
+}
