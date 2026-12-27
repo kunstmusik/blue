@@ -248,6 +248,10 @@ The [Electron Add SoundObject menu](../packages/blue-app/src/renderer/components
 
 [Subchannel Pre delay](specs/desktop-workbench/evidence.md#phase-294-compiled-subchannel-delay-controls) level and bypass have a compiled playback baseline. [Saved delay preparation](specs/csd-generation/evidence.md#phase-294a-preparing-a-retained-subchannel-delay) checks the original site, owner and generated call. [Saved delay audio](specs/host-execution/evidence.md#phase-294b-a-saved-delay-across-a-send-retarget) continues through a host-acknowledged Send retarget and restoration. [Shared delay controls](specs/desktop-workbench/evidence.md#phase-294c-switching-a-held-clip-between-the-saved-delay-and-master) include retargeting one saved Post Send between its Subchannel and Master and undoing it. [A new Subchannel and a manual Send](specs/desktop-workbench/evidence.md#phase-294d-a-parallel-send-alongside-a-saved-delay) can run beside the original saved delay. [A retained delay](specs/desktop-workbench/evidence.md#phase-294e-moving-a-retained-subchannel-delay) can move from Subchannel Pre to Master Post and back in that single-path layout. [Removing the saved delay](specs/desktop-workbench/evidence.md#phase-294f-retiring-a-saved-subchannel-delay) restores a fresh instance on Undo after confirmed retirement.
 
+#### Delay retirement and capacity
+
+[Rapid delay Undo](specs/host-execution/evidence.md#phase-301-rapid-undo-during-delay-retirement) has block-controlled native audio evidence at 48 kHz, including a cancelled removal and a fresh replacement during the previous instance’s fade. A physical desktop gesture at those offsets remains unverified.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
