@@ -1064,7 +1064,7 @@ The managed Score session SHALL preserve the other Send and held notes through a
 
 ### Requirement: Hear ordinary Score stereo panner changes
 
-A qualified ordinary stereo Score pass SHALL apply Balance, Stereo Pan and Dual Pan mode, manual lane values, pan law and off-center boost through confirmed writes to the compiled owner. Shared and negotiated profiles MUST NOT inherit this permission.
+A qualified ordinary stereo Score pass SHALL apply Balance, Stereo Pan and Dual Pan mode, manual lane values, pan law and off-center boost through confirmed writes to the compiled owner. This permission extends to the same compiled owners in qualified fixed-insert and routed companions of an ordinary Score. Shared sessions and all other negotiated profiles MUST NOT inherit this permission.
 
 #### Scenario: Adjust a held stereo signal
 
@@ -1277,3 +1277,13 @@ The managed engine adapter SHALL publish Subchannel peaks only for the active en
 - **WHEN** a Subchannel is removed and replaced in its previous slot
 - **THEN** delayed values with the previous incarnation are discarded
 - **AND** current source and Master observations continue independently
+
+### Requirement: Admit compiled manual panners with routing
+
+The ordinary Score routing worker SHALL negotiate only the compiled manual panner catalog within existing capacity and domain limits. Other playback owners MUST NOT acquire new control permissions.
+
+#### Scenario: Stereo controls during playback
+
+- **WHEN** an admitted original strip changes its balance, mode, width, law, boost or Dual Pan positions
+- **THEN** the controls reach the same compiled strip and affect the measured stereo lanes
+- **AND** unauthored, automated and invalid writes are refused

@@ -9,7 +9,6 @@ use crate::project::{
 
 pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
     if !mixer.enabled
-        || mixer.panning
         || mixer.channels().any(|(slot, ch)| {
             ch.automation.iter().any(|lane| lane.enabled)
                 || ch.chains.iter().flatten().any(|entry| match entry {
@@ -24,7 +23,7 @@ pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
         })
     {
         return Err(error(
-            "Dynamic routing requires an enabled Mixer without pan or automation, with effects only on Master Post and Sends only on sources and returns.",
+            "Dynamic routing requires an enabled Mixer without automation, with effects only on Master Post and Sends only on sources and returns.",
         ));
     }
     Ok(())
@@ -32,6 +31,7 @@ pub(super) fn qualify(mixer: &Mixer) -> Result<(), CompileError> {
 
 #[derive(Debug)]
 pub(super) struct Startup {
+    pub(super) panning: bool,
     graph: LiveMixerRoutingGraph,
     switches: Vec<(bool, bool)>,
     revision: u32,
@@ -69,6 +69,7 @@ impl Startup {
             .map(|(i, ch)| (strips.strip_keys[mixer.sources.len() + i], ch.name.clone()))
             .collect();
         Ok(Self {
+            panning: mixer.panning,
             graph: graph.clone(),
             switches: switches(mixer),
             revision: doc.revision,
@@ -143,6 +144,21 @@ impl Startup {
         {
             return Err(error(
                 "Dynamic routing belongs to a different Mixer compilation.",
+            ));
+        }
+        if mixer.panning != self.panning {
+            return Err(error("Replay to change Mixer panning enablement."));
+        }
+        // Panned startup has no returns. All later submixes use the
+        // generic return path, which currently has no panner writers.
+        if self.panning
+            && mixer
+                .subs
+                .iter()
+                .any(|ch| ch.mode != "balance" || ch.values[1..] != [0.5, 1., 0., 1.])
+        {
+            return Err(error(
+                "A new Subchannel needs centered Balance with default pan controls. Replay to use its panner.",
             ));
         }
         let graph = project_graph(mixer, true, true)?;

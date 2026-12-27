@@ -155,8 +155,8 @@ impl Catalog {
 }
 
 impl EnginePlan {
-    /// Extra manual channels for ordinary Score playback only. Shared
-    /// schedules and live mixer graphs have their own admission contracts.
+    /// Manual channels for ordinary Scores and their qualified insert and
+    /// routing companions. Shared schedules require separate admission.
     pub fn ordinary_pan_channels(&self) -> impl Iterator<Item = (&str, f64)> {
         self.panners
             .0
@@ -179,7 +179,11 @@ impl EnginePlan {
         document: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
         let mut state = self.running_state(document)?;
-        state.pan.ordinary = Some(self.panners.clone());
+        self.bind_ordinary_panners(&mut state);
         Ok(state)
+    }
+
+    pub(in crate::project) fn bind_ordinary_panners(&self, state: &mut EngineLiveState) {
+        state.pan.ordinary = Some(self.panners.clone());
     }
 }

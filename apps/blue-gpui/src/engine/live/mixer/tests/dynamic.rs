@@ -427,3 +427,376 @@ fn a_merged_final_mute_keeps_the_last_slot_in_the_admission_queue() {
     assert_eq!(queue.lock().pending.len(), 128);
     assert_eq!(queued_routes(&live), [(doc.revision(), true)]);
 }
+
+fn panned_mute() -> (ProjectDocument, Live, String) {
+    let xml = include_str!("../../../../../../../rust/fixtures/automation-gain.blue")
+        .replace("<mixer>", r#"<mixer panningEnabled="true" panLawDb="-3">"#);
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "pan.blue", "pan").ok);
+    let target = doc.mixer_snapshot().channels[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetPanMode {
+            target: target.clone(),
+            mode: blue_data::project::MixerPanMode::DualPan,
+        },
+    );
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(layout, _, state) = &startup else {
+        panic!()
+    };
+    assert!(layout.is_dynamic());
+    let mut live = Live::new(plan, state.as_ref().clone());
+    live.ordinary_panners = true;
+    live.queue().activate_mixer(&startup);
+    mute(&mut doc, &mut live, &target, true);
+    (doc, live, target)
+}
+
+#[test]
+fn refused_routed_mute_fences_pan_boost_and_preview_until_a_confirmed_switch() {
+    use crate::engine::live::Overlay;
+    for same_drain in [false, true] {
+        let (mut doc, mut live, target) = panned_mute();
+        let queue = live.queue();
+        let mut delivery = Delivery::default();
+        let boost = |doc: &mut ProjectDocument, live: &mut Live| {
+            let kind = edit(doc, MixerEdit::SetPanBoost { enabled: true });
+            live.try_commit(doc, kind).unwrap();
+        };
+        if same_drain {
+            boost(&mut doc, &mut live);
+        }
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("boost overtook the mute")
+                };
+                queue.deliver_routing_with(update, &Log::default(), |candidate, _| {
+                    assert!(candidate.gates_only());
+                    Err(DeliveryError::Rejected("mute declined".into()))
+                })
+            })
+            .unwrap();
+        assert!(queue.take_notice().unwrap().contains("mute declined"));
+        if !same_drain {
+            // Use a real compiled fader target while the source is still audible.
+            let mut preview = doc.clone();
+            edit(
+                &mut preview,
+                MixerEdit::SetChannelLevel {
+                    target: target.clone(),
+                    level: 3.,
+                },
+            );
+            let next = live.project(&preview, queue.routing().as_deref()).unwrap();
+            let value = live
+                .state
+                .update_to(&next)
+                .unwrap()
+                .values
+                .into_iter()
+                .find(|value| value.level)
+                .unwrap();
+            {
+                let mut state = queue.lock();
+                state.preview = Some(Overlay {
+                    identity: Arc::new(()),
+                    values: [(value.channel.clone(), value)].into(),
+                    routed: Default::default(),
+                    dynamic: None,
+                });
+                state.changed = true;
+            }
+            delivery
+                .drain(&live.plan, &queue, |_| panic!("preview overtook mute"))
+                .unwrap();
+            boost(&mut doc, &mut live);
+            delivery
+                .drain(&live.plan, &queue, |_| panic!("boost overtook mute"))
+                .unwrap();
+        }
+        let channel = "gk_blue_score_pan_boost";
+        assert_eq!(delivery.declined[channel].value, 1.);
+        assert!(!delivery.committed.contains_key(channel));
+        // Undo the still-inaudible switch. Host confirmation of the original
+        // open graph requires no native mutation.
+        mute(&mut doc, &mut live, &target, false);
+        delivery.settle(&live.plan, &queue).unwrap();
+        assert!(queue.has_pending());
+        assert!(!delivery.committed.contains_key(channel));
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("premature gain")
+                };
+                queue.deliver_routing_with(update, &Log::default(), |candidate, _| {
+                    assert!(candidate.gates_only());
+                    Ok(None)
+                })
+            })
+            .unwrap();
+        let kind = edit(&mut doc, MixerEdit::SetChannelLevel { target, level: -3. });
+        live.try_commit(&doc, kind).unwrap();
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                assert!(matches!(write, Write::Controls(_)));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(delivery.committed[channel].value, 1.);
+    }
+}
+
+#[test]
+fn stale_or_retired_routing_cannot_release_a_refused_mute() {
+    for retire in [false, true] {
+        let (mut doc, mut live, target) = panned_mute();
+        let queue = live.queue();
+        let mut delivery = Delivery::default();
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!()
+                };
+                queue.deliver_routing_with(update, &Log::default(), |_, _| {
+                    Err(DeliveryError::Rejected("mute declined".into()))
+                })
+            })
+            .unwrap();
+        let refused = doc.revision();
+        mute(&mut doc, &mut live, &target, false);
+        let kind = edit(&mut doc, MixerEdit::SetPanBoost { enabled: true });
+        live.try_commit(&doc, kind).unwrap();
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("late receipt released boost")
+                };
+                queue.deliver_routing_with(update, &Log::default(), |candidate, desired| {
+                    if retire {
+                        queue.finish_pass().unwrap();
+                    } else {
+                        desired.store(candidate.revision() + 1, Ordering::Release);
+                    }
+                    Ok(None)
+                })
+            })
+            .unwrap();
+        assert!(queue.lock().pending_switch.is_some_and(|r| r >= refused));
+        assert!(delivery.committed.is_empty());
+    }
+}
+
+#[test]
+fn ambiguous_routed_mute_stops_before_the_boost() {
+    let (mut doc, mut live, _) = panned_mute();
+    let queue = live.queue();
+    let kind = edit(&mut doc, MixerEdit::SetPanBoost { enabled: true });
+    live.try_commit(&doc, kind).unwrap();
+    let mut delivery = Delivery::default();
+    let mut attempts = 0;
+    let result = delivery.drain(&live.plan, &queue, |write| {
+        let Write::Routing(update) = write else {
+            panic!("unconfirmed gain")
+        };
+        queue.deliver_routing_with(update, &Log::default(), |_, _| {
+            attempts += 1;
+            Err(DeliveryError::Unresolved(EngineError::Timeout("mute")))
+        })
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 1);
+    assert!(delivery.committed.is_empty());
+}
+
+#[test]
+fn refused_attenuation_allows_correction_after_a_blocked_unmute_but_not_a_mixed_switch() {
+    for mixed in [false, true] {
+        let (mut doc, mut live, source) = panned_mute();
+        let queue = live.queue();
+        let mut owners = queue.routing().unwrap().dynamic_owners().unwrap();
+        let mut delivery = Delivery::default();
+        let mut route = |delivery: &mut Delivery, live: &Live, blocked: bool| {
+            let mut sent = false;
+            delivery
+                .drain(&live.plan, &queue, |write| {
+                    let Write::Routing(update) = write else {
+                        panic!("unexpected control")
+                    };
+                    queue.deliver_routing_with(update, &Log::default(), |mut candidate, _| {
+                        sent = true;
+                        let resolved = candidate.resolve_dynamic(&owners, 256, 1024);
+                        if blocked {
+                            return Err(DeliveryError::InvalidInput(
+                                resolved.unwrap_err().to_string(),
+                            ));
+                        }
+                        owners = resolved.unwrap();
+                        gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                    })
+                })
+                .unwrap();
+            assert!(sent);
+        };
+        route(&mut delivery, &live, false);
+        let level = |doc: &mut ProjectDocument, live: &mut Live, level| {
+            let kind = edit(
+                doc,
+                MixerEdit::SetChannelLevel {
+                    target: source.clone(),
+                    level,
+                },
+            );
+            live.try_commit(doc, kind).unwrap();
+        };
+        level(&mut doc, &mut live, -6.);
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                assert!(matches!(write, Write::Controls(_)));
+                Err(DeliveryError::Rejected("attenuation declined".into()))
+            })
+            .unwrap();
+        assert!(delivery.held_back);
+        if mixed {
+            // Fold the Master close into the same publication as the source opening.
+            let target = doc.mixer_snapshot().channels.pop().unwrap().id;
+            edit(
+                &mut doc,
+                MixerEdit::SetChannelGates {
+                    target,
+                    muted: Some(true),
+                    solo: None,
+                },
+            );
+        }
+        mute(&mut doc, &mut live, &source, false);
+        route(&mut delivery, &live, true);
+        assert_eq!(queue.lock().pending_switch.is_some(), mixed);
+        level(&mut doc, &mut live, -9.);
+        let mut writes = vec![];
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                let Write::Controls(values) = write else {
+                    panic!("unexpected gate")
+                };
+                writes.extend(values.into_iter().map(|(_, value)| value));
+                Ok(())
+            })
+            .unwrap();
+        if mixed {
+            assert!(writes.is_empty());
+            assert!(delivery.held_back);
+        } else {
+            assert_eq!(writes, [-9.]);
+            assert!(!delivery.held_back);
+            mute(&mut doc, &mut live, &source, true);
+            route(&mut delivery, &live, false);
+            mute(&mut doc, &mut live, &source, false);
+            route(&mut delivery, &live, false);
+            assert_eq!(
+                queue.lock().audible_graph.as_ref().unwrap().strips[0].gate,
+                1.
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pending_mute_defers_mixer_automation_creation_edits_and_handoff() {
+    use blue_data::project::AutomationEdit;
+    for installed in [false, true] {
+        let (mut doc, mut live, source) = panned_mute();
+        let queue = live.queue();
+        let mut delivery = Delivery::default();
+        let control = live
+            .plan
+            .controls
+            .iter()
+            .find(|c| c.parameter_id == "study-gain")
+            .unwrap();
+        let (owner, id, channel) = (
+            control.owner.clone(),
+            control.parameter_id.clone(),
+            control.channel.clone(),
+        );
+        let lane = |doc: &mut ProjectDocument, live: &mut Live, op| {
+            let patch = doc.automation_patch(doc.automation_snapshot().layers[0].id.clone(), op);
+            doc.submit(ProjectOperation::Automation(patch))
+                .unwrap()
+                .unwrap();
+            live.try_commit(doc, LiveEdit::Automation).unwrap();
+        };
+        let assign = || AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        };
+        if installed {
+            // Confirm the opening and curve before the failed mute.
+            mute(&mut doc, &mut live, &source, false);
+            lane(&mut doc, &mut live, assign());
+            delivery
+                .drain(&live.plan, &queue, |write| match write {
+                    Write::Routing(update) => {
+                        queue.deliver_routing_with(update, &Log::default(), |candidate, _| {
+                            gain_receipt(candidate.revision(), 1)
+                        })
+                    }
+                    Write::Create(_) => Ok(()),
+                    _ => panic!("expected switch and assignment"),
+                })
+                .unwrap();
+            assert!(delivery.lane(&live.plan, &channel).0);
+            mute(&mut doc, &mut live, &source, true);
+        }
+        delivery
+            .drain(&live.plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!()
+                };
+                queue.deliver_routing_with(update, &Log::default(), |_, _| {
+                    Err(DeliveryError::Rejected("mute declined".into()))
+                })
+            })
+            .unwrap();
+        assert!(queue.lock().pending_switch.is_some());
+        let edits = if installed {
+            vec![
+                AutomationEdit::DeletePoint {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                    index: 3,
+                },
+                AutomationEdit::DeletePoint {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                    index: 2,
+                },
+                AutomationEdit::DeletePoint {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                    index: 1,
+                },
+                AutomationEdit::Remove {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                },
+            ]
+        } else {
+            vec![assign()]
+        };
+        for op in edits {
+            lane(&mut doc, &mut live, op);
+            queue.take_notice();
+            delivery
+                .drain(&live.plan, &queue, |_| panic!("automation overtook mute"))
+                .unwrap();
+            assert!(queue.take_notice().unwrap().contains("deferred"));
+            assert_eq!(delivery.lane(&live.plan, &channel).0, installed);
+            assert!(!delivery.committed.contains_key(&channel));
+            assert!(!delivery.unknown.contains(&channel));
+        }
+    }
+}

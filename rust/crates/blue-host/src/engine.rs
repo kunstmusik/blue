@@ -849,30 +849,47 @@ impl EngineSession {
                 .mixer_gate_bindings
                 .as_ref()
                 .map(GateCatalog::from);
-            let mut program = EngineProgram::try_from(plan)?;
-            // Only this start path owns the ordinary Score panner. Never
-            // add its private writers to a shared or negotiated graph.
-            if supports_ordinary_panners(plan) {
-                program
-                    .channels
-                    .extend(plan.ordinary_pan_channels().map(|(name, initial)| Control {
-                        name: name.into(),
-                        initial,
-                        manual_locked: false,
-                        automation: None,
-                    }));
-            }
-            let mut session = Self::start_worker(config, pass, program, gates, None)?;
-            if supports_ordinary_panners(plan) {
-                session.bind_panners(plan);
-            }
-            Ok(session)
+            let program = EngineProgram::try_from(plan)?;
+            Self::start_score_worker(config, pass, program, gates, None, plan)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, plan, id);
             Err(EngineError::UnsupportedPlatform)
         }
+    }
+
+    /// Only the ordinary Score and its admitted companions execute the
+    /// compiled Score panners. Shared schedules never pass through here.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    fn start_score_worker(
+        config: EngineConfig,
+        pass: Pass,
+        mut program: EngineProgram,
+        gates: Option<GateCatalog>,
+        preparation: Option<Preparation>,
+        plan: &blue_data::project::EnginePlan,
+    ) -> Result<Self, EngineError> {
+        let panners = supports_ordinary_panners(plan);
+        if panners {
+            program
+                .channels
+                .extend(plan.ordinary_pan_channels().map(|(name, initial)| Control {
+                    name: name.into(),
+                    initial,
+                    manual_locked: false,
+                    automation: None,
+                }));
+        } else if preparation.is_some() && plan.ordinary_pan_channels().next().is_some() {
+            // A companion state assumes every compiled setting can be written.
+            // Decline before starting a child. Ordinary playback can omit them.
+            return Err(EngineError::UnsupportedCapability("Mixer panner capacity"));
+        }
+        let mut session = Self::start_worker(config, pass, program, gates, preparation)?;
+        if panners {
+            session.bind_panners(plan);
+        }
+        Ok(session)
     }
 
     /// Start an ordinary performance with a qualified live Master Post site.
@@ -913,7 +930,7 @@ impl EngineSession {
                 .mixer_gate_bindings
                 .as_ref()
                 .map(GateCatalog::from);
-            Self::start_worker(
+            Self::start_score_worker(
                 config,
                 Pass {
                     document: plan.document.clone(),
@@ -923,6 +940,7 @@ impl EngineSession {
                 program,
                 gates,
                 Some(Preparation::LiveMixer(startup)),
+                plan,
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -959,7 +977,7 @@ impl EngineSession {
             let preparation =
                 unix::LiveRoutingPreparation::new(&plan.document, plan.revision, startup)?;
             let controls = preparation.controls.clone();
-            let mut session = Self::start_worker(
+            let mut session = Self::start_score_worker(
                 config,
                 Pass {
                     document: plan.document.clone(),
@@ -969,6 +987,7 @@ impl EngineSession {
                 program,
                 None,
                 Some(Preparation::LiveRouting(preparation)),
+                plan,
             )?;
             // Routed sends consume graph snapshots, not the ordinary Csound
             // channels. Reject even a mixed batch before writing any fader.

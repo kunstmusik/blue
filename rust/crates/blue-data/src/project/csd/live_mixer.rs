@@ -365,14 +365,34 @@ impl ProjectDocument {
         &self,
         plan: &EnginePlan,
     ) -> Result<LiveMixerStartup, CompileError> {
+        self.prepare_mixer_fallback(plan, false)
+    }
+
+    /// Fixed fallback for the initially empty panned routing profile.
+    /// The host must admit the same ordinary panner writers on both paths.
+    pub fn prepare_dynamic_mixer_fallback(
+        &self,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerStartup, CompileError> {
+        self.prepare_mixer_fallback(plan, true)
+    }
+
+    fn prepare_mixer_fallback(
+        &self,
+        plan: &EnginePlan,
+        panned: bool,
+    ) -> Result<LiveMixerStartup, CompileError> {
         let project = self.compilable()?;
+        if project.mixer.panning != panned {
+            return Err(error("Mixer panning does not match this playback profile."));
+        }
         if !plan.matches_document(self) {
             return Err(error("Stale Mixer playback compilation."));
         }
         validate_sample_rate(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().ok_or_else(|| {
-            error("Live inserts need an enabled stereo Mixer with panning off and only Sends outside Master and at most one manual Master Pre gain.")
+            error("Live inserts need a compatible stereo Mixer. Start with empty chains when panning is enabled. Otherwise use only Sends outside Master and at most one manual Master Pre gain.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
             return Err(error("Playback already uses reserved Blue Mixer names."));
@@ -577,12 +597,20 @@ impl ProjectDocument {
     }
 }
 
+fn bare_panned_mixer(mixer: &Mixer) -> bool {
+    mixer.subs.is_empty()
+        && mixer.channels().all(|(_, channel)| {
+            channel.chains.iter().all(Vec::is_empty)
+                && channel.automation.iter().all(|lane| !lane.enabled)
+        })
+}
+
 pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
     let count_channels = mixer.sources.len() + mixer.subs.len() + 1;
     let sites = count_channels * 2;
     (count == 2
         && mixer.enabled
-        && !mixer.panning
+        && (!mixer.panning || bare_panned_mixer(mixer))
         && sites <= MAX_SITES
         && mixer
             .channels()

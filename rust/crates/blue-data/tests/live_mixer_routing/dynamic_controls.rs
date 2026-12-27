@@ -167,3 +167,162 @@ fn unsupported_dynamic_and_fixed_additions_still_report_waiting_controls() {
         );
     }
 }
+
+#[test]
+fn panned_dynamic_companions_keep_the_compiled_dsp_and_manual_writers() {
+    use blue_data::project::{MixerPanControl, MixerPanMode};
+    let mut doc = load(PROJECT, "pan");
+    mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
+    let mut host = |_| panic!("no hosts");
+    let plan = doc
+        .compile_playback_with_host(
+            false,
+            &HashMap::new(),
+            CsdOptions {
+                emit_metering: true,
+            },
+            &mut host,
+        )
+        .unwrap();
+    let original = &plan.playback.csd_text;
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    let fallback = doc.prepare_dynamic_mixer_fallback(&plan).unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    for text in [&startup.csd_text, &fallback.csd_text] {
+        let (prelude, body) = text.split_once("\tinstr BlueMixer\t").unwrap();
+        assert_eq!(
+            prelude.matches("#define BLUE_MIXER_CALC_PAN_GAINS").count(),
+            1
+        );
+        assert_eq!(body.matches("k_pan_boost_amount = pow(").count(), 1);
+        for strip in 0..2 {
+            for (branch, threshold) in [("if", "0.5"), ("elseif", "1.5")] {
+                let condition = format!("{branch} gk_blue_pan_mode_{strip} < {threshold} then");
+                assert_eq!(
+                    body.lines().filter(|line| line.trim() == condition).count(),
+                    1,
+                    "{condition}"
+                );
+            }
+        }
+        for line in original
+            .lines()
+            .filter(|line| line.contains("k_pan_") || line.contains("a_pan_in_"))
+        {
+            assert_eq!(
+                text.matches(line).count(),
+                original.matches(line).count(),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            text.split_once("<CsScore>").unwrap().1,
+            original.split_once("<CsScore>").unwrap().1
+        );
+    }
+    let before = startup.live_state(&plan, &doc).unwrap();
+    let target = source(&doc, 0);
+    mix(
+        &mut doc,
+        MixerEdit::SetPanMode {
+            target: target.clone(),
+            mode: MixerPanMode::DualPan,
+        },
+    );
+    mix(&mut doc, MixerEdit::SetPanLaw { db: -6. });
+    mix(&mut doc, MixerEdit::SetPanBoost { enabled: true });
+    mix(
+        &mut doc,
+        MixerEdit::SetPanValue {
+            target: target.clone(),
+            control: MixerPanControl::Left,
+            value: 0.25,
+        },
+    );
+    let state = startup.installed_controls(&plan, &doc).unwrap();
+    let update = before.update_to(&state).unwrap();
+    assert!(update.deferred.is_none(), "{update:?}");
+    assert_eq!(update.values.len(), 4);
+    for (symbol, value) in [
+        ("gk_blue_pan_mode_0", 2.),
+        ("gk_blue_score_pan_law", -6.),
+        ("gk_blue_score_pan_boost", 1.),
+    ] {
+        assert!(
+            update
+                .values
+                .iter()
+                .any(|v| v.channel == symbol && v.value == value)
+        );
+    }
+    assert!(
+        update
+            .values
+            .iter()
+            .any(|v| v.owner == target && v.value == 0.25)
+    );
+    assert_eq!(
+        doc.live_mixer_routing_update(&startup).unwrap().graph(),
+        &startup.graph
+    );
+    mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: false });
+    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    assert!(doc.live_mixer_routing_gates(&startup).is_ok());
+}
+
+#[test]
+fn panned_dynamic_new_returns_are_neutral_until_replay() {
+    use blue_data::project::{MixerPanControl, MixerPanMode};
+    let mut doc = load(PROJECT, "pan");
+    mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: true });
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let channel = source(&doc, 0);
+    for tap in [MixerTap::Pre, MixerTap::Post] {
+        mix(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: channel.clone(),
+                tap,
+                destination: room.clone(),
+            },
+        );
+    }
+    let mut candidate = doc.live_mixer_routing_update(&startup).unwrap();
+    candidate
+        .resolve_dynamic(&startup.dynamic_owners().unwrap(), 8, 8)
+        .unwrap();
+    assert_eq!(candidate.graph().sends.len(), 2);
+    let expanded = doc.to_realtime_engine_plan().unwrap();
+    assert!(doc.prepare_dynamic_mixer_fallback(&expanded).is_err());
+    assert!(doc.prepare_dynamic_mixer_routing(&expanded).is_err());
+    for edit in [
+        MixerEdit::SetPanMode {
+            target: room.clone(),
+            mode: MixerPanMode::StereoPan,
+        },
+        MixerEdit::SetPanMode {
+            target: room.clone(),
+            mode: MixerPanMode::DualPan,
+        },
+        MixerEdit::SetPanValue {
+            target: room.clone(),
+            control: MixerPanControl::Position,
+            value: 0.25,
+        },
+        MixerEdit::SetPanValue {
+            target: room.clone(),
+            control: MixerPanControl::Width,
+            value: 0.5,
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        assert!(doc.live_mixer_routing_update(&startup).is_err());
+        assert!(startup.installed_controls(&plan, &doc).is_ok());
+        doc.replay(&change.inverse).unwrap();
+        assert!(doc.live_mixer_routing_update(&startup).is_ok());
+    }
+}

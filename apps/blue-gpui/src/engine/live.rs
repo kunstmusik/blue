@@ -149,6 +149,12 @@ struct Desired {
     /// Routing gates at startup or the last confirmed publication.
     audible_graph: Option<blue_data::project::LiveMixerRoutingGraph>,
     confirmed_mutes: Vec<bool>,
+    /// An unconfirmed switch leaves the old mix audible. The host consumes
+    /// rejected revisions, so only a newer confirmed graph can release it.
+    pending_switch: Option<u32>,
+    /// Resolve gate direction against the last acknowledged routes, never
+    /// against a gate-only candidate's placeholder graph.
+    gate_owners: Option<Arc<blue_data::project::LiveMixerRoutingOwners>>,
     return_transferred: bool,
     applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
@@ -1441,6 +1447,17 @@ impl Delivery {
                     // A preview from the preceding revision no longer has an owner.
                     let waiting = self.awaiting_automation_value() || self.pending_restore;
                     self.apply(plan, queue, self.committed.clone(), &mut send)?;
+                    // Defer the whole transaction before any delete, hold,
+                    // curve write or release can change a Mixer level.
+                    let proposal = if queue.desired()?.pending_switch.is_some()
+                        && proposal
+                            .as_ref()
+                            .is_ok_and(|lanes| lanes.iter().any(|lane| lane.manual_value().level))
+                    {
+                        Err("Mixer switches are not confirmed.".into())
+                    } else {
+                        proposal
+                    };
                     self.automation(plan, queue, revision, owners, proposal, &mut send)?;
                     // Released channels take their values only after deletion.
                     // This also retries an earlier preview restoration. Only
@@ -1493,6 +1510,26 @@ impl Delivery {
             }
             let mut again = std::mem::take(&mut self.declined);
             again.retain(|channel, _| !self.lane(plan, channel).0);
+            // A dynamic mute travels separately from the ordinary fader
+            // and pan writers. Hold only their values, even if both edits
+            // were queued before this drain. Other controls can proceed.
+            let mut held = Values::new();
+            if queue.desired()?.pending_switch.is_some() {
+                let mut keep = |value: &EngineManualValue| {
+                    if value.level {
+                        held.insert(value.channel.clone(), value.clone());
+                    }
+                    !value.level
+                };
+                again.retain(|_, v| keep(v));
+                edit.values.retain(keep);
+                if !held.is_empty() {
+                    queue
+                        .desired()?
+                        .notice
+                        .get_or_insert_with(|| DEFERRED.into());
+                }
+            }
             let has_level = again.values().chain(&edit.values).any(|value| value.level);
             let mut committed = self.committed.clone();
             committed.extend(again);
@@ -1510,11 +1547,12 @@ impl Delivery {
             self.pending_restore &= !declined.is_empty();
             // A cancelled preview may have written a level before any
             // commit. Its seed restore must also precede a gate opening.
-            let refused_level = declined.values().any(|value| value.level);
+            let refused_level = !held.is_empty() || declined.values().any(|value| value.level);
             if has_level || refused_level {
                 self.held_back = refused_level;
             }
             self.declined = declined;
+            self.declined.extend(held);
             if let Some(vector) = edit.gates.or_else(|| self.wanted_gates.clone()) {
                 self.publish(plan, queue, vector, &mut send)?;
             }
@@ -1544,9 +1582,10 @@ impl Delivery {
         let (identity, routed) = if let Some((identity, mut values, routed)) = preview {
             // A position, width or side preview would be read under the
             // wrong gain law or mode until a rejected setting lands.
-            let pending = plan
-                .ordinary_pan_channels()
-                .any(|(channel, _)| self.declined.contains_key(channel))
+            let pending = queue.desired()?.pending_switch.is_some()
+                || plan
+                    .ordinary_pan_channels()
+                    .any(|(channel, _)| self.declined.contains_key(channel))
                 || self
                     .wanted_gates
                     .as_ref()
@@ -1602,7 +1641,8 @@ impl Delivery {
                 })
                 .and_then(|p| p.dynamic.clone());
             if target.is_some()
-                && (self.blocks_opening()
+                && (desired.pending_switch.is_some()
+                    || self.blocks_opening()
                     || !self.declined.is_empty()
                     || self.stalled != 0
                     || self.pending_restore)
@@ -1904,7 +1944,11 @@ impl Delivery {
         // Nothing can acknowledge a retry after this worker stopped.
         // Preserve the confirmed seeds and let the next real drain offer
         // the pending edits in order, including any waiting unmute.
-        if !self.declined.is_empty() || self.wanted_gates.is_some() || self.blocks_opening() {
+        if !self.declined.is_empty()
+            || self.wanted_gates.is_some()
+            || self.blocks_opening()
+            || queue.desired()?.pending_switch.is_some()
+        {
             return queue.check();
         }
         self.drain(plan, queue, |write| {

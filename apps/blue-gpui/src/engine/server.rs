@@ -1328,9 +1328,10 @@ impl Player {
             // Freeze the writer set before the worker negotiates playback.
             // A shared-to-ordinary fallback doesn't retroactively authorize
             // edits that arrived while that negotiation was pending.
-            live.ordinary_panners = shared.is_none()
-                && mixer.is_none()
-                && blue_host::engine::supports_ordinary_panners(&plan);
+            // Compiled panners are also present in the ordinary Score's
+            // routing companion and both capability fallback paths.
+            live.ordinary_panners =
+                shared.is_none() && blue_host::engine::supports_ordinary_panners(&plan);
         }
         if let (Some(live), Some(_)) = (&live, &mixer) {
             live.queue().await_mixer();

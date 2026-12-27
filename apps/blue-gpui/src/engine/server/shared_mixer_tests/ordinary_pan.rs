@@ -4,25 +4,37 @@ use super::*;
 use crate::history::ProjectHistory;
 use blue_data::project::{MixerPanControl as Control, MixerPanMode as Mode};
 
-fn project() -> ProjectDocument {
-    // Hold two disjoint tones. Keep this study on the ordinary path.
+fn project(routed: bool) -> ProjectDocument {
+    // A global orchestra makes the original ordinary test ineligible
+    // for the companion. Keep the same two independent tones on both.
     let xml = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
         .replace("44100", "48000")
         .replace("<mixer>", r#"<mixer panningEnabled="true" panLawDb="-3">"#)
         .replace(
             "</arrangement>",
-            "</arrangement><globalOrcSco><globalOrc>gkStudy init 0</globalOrc></globalOrcSco>",
+            if routed {
+                "</arrangement>"
+            } else {
+                "</arrangement><globalOrcSco><globalOrc>gkStudy init 0</globalOrc></globalOrcSco>"
+            },
         )
         .replace("0.16, 440", "0.16, 448\naSide poscil 0.08, 712")
         .replace("aTone, aTone * 0.5", "aTone, aSide")
-        .replace("<csoundBeats>6", "<csoundBeats>8")
-        .replace("i1 0 6", "i1 0 8");
+        .replace(
+            "<csoundBeats>6",
+            if routed {
+                "<csoundBeats>11"
+            } else {
+                "<csoundBeats>8"
+            },
+        )
+        .replace("i1 0 6", if routed { "i1 0 11" } else { "i1 0 8" });
     load(&xml, "ordinary-pan")
 }
 
 #[test]
 fn shared_panner_settings_wait_while_ordinary_history_writes_mode_and_law() {
-    for (mut doc, ordinary) in [(project(), true), (metered(MIXER), false)] {
+    for (mut doc, ordinary) in [(project(false), true), (metered(MIXER), false)] {
         let (mut player, request) = built(&doc, !ordinary);
         assert_eq!(request.shared.is_none(), ordinary);
         assert!(request.mixer.is_none());
@@ -61,6 +73,61 @@ fn shared_panner_settings_wait_while_ordinary_history_writes_mode_and_law() {
     }
 }
 
+#[test]
+fn pan_writers_survive_routing_and_both_capability_fallbacks() {
+    for refusals in 0..=2 {
+        let mut doc = project(true);
+        let (mut player, mut request) = built(&doc, false);
+        assert!(request.shared.is_none());
+        let mut admission = request.mixer.take().unwrap();
+        assert!(matches!(&admission, MixerStartup::Routing(layout, ..) if layout.is_dynamic()));
+        let mut attempts = 0;
+        let result = admission.admit(&request.queue, &Default::default(), |_| {
+            attempts += 1;
+            if attempts <= refusals {
+                Err(blue_host::engine::EngineError::UnsupportedCapability(
+                    "fixture",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        if refusals == 2 {
+            assert!(result.is_err());
+            request.queue.abandon_mixer();
+        } else {
+            result.unwrap();
+            request.queue.activate_mixer(&admission);
+        }
+        assert_eq!(attempts, (refusals + 1).min(2));
+        player.position = Some(0.5);
+        let patch = doc.mixer_patch(MixerEdit::SetPanLaw { db: -6. });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        assert_eq!(
+            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap()))),
+            None
+        );
+        let mut writes = Vec::new();
+        live::Delivery::default()
+            .record(&request.plan, &request.queue, &mut writes)
+            .unwrap();
+        assert_eq!(writes, ["gk_blue_score_pan_law=-6"]);
+    }
+}
+
+#[test]
+fn companion_never_displaces_ordinary_controls_when_capacity_is_exhausted() {
+    let doc = project(true);
+    let mut plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(matches!(
+        MixerStartup::prepare(&doc, &plan),
+        Some(MixerStartup::Routing(..))
+    ));
+    let original = plan.controls[0].clone();
+    plan.controls.resize(4096, original);
+    assert!(MixerStartup::prepare(&doc, &plan).is_none());
+}
+
 // A 125 ms window contains an integer number of cycles of both tones.
 // Reference phase to the whole pass, never to a particular edit boundary.
 fn phasor(signal: &[f64], at: f64, hz: f64) -> [f64; 2] {
@@ -79,7 +146,17 @@ fn phasor(signal: &[f64], at: f64, hz: f64) -> [f64; 2] {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
 fn ordinary_pan_modes_preserve_stereo_phase_preview_history_and_recovery() {
-    let mut history = ProjectHistory::new(project());
+    measure_pan(false);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn routed_pan_retains_compiled_writers_and_places_both_taps_before_the_matrix() {
+    measure_pan(true);
+}
+
+fn measure_pan(routed: bool) {
+    let mut history = ProjectHistory::new(project(routed));
     let doc = history.document();
     let target = doc.mixer_snapshot().channels[0].id.clone();
     let param = |control| {
@@ -115,24 +192,58 @@ fn ordinary_pan_modes_preserve_stereo_phase_preview_history_and_recovery() {
         doc,
         PlaybackSnapshot::for_test(doc.clone(), false),
     );
-    assert!(request.shared.is_none() && request.mixer.is_none());
+    assert!(request.shared.is_none());
+    if routed {
+        assert!(
+            matches!(&request.mixer, Some(MixerStartup::Routing(layout, ..)) if layout.is_dynamic())
+        );
+    } else {
+        assert!(request.mixer.is_none());
+    }
     let mut gesture = None;
-    let mut step = 0;
+    let mut before_drag = None;
+    let lead = if routed { 3 } else { 0 };
+    let end = if routed { 18 } else { 16 };
+    let mut step = -lead;
     const STEP: f64 = 0.43;
     let stereo = perform_stereo(&mut player, request, |player, elapsed| {
-        if elapsed < STEP * f64::from(step + 1) || step >= 16 {
+        if elapsed < STEP * f64::from(step + lead + 1) || step >= end {
             return;
         }
         let doc = history.document();
+        let room = || doc.mixer_snapshot().channels[1].id.clone();
         let edit = match step {
+            -3 => Some(MixerEdit::AddSubchannel {}),
+            -2 => Some(MixerEdit::SetChannelLevel {
+                target: room(),
+                level: -6.,
+            }),
+            -1 => Some(MixerEdit::SetOutput {
+                target: target.clone(),
+                destination: room(),
+            }),
+            16 | 17 => Some(MixerEdit::AddSend {
+                channel: target.clone(),
+                tap: if step == 16 {
+                    MixerTap::Pre
+                } else {
+                    MixerTap::Post
+                },
+                destination: room(),
+            }),
             0 => {
+                // Routed playback already committed three topology edits.
+                assert_eq!(history.dirty(), routed);
+                before_drag = Some((doc.revision(), history.dirty(), history.undo_label()));
                 gesture = Some(preview(doc, player, &position, 0.25).unwrap());
                 None
             }
             1 => {
                 drop(gesture.take().unwrap());
-                assert!(!history.dirty());
-                assert_eq!(history.undo_label(), None);
+                assert_eq!(
+                    (doc.revision(), history.dirty(), history.undo_label()),
+                    before_drag.take().unwrap()
+                );
                 None
             }
             2 => Some(mode(Mode::StereoPan)),
@@ -200,7 +311,14 @@ fn ordinary_pan_modes_preserve_stereo_phase_preview_history_and_recovery() {
         }
         step += 1;
     });
-    assert_eq!(step, 16);
+    assert_eq!(step, end);
+    if routed {
+        let messages = player.messages().to_lowercase();
+        assert!(
+            !messages.contains("using ordinary mixer playback") && !messages.contains("next play"),
+            "{messages}"
+        );
+    }
     assert!(player.server.is_none() && player.generation.try_lock().is_ok());
     assert_eq!(history.document().mixer_snapshot().channels[0].id, target);
     let full = [[1., 0.], [0., 1.]];
@@ -208,7 +326,7 @@ fn ordinary_pan_modes_preserve_stereo_phase_preview_history_and_recovery() {
     let together = [[0., 0.], [1., 1.]];
     let swap = [[0., 1.], [1., 0.]];
     let boost = gain(3.);
-    let expected = [
+    let mut expected = vec![
         full,
         [[1., 0.], [0., 0.5]],
         full,
@@ -227,6 +345,14 @@ fn ordinary_pan_modes_preserve_stereo_phase_preview_history_and_recovery() {
         swap,
         [[0., boost], [boost, 0.]],
     ];
+    if routed {
+        // Both Sends add unswapped lanes to the swapped boosted output.
+        expected.extend([[[1., boost], [boost, 1.]], [[2., boost], [boost, 2.]]]);
+        for value in expected.iter_mut().flatten().flatten() {
+            *value *= gain(-6.);
+        }
+        expected.splice(..0, [full; 3]);
+    }
     for (input, hz) in [448., 712.].into_iter().enumerate() {
         let [s, c] = phasor(&stereo[input], 0.22, hz);
         close(s.hypot(c), [0.16, 0.08][input] * gain(-6.));

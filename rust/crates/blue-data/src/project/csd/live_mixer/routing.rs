@@ -500,7 +500,10 @@ impl LiveMixerRoutingStartup {
             if strict && !qualified {
                 return Err(LiveControlError::BindingChanged);
             }
-            let state = plan.validate_controls(doc, Some(&self.startup_sends), true)?;
+            let mut state = plan.validate_controls(doc, Some(&self.startup_sends), true)?;
+            if profile.panning {
+                plan.bind_ordinary_panners(&mut state);
+            }
             if !qualified {
                 // Unsupported topology cannot take ownership, but a rejected
                 // candidate must not stop the installed control writers.
@@ -1094,12 +1097,17 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let mixer = &project.mixer;
+        if mixer.panning && (!dynamic || !super::bare_panned_mixer(mixer)) {
+            return Err(error(
+                "Panned routing starts with an empty stereo Mixer rack.",
+            ));
+        }
         validate_send_profile(self, mixer)?;
         let graph = project_graph(mixer, true, dynamic)?;
         let initial = self.startup_post_chain(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
-            error("Live routing needs stereo output, panning off and only fixed Sends (at most two Pre per source, none on submixes) outside Master Post.")
+            error("Live routing needs stereo output. Start with empty chains when panning is enabled. Otherwise use only fixed Sends outside Master Post (at most two Pre per source, none on Subchannels).")
         })?;
         let quantum = project.properties.ksmps.trim().parse::<usize>().ok();
         // Match the engine's 128 MiB PCM scratch bound before advertising

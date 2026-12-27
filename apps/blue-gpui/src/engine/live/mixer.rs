@@ -171,6 +171,12 @@ impl Queue {
     }
 }
 
+fn empty_rack(doc: &ProjectDocument) -> bool {
+    doc.mixer_snapshot().channels.iter().all(|strip| {
+        strip.kind != MixerChannelKind::Submix && strip.pre.is_empty() && strip.post.is_empty()
+    })
+}
+
 impl MixerStartup {
     #[cfg(test)]
     pub(crate) fn prepare(
@@ -184,6 +190,24 @@ impl MixerStartup {
         doc: &ProjectDocument,
         plan: &blue_data::project::EnginePlan,
     ) -> Result<Option<Self>, String> {
+        // A compiled panner keeps its ordinary writer across a capability
+        // refusal. Qualify its companion only for a bare, routable Score.
+        if plan.ordinary_pan_channels().next().is_some() {
+            if !blue_host::engine::supports_ordinary_panners(plan) || !empty_rack(doc) {
+                return Ok(None);
+            }
+            let routing = match doc.prepare_dynamic_mixer_routing(plan) {
+                Ok(routing) => routing,
+                Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
+                Err(_) => return Ok(None),
+            };
+            let fixed = match doc.prepare_dynamic_mixer_fallback(plan) {
+                Ok(fixed) => fixed,
+                Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
+                Err(_) => return Ok(None),
+            };
+            return Self::routed(doc, plan, routing, fixed);
+        }
         let fixed = match doc.prepare_live_mixer_startup(plan) {
             Ok(fixed) => fixed,
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
@@ -191,10 +215,7 @@ impl MixerStartup {
         };
         // Start with an empty rack. Existing Send previews and Master Post
         // control owners retain their established fixed delivery path.
-        let empty = doc.mixer_snapshot().channels.iter().all(|strip| {
-            strip.kind != MixerChannelKind::Submix && strip.pre.is_empty() && strip.post.is_empty()
-        });
-        let routed = if empty {
+        let routed = if empty_rack(doc) {
             doc.prepare_dynamic_mixer_routing(plan)
         } else {
             doc.prepare_live_mixer_routing(plan)
@@ -204,6 +225,15 @@ impl MixerStartup {
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
             Err(_) => return Ok(Some(Self::Effects(fixed))),
         };
+        Self::routed(doc, plan, routing, fixed)
+    }
+
+    fn routed(
+        doc: &ProjectDocument,
+        plan: &blue_data::project::EnginePlan,
+        routing: LiveMixerRoutingStartup,
+        fixed: LiveMixerStartup,
+    ) -> Result<Option<Self>, String> {
         match routing.live_state(plan, doc) {
             Ok(state) => Ok(Some(Self::Routing(
                 Arc::new(routing),
@@ -631,6 +661,7 @@ impl Queue {
             None => Ok(route.initial().clone()),
         });
         state.audible_graph = Some(route.graph.clone());
+        state.gate_owners = route.dynamic_owners().map(Arc::new);
         state.confirmed_mutes = route.strip_mutes().to_vec();
         state.return_transferred = false;
         state.routed_queued = match &unadmitted {
@@ -855,9 +886,18 @@ impl Queue {
             ..
         } = update;
         let revision = document.revision();
-        if desired.load(Ordering::Acquire) != revision {
-            return Ok(());
-        }
+        let (epoch, owners) = {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if desired.load(Ordering::Acquire) != revision {
+                // A superseded switch cannot authorize the next gain.
+                if gate && layout.is_dynamic() {
+                    state.pending_switch =
+                        Some(revision.max(state.pending_switch.unwrap_or_default()));
+                }
+                return Ok(());
+            }
+            (state.epoch, state.gate_owners.clone())
+        };
         let mut deferred_definition = false;
         // The final startup image may combine controls and gates. If
         // attenuation failed, keep only closures on the confirmed buses.
@@ -869,6 +909,28 @@ impl Queue {
             None => self.compiled(document.live_mixer_routing_update(&layout)),
         };
         let gates_only = candidate.as_ref().is_ok_and(|c| c.gates_only());
+        // Classify the unrestricted switch on a detached copy. A blocked
+        // unmute must still let a corrected attenuation through, but a mixed
+        // close/open is indivisible. The host alone admits the actual write.
+        let mut resolved = None;
+        if layout.is_dynamic() {
+            if let (Some(owners), Ok(proposal)) = (owners, &candidate) {
+                let mut copy = proposal.clone();
+                // Model address bounds, independent of native admission limits.
+                if let Ok(next) = copy.resolve_dynamic(&owners, 256, 1024) {
+                    resolved = Some((Arc::new(next), copy.graph().clone()));
+                }
+            }
+            let mut state = self.desired().map_err(delivery_failure)?;
+            let opening_only = gates_only
+                && resolved
+                    .as_ref()
+                    .zip(state.audible_graph.as_ref())
+                    .is_some_and(|((_, next), old)| !opens_gate(next, old));
+            if gate && !opening_only {
+                state.pending_switch = Some(revision.max(state.pending_switch.unwrap_or_default()));
+            }
+        }
         self.delivery_check()?;
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
@@ -963,6 +1025,31 @@ impl Queue {
         });
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
+        }
+        if layout.is_dynamic() && outcome.is_ok() {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            // A successful no-op also confirms the switches on the
+            // host's current graph. An old or retired receipt never does.
+            if state.epoch == epoch
+                && matches!(state.mixer, Mailbox::Active(_))
+                && state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|route| Arc::ptr_eq(route, &layout))
+                && state.pending_switch.is_none_or(|old| revision >= old)
+            {
+                // Even a superseded receipt changes the sounding graph,
+                // but it cannot release the pending level barrier.
+                if let Some((owners, graph)) = resolved {
+                    state.audible_graph = Some(graph);
+                    state.gate_owners = Some(owners);
+                } else {
+                    state.gate_owners = None;
+                }
+                if desired.load(Ordering::Acquire) == revision {
+                    state.pending_switch = None;
+                }
+            }
         }
         if desired.load(Ordering::Acquire) != revision
             && !matches!(outcome, Err(DeliveryError::Unresolved(_)))

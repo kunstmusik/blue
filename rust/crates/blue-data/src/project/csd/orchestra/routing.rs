@@ -367,13 +367,16 @@ pub(super) fn generate(
     }
     writeln!(body, "clear {}", all.join(", ")).unwrap();
     let mut panner = String::new();
+    let mut prefix = 0;
     let stereo = m.panning && count == 2;
     if stereo {
         if !disk {
             panner = pan::controls(m, &channels);
         }
         if body.contains("$BLUE_MIXER_CALC_PAN_GAINS(") {
-            body.insert_str(0, &pan::boost(m, disk));
+            let boost = pan::boost(m, disk);
+            prefix = boost.len();
+            body.insert_str(0, &boost);
         }
     }
     let params = format!("{}{}{}", o.string_init, o.parameter_init, processing.params);
@@ -390,14 +393,22 @@ pub(super) fn generate(
     o.mixer_body = instrument("BlueMixer", "Blue Mixer Instrument", &body);
     if let Some(site_count) = live_site_count {
         let header = o.mixer_body.find('\n').unwrap() + 1;
-        o.live_mixer = Some(super::super::live_mixer::Layout::new(
+        // Strip spans were measured before the boost prologue. Keep it
+        // before the replaced gate bank and the macro outside the instrument.
+        let dsp = header + prefix;
+        let layout = super::super::live_mixer::Layout::new(
             site_count,
             header,
-            master_post.map(|position| header + position),
-            header + output_start,
+            master_post.map(|position| dsp + position),
+            dsp + output_start,
             header + body.len(),
-            routing_layout.map(|positions| positions.offset(header)),
-        ));
+            routing_layout.map(|positions| positions.offset(dsp)),
+        );
+        o.live_mixer = Some(if stereo {
+            layout.offset(pan::MACRO.len())
+        } else {
+            layout
+        });
     }
     if stereo {
         o.mixer_body.insert_str(0, pan::MACRO);
