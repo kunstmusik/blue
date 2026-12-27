@@ -1,5 +1,6 @@
 //! Managed input over a new parallel Send. Held pitches alone cannot distinguish
 //! a restart on a block boundary, so every attack also marks the right channel.
+mod duplicate;
 mod saved;
 use super::*;
 use blue_data::project::MixerTap;
@@ -168,17 +169,21 @@ fn powered_clips_keep_both_curves_through_parallel_send_history(cx: &mut TestApp
     exercise_shared_automation(cx, true);
 }
 
-fn exercise_shared_automation(cx: &mut TestAppContext, parallel_path: bool) {
-    use blue_data::project::AutomationEdit;
-
+fn automation_study() -> String {
     // The two instrument Tracks cannot own Mixer lanes. Start with an
     // empty SoundLayer and no preassigned automation or extra signal path.
-    let xml = routed_voices().replace(
+    routed_voices().replace(
         "</trackLayerGroup>",
         r#"</trackLayerGroup><soundObject type="blue.soundObject.PolyObject">
           <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration>
           <timeBehavior>2</timeBehavior><soundLayer name="Curves"/></soundObject>"#,
-    );
+    )
+}
+
+fn exercise_shared_automation(cx: &mut TestAppContext, parallel_path: bool) {
+    use blue_data::project::AutomationEdit;
+
+    let xml = automation_study();
     let (dir, _, input) = editable(&xml);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("shared-automation.pcm");

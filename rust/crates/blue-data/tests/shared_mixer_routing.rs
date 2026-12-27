@@ -642,6 +642,8 @@ mod source;
 mod track;
 
 mod route_curves {
+    mod duplicate;
+
     use super::*;
     use blue_data::project::{
         AutomationEdit, DynamicMixerKind, DynamicMixerTarget, LiveControlError,
