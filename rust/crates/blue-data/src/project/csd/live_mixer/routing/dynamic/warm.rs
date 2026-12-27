@@ -29,6 +29,14 @@ impl Placement {
         }
     }
 
+    pub(super) fn subchannel(strips: &Strips, slot: usize) -> Self {
+        Self {
+            strip: strips.strip_keys[slot],
+            tap: MixerTap::Pre,
+            before: 0,
+        }
+    }
+
     pub(super) fn physical(self, strips: &Bank) -> (usize, usize) {
         let slot = strips[&self.strip].slot;
         (usize::from(slot) * 2 + self.tap.slot(), self.before)
@@ -57,6 +65,10 @@ fn same_template(project: &BlueData, initial: &LiveMixerProcessor, effect: &Effe
 }
 
 impl Startup {
+    pub(super) fn saved_delay(&self) -> bool {
+        self.warm.is_some_and(|p| p.tap == MixerTap::Pre)
+    }
+
     /// Return the exact authorized entry so graph construction cannot treat
     /// an unrelated insert as a Send or silently omit it.
     pub(super) fn processor<'a>(
@@ -70,6 +82,35 @@ impl Startup {
         }
         let refusal = || error("Replay to change the retained Mixer processor or its writers.");
         let initial = &startup.strips.startup_rack.processors[0];
+        if self.saved_delay() {
+            // Unlike a movable Master Post rack, this processor must remain
+            // at the exact saved site even when its incoming Send moves away.
+            let slot = MixerChannelSlot::Submix(0);
+            let mixer = &project.mixer;
+            let [sub] = mixer.subs.as_slice() else {
+                return Err(refusal());
+            };
+            let [entry @ Entry::Effect(fx)] = sub.chains[MixerTap::Pre.slot()].as_slice() else {
+                return Err(refusal());
+            };
+            let [key] = doc.identities.mixer_entry_keys(slot, MixerTap::Pre) else {
+                return Err(refusal());
+            };
+            let placement = Placement {
+                strip: doc.identities.mixer_channel_key(slot),
+                tap: MixerTap::Pre,
+                before: 0,
+            };
+            if self.warm != Some(placement)
+                || !mixer.master.chains.iter().all(Vec::is_empty)
+                || doc.mixer_entry_id(*key) != initial.key
+                || !delay::independent_sources(project)
+                || LiveMixerDelay::qualify_shared(project, fx).as_ref() != initial.stateful.as_ref()
+            {
+                return Err(refusal());
+            }
+            return Ok(Some((placement, entry)));
+        }
         if initial.binding.is_some()
             && !self
                 .gain_channel

@@ -14,12 +14,12 @@ use crate::project::{
 pub use delay::LiveMixerDelay;
 pub use gain::LiveMixerGain;
 pub(in crate::project) use routing::Strips;
-pub(super) use routing::shared_writers;
 pub use routing::{
     AutomatedLauncherBinding, DynamicMixerKind, DynamicMixerTarget, LiveMixerRouteSend,
     LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
     LiveMixerRoutingOwners, LiveMixerRoutingStartup, PreparedAutomatedLauncher,
 };
+pub(super) use routing::{shared_delay_writers, shared_writers};
 use std::{fmt::Write, sync::Arc};
 
 /// Opaque identity for comparing private gain projections on one pass.
@@ -125,6 +125,7 @@ impl EnginePlan {
             && validate_stock(self).is_ok()
             && self.playback.panner_bindings.is_none()
             && !launcher.requires_send_automation()
+            && !doc.project().is_some_and(|p| shared_delay_layout(&p.mixer))
             && launcher.matches_document(doc)
             && launcher.matches_launcher_catalog()
             && launcher
@@ -717,6 +718,40 @@ impl ProjectDocument {
     }
 }
 
+// A separate shared companion retains exactly one Subchannel Pre processor.
+// Here we only qualify positions. Admission also authenticates the effect
+// definition, actual generated UDO, bus, and persistent owner.
+pub(super) fn shared_delay_layout(mixer: &Mixer) -> bool {
+    let [sub] = mixer.subs.as_slice() else {
+        return false;
+    };
+    if !(1..=2).contains(&mixer.sources.len())
+        || !mixer.enabled
+        || mixer.panning
+        || mixer
+            .channels()
+            .any(|(_, ch)| ch.output != "Master" || ch.automation.iter().any(|p| p.enabled))
+        || !mixer.master.chains.iter().all(Vec::is_empty)
+        || !matches!(
+            sub.chains[MixerTap::Pre.slot()].as_slice(),
+            [Entry::Effect(_)]
+        )
+        || !sub.chains[MixerTap::Post.slot()].is_empty()
+        || mixer
+            .sources
+            .iter()
+            .any(|s| !s.chains[MixerTap::Pre.slot()].is_empty())
+    {
+        return false;
+    }
+    let mut post = mixer
+        .sources
+        .iter()
+        .flat_map(|s| &s.chains[MixerTap::Post.slot()]);
+    matches!(post.next(), Some(Entry::Send(send)) if send.enabled && !send.automation.enabled && send.target == sub.name)
+        && post.next().is_none()
+}
+
 // Each shared source may start with one manual Send per tap.
 // Every Subchannel must be empty and addressed by at least one Send.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
@@ -968,7 +1003,7 @@ fn initial_owners(
 fn emit_bank(
     out: &mut String,
     sites: usize,
-    post_site: usize,
+    processor_site: usize,
     initial: &LiveMixerCandidate,
     routing: Option<&LiveMixerRoutingGraph>,
 ) {
@@ -977,7 +1012,7 @@ fn emit_bank(
     );
     for site in 0..sites {
         out.push_str(";@blue-live-mixer-site");
-        if site == post_site {
+        if site == processor_site {
             for (slot, _) in initial_owners(initial) {
                 write!(out, " {slot}").unwrap();
             }

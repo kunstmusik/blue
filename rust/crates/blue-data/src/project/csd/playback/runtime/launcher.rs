@@ -1898,6 +1898,11 @@ impl ProjectDocument {
             grid,
             compiled_graph: Some(compiled_graph),
         };
+        // Binding the plan filled in private effect entry keys on a clone.
+        // Seal the score against that same catalog, including its identities.
+        if super::super::super::live_mixer::shared_delay_writers(data) {
+            score.startup.mixer_gate_bindings = plan.playback.mixer_gate_bindings.clone();
+        }
         if plan.stock_mixer_source.is_some()
             && let Some(stamp) = score.mixer_stamp(&plan)
             && let Some(gates) = &plan.playback.mixer_gate_bindings

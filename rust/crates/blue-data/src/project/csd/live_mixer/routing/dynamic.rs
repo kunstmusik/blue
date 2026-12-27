@@ -86,18 +86,31 @@ impl Startup {
             .filter(|(_, ch)| targets.contains(&ch.name))
             .map(|(i, ch)| (strips.strip_keys[mixer.sources.len() + i], ch.name.clone()))
             .collect();
+        let bindings = bindings(doc, mixer, strips, graph)?;
+        let delay = super::super::shared_delay_layout(mixer);
+        if delay
+            && !matches!(bindings.as_slice(), [b] if b.kind == DynamicMixerKind::Send && !b.automated)
+        {
+            return Err(error(
+                "Shared delay routing needs one unambiguous manual Send.",
+            ));
+        }
         Ok(Self {
             cold,
             gain_channel: plan.guarded_gain.as_ref().map(|gain| gain.channel.clone()),
             panning: mixer.panning,
-            warm: warm::eligible(mixer, &strips.startup_rack)
-                .then(|| warm::Placement::startup(strips)),
+            warm: if delay {
+                Some(warm::Placement::subchannel(strips, mixer.sources.len()))
+            } else {
+                warm::eligible(mixer, &strips.startup_rack)
+                    .then(|| warm::Placement::startup(strips))
+            },
             graph: graph.clone(),
             switches: switches(mixer),
             revision: doc.revision,
             pinned,
             route_keys: doc.dynamic_route_keys(),
-            bindings: bindings(doc, mixer, strips, graph)?,
+            bindings,
         })
     }
 
@@ -365,6 +378,24 @@ impl Startup {
         )?;
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
+        let bindings = bindings(doc, mixer, strips, &graph)?;
+        // This pass owns exactly the saved strip and tap keys. Only the
+        // existing Post Send may change destination (Subchannel or Master).
+        if self.saved_delay()
+            && (keys.strips != strips.strip_keys
+                || keys.sends != strips.send_keys
+                || graph.chains != self.graph.chains
+                || graph
+                    .strips
+                    .iter()
+                    .zip(&self.graph.strips)
+                    .any(|(a, b)| a.output != b.output)
+                || !automated_strips.is_empty()
+                || !matches!(bindings.as_slice(), [b] if !b.automated && b.parameter_id == self.bindings[0].parameter_id
+                    && b.owner == self.bindings[0].owner && b.kind == DynamicMixerKind::Send))
+        {
+            return Err(error("Replay to change the saved delay routing layout."));
+        }
         if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
             || keys.strips[..sources] != strips.strip_keys[..sources]
             || keys.strips.last() != strips.strip_keys.last()
@@ -407,7 +438,7 @@ impl Startup {
                 warm: processor.map(|(placement, _)| placement).or(self.warm),
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
-                bindings: bindings(doc, mixer, strips, &graph)?,
+                bindings,
                 fresh_returns: mixer
                     .channels()
                     .filter(|(slot, _)| matches!(slot, MixerChannelSlot::Submix(_)))
@@ -758,7 +789,16 @@ impl LiveMixerRoutingStartup {
             || doc.document != self.strips.document
             || doc.revision < profile.revision
             || self.assignment_layout_changed(doc)
-            || !super::super::shared_layout(mixer, self.required_send.as_deref())
+            || if profile.saved_delay() {
+                !super::super::shared_delay_layout(mixer)
+                    || !matches!(
+                        profile.processor(self, doc, project),
+                        Ok(Some((_, Entry::Effect(fx))))
+                            if fx.enabled == self.strips.startup_rack.processors[0].enabled
+                    )
+            } else {
+                !super::super::shared_layout(mixer, self.required_send.as_deref())
+            }
         {
             return false;
         }

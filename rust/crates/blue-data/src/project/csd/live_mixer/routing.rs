@@ -1208,8 +1208,20 @@ pub struct LiveMixerRouteStrip {
 }
 
 pub(in crate::project::csd) fn shared_writers(project: &crate::project::BlueData) -> bool {
-    shared_manual_layout(&project.mixer)
-        && shared_source_owners(project).is_some()
+    shared_manual_layout(&project.mixer) && shared_inputs(project)
+}
+
+pub(in crate::project::csd) fn shared_delay_writers(project: &crate::project::BlueData) -> bool {
+    super::shared_delay_layout(&project.mixer)
+        && !project
+            .score
+            .track_instruments()
+            .any(|(_, voice)| voice.enabled())
+        && shared_inputs(project)
+}
+
+fn shared_inputs(project: &crate::project::BlueData) -> bool {
+    shared_source_owners(project).is_some()
         && project.assignment.iter().all(|assignment| {
             assignment.enabled
                 && shared_source(&assignment.instrument.text)
@@ -1218,6 +1230,12 @@ pub(in crate::project::csd) fn shared_writers(project: &crate::project::BlueData
         && project.score.track_instruments().all(|(_, voice)| {
             !voice.enabled() || (shared_source(&voice.text) && voice.always_on.trim().is_empty())
         })
+}
+
+enum SharedProfile {
+    Manual,
+    Cold,
+    Delay,
 }
 
 // Only a direct stereo writer to its assignment strip is a dry ingress.
@@ -1289,7 +1307,7 @@ impl ProjectDocument {
         score: &crate::project::PreparedClipScore,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.shared_routing(score, plan, false)
+        self.shared_routing(score, plan, SharedProfile::Manual)
     }
 
     /// Opt in to new processor tokens on the same processor-free launcher.
@@ -1299,24 +1317,45 @@ impl ProjectDocument {
         score: &crate::project::PreparedClipScore,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
-        self.shared_routing(score, plan, true)
+        self.shared_routing(score, plan, SharedProfile::Cold)
+    }
+
+    /// Opt into the saved stereo delay at its original Subchannel Pre site.
+    /// Stock playback remains available until the host admits this companion.
+    pub fn prepare_shared_delay_mixer_routing(
+        &self,
+        score: &crate::project::PreparedClipScore,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        self.shared_routing(score, plan, SharedProfile::Delay)
     }
 
     fn shared_routing(
         &self,
         score: &crate::project::PreparedClipScore,
         plan: &EnginePlan,
-        cold: bool,
+        profile: SharedProfile,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let data = self.compilable()?;
+        let delay = matches!(profile, SharedProfile::Delay);
+        let qualified = if delay {
+            shared_delay_writers(data)
+        } else {
+            shared_writers(data)
+        };
         if plan.requires_send_automation()
             || !score.matches_launcher(plan)
-            || !shared_writers(data)
+            || !qualified
             || plan
                 .controls
                 .iter()
                 .any(|control| control.manual_locked || control.automation.is_some())
         {
+            if delay {
+                return Err(error(
+                    "Shared delay routing needs the original manual launcher and one Post Send to a Subchannel with a Pre delay.",
+                ));
+            }
             return Err(error(
                 "Shared routing requires the original stereo launcher with manual controls and at most one source Send per tap to empty Subchannels.",
             ));
@@ -1325,7 +1364,42 @@ impl ProjectDocument {
             .and_then(|layout| layout.bind(self))
             .filter(|sources| sources.matches_launcher(score))
             .ok_or_else(|| error("Shared routing lost its compiled source binding."))?;
-        self.prepare_routing(plan, true, cold, Some(sources))
+        self.prepare_routing(
+            plan,
+            true,
+            matches!(profile, SharedProfile::Cold),
+            Some(sources),
+        )
+    }
+
+    fn saved_delay_rack(
+        &self,
+        project: &crate::project::BlueData,
+        entry: &Entry,
+    ) -> Result<LiveMixerCandidate, CompileError> {
+        let refusal = || {
+            error("Shared routing requires one enabled independent stereo delay on Subchannel Pre.")
+        };
+        let Entry::Effect(fx) = entry else {
+            return Err(refusal());
+        };
+        let [key] = self
+            .identities
+            .mixer_entry_keys(MixerChannelSlot::Submix(0), MixerTap::Pre)
+        else {
+            return Err(refusal());
+        };
+        if !fx.enabled || !super::delay::independent_sources(project) {
+            return Err(refusal());
+        }
+        let delay = super::LiveMixerDelay::qualify_shared(project, fx).ok_or_else(refusal)?;
+        Ok(LiveMixerCandidate::from(vec![super::LiveMixerProcessor {
+            key: self.mixer_entry_id(*key),
+            stateful: Some(delay),
+            enabled: true,
+            lanes: super::LiveMixerGain::lanes(),
+            binding: None,
+        }]))
     }
 
     fn prepare_routing(
@@ -1355,15 +1429,20 @@ impl ProjectDocument {
             ));
         }
         validate_send_profile(self, mixer)?;
+        let (initial, effect) = if shared && super::shared_delay_layout(mixer) {
+            let entry = &mixer.subs[0].chains[MixerTap::Pre.slot()][0];
+            (self.saved_delay_rack(project, entry)?, Some(entry))
+        } else {
+            (self.startup_post_chain(project)?, None)
+        };
         let graph = project_graph(
             mixer,
             true,
             dynamic,
-            &[],
+            effect.as_slice(),
             &[],
             shared_sources.as_ref().and_then(SharedSources::track_slot),
         )?;
-        let initial = self.startup_post_chain(project)?;
         if cold && !initial.processors.is_empty() {
             return Err(error("Cold routing requires an empty startup rack."));
         }
@@ -1984,12 +2063,13 @@ fn startup_csd(
 ) -> Option<String> {
     let stock = &plan.playback.csd_text;
     let positions = layout.routing.as_ref()?;
+    let saved_delay = dynamic && super::shared_delay_layout(mixer);
     let processors = if cold {
         if !dynamic || !initial.processors.is_empty() {
             return None;
         }
         TapProcessors::Cold
-    } else if dynamic && dynamic::warm::eligible(mixer, initial) {
+    } else if saved_delay || dynamic && dynamic::warm::eligible(mixer, initial) {
         let processor = &initial.processors[0];
         TapProcessors::Warm(match &processor.binding {
             Some(binding) => Some(binding.channel(plan, &processor.key)?),
@@ -2009,7 +2089,11 @@ fn startup_csd(
     emit_bank(
         &mut output,
         layout.site_count,
-        post_site,
+        if saved_delay {
+            mixer.sources.len() * 2
+        } else {
+            post_site
+        },
         initial,
         Some(graph),
     );
@@ -2046,7 +2130,12 @@ fn startup_csd(
         super::emit_cold_opcode(&mut output);
     }
     output.push_str(header);
-    initial.emit_bind(&mut output, plan, false)?;
+    if saved_delay {
+        let bus = format!("ga_bluesub_{}", bus_alias(&mixer.subs[0].name));
+        initial.emit_subchannel_bind(&mut output, plan, mixer.sources.len(), &bus)?;
+    } else {
+        initial.emit_bind(&mut output, plan, false)?;
+    }
     output.push_str(stock.get(bind..positions.gate_start)?);
     output.push_str(
         "kBlueRouteChanged blueMixerRouteBegin\n\

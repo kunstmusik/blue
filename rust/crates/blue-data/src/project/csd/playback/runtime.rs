@@ -412,7 +412,10 @@ impl BlueData {
             && arrangement.iter().len() == self.mixer.sources.len()
             && match arrangement.iter().as_slice() {
                 [writer] if writer.track.is_none() => true,
-                [_] | [_, _] => super::super::live_mixer::shared_writers(self),
+                [_] | [_, _] => {
+                    super::super::live_mixer::shared_writers(self)
+                        || super::super::live_mixer::shared_delay_writers(self)
+                }
                 _ => false,
             }
         {

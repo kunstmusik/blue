@@ -1,7 +1,7 @@
 use super::*;
 use blue_data::project::ArrangementEdit;
 
-fn reversed() -> String {
+pub(super) fn reversed() -> String {
     score_and_clips().replace("</arrangement>", r#"
     <instrumentAssignment arrangementId="7" isEnabled="true">
       <instrument type="blue.orchestra.GenericInstrument" enabled="true">

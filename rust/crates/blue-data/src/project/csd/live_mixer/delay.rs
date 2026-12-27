@@ -1,5 +1,5 @@
 //! A delay starts in one local Opcode or enters later as a private Instr.
-//! Both own their feedback memory until the engine retires that token.
+//! Both own their delay memory until the engine retires that token.
 use super::{BIND, BlueData, Effect, EnginePlan, Entry, LiveMixerCandidate};
 use crate::project::instrument::GENERIC;
 use std::fmt::Write;
@@ -166,14 +166,21 @@ pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &st
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveMixerDelay {
-    taps: [Tap; 2],
+    taps: DelayTaps,
     sample_rate: u32,
     block_size: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+enum DelayTaps {
+    // Equal numeric coefficients do not imply interchangeable processors.
+    CrossFeedback([Tap; 2]),
+    Independent([Tap; 2]),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct Tap {
-    feedback: f64,
+    gain: f64,
     seconds: f64,
 }
 
@@ -196,7 +203,20 @@ impl LiveMixerDelay {
     /// Rebuild this closed form from numeric fields. Both feedback reads
     /// consume the previous block before either return lane is overwritten.
     pub(super) fn emit_cold(&self, out: &mut String) {
-        let [left, right] = &self.taps;
+        let [left, right] = match &self.taps {
+            DelayTaps::CrossFeedback(pair) => pair,
+            DelayTaps::Independent(pair) => {
+                for (lane, tap) in (1..=2).zip(pair) {
+                    writeln!(
+                        out,
+                        "gaBlueMixerColdOut{lane} delay gaBlueMixerColdIn{lane} * {}, {}",
+                        tap.gain, tap.seconds
+                    )
+                    .unwrap();
+                }
+                return;
+            }
+        };
         writeln!(
             out,
             "aLeft init 0\n\
@@ -207,14 +227,12 @@ impl LiveMixerDelay {
              aRight = aTapR\n\
              gaBlueMixerColdOut1 = gaBlueMixerColdIn1 + aLeft\n\
              gaBlueMixerColdOut2 = gaBlueMixerColdIn2 + aRight",
-            left.feedback, left.seconds, right.feedback, right.seconds
+            left.gain, left.seconds, right.gain, right.seconds
         )
         .unwrap();
     }
 
-    /// A dry path plus independent delayed taps. Both feedback reads must
-    /// precede both writes, so each reads the preceding control block.
-    pub(in crate::project) fn qualify(project: &BlueData, fx: &Effect) -> Option<Self> {
+    fn stereo(project: &BlueData, fx: &Effect) -> Option<(u32, u32)> {
         if !fx.modern
             || fx.inputs != 2
             || fx.outputs != 2
@@ -227,6 +245,34 @@ impl LiveMixerDelay {
         {
             return None;
         }
+        let rate = project.properties.sample_rate.trim().parse().ok()?;
+        let block = project.properties.ksmps.trim().parse().ok()?;
+        (block > 0 && rate > 0).then_some((rate, block))
+    }
+
+    /// The two-channel insert from the shared routing comparison. Only
+    /// explicit numeric gain and time literals at the original UDO qualify.
+    pub(super) fn qualify_shared(project: &BlueData, fx: &Effect) -> Option<Self> {
+        let (sample_rate, block_size) = Self::stereo(project, fx)?;
+        let mut lines = fx.code.lines().map(str::trim).filter(|s| !s.is_empty());
+        let taps = [
+            Tap::independent(lines.next()?, "aout1", "ain1")?,
+            Tap::independent(lines.next()?, "aout2", "ain2")?,
+        ];
+        if lines.next().is_some() || !valid_times(&taps, sample_rate, block_size) {
+            return None;
+        }
+        Some(Self {
+            taps: DelayTaps::Independent(taps),
+            sample_rate,
+            block_size,
+        })
+    }
+
+    /// A dry path plus cross-feedback taps. Both feedback reads must
+    /// precede both writes, so each reads the preceding control block.
+    pub(in crate::project) fn qualify(project: &BlueData, fx: &Effect) -> Option<Self> {
+        let (sample_rate, block_size) = Self::stereo(project, fx)?;
         let mut lines = fx.code.lines().map(str::trim).filter(|s| !s.is_empty());
         for var in ["aLeft", "aRight"] {
             if !lines
@@ -253,25 +299,45 @@ impl LiveMixerDelay {
                 return None;
             }
         }
-        let sample_rate = project.properties.sample_rate.trim().parse().ok()?;
-        let block_size = project.properties.ksmps.trim().parse().ok()?;
-        if lines.next().is_some()
-            || block_size == 0
-            || taps
-                .iter()
-                .any(|tap| tap.seconds * f64::from(sample_rate) < f64::from(block_size))
-        {
+        if lines.next().is_some() || !valid_times(&taps, sample_rate, block_size) {
             return None;
         }
         Some(Self {
-            taps,
+            taps: DelayTaps::CrossFeedback(taps),
             sample_rate,
             block_size,
         })
     }
 }
 
+fn valid_times(taps: &[Tap; 2], rate: u32, block: u32) -> bool {
+    taps.iter()
+        .all(|tap| tap.seconds * f64::from(rate) >= f64::from(block))
+}
+
+fn decimal(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
 impl Tap {
+    fn independent(line: &str, output: &str, input: &str) -> Option<Self> {
+        let (signal, seconds) = line.split_once(',')?;
+        let (source, literal) = signal.split_once('*')?;
+        if !source.split_ascii_whitespace().eq([output, "delay", input]) {
+            return None;
+        }
+        let gain = match literal.trim().strip_prefix('-') {
+            Some(value) => -decimal(value)?,
+            None => decimal(literal)?,
+        };
+        let seconds = decimal(seconds)?;
+        (gain.abs() <= 1.0 && seconds > 0.0 && seconds <= 1.0).then_some(Self { gain, seconds })
+    }
+
     fn parse(line: &str, tap: &str, input: &str, return_lane: &str) -> Option<Self> {
         let (signal, seconds) = line.split_once(',')?;
         let (sum, feedback) = signal.split_once('*')?;
@@ -283,17 +349,12 @@ impl Tap {
         }
         // Plain positive decimal constants only. Bound storage to one second
         // per lane and keep the feedback loop strictly below unity.
-        let decimal = |s: &str| {
-            let s = s.trim();
-            if !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-                return None;
-            }
-            s.parse::<f64>().ok()
-        };
         let feedback = decimal(feedback)?;
         let seconds = decimal(seconds)?;
-        (feedback > 0.0 && feedback < 1.0 && seconds > 0.0 && seconds <= 1.0)
-            .then_some(Self { feedback, seconds })
+        (feedback > 0.0 && feedback < 1.0 && seconds > 0.0 && seconds <= 1.0).then_some(Self {
+            gain: feedback,
+            seconds,
+        })
     }
 }
 
@@ -350,9 +411,47 @@ impl LiveMixerCandidate {
         if plan.stock_mixer_source != plan.playback.mixer_source_version() {
             return None;
         }
-        let [start, end] = layout.master_post;
-        let post = plan.playback.csd_text.get(start..end)?;
-        let first = usize::from(has_pre);
+        self.emit_verified_bind(
+            out,
+            plan,
+            layout.master_post,
+            "ga_bluesub_Master",
+            usize::from(has_pre),
+        )
+    }
+
+    pub(super) fn emit_subchannel_bind(
+        &self,
+        out: &mut String,
+        plan: &EnginePlan,
+        slot: usize,
+        bus: &str,
+    ) -> Option<()> {
+        let [processor] = self.processors.as_slice() else {
+            return None;
+        };
+        if !processor.enabled
+            || !matches!(processor.stateful.as_ref()?.taps, DelayTaps::Independent(_))
+            || plan.stock_mixer_source != plan.playback.mixer_source_version()
+        {
+            return None;
+        }
+        let strips = &plan.playback.live_mixer.as_ref()?.routing.as_ref()?.strips;
+        let position = strips.iter().find(|strip| strip.slot == slot)?;
+        let [start, end, ..] = position.dsp;
+        out.push_str(BIND);
+        self.emit_verified_bind(out, plan, [start, end], bus, 0)
+    }
+
+    fn emit_verified_bind(
+        &self,
+        out: &mut String,
+        plan: &EnginePlan,
+        [start, end]: [usize; 2],
+        bus: &str,
+        first: usize,
+    ) -> Option<()> {
+        let calls = plan.playback.csd_text.get(start..end)?;
         out.push_str(
             "igoto BlueWarmInit\nkgoto BlueWarmReady\nBlueWarmInit:\naBlueWarmZero init 0\n",
         );
@@ -361,10 +460,8 @@ impl LiveMixerCandidate {
                 continue;
             }
             let id = first + slot;
-            let call = format!(
-                "aBlueWet{id}_0, aBlueWet{id}_1 = blueEffect{id}(ga_bluesub_Master_0, ga_bluesub_Master_1)"
-            );
-            if !post.lines().any(|line| line == call) {
+            let call = format!("aBlueWet{id}_0, aBlueWet{id}_1 = blueEffect{id}({bus}_0, {bus}_1)");
+            if calls.lines().filter(|line| *line == call).count() != 1 {
                 return None;
             }
             writeln!(
