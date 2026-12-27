@@ -88,6 +88,21 @@ impl Switch {
     }
 }
 
+/// Qualification of this projection. The host owns the independent audio receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DynamicRoutes {
+    None,
+    /// An automated Send prevents publication, but unrelated previews remain valid.
+    PreviewOnly,
+    Publishable,
+}
+
+impl DynamicRoutes {
+    fn previews(self) -> bool {
+        matches!(self, Self::Publishable | Self::PreviewOnly)
+    }
+}
+
 /// Small authored projection for a live candidate revision. No document,
 /// score, host request or script is retained or evaluated.
 #[derive(Clone, Debug)]
@@ -111,7 +126,7 @@ pub struct EngineLiveState {
     // Only position has a native writer. Width, left and right are
     // stored for inactive modes on this qualified Balance owner.
     routed_pans: HashMap<String, [String; 4]>,
-    dynamic_routes: bool,
+    dynamic_routes: DynamicRoutes,
     guarded_gain: Option<Arc<super::GuardedGain>>,
     /// Only startup owners still on their compiled strip and tap may preview.
     previewable_sends: HashSet<String>,
@@ -410,7 +425,7 @@ impl EnginePlan {
             routed_sends: None,
             routed_levels: HashMap::new(),
             routed_pans: HashMap::new(),
-            dynamic_routes: false,
+            dynamic_routes: DynamicRoutes::None,
             guarded_gain: self.guarded_gain.clone(),
             previewable_sends: HashSet::new(),
         })
@@ -691,7 +706,7 @@ impl EngineLiveState {
     /// Validate the current author's side of a transient route gesture.
     /// The host must also match its own confirmed, pass-local handle.
     pub fn dynamic_preview(&self, owner: &str, parameter_id: &str, value: f64) -> bool {
-        if !self.dynamic_routes || !value.is_finite() || parameter_id.is_empty() {
+        if !self.dynamic_routes.previews() || !value.is_finite() || parameter_id.is_empty() {
             return false;
         }
         let level = self
@@ -857,8 +872,10 @@ impl EngineLiveState {
                 continue;
             }
             let value = current.manual.unwrap_or(current.fixed);
-            if old.manual.unwrap_or(old.fixed) == value
-                || after.routed_levels.get(&current.owner) == Some(&current.id)
+            if old.manual.unwrap_or(old.fixed) == value {
+                continue;
+            }
+            if after.routed_levels.get(&current.owner) == Some(&current.id)
                 || after
                     .routed_pans
                     .get(&current.owner)
@@ -868,6 +885,11 @@ impl EngineLiveState {
                     .as_ref()
                     .is_some_and(|sends| sends.contains(&current.owner))
             {
+                // Committed dynamic amounts travel with the full routing image.
+                // A restored preview does not mean that image was published.
+                if after.dynamic_routes == DynamicRoutes::PreviewOnly {
+                    deferred = Some(LiveControlError::Unsupported);
+                }
                 continue;
             }
             let mut expected = old.clone();
@@ -877,7 +899,7 @@ impl EngineLiveState {
             // the first actual write. Only a qualified dynamic projection
             // with the same compiled owner and writable channel may follow.
             if expected.mixer_channel != current.mixer_channel
-                && after.dynamic_routes
+                && after.dynamic_routes.previews()
                 && let Some(gain) = &after.guarded_gain
                 && gain.owner == current.owner
                 && after
@@ -969,7 +991,7 @@ impl EngineLiveState {
         self.previewable_sends.clone_from(&after.previewable_sends);
         // A deferred move can leave a valid numeric control on the wrong
         // tap. Only a fresh qualifying projection can re-enable preview.
-        self.dynamic_routes = false;
+        self.dynamic_routes = DynamicRoutes::None;
         self.switches.clone_from(&after.switches);
         self
     }
@@ -995,8 +1017,13 @@ impl EngineLiveState {
         levels: HashMap<String, String>,
         pans: HashMap<String, [String; 4]>,
         inserts: bool,
+        publishable: bool,
     ) -> Self {
-        self.dynamic_routes = true;
+        self.dynamic_routes = if publishable {
+            DynamicRoutes::Publishable
+        } else {
+            DynamicRoutes::PreviewOnly
+        };
         self.routed_levels = levels;
         self.routed_pans = pans;
         // The route projection validates every non-Master effect before

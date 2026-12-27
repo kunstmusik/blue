@@ -1324,5 +1324,6 @@ fn removing_a_strip_after_refusal_keeps_mute_and_releases_solo_exclusion() {
     }
 }
 
+mod dynamic_automation;
 mod dynamic_controls;
 mod fallback;

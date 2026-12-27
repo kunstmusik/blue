@@ -515,19 +515,26 @@ impl LiveMixerRoutingStartup {
             // the fixed projection here could park freshly created edges or
             // reject every control on a project without initial Subchannels.
             let candidate = profile.candidate(self, doc, project);
-            let qualified = candidate.is_ok();
-            if strict && !qualified {
+            if strict && candidate.is_err() {
                 return Err(LiveControlError::BindingChanged);
             }
             let mut state = plan.validate_controls(doc, Some(&self.startup_sends), true)?;
             if profile.panning {
                 plan.bind_ordinary_panners(&mut state);
             }
-            if !qualified {
+            let publishable = candidate.is_ok();
+            let inserts = match candidate {
+                Ok(c) => Some(!c.retain_effect() && !c.effect().processors.is_empty()),
+                Err(_) if plan.shared_mixer.is_none() => {
+                    profile.automated_controls(self, doc, project, &state)
+                }
+                Err(_) => None,
+            };
+            let Some(inserts) = inserts else {
                 // Unsupported topology cannot take ownership, but a rejected
                 // candidate must not stop the installed control writers.
                 return Ok(state.with_native_routes(self.send_owners.clone(), HashSet::new()));
-            }
+            };
             let mixer = &project.mixer;
             let sends = fixed_send_keys(doc, mixer)
                 .map(|key| doc.mixer_entry_id(key))
@@ -554,9 +561,7 @@ impl LiveMixerRoutingStartup {
                     })
                 })
                 .collect();
-            let inserts =
-                candidate.is_ok_and(|c| !c.retain_effect() && !c.effect().processors.is_empty());
-            return Ok(state.with_dynamic_routes(sends, levels, pans, inserts));
+            return Ok(state.with_dynamic_routes(sends, levels, pans, inserts, publishable));
         }
         let mut staged = self.strips.stage(doc)?;
         if strict {

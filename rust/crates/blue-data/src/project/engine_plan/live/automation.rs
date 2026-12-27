@@ -4,7 +4,7 @@ use super::super::{
     EngineAutomation, EngineControl, EngineCurve, EnginePlan, PassClock, project_automation,
 };
 use super::{EngineLiveState, EngineManualValue, LiveControlError};
-use crate::project::{AutomationParameter, PlaybackParameter};
+use crate::project::{AutomationParameter, DynamicMixerTarget, PlaybackParameter};
 use std::{collections::HashMap, sync::Arc};
 
 /// The wanted owner of one channel.
@@ -185,6 +185,111 @@ impl EngineLiveState {
             .filter(|(a, b)| !same_lane(a, b))
             .map(|(_, b)| b.id.clone())
             .collect())
+    }
+
+    /// Check the authored control without assigning it a compiled channel.
+    /// The routing owner separately proves it is a Send added to this pass.
+    fn send_parameter(&self, owner: &str, id: &str, amount: f64) -> Option<&AutomationParameter> {
+        self.parameters.iter().find(|p| {
+            p.owner == owner
+                && p.id == id
+                && !id.is_empty()
+                && p.kind == "mixer"
+                && p.live
+                && p.eligible
+                && p.policy == "continuous"
+                && (p.min, p.max) == (0., 1.)
+                && p.resolution == "-1"
+                && p.manual == Some(amount)
+                && self.automation.binding(p).is_none()
+        })
+    }
+
+    pub(in crate::project) fn can_automate_send(&self, owner: &str, id: &str, amount: f64) -> bool {
+        !self.automation.live_only
+            && self
+                .send_parameter(owner, id, amount)
+                .is_some_and(|p| p.enabled)
+    }
+
+    /// Project one changed Send on the original Score clock. The caller must
+    /// supply the confirmed target and verify the receipt again on delivery.
+    /// Resolution is continuous (-1). None hands back the confirmed amount.
+    pub fn dynamic_automation_to(
+        &self,
+        after: &Self,
+        target: &DynamicMixerTarget,
+    ) -> Result<Option<EngineAutomation>, LiveControlError> {
+        self.project_send_automation(after, target, false)
+    }
+
+    /// Reconcile an existing automation owner after an unrelated routing
+    /// refusal. The caller must match the confirmed or pending endpoint,
+    /// incarnation and tap against the current project before using this path.
+    /// The preceding projection may contain a rejected move observed by a gate.
+    pub fn retained_dynamic_automation_to(
+        &self,
+        after: &Self,
+        target: &DynamicMixerTarget,
+    ) -> Result<Option<EngineAutomation>, LiveControlError> {
+        self.project_send_automation(after, target, true)
+    }
+
+    fn project_send_automation(
+        &self,
+        after: &Self,
+        target: &DynamicMixerTarget,
+        retained: bool,
+    ) -> Result<Option<EngineAutomation>, LiveControlError> {
+        self.check_successor(after)?;
+        if !target.is_new_send() || !target.accepts(target.amount) {
+            return Err(LiveControlError::BindingChanged);
+        }
+        let lane = |state: &Self| {
+            state.dynamic_routes.previews()
+                && state
+                    .routed_sends
+                    .as_ref()
+                    .is_some_and(|sends| sends.contains(&target.owner))
+        };
+        if !lane(after) || (!retained && !lane(self)) {
+            return Err(LiveControlError::UnqualifiedAutomation);
+        }
+        let current = after
+            .send_parameter(&target.owner, &target.parameter_id, target.amount)
+            .ok_or(LiveControlError::BindingChanged)?;
+        let before = if retained {
+            // Only the previous lane identity and its authored points are
+            // reliable here. Never use this exception to assign a new lane.
+            self.parameters.iter().find(|p| {
+                p.enabled
+                    && p.kind == "mixer"
+                    && p.owner == target.owner
+                    && p.id == target.parameter_id
+                    && self.automation.binding(p).is_none()
+            })
+        } else {
+            self.send_parameter(&target.owner, &target.parameter_id, target.amount)
+                .filter(|p| {
+                    p.mixer_channel == current.mixer_channel
+                        && p.mixer_entry_index == current.mixer_entry_index
+                        && p.path == current.path
+                })
+        }
+        .ok_or(LiveControlError::BindingChanged)?;
+        if same_lane(before, current) || before.curve != current.curve {
+            return Err(LiveControlError::BindingChanged);
+        }
+        if !current.enabled {
+            return Ok(None);
+        }
+        let next = after.automation.project(current)?;
+        // A single point or a curve ending before the pass is still owned.
+        // The route protocol needs a definition even for a constant hold.
+        Ok(Some(next.definition.unwrap_or_else(|| EngineAutomation {
+            curve: EngineCurve::Linear,
+            points: vec![(0., next.value), (1., next.value)],
+        })))
     }
 
     /// Produce the wanted owners after a committed automation-only edit. The

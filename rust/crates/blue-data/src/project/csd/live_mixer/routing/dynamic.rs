@@ -16,7 +16,9 @@ pub(super) fn qualify(mixer: &Mixer, qualified: &[&Entry]) -> Result<(), Compile
             ch.automation.iter().any(|lane| lane.enabled)
                 || ch.chains.iter().flatten().any(|entry| match entry {
                     Entry::Send(send) => {
-                        slot == MixerChannelSlot::Master || send.automation.enabled
+                        slot == MixerChannelSlot::Master
+                            || send.automation.enabled
+                                && !qualified.iter().any(|item| std::ptr::eq(*item, entry))
                     }
                     Entry::Effect(effect) => {
                         // Only the retained writer can prove an automated
@@ -181,6 +183,48 @@ impl Startup {
         doc: &ProjectDocument,
         project: &BlueData,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        self.project(startup, doc, project, None)
+    }
+
+    /// Only installed controls may coexist with one automated new Send.
+    /// Discard the graph here: neither publication nor gates take this path.
+    pub(super) fn automated_controls(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+        project: &BlueData,
+        state: &EngineLiveState,
+    ) -> Option<bool> {
+        for (slot, channel) in project.mixer.channels() {
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                for (index, entry) in channel.chains[tap.slot()].iter().enumerate() {
+                    let Entry::Send(send) = entry else { continue };
+                    if !send.automation.enabled {
+                        continue;
+                    }
+                    let key = *doc.identities.mixer_entry_keys(slot, tap).get(index)?;
+                    let owner = doc.mixer_entry_id(key);
+                    if startup.owns_send(&owner)
+                        || !state.can_automate_send(&owner, &send.id, send.level)
+                    {
+                        return None;
+                    }
+                    // A second automated Send still fails qualify().
+                    let check = self.project(startup, doc, project, Some(entry)).ok()?;
+                    return Some(!check.retain_effect() && !check.effect().processors.is_empty());
+                }
+            }
+        }
+        None
+    }
+
+    fn project<'a>(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+        project: &'a BlueData,
+        automated_send: Option<&'a Entry>,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         let strips = &startup.strips;
         let mixer = &project.mixer;
         if doc.document != strips.document
@@ -204,7 +248,7 @@ impl Startup {
             ));
         }
         let processor = self.processor(startup, doc, project)?;
-        let (cold, qualified) = if self.cold {
+        let (cold, mut qualified) = if self.cold {
             let (image, entries) = cold::project(doc, project, strips)?;
             (Some(image), entries)
         } else {
@@ -213,6 +257,7 @@ impl Startup {
                 processor.into_iter().map(|(_, entry)| entry).collect(),
             )
         };
+        qualified.extend(automated_send);
         let graph = project_graph(mixer, true, true, &qualified)?;
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
@@ -359,6 +404,12 @@ pub struct DynamicMixerTarget {
 }
 
 impl DynamicMixerTarget {
+    pub(in crate::project) fn is_new_send(&self) -> bool {
+        self.kind == DynamicMixerKind::Send
+            && (SEND_OFFSET..SEND_OFFSET * 2).contains(&self.token)
+            && self.incarnation > SLOT_EPOCH
+    }
+
     /// Motion stays in the domain authorized on acquisition. The captured
     /// target is immutable until the gesture is cancelled or superseded.
     pub fn accepts(&self, value: f64) -> bool {
