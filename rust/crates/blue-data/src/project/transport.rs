@@ -591,6 +591,56 @@ mod tests {
     }
 
     #[test]
+    fn fixed_snap_distinguishes_moves_and_creation_even_when_guides_are_thinned() {
+        for (value, step) in [
+            ("HALF", 2.),
+            ("BEAT", 1.),
+            ("EIGHTH", 0.5),
+            ("SIXTEENTH", 0.25),
+            ("THIRTY_SECOND", 0.125),
+            ("SIXTY_FOURTH", 0.0625),
+            ("QUARTER_TRIPLET", 1. / 3.),
+            ("EIGHTH_TRIPLET", 1. / 6.),
+            ("SIXTEENTH_TRIPLET", 1. / 12.),
+            ("ONE_SECOND", 2.),
+            ("HUNDRED_MS", 0.2),
+            ("TEN_MS", 0.02),
+            ("ONE_MS", 0.002),
+            ("SAMPLE", 2. / 44100.),
+        ] {
+            let view = transport(
+                &format!(
+                    r#"<timeState><snapEnabled>true</snapEnabled><snapValue>{value}</snapValue></timeState>
+                    <timeContext><tempoMap><enabled>true</enabled>
+                    <tempoPoint beat="0" tempo="120" curve="CONSTANT"/>
+                    <tempoPoint beat="1" tempo="60" curve="CONSTANT"/>
+                    </tempoMap></timeContext>"#
+                ),
+                "",
+            );
+            // Clock steps except FRAME use the opening tempo, even beyond beat one.
+            let index = (3_f64 / step).ceil();
+            let raw = (index + 0.8) * step;
+            for scale in [10., 100., 3200.] {
+                let moved = view.snap_beat_at_scale(raw, scale);
+                let created = view.snap_creation_beat_at_scale(raw, scale);
+                assert!((moved - (index + 1.) * step).abs() < 1e-12, "{value}");
+                assert!((created - index * step).abs() < 1e-12, "{value}");
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_ties_advance_while_meter_ties_choose_the_earlier_candidate() {
+        let fixed = snap_transport("BEAT");
+        let auto = snap_transport("AUTO");
+        let bars = snap_transport("BAR");
+        assert_eq!(fixed.snap_beat_at_scale(0.5, 50.), 1.);
+        assert_eq!(auto.snap_beat_at_scale(0.5, 50.), 0.);
+        assert_eq!(bars.snap_beat_at_scale(1.5, 50.), 0.);
+    }
+
+    #[test]
     fn creation_snap_floors_fixed_grid_when_enabled() {
         let unsnapped = transport(
             "<timeState><snapEnabled>false</snapEnabled><snapValue>BEAT</snapValue></timeState>",

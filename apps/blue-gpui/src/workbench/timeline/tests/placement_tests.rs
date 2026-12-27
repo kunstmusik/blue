@@ -342,3 +342,42 @@ fn resize_can_extend_the_score_past_the_old_canvas_limit(cx: &mut TestAppContext
     });
     assert!((duration - 655.).abs() < 0.01, "duration {duration}");
 }
+
+#[gpui::test]
+fn triplet_drag_uses_release_modifiers_and_preserves_bypassed_starts(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<score>",
+        "<score><timeState><snapEnabled>true</snapEnabled><snapValue>QUARTER_TRIPLET</snapValue></timeState>",
+        1,
+    );
+    let (_dir, _, project, mut view) = setup(cx, &xml);
+    let start = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .score_timeline()[0]
+            .layers[0]
+            .objects[0]
+            .start_beat
+    };
+    let plain = Modifiers::default();
+    let before = block(&mut view);
+    let at = drag(&mut view, before.center(), 60., plain);
+    close_to(block(&mut view).left(), before.left() + px(200. / 3.));
+    assert_eq!(cx.read(start), 0.);
+    view.simulate_mouse_up(at, Left, SHIFT);
+    view.run_until_parked();
+    assert!((cx.read(start) - 0.6).abs() < 1e-6);
+
+    let from = block(&mut view).center();
+    let at = drag(&mut view, from, 31., plain);
+    view.simulate_mouse_up(at, Left, plain);
+    view.run_until_parked();
+    // Snap the absolute destination, keeping the first drag off the grid on undo.
+    assert_eq!(cx.read(start), 1.);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!((cx.read(start) - 0.6).abs() < 1e-6);
+}

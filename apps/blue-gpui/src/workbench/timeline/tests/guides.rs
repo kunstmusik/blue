@@ -177,3 +177,77 @@ fn fractional_app_zoom_keeps_a_guide_on_the_left_edge(cx: &mut TestAppContext) {
             .any(|line| line.left() == edge + px(130.))
     );
 }
+
+#[gpui::test]
+fn tempo_frame_insertion_uses_elapsed_time_across_a_tempo_change(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<score>",
+        r#"<score>
+        <timeState version="2"><snapEnabled>true</snapEnabled><snapValue>FRAME</snapValue>
+        <smpteFrameRate>29.97</smpteFrameRate></timeState>
+        <timeContext><tempoMap><enabled>true</enabled><visible>true</visible>
+        <tempoPoint beat="0" tempo="120" curve="CONSTANT"/>
+        <tempoPoint beat="2" tempo="60" curve="CONSTANT"/>
+        </tempoMap></timeContext>"#,
+        1,
+    );
+    let (_dir, _, project, mut view) = setup(cx, &xml);
+    let graph = view.debug_bounds("timeline-tempo-graph").unwrap();
+    // Beat 3.02 is 2.02 seconds, nearest to physical frame 61.
+    let at = point(graph.left() + px(302.), graph.center().y);
+    view.simulate_click(at, Modifiers::default());
+    view.run_until_parked();
+    let last = |cx: &gpui::App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .score_timing()
+            .unwrap()
+            .tempo_points
+            .last()
+            .unwrap()
+            .beat
+    };
+    let expected = 2. + (61. * 1001. / 30000. - 1.);
+    assert!((cx.read(last) - expected).abs() < 1e-8);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(last), 2.);
+    view.simulate_click(at, super::SHIFT);
+    view.run_until_parked();
+    assert!((cx.read(last) - 3.02).abs() < 1e-5);
+}
+
+#[gpui::test]
+fn auto_ruler_resets_at_seven_eight_and_ignores_app_magnification(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<score>",
+        r#"<score><timeState><snapEnabled>true</snapEnabled><snapValue>AUTO</snapValue>
+        <zoomIterations>-32</zoomIterations></timeState>
+        <timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>
+        <meter><numBeats>7</numBeats><beatLength>8</beatLength></meter>
+        </measureMeterPair></meterMap></timeContext>"#,
+        1,
+    );
+    let (_dir, _, project, mut view) = setup(cx, &xml);
+    // At 50 px/beat the grid restarts at 3.5. Beat 3.94 lands on 3.5,
+    // even when app zoom would take the physical scale over 60 px/beat.
+    let range = |cx: &gpui::App| project.read(cx).transport().unwrap().patch.range.start;
+    let at = super::ruler_point(&mut view, 197.);
+    view.simulate_click(at, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(range), 3.5);
+    for _ in 0..3 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+        view.run_until_parked();
+    }
+    let at = super::ruler_point(&mut view, 256.);
+    view.simulate_click(at, super::SHIFT);
+    view.run_until_parked();
+    assert!((cx.read(range) - 256. / 65.).abs() < 0.02);
+    view.simulate_click(at, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(cx.read(range), 3.5);
+}

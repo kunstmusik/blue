@@ -29,6 +29,20 @@ fn open_track_with_rows(
     Entity<ProjectEditor>,
     VisualTestContext,
 ) {
+    open_snapped_track(cx, extra_tracks, extra_groups, "BEAT")
+}
+
+fn open_snapped_track(
+    cx: &mut TestAppContext,
+    extra_tracks: &str,
+    extra_groups: &str,
+    snap: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
     let xml = test_support::TRACK_MEDIA
         .replace("</tracks>", &format!("{extra_tracks}</tracks>"))
         .replace("</score>", &format!("{extra_groups}</score>"))
@@ -36,7 +50,9 @@ fn open_track_with_rows(
         .replace("<renderStartTime>1.25</renderStartTime><renderEndTime>1.625</renderEndTime>", "")
         .replacen(
             "<score trackLayerMuteSoloMode=\"audio\">",
-            "<score trackLayerMuteSoloMode=\"audio\"><timeState><snapEnabled>true</snapEnabled><snapValue>BEAT</snapValue></timeState>",
+            &format!(
+                r#"<score trackLayerMuteSoloMode="audio"><timeState><snapEnabled>true</snapEnabled><snapValue>{snap}</snapValue></timeState>"#
+            ),
             1,
         );
     let dir = tempfile::tempdir().unwrap();
@@ -411,4 +427,25 @@ fn audio_clip_body_drag_between_tracks_previews_and_replays_without_retargeting(
         cx.read(|cx| project.read(cx).selected_track_clip().map(str::to_owned)),
         Some(key)
     );
+}
+
+#[gpui::test]
+fn sample_snap_moves_a_track_clip_on_the_project_clock(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = open_snapped_track(cx, "", "", "SAMPLE");
+    let original = cx.read(|cx| clip(&project, cx));
+    let before = bar(&mut view);
+    // At 100 px/beat the pointer lands at sample 75460.8. Nearest
+    // sample, floor and nearest millisecond all give different answers.
+    let modifiers = Modifiers::default();
+    let to = drag(&mut view, before.center(), 57.21, modifiers);
+    close_to(bar(&mut view).left(), before.left() + px(57.21));
+    assert_eq!(cx.read(|cx| clip(&project, cx)), original);
+    release(&mut view, to, modifiers);
+    let moved = cx.read(|cx| clip(&project, cx));
+    let start = moved.start_beat.unwrap();
+    assert!((start - 75461. / 48000.).abs() < 1e-10, "{start}");
+    assert_eq!(moved.key, original.key);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| clip(&project, cx)), original);
 }
