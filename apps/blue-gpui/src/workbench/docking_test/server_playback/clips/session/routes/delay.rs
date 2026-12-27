@@ -1,11 +1,12 @@
-//! A saved Pre delay on a Subchannel belongs to the stock launcher Mixer.
+//! The same independent delays, played by the stock Mixer and by the
+//! qualified shared routing companion, must match until the Send moves.
 use super::*;
 use crate::test_support::saved_shared_send;
 use blue_data::project::EffectEdit;
 
 const DELAY: &str = "aout1 delay ain1 * 0.125, 0.013\naout2 delay ain2 * -0.25, 0.019";
 
-fn saved_delay() -> String {
+fn saved_delay(routed: bool) -> String {
     // A single attack rises well above the settled right channel even during
     // bypass. Keep the two simultaneous markers within the capture range.
     let voices = routed_voices().replace("aAttack linseg 0.03", "aAttack linseg 0.5");
@@ -20,7 +21,13 @@ fn saved_delay() -> String {
             inputs: 2,
             outputs: 2,
             modern: true,
-            code: DELAY.into(),
+            // Reversing two independent statements preserves the sound
+            // but falls outside the exact retained-processor template.
+            code: if routed {
+                DELAY.into()
+            } else {
+                DELAY.lines().rev().collect::<Vec<_>>().join("\n")
+            },
             comments: String::new(),
         }],
     });
@@ -28,12 +35,19 @@ fn saved_delay() -> String {
     doc.project().unwrap().checked_save_xml().unwrap()
 }
 
+#[derive(Clone, Copy)]
+enum Output {
+    Delay,
+    Bypass,
+    Master,
+}
+
 fn measure(
     witness: &mut Witness<'_>,
     cx: &mut VisualTestContext,
     label: &str,
     amount: f64,
-    bypass: bool,
+    output: Output,
     deferred: bool,
 ) {
     let start = fs::metadata(witness.path).map_or(0, |m| m.len());
@@ -115,12 +129,12 @@ fn measure(
         let left = f64::from_le_bytes(f[..8].try_into().unwrap());
         for (sample, scale, lag, wet) in [(left, 1., 624, 0.125), (right(f), 0.5, 912, -0.25)] {
             let dry = source(frame);
-            let effect = if bypass {
-                dry
-            } else {
-                wet * source(frame - lag)
+            let sent = match output {
+                Output::Delay => gain * wet * source(frame - lag),
+                Output::Bypass => gain * dry,
+                Output::Master => dry,
             };
-            let expected = scale * gain * (dry + amount * gain * effect);
+            let expected = scale * gain * (dry + amount * sent);
             assert!(
                 (sample - expected).abs() < 0.0001,
                 "{label}, frame {frame}, delay {lag}: {sample} vs {expected}"
@@ -132,7 +146,19 @@ fn measure(
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestAppContext) {
-    let (dir, _, input) = editable(&saved_delay());
+    exercise_delay(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn saved_subchannel_delay_keeps_held_clips_through_master_retarget_and_undo(
+    cx: &mut TestAppContext,
+) {
+    exercise_delay(cx, true);
+}
+
+fn exercise_delay(cx: &mut TestAppContext, routed: bool) {
+    let (dir, _, input) = editable(&saved_delay(routed));
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("stock-delay.pcm");
     let player = capture(&shell, cx, &pcm);
@@ -153,7 +179,7 @@ fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestApp
                 .unwrap(),
         )
     });
-    let (send, effect, master, revision) = cx.update(|_, cx| {
+    let (send, effect, room, master, revision) = cx.update(|_, cx| {
         let doc = project.read(cx).history().unwrap().document();
         let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
         assert_eq!(room.pre[0].name, "Stereo delay");
@@ -162,6 +188,11 @@ fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestApp
         assert_eq!(send.destination.as_ref(), Some(&room.id));
         assert_eq!(send.amount, 0.375);
         let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert_eq!(
+            doc.prepare_shared_delay_mixer_routing(&score, &plan)
+                .is_ok(),
+            routed
+        );
         assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
         assert!(
             doc.prepare_shared_cold_mixer_routing(&score, &plan)
@@ -170,11 +201,12 @@ fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestApp
         (
             (entry.id.clone(), send.parameter_id.clone()),
             room.pre[0].id.clone(),
+            room.id,
             master.id,
             doc.revision(),
         )
     });
-    measure(&mut witness, cx, "saved", 0.375, false, false);
+    measure(&mut witness, cx, "saved", 0.375, Output::Delay, false);
     let values = |amount| vec![(send.0.clone(), send.1.clone(), amount)];
     let preview = cx.update(|_, cx| {
         let doc = project.read(cx).history().unwrap().document();
@@ -184,9 +216,9 @@ fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestApp
             .unwrap()
     });
     assert!(preview.update(values(0.875)));
-    measure(&mut witness, cx, "preview", 0.875, false, false);
+    measure(&mut witness, cx, "preview", 0.875, Output::Delay, false);
     drop(preview);
-    measure(&mut witness, cx, "cancel", 0.375, false, false);
+    measure(&mut witness, cx, "cancel", 0.375, Output::Delay, false);
     apply(&shell, cx, |doc| {
         assert_eq!(doc.revision(), revision);
         ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
@@ -195,30 +227,48 @@ fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestApp
         }))
         .into()
     });
-    measure(&mut witness, cx, "commit", 0.625, false, false);
+    measure(&mut witness, cx, "commit", 0.625, Output::Delay, false);
     apply(&shell, cx, |_| Command::Undo);
-    measure(&mut witness, cx, "undo", 0.375, false, false);
+    measure(&mut witness, cx, "undo", 0.375, Output::Delay, false);
     join(&shell, &player, cx);
     witness.begin_score(cx);
-    measure(&mut witness, cx, "join", 0.375, false, false);
+    measure(&mut witness, cx, "join", 0.375, Output::Delay, false);
     apply(&shell, cx, |doc| {
         ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetEntryEnabled {
-            target: effect,
+            target: effect.clone(),
             enabled: false,
         }))
         .into()
     });
-    measure(&mut witness, cx, "bypass", 0.375, true, false);
+    measure(&mut witness, cx, "bypass", 0.375, Output::Bypass, false);
     apply(&shell, cx, |_| Command::Undo);
-    measure(&mut witness, cx, "restore", 0.375, false, false);
+    measure(&mut witness, cx, "restore", 0.375, Output::Delay, false);
     apply(&shell, cx, |doc| {
         ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendDestination {
-            target: send.0,
+            target: send.0.clone(),
             destination: master.clone(),
         }))
         .into()
     });
-    measure(&mut witness, cx, "retarget deferred", 0.375, false, true);
+    if routed {
+        measure(
+            &mut witness,
+            cx,
+            "retarget Master",
+            0.375,
+            Output::Master,
+            false,
+        );
+    } else {
+        measure(
+            &mut witness,
+            cx,
+            "retarget deferred",
+            0.375,
+            Output::Delay,
+            true,
+        );
+    }
     cx.update(|_, cx| {
         let doc = project.read(cx).history().unwrap().document();
         let source = &doc.mixer_snapshot().channels[0];
@@ -227,6 +277,146 @@ fn saved_post_send_into_subchannel_delay_keeps_the_compiled_mix(cx: &mut TestApp
             Some(&master)
         );
     });
+    if routed {
+        apply(&shell, cx, |_| Command::Undo);
+        measure(
+            &mut witness,
+            cx,
+            "undo retarget",
+            0.375,
+            Output::Delay,
+            false,
+        );
+        cx.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            assert!(!history.dirty());
+            let strips = history.document().mixer_snapshot().channels;
+            assert_eq!(strips[1].id, room);
+            assert_eq!(strips[1].pre[0].id, effect);
+            let entry = &strips[0].post[0];
+            assert_eq!(entry.id, send.0);
+            let saved = entry.send.as_ref().unwrap();
+            assert_eq!(saved.parameter_id, send.1);
+            assert_eq!(saved.destination.as_ref(), Some(&room));
+        });
+        // Moving this linear delay across only its own static fader
+        // could sound identical. Master Post would process the dry path
+        // as well, so the captured mix must distinguish the two sites.
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::MoveEntryTo {
+                target: effect.clone(),
+                channel: master.clone(),
+                tap: MixerTap::Post,
+                index: 0,
+            }))
+            .into()
+        });
+        cx.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            assert!(history.dirty());
+            let strips = history.document().mixer_snapshot().channels;
+            assert!(strips[1].pre.is_empty());
+            assert_eq!(strips[2].id, master);
+            assert_eq!(strips[2].post[0].id, effect);
+        });
+        measure(
+            &mut witness,
+            cx,
+            "Master Post move deferred",
+            0.375,
+            Output::Delay,
+            true,
+        );
+        apply(&shell, cx, |_| Command::Undo);
+        measure(
+            &mut witness,
+            cx,
+            "undo deferred move",
+            0.375,
+            Output::Delay,
+            false,
+        );
+        cx.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            assert!(!history.dirty());
+            let strips = history.document().mixer_snapshot().channels;
+            assert_eq!(strips[1].pre[0].id, effect);
+            assert!(strips[2].post.is_empty());
+        });
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
+                target: send.0.clone(),
+                amount: 0.75,
+            }))
+            .into()
+        });
+        measure(
+            &mut witness,
+            cx,
+            "amount after deferred move",
+            0.75,
+            Output::Delay,
+            false,
+        );
+        apply(&shell, cx, |_| Command::Undo);
+        measure(
+            &mut witness,
+            cx,
+            "restore saved amount",
+            0.375,
+            Output::Delay,
+            false,
+        );
+        // The restored route must still address the same processor and fader.
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetEntryEnabled {
+                target: effect,
+                enabled: false,
+            }))
+            .into()
+        });
+        measure(
+            &mut witness,
+            cx,
+            "bypass after restoration",
+            0.375,
+            Output::Bypass,
+            false,
+        );
+        apply(&shell, cx, |_| Command::Undo);
+        measure(
+            &mut witness,
+            cx,
+            "restored processor",
+            0.375,
+            Output::Delay,
+            false,
+        );
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel {
+                target: room,
+                level: -12.,
+            }))
+            .into()
+        });
+        measure(
+            &mut witness,
+            cx,
+            "Subchannel fader",
+            0.375 * 10_f64.powf(-6. / 20.),
+            Output::Delay,
+            false,
+        );
+        apply(&shell, cx, |_| Command::Undo);
+        measure(
+            &mut witness,
+            cx,
+            "restored fader",
+            0.375,
+            Output::Delay,
+            false,
+        );
+    }
     click_transport(cx, "blue-audio");
     witness.await_retirement(cx, &lease);
 }

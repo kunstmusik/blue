@@ -1371,7 +1371,8 @@ uniquely named with its number. Linked strips can have custom names
 and appear in either order. You can also use one Track instrument on
 its own or alongside one Orchestra instrument. Keep its Mixer strip
 linked to the Track, even if its label is blank in a Track group.
-Route each strip to Master and leave panning and effects off.
+Route each strip to Master. Leave panning off. Start with empty effect
+chains for the following layouts.
 
 Each source can reopen with one manual Pre Send and one Post Send.
 Use up to two empty Subchannels, each receiving at least one of those
@@ -1397,6 +1398,19 @@ notes. This shared setup uses no audio bins or scripts. Blue installs the
 curve at the parked beat before it lets a Clip sound. For other automation
 layouts, use ordinary Score playback. Power may offer live input alone
 when the Score and Clips cannot share the engine.
+
+There’s also a Clips-first setup for a saved delay. Use one or two
+Orchestra sources, one enabled Post Send, and one Subchannel. Put a
+single enabled stereo delay in that Subchannel’s Pre chain. It must
+have two independent delay lines, left then right, each multiplying
+its own input by a constant before the delay. Keep each gain between
+−1 and 1 and each delay between a block and one second. Use manual
+controls and no extra effects, parameters or private opcodes.
+
+In that setup, you can switch the Send to Master and back while the
+delay finishes sounding. Bypass the delay separately. A delay outside
+that format can still run in the compiled Mixer, with route changes
+waiting for the next Play.
 
 Click the output under a strip to choose a
 Subchannel or Master. A warning marks an unresolved or ambiguous destination.

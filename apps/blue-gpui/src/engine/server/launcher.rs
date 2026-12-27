@@ -1782,9 +1782,10 @@ impl Startup {
                     hand_over: hand_over.clone(),
                 })
             } else if media.is_none() {
+                let clips_first = self.ordinary.is_none() && !self.for_play;
                 let routing = if let Some(request) = mixer_score {
                     Some(score_routing(&self.document, &request.plan, &score, &plan)?)
-                } else if self.ordinary.is_none() && !self.for_play {
+                } else if clips_first {
                     shared_routing(&self.document, &score, &plan)?
                 } else {
                     None
@@ -1794,6 +1795,17 @@ impl Startup {
                     shared_inserts(&self.document, &score, &plan)?
                 } else {
                     None
+                };
+                // A saved delay needs its exact retained site. It cannot
+                // replace a Score-first writer or serve as a cold insert.
+                let routing = match routing {
+                    None if clips_first => shared_layout(
+                        &self.document,
+                        &plan,
+                        self.document
+                            .prepare_shared_delay_mixer_routing(&score, &plan),
+                    )?,
+                    layout => layout,
                 };
                 Some(Controls {
                     inserts,
