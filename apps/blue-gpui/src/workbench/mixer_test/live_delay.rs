@@ -206,7 +206,7 @@ impl Performance {
         assert_eq!(status, "Finished", "{log}");
     }
 
-    pub(super) fn wait(&self, view: &mut VisualTestContext, revision: u32, step: u32) {
+    pub(super) fn wait(&self, view: &mut VisualTestContext, revision: u32, step: u32) -> usize {
         let receipt = format!("Live mixer revision {revision} · audible revision {step} at frame ");
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -218,10 +218,16 @@ impl Performance {
                     "waiting for {receipt}: {}",
                     p.messages()
                 );
-                p.messages().contains(&receipt)
+                p.messages().split_once(&receipt).map(|(_, rest)| {
+                    rest.split(|ch: char| !ch.is_ascii_digit())
+                        .next()
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap()
+                })
             });
-            if heard {
-                break;
+            if let Some(frame) = heard {
+                return frame;
             }
         }
     }

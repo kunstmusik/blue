@@ -149,6 +149,16 @@ fn exercise_insertions(cx: &mut TestAppContext, play: bool) {
 
 #[gpui::test]
 fn cold_delay_drops_from_a_disposable_library_into_master_post(cx: &mut TestAppContext) {
+    exercise_library_drop(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio and disposable library only"]
+fn cold_delay_library_drop_during_score_playback(cx: &mut TestAppContext) {
+    exercise_library_drop(cx, true);
+}
+
+fn exercise_library_drop(cx: &mut TestAppContext, play: bool) {
     let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &empty_study(), POST);
     let before = mixer(cx, &project);
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
@@ -169,6 +179,93 @@ fn cold_delay_drops_from_a_disposable_library_into_master_post(cx: &mut TestAppC
     view.run_until_parked();
     click(&mut view, format!("library-row-{}", root.id).leak());
     let row: &'static str = format!("library-row-{}", node.id).leak();
+    let path = dir.path().join("library-drop.pcm");
+    let base = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+    let playing = play.then(|| Performance::start(&shell, &mut view, &path));
+    let mut observed = Vec::new();
+    let mut check = |view: &mut VisualTestContext, step: u32, wet: bool| {
+        let revision = base + step;
+        assert_eq!(
+            cx.read(|cx| project.read(cx).history().unwrap().document().revision()),
+            revision
+        );
+        if let Some(performance) = &playing {
+            let frame = performance.wait(view, revision, step);
+            assert_eq!(frame % 64, 0);
+            // Keep the next gesture out of the first echo window.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                drive(view);
+                let ready = view.update(|_, cx| {
+                    let player = performance.player.read(cx);
+                    assert!(
+                        player.active()
+                            && player.runs_score(&performance.token)
+                            && Instant::now() < deadline,
+                        "{}",
+                        player.messages()
+                    );
+                    player
+                        .elapsed()
+                        .is_some_and(|t| t * 48_000. > (frame + 4800) as f64)
+                });
+                if ready {
+                    break;
+                }
+            }
+            observed.push((frame, wet));
+        }
+    };
+    drag_delay(&mut view, row);
+    check(&mut view, 1, true);
+    assert_history(cx, &project, true, Some(PASTE));
+    let after = mixer(cx, &project);
+    assert_eq!(after.channels[1].post.len(), 1);
+    let first = &after.channels[1].post[0];
+    assert_ne!(first.id, node.id);
+    cx.read(|cx| {
+        let rack = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .live_master_rack()
+            .unwrap();
+        assert!(rack.processors[0].stateful.is_some());
+    });
+    project_key(&mut view, "z");
+    check(&mut view, 2, false);
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+    project_key(&mut view, "shift-z");
+    check(&mut view, 3, true);
+    assert_eq!(mixer(cx, &project), after);
+    // Redo restores the original owner. A fresh drag after Undo must
+    // instead allocate a new one, even with identical library content.
+    project_key(&mut view, "z");
+    check(&mut view, 4, false);
+    assert_eq!(mixer(cx, &project), before);
+    drag_delay(&mut view, row);
+    check(&mut view, 5, true);
+    assert_history(cx, &project, true, Some(PASTE));
+    let copied = mixer(cx, &project);
+    assert_eq!(copied.channels[1].post.len(), 1);
+    let copy = &copied.channels[1].post[0];
+    assert_eq!(copy.name, first.name);
+    assert_ne!(copy.id, first.id);
+    assert_ne!(copy.id, node.id);
+    if let Some(performance) = playing {
+        performance.finish(&mut view, 6.1);
+        check_library_echo(&std::fs::read(path).unwrap(), &observed);
+    }
+    // Release the SQLite lease before deleting the disposable profile, even
+    // on platforms that cannot unlink an open database.
+    view.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    dir.close().unwrap();
+}
+
+fn drag_delay(view: &mut VisualTestContext, row: &'static str) {
     // Restoring the dock to show Libraries can put Post below its clip.
     // Scroll the actual Mixer first, then locate both ends of the drag.
     let viewport = view.debug_bounds("mixer-main").unwrap();
@@ -199,22 +296,41 @@ fn cold_delay_drops_from_a_disposable_library_into_master_post(cx: &mut TestAppC
     view.update(|_, cx| assert!(cx.has_active_drag()));
     view.simulate_mouse_up(to, MouseButton::Left, mods);
     view.run_until_parked();
-    assert_history(cx, &project, true, Some(PASTE));
-    let after = mixer(cx, &project);
-    assert_eq!(after.channels[1].post.len(), 1);
-    cx.read(|cx| {
-        let rack = project
-            .read(cx)
-            .history()
-            .unwrap()
-            .document()
-            .live_master_rack()
-            .unwrap();
-        assert!(rack.processors[0].stateful.is_some());
-    });
-    project_key(&mut view, "z");
-    assert_eq!(mixer(cx, &project), before);
-    assert_history(cx, &project, false, None);
-    project_key(&mut view, "shift-z");
-    assert_eq!(mixer(cx, &project), after);
+}
+
+// The dry pulses and phase witness repeat every 1024 frames. Compare
+// both lanes with the captured pre-edit period, after the 10 ms fade
+// and before the first cross-feedback can return.
+fn check_library_echo(pcm: &[u8], observed: &[(usize, bool)]) {
+    assert_eq!(&pcm[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(pcm[8..12].try_into().unwrap()), 48_000);
+    assert_eq!(u32::from_le_bytes(pcm[12..16].try_into().unwrap()), 2);
+    assert_eq!(observed.len(), 5);
+    let frames = pcm[16..].as_chunks::<16>().0;
+    let sample = |frame: usize, lane: usize| {
+        let at = lane * 8;
+        f64::from_le_bytes(frames[frame][at..at + 8].try_into().unwrap())
+    };
+    let mut previous = 0;
+    for &(frame, wet) in observed {
+        assert!(frame >= previous + 3840 && frame + 3840 < 4 * 48_000);
+        previous = frame;
+        for lane in 0..2 {
+            let dry = |n: usize| sample(1024 + n % 1024, lane);
+            assert!(dry(0) > 0.03);
+            for i in frame + 512..frame + 3840 {
+                let tap = if wet && i >= frame + 1920 {
+                    dry(i - 1920)
+                } else {
+                    0.
+                };
+                let actual = sample(i, lane);
+                let expected = dry(i) + tap;
+                assert!(
+                    (actual - expected).abs() < 1e-8,
+                    "adopted at {frame}, wet={wet}, lane {lane}, frame {i}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
 }
