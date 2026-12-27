@@ -1,6 +1,6 @@
 //! Grid views and reversible row and step edits for placed and Pattern row source PatternObjects.
 use super::{
-    Content,
+    Content, Object,
     generators::{PatternGrid, Row},
     nodes::ScoreNodeMut,
 };
@@ -223,6 +223,13 @@ impl ProjectDocument {
             .score
             .placed_object(path)
             .ok_or(EditError::MissingPatternGridTarget)?;
+        Self::direct_grid(target, object)
+    }
+
+    pub(in crate::project) fn direct_grid(
+        target: &str,
+        object: &Object,
+    ) -> Result<PatternGridProjection, EditError> {
         let Content::Pattern(grid) = &object.content else {
             return Err(EditError::UnsupportedPatternGridTarget);
         };
@@ -285,6 +292,16 @@ impl ProjectDocument {
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingPatternGridTarget);
         };
+        Self::swap_direct_grid(object, target, action, can_add)
+    }
+
+    pub(in crate::project) fn swap_direct_grid(
+        object: &mut Object,
+        target: &str,
+        action: &mut PatternGridAction,
+        can_add: bool,
+    ) -> Result<Option<ChangeKind>, EditError> {
+        use PatternGridEdit as Edit;
         let Content::Pattern(grid) = &mut object.content else {
             return Err(EditError::UnsupportedPatternGridTarget);
         };

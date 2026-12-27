@@ -690,6 +690,22 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Inspect a direct Blue Live PatternGrid without enabling or triggering it.
+    #[wasm_bindgen(js_name=blueLivePatternGrid)]
+    pub fn blue_live_pattern_grid(&self, slot: &str, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.blue_live_pattern_grid(
+            &serde_json::from_str(slot)?,
+            target,
+        )?)?)
+    }
+
+    #[wasm_bindgen(js_name=applyBlueLivePatternGrid)]
+    pub fn apply_blue_live_pattern_grid(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::BlueLivePatternGrid(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Inspect a direct Blue Live PianoRoll without enabling or triggering it.
     #[wasm_bindgen(js_name=blueLivePianoRoll)]
     pub fn blue_live_piano_roll(&self, slot: &str, target: &str) -> Result<String, JsError> {

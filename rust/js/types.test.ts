@@ -11,6 +11,7 @@ import {
   type AutomationRangePreview,
   type BlueLiveBatch,
   type BlueLivePatch,
+  type BlueLivePatternGridPatch,
   type BlueLivePianoRollPatch,
   type BlueX7Edit,
   type BsbEdit,
@@ -152,6 +153,25 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error Replacing an occupied Live cell requires its captured identity.
         edit: { kind: 'createSoundObject', slot, objectType: 'pianoRoll' },
       });
+      const liveGrid = project.blueLivePatternGrid(slot, 'cell');
+      const liveGridChange: BlueLivePatternGridPatch = {
+        document: live.document,
+        revision: live.revision,
+        slot,
+        target: liveGrid.id,
+        op: { type: 'setRowMute', row: 0, muted: true },
+      };
+      const changedGrid: boolean = project.applyBlueLivePatternGrid(liveGridChange);
+      void changedGrid;
+      // @ts-expect-error A Live grid needs its slot.
+      project.applyBlueLivePatternGrid({
+        document,
+        revision,
+        target: 'cell',
+        op: liveGridChange.op,
+      });
+      // @ts-expect-error A Live grid cannot edit a placement.
+      project.applyPatternGrid(liveGridChange);
       const liveRoll = project.blueLivePianoRoll(slot, 'cell');
       const liveRollChange: BlueLivePianoRollPatch = {
         document: live.document,

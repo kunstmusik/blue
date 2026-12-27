@@ -36,6 +36,12 @@ enum TextField {
     Dimension(Dimension),
 }
 
+enum PreparedDraft {
+    Unfinished,
+    Canonical,
+    Edit(PatternGridPatch),
+}
+
 struct FieldValue<'a> {
     value: &'a Rope,
     clean: &'a Rope,
@@ -275,8 +281,26 @@ impl PatternEditor {
     }
 
     pub(crate) fn prepare_draft(&self, cx: &App) -> Result<Option<PatternGridPatch>, String> {
+        Ok(match self.classify_draft(cx)? {
+            PreparedDraft::Edit(patch) => Some(patch),
+            PreparedDraft::Canonical | PreparedDraft::Unfinished => None,
+        })
+    }
+
+    /// Unlike ordinary blur, an explicit trigger must not discard invalid input.
+    pub(crate) fn trigger_will_edit(&self, cx: &App) -> Result<bool, String> {
+        match self.classify_draft(cx)? {
+            PreparedDraft::Edit(_) => Ok(true),
+            PreparedDraft::Canonical => Ok(false),
+            PreparedDraft::Unfinished => {
+                Err("Finish or cancel the Pattern field before triggering.".into())
+            }
+        }
+    }
+
+    fn classify_draft(&self, cx: &App) -> Result<PreparedDraft, String> {
         let Some(binding) = self.binding.as_deref() else {
-            return Ok(None);
+            return Ok(PreparedDraft::Unfinished);
         };
         let mut pending = self.fields(cx).into_iter().filter_map(|(field, value)| {
             value
@@ -284,7 +308,7 @@ impl PatternEditor {
                 .map(|value| (field, value))
         });
         let Some((field, value)) = pending.next() else {
-            return Ok(None);
+            return Ok(PreparedDraft::Unfinished);
         };
         if value.composing {
             return Err("Finish composing the pattern text before applying the edit.".into());
@@ -307,18 +331,18 @@ impl PatternEditor {
             },
             TextField::Dimension(dimension) => {
                 let Some(value) = dimension_number(value.value) else {
-                    return Ok(None);
+                    return Ok(PreparedDraft::Unfinished);
                 };
                 if self
                     .dimension_input(dimension)
                     .is_some_and(|input| input.canonical == value)
                 {
-                    return Ok(None);
+                    return Ok(PreparedDraft::Canonical);
                 }
                 dimension.edit(value)
             }
         };
-        Ok(Some(binding.patch(op)))
+        Ok(PreparedDraft::Edit(binding.patch(op)))
     }
 
     pub(crate) fn finish_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {

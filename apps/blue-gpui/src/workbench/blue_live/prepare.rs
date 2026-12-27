@@ -8,6 +8,7 @@ use blue_data::project::{BlueLiveBatch, BlueLiveEdit, BlueLiveTrigger, ProjectDo
 use gpui_kit::*;
 use std::{
     collections::VecDeque,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -54,6 +55,9 @@ pub(super) struct Running {
 /// At most one running job and one waiting job of each kind.
 #[derive(Default)]
 pub(super) struct Preparer {
+    // Only the deferred Pattern callback holds the strong token. Returning
+    // early or losing the window therefore ends preparation automatically.
+    deferred_trigger: Weak<()>,
     pub(super) running: Option<Running>,
     waiting: VecDeque<(Job, blue_host::Options)>,
     /// The thread and script session of one input run.
@@ -67,6 +71,20 @@ pub(super) struct Preparer {
 }
 
 impl Preparer {
+    pub(super) fn defer_trigger(&mut self) -> Rc<()> {
+        let token = Rc::new(());
+        self.deferred_trigger = Rc::downgrade(&token);
+        token
+    }
+
+    pub(super) fn wants_trigger(&self, token: &Rc<()>) -> bool {
+        self.deferred_trigger.ptr_eq(&Rc::downgrade(token))
+    }
+
+    pub(super) fn cancel_deferred_trigger(&mut self) {
+        self.deferred_trigger = Weak::new();
+    }
+
     /// Drop results that newer work or an edit has overtaken.
     fn supersede(&mut self, stale: impl Fn(&Job) -> bool) {
         self.waiting.retain(|(job, _)| !stale(job));
@@ -136,7 +154,8 @@ impl Preparer {
 
     /// Whether a result of this kind is still expected.
     fn expects(&self, stale: impl Fn(&Purpose) -> bool) -> bool {
-        self.jobs().any(|job| stale(&job.purpose))
+        (self.deferred_trigger.strong_count() > 0 && stale(&Purpose::Trigger))
+            || self.jobs().any(|job| stale(&job.purpose))
     }
 
     /// A running job without a worker, for lifecycle tests.
@@ -177,6 +196,7 @@ impl Drop for Preparer {
 impl BlueLive {
     /// Stop, panic and power off discard everything, including the repeat.
     pub(in crate::workbench) fn discard_all(&mut self, cx: &mut Context<Self>) {
+        self.preparer.cancel_deferred_trigger();
         self.preparer.discard(|_| true);
         self.cancel(cx);
     }

@@ -185,6 +185,83 @@ impl Fixture {
     }
 }
 
+fn park_launcher(
+    f: &mut Fixture,
+) -> (
+    Entity<crate::engine::Player>,
+    std::sync::mpsc::Receiver<crate::engine::TestJob>,
+) {
+    // Use the launcher's real lease instead of the fixture's standalone port.
+    let (player, jobs) = f.view.update(|_, cx| {
+        let player = f.shell.read(cx).player.clone();
+        let doc = document(&f.project, cx).clone();
+        let (jobs, _) = player.update(cx, |player, cx| {
+            player.set_test_input_port(None);
+            cx.notify();
+            player.install_test_clips_launcher(&doc, false, false, 48_000., 64, vec![1])
+        });
+        (player, jobs)
+    });
+    f.view.run_until_parked();
+    (player, jobs)
+}
+
+fn click(view: &mut VisualTestContext, id: &'static str) {
+    let at = view.debug_bounds(id).unwrap().center();
+    view.simulate_click(at, Modifiers::default());
+    view.run_until_parked();
+}
+
+fn focused_pattern_draft(
+    cx: &mut TestAppContext,
+) -> (Fixture, std::sync::mpsc::Receiver<crate::engine::TestJob>) {
+    let pulse = r#"<soundObject type="blue.soundObject.PatternObject">
+        <name>Pulse</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+        <patterns><pattern><patternName>Click</patternName><patternScore>i1 0 0.125 550 0.12</patternScore>
+        <values>0000000000001010</values></pattern></patterns></soundObject>"#;
+    let mut f = fixture(cx, &[cell("one", pulse)], false);
+    let (_, jobs) = park_launcher(&mut f);
+    click(&mut f.view, "blue-live-cell-0-0");
+    f.view.simulate_keystrokes("enter");
+    f.view.run_until_parked();
+    click(&mut f.view, "pattern-row-score");
+    f.view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    f.view.simulate_input("i1 0 0.125 880 0.12");
+    f.view.run_until_parked();
+
+    assert!(cx.read(|cx| f.shell.read(cx).pattern_draft(cx)));
+    (f, jobs)
+}
+
+#[gpui::test]
+fn stop_cancels_deferred_live_pattern_trigger_on_the_same_parked_lease(cx: &mut TestAppContext) {
+    let (mut f, _jobs) = focused_pattern_draft(cx);
+    let (port, revision) = f.view.update(|window, cx| {
+        let port = f.live.read(cx).input(cx).unwrap().1;
+        let revision = document(&f.project, cx).revision();
+        f.live.update(cx, |live, cx| {
+            live.trigger(BlueLiveTrigger::Selected("one".into()), window, cx);
+            assert!(live.preparing());
+        });
+        // Stop before the deferred callback can settle the focused row.
+        f.shell.update(cx, |shell, cx| shell.stop_transport(cx));
+        assert!(!f.live.read(cx).preparing());
+        (port, revision)
+    });
+    f.view.run_until_parked();
+    f.view.update(|_, cx| {
+        assert!(port.same_run(&f.live.read(cx).input(cx).unwrap().1));
+        assert_eq!(f.live.read(cx).preparer.started, 0);
+        assert!(port.queued_notes().is_empty());
+        assert_eq!(document(&f.project, cx).revision(), revision);
+        assert!(f.shell.read(cx).pattern_draft(cx));
+    });
+}
+
 #[gpui::test]
 fn trigger_returns_at_once_and_replaces_what_is_still_pending(cx: &mut TestAppContext) {
     let mut f = fixture(cx, &[cell("a", &pattern())], false);

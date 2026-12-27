@@ -77,7 +77,20 @@ impl Paint {
 }
 
 fn same_target(a: &PatternBinding, b: &PatternBinding) -> bool {
-    a.document == b.document && a.source_row == b.source_row && a.grid.id == b.grid.id
+    a.document == b.document
+        && a.source_row == b.source_row
+        && a.live_slot == b.live_slot
+        && a.grid.id == b.grid.id
+}
+
+// Band edits relocate a surviving Live object. Carry the visible row and
+// scroll with its ID, never the authority of a pending edit or gesture.
+fn same_view(a: &PatternBinding, b: &PatternBinding) -> bool {
+    same_target(a, b)
+        || (a.live_slot.is_some()
+            && b.live_slot.is_some()
+            && a.document == b.document
+            && a.grid.id == b.grid.id)
 }
 
 fn same_binding(a: &PatternBinding, b: &PatternBinding) -> bool {
@@ -111,6 +124,16 @@ impl PatternEditor {
         };
         editor.sync_project(window, cx);
         editor
+    }
+
+    pub(super) fn focus_live_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host != window.window_handle() || self.has_draft(cx) {
+            return;
+        }
+        self.sync_project(window, cx);
+        self.rehost_inputs(window, cx);
+        window.activate_window();
+        window.focus(&self.focus, cx);
     }
 
     pub(super) fn set_host(&mut self, host: AnyWindowHandle, cx: &mut Context<Self>) {
@@ -149,9 +172,7 @@ impl PatternEditor {
         if !changed && self.editable == editable {
             return;
         }
-        let same_placement = previous
-            .zip(next_ref)
-            .is_some_and(|(a, b)| same_target(a, b));
+        let same_placement = previous.zip(next_ref).is_some_and(|(a, b)| same_view(a, b));
         let previous_row = self.row;
         let row_change = previous
             .zip(next_ref)

@@ -52,9 +52,10 @@ fn family(operation: &ProjectOperation) -> usize {
         Op::PatternSourcePianoRoll(_) => 31,
         Op::ClipsPianoRoll(_) => 32,
         Op::BlueLivePianoRoll(_) => 33,
+        Op::BlueLivePatternGrid(_) => 34,
     }
 }
-const FAMILIES: usize = 34;
+const FAMILIES: usize = 35;
 
 // Lookups by name, since identities are new on every load.
 
@@ -259,6 +260,14 @@ fn project(directory: &std::path::Path, mixer_enabled: bool, routed: bool) -> Pa
         ProjectOperation::BlueLive(d.blue_live_patch(edit))
     });
     run(s, |d| {
+        let edit = BlueLiveEdit::CreateSoundObject {
+            slot: BlueLiveSlot { column: 0, row: 1 },
+            object_type: BlueLiveSoundType::PatternObject,
+            expected_id: None,
+        };
+        ProjectOperation::BlueLive(d.blue_live_patch(edit))
+    });
+    run(s, |d| {
         let group = group(d, "poly").key.to_opaque_id();
         structure(d, StructureEdit::AddLayer { group, index: 1 })
     });
@@ -441,6 +450,14 @@ fn rows() -> Vec<(&'static str, bool, bool, Make)> {
         ("Blue Live tempo", quiet, |d| {
             let edit = BlueLiveEdit::SetTempo { tempo: 90 };
             ProjectOperation::BlueLive(d.blue_live_patch(edit))
+        }),
+        ("live pattern", quiet, |d| {
+            let cell = d.blue_live().unwrap().cells.remove(1);
+            ProjectOperation::BlueLivePatternGrid(d.blue_live_pattern_grid_patch(
+                cell.slot,
+                cell.id,
+                PatternGridEdit::AddRow {},
+            ))
         }),
         ("live note", quiet, |d| {
             let cell = d.blue_live().unwrap().cells.remove(0);

@@ -947,3 +947,86 @@ fn source_grid_requires_current_direct_row_and_source_pair() {
     assert_eq!(doc.keyed_score_timeline(), timeline);
     assert_eq!(doc.pattern_source_grid(&row, &source).unwrap().id, source);
 }
+
+#[test]
+fn live_pattern_paint_is_atomic_and_reversible_across_cell_moves() {
+    use blue_data::project::{BlueLiveEdit, BlueLivePatternGridPatch, BlueLiveSlot, LiveEdit};
+    let mut doc = load(include_str!("../../../fixtures/blue-live-pattern.blue"));
+    let slot = BlueLiveSlot { column: 0, row: 1 };
+    let edit = |d: &ProjectDocument, op| {
+        ProjectOperation::BlueLivePatternGrid(d.blue_live_pattern_grid_patch(
+            slot,
+            "two".into(),
+            op,
+        ))
+    };
+    let before = (xml(&doc), doc.history_state());
+    let change = doc
+        .submit(edit(&doc, steps(&[(0, 0), (0, 0)], true)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Preference));
+    let after = (xml(&doc), doc.history_state());
+    let grid = doc.blue_live_pattern_grid(&slot, "two").unwrap();
+    assert_eq!(grid.rows[0].steps, "1000000000001010");
+    assert_eq!(
+        load(&after.0).blue_live_pattern_grid(&slot, "two").unwrap(),
+        grid
+    );
+    let redo = doc.replay(&change.inverse).unwrap();
+    let rev = doc.revision();
+    assert!(
+        doc.submit(edit(&doc, steps(&[(0, 0)], false)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        doc.submit(edit(&doc, steps(&[(0, 0), (0, 16)], true)))
+            .unwrap_err(),
+        EditError::PatternGridStep
+    );
+    let patch = doc.blue_live_pattern_grid_patch(slot, "two".into(), PatternGridEdit::AddRow {});
+    let mut wire = serde_json::to_value(&patch).unwrap();
+    wire["op"] = json!(["addRow"]);
+    assert!(serde_json::from_value::<BlueLivePatternGridPatch>(wire).is_err());
+    assert_eq!(
+        doc.blue_live_pattern_grid(&BlueLiveSlot { column: 1, row: 0 }, "text")
+            .unwrap_err(),
+        EditError::UnsupportedPatternGridTarget
+    );
+    assert_eq!((xml(&doc), doc.history_state()), before);
+    assert_eq!(doc.revision(), rev);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!((xml(&doc), doc.history_state()), after);
+    let stale = edit(&doc, PatternGridEdit::AddRow {});
+    let insert = doc.blue_live_patch(BlueLiveEdit::InsertRow { index: 0 });
+    let shift = doc
+        .submit(ProjectOperation::BlueLive(insert))
+        .unwrap()
+        .unwrap();
+    let shifted = xml(&doc);
+    assert_eq!(doc.submit(stale).unwrap_err(), EditError::StaleRevision);
+    assert_eq!(
+        doc.submit(edit(&doc, PatternGridEdit::AddRow {}))
+            .unwrap_err(),
+        EditError::MissingBlueLiveObject
+    );
+    assert_eq!(xml(&doc), shifted);
+    let at = BlueLiveSlot { column: 0, row: 2 };
+    assert_eq!(doc.blue_live_pattern_grid(&at, "two").unwrap(), grid);
+    let add = doc.blue_live_pattern_grid_patch(at, "two".into(), PatternGridEdit::AddRow {});
+    let rows = doc
+        .submit(ProjectOperation::BlueLivePatternGrid(add))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rows.kind,
+        ChangeKind::BlueLivePatternRows {
+            target: "two".into(),
+            change: PatternRowChange::Inserted { row: 1 }
+        }
+    );
+    doc.replay(&rows.inverse).unwrap();
+    doc.replay(&shift.inverse).unwrap();
+    assert_eq!((xml(&doc), doc.history_state()), after);
+}

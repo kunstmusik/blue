@@ -897,6 +897,48 @@ test(
 );
 
 test(
+  'Blue Live Pattern edits cannot redirect, enable or overwrite a sibling cell',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../fixtures/blue-live-pattern.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'live.blue', 'live').ok);
+    const { document, revision, cells } = doc.blueLive();
+    const { slot, id: target, enabled } = cells.find((cell) => cell.id === 'two');
+    const other = cells.find((cell) => cell.id === 'one').slot;
+    assert.equal(enabled, false);
+    const grid = () => doc.blueLivePatternGrid(slot, target);
+    const op = { type: 'setSteps', cells: [{ row: 0, step: 0 }], enabled: true };
+    const patch = { document, revision, slot, target, op };
+    const apply = (edit) => doc.applyBlueLivePatternGrid(edit);
+    const before = doc.saveXml();
+    assert.throws(() => doc.blueLivePatternGrid(other, target));
+    assert.throws(() => apply({ ...patch, slot: other }));
+    assert.throws(() => apply({ ...patch, target: 'one' }));
+    assert.throws(() => apply({ ...patch, row: 'foreign' }));
+    assert.throws(() => apply({ ...patch, toJSON: () => patch }), TypeError);
+    assert.throws(() => doc.applyPatternGrid(patch));
+    assert.equal(apply({ ...patch, op: { ...op, enabled: false } }), false);
+    assert.equal(doc.saveXml(), before);
+    assert.equal(apply(patch), true);
+    assert.throws(() => apply(patch), /stale/i);
+    assert.equal(grid().rows[0].steps[0], '1');
+    assert.equal(doc.blueLivePatternGrid(other, 'one').rows[0].steps[0], '0');
+    assert.equal(doc.blueLive().cells.find((cell) => cell.id === target).enabled, false);
+  },
+);
+
+test(
   'Blue Live PianoRoll edits cannot redirect, enable or overwrite a sibling cell',
   {
     skip:

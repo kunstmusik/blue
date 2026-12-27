@@ -211,8 +211,8 @@ impl BlueLive {
             let Some(cell) = view.by_id(&id) else {
                 return;
             };
-            if piano_roll_cell(cell) {
-                let target = crate::project::Target::LiveRoll(cell.slot, id);
+            if shared_editor(cell).is_some() {
+                let target = crate::project::Target::LiveCell(cell.slot, id);
                 self.project
                     .update(cx, |project, cx| project.request_switch(target, window, cx));
                 return;

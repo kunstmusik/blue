@@ -123,6 +123,7 @@ pub enum ProjectOperation {
     MidiInput(super::MidiInputPatch),
     BlueLive(super::BlueLivePatch),
     Clips(super::ClipsPatch),
+    BlueLivePatternGrid(super::BlueLivePatternGridPatch),
     BlueLivePianoRoll(super::BlueLivePianoRollPatch),
     ClipsPianoRoll(super::ClipsPianoRollPatch),
     AudioClip(super::AudioClipPatch),
@@ -196,6 +197,10 @@ pub enum ChangeKind {
     },
     PatternGrid,
     PianoRoll,
+    BlueLivePatternRows {
+        target: String,
+        change: PatternRowChange,
+    },
     PatternRows {
         target: String,
         change: PatternRowChange,
@@ -248,6 +253,11 @@ enum UndoOperation {
     MidiInput(super::MidiInputEdit),
     BlueLive(BlueLiveAction),
     Clips(ClipsAction),
+    BlueLivePatternGrid {
+        slot: super::BlueLiveSlot,
+        target: String,
+        action: PatternGridAction,
+    },
     BlueLivePianoRoll {
         slot: super::BlueLiveSlot,
         target: String,
@@ -348,6 +358,15 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::BlueLive(BlueLiveAction::new(patch.edit)),
+            ),
+            Self::BlueLivePatternGrid(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::BlueLivePatternGrid {
+                    slot: patch.slot,
+                    target: patch.target,
+                    action: patch.op.into(),
+                },
             ),
             Self::BlueLivePianoRoll(patch) => (
                 patch.document,
@@ -634,6 +653,11 @@ impl ProjectDocument {
             UndoOperation::MidiInput(edit) => self.swap_midi_input(edit, travel.is_some())?,
             UndoOperation::BlueLive(action) => self.swap_blue_live(action)?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,
+            UndoOperation::BlueLivePatternGrid {
+                slot,
+                target,
+                action,
+            } => self.swap_blue_live_pattern_grid(slot, target, action)?,
             UndoOperation::BlueLivePianoRoll {
                 slot,
                 target,

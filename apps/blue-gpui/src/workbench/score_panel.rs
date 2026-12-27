@@ -822,6 +822,17 @@ impl Workbench {
         if !editor.can_set_range(cx) || !binding.matches(&patch) {
             return None;
         }
+        if let Some(slot) = binding.live_slot {
+            return Some(ProjectOperation::BlueLivePatternGrid(
+                blue_data::project::BlueLivePatternGridPatch {
+                    document: patch.document,
+                    revision: patch.revision,
+                    slot,
+                    target: patch.target,
+                    op: patch.op,
+                },
+            ));
+        }
         Some(match &binding.source_row {
             Some(row) => {
                 ProjectOperation::PatternSourceGrid(blue_data::project::PatternSourceGridPatch {

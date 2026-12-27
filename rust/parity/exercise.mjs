@@ -2153,6 +2153,21 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             };
           };
           const before = state();
+          if (blueLiveCase.patternEdit) {
+            const { document, revision } = JSON.parse(handle.blueLive());
+            const { slot, op } = blueLiveCase.patternEdit;
+            const patch = { document, revision, slot, target: selectedId, op };
+            const apply = (edit) => handle.applyBlueLivePatternGrid(JSON.stringify(edit));
+            const read = () =>
+              JSON.parse(handle.blueLivePatternGrid(JSON.stringify(slot), selectedId));
+            expectError(() => apply({ ...patch, target: 'one' }));
+            expectError(() => apply({ ...patch, slot: [0, 1] }));
+            expectError(() => apply({ ...patch, op: { ...op, cells: [[0, 0]] } }));
+            expectError(() => apply({ ...patch, op: { type: 'restoreRow', row: 0 } }));
+            if (read().rows[0].steps[0] !== '0' || !apply(patch) || read().rows[0].steps[0] !== '1')
+              throw new Error('Live grid did not accept a step');
+            expectError(() => apply(patch));
+          }
           if (blueLiveCase.rollMove) {
             const { document, revision } = JSON.parse(handle.blueLive());
             const { slot, op } = blueLiveCase.rollMove;

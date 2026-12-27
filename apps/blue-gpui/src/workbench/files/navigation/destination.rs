@@ -143,7 +143,7 @@ fn opening_state(shell: &Workbench, cx: &App) -> Option<impl PartialEq + 'static
                 .inspected_bin()
                 .map(|(slot, id)| (slot.clone(), id.to_owned())),
             editor
-                .inspected_live_roll()
+                .inspected_live_cell()
                 .map(|(slot, id)| (*slot, id.to_owned())),
             editor.selected_instrument().map(str::to_owned),
             editor.selected_track_clip().map(str::to_owned),

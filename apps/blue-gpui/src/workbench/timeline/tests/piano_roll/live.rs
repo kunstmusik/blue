@@ -410,7 +410,7 @@ fn live_cell_selection_keeps_repeat_trigger_and_copy_in_live_space(cx: &mut Test
     view.run_until_parked();
     click(&mut view, TWO);
     assert!(view.update(|w, cx| panel.read(cx).focus_handle(cx).is_focused(w)));
-    assert!(cx.read(|cx| project.read(cx).inspected_live_roll().is_none()));
+    assert!(cx.read(|cx| project.read(cx).inspected_live_cell().is_none()));
     clipboard::shortcut(&mut view, "c");
     cx.read(|cx| {
         let doc = project.read(cx).history().unwrap().document();

@@ -65,6 +65,7 @@ fn typed_request(op: &ProjectOperation) -> Option<String> {
         PatternSourceGrid(p) => serde_json::to_vec(&("sourceGrid", p)),
         PianoRoll(p) => serde_json::to_vec(&("piano", p)),
         PatternSourcePianoRoll(p) => serde_json::to_vec(&("sourcePiano", p)),
+        BlueLivePatternGrid(p) => serde_json::to_vec(&("liveGrid", p)),
         BlueLivePianoRoll(p) => serde_json::to_vec(&("livePiano", p)),
         ClipsPianoRoll(p) => serde_json::to_vec(&("clipPiano", p)),
         Freeze(_) | AudioRepair(_) | ObjectiveDurations(_) => return None,
@@ -142,6 +143,10 @@ impl ProjectHistory {
                 PianoRollEdit::MoveNote { .. } | PianoRollEdit::ResizeNote { .. }
             ),
             ProjectOperation::PatternGrid(p) => matches!(
+                p.op,
+                PatternGridEdit::SetSteps { .. } | PatternGridEdit::SetRowMute { .. }
+            ),
+            ProjectOperation::BlueLivePatternGrid(p) => matches!(
                 p.op,
                 PatternGridEdit::SetSteps { .. } | PatternGridEdit::SetRowMute { .. }
             ),

@@ -127,6 +127,14 @@ struct BlueLiveCase {
     selected_id: String,
     edits: Vec<blue_data::project::BlueLiveEdit>,
     roll_move: Option<LiveRollMove>,
+    pattern_edit: Option<LivePatternEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LivePatternEdit {
+    slot: blue_data::project::BlueLiveSlot,
+    op: blue_data::project::PatternGridEdit,
 }
 
 #[derive(Deserialize)]
@@ -1736,6 +1744,24 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             })
         };
         let before = state(doc);
+        if let Some(LivePatternEdit { slot, op }) = blue_live.pattern_edit {
+            let target = &blue_live.selected_id;
+            let grid = |doc: &ProjectDocument| doc.blue_live_pattern_grid(&slot, target).unwrap();
+            let original = grid(doc);
+            let patch = doc.blue_live_pattern_grid_patch(slot, target.clone(), op);
+            let change = doc
+                .submit(ProjectOperation::BlueLivePatternGrid(patch))
+                .unwrap()
+                .unwrap();
+            assert_eq!(change.kind, ChangeKind::BlueLive);
+            assert_ne!(grid(doc), original);
+            let edited = state(doc);
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(grid(doc), original);
+            assert_eq!(state(doc), before);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(state(doc), edited);
+        }
         if let Some(LiveRollMove { slot, op }) = blue_live.roll_move {
             let target = &blue_live.selected_id;
             let original = doc.project().unwrap().save_xml();

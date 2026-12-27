@@ -57,8 +57,12 @@ pub(super) struct BlueLive {
     _activation: Subscription,
 }
 
-fn piano_roll_cell(cell: &BlueLiveCell) -> bool {
-    BlueLiveSoundType::from_kind(&cell.kind) == Some(BlueLiveSoundType::PianoRoll)
+fn shared_editor(cell: &BlueLiveCell) -> Option<&'static str> {
+    match BlueLiveSoundType::from_kind(&cell.kind)? {
+        BlueLiveSoundType::PianoRoll => Some("Edit Piano Roll"),
+        BlueLiveSoundType::PatternObject => Some("Edit Pattern"),
+        _ => None,
+    }
 }
 
 struct Projection {
@@ -539,6 +543,81 @@ impl BlueLive {
         if !self.owns_frame(window, cx) {
             return;
         }
+        self.preparer.cancel_deferred_trigger();
+        // Kit buttons can leave the row input focused. Publish before the
+        // preparer snapshots the document, outside this mutable panel update
+        // because publication checks the Live panel for competing drafts.
+        if let Some(binding) = self
+            .project
+            .read(cx)
+            .inspected_pattern()
+            .filter(|b| b.live_slot.is_some())
+            && let Some(owner) = self.owner.upgrade()
+            && owner.read(cx).pattern_draft(cx)
+        {
+            let Some(mut scope) = self.scope(window, cx) else {
+                return;
+            };
+            let port = match self.input(cx) {
+                Ok((_, port)) => port,
+                Err(error) => return self.report(error, cx),
+            };
+            let token = self.preparer.defer_trigger();
+            let target = self.target.clone();
+            let panel = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let Some(panel) = panel.upgrade() else { return };
+                let live = panel.read(cx);
+                if !live.preparer.wants_trigger(&token)
+                    || !live.current(&scope, window, cx)
+                    || live.target != target
+                    || live.project.read(cx).prompt_active()
+                    || !live.input(cx).is_ok_and(|(_, now)| now.same_run(&port))
+                    || !live
+                        .project
+                        .read(cx)
+                        .inspected_pattern()
+                        .is_some_and(|current| Rc::ptr_eq(&binding, &current))
+                {
+                    return;
+                }
+                let Some(editor) = owner.read(cx).score_panel().map(|p| p.pattern.clone()) else {
+                    return;
+                };
+                let will_edit = match editor.read(cx).trigger_will_edit(cx) {
+                    Ok(will_edit) => will_edit,
+                    Err(message) => {
+                        panel.update(cx, |live, cx| live.report(message, cx));
+                        return;
+                    }
+                };
+                if !owner.update(cx, |shell, cx| shell.settle_pattern(window, cx))
+                    || owner.read(cx).pattern_draft(cx)
+                {
+                    return;
+                }
+                // A valid spelling such as “04” settles without a project edit.
+                let Some(revision) = scope.revision.checked_add(u32::from(will_edit)) else {
+                    return;
+                };
+                scope.revision = revision;
+                panel.update(cx, |live, cx| {
+                    if live.preparer.wants_trigger(&token)
+                        && live.current(&scope, window, cx)
+                        && live.target == target
+                        && live.input(cx).is_ok_and(|(_, now)| now.same_run(&port))
+                        && live.project.read(cx).inspected_live_cell()
+                            == binding
+                                .live_slot
+                                .as_ref()
+                                .map(|slot| (slot, binding.grid.id.as_str()))
+                    {
+                        live.trigger(trigger, window, cx);
+                    }
+                });
+            });
+            return;
+        }
         let again = trigger.clone();
         let view = cx.weak_entity();
         if !self.permit(trigger.clone(), window, cx, move |window, cx| {
@@ -668,10 +747,11 @@ impl BlueLive {
             && key.modifiers == Modifiers::default()
         {
             if key.key == "space"
-                && !self
+                && self
                     .selected_id()
                     .and_then(|id| self.projection.as_ref()?.by_id(&id))
-                    .is_some_and(piano_roll_cell)
+                    .and_then(shared_editor)
+                    .is_none()
             {
                 return;
             }

@@ -39,7 +39,7 @@ pub(crate) enum Target {
     Object(blue_data::project::PlacementKey),
     PatternSource(String, blue_data::project::PlacementKey),
     BinRoll(blue_data::project::ClipsSlot, String),
-    LiveRoll(blue_data::project::BlueLiveSlot, String),
+    LiveCell(blue_data::project::BlueLiveSlot, String),
     TrackClip(String),
     Instrument(String),
 }
@@ -573,7 +573,7 @@ impl ProjectEditor {
                 self.inspected_object() == Some(key)
                     && self.inspected_source_row() == Some(row.as_str())
             }
-            Target::LiveRoll(slot, id) => self.inspected_live_roll() == Some((slot, id.as_str())),
+            Target::LiveCell(slot, id) => self.inspected_live_cell() == Some((slot, id.as_str())),
             Target::BinRoll(slot, id) => self.inspected_bin() == Some((slot, id.as_str())),
             Target::TrackClip(id) => {
                 self.session.selected.is_empty() && self.selected_track_clip() == Some(id.as_str())
@@ -597,9 +597,7 @@ impl ProjectEditor {
             && !self.project_code_composing(cx)
             && self.draft.is_some()
             && match target {
-                Target::LiveRoll(slot, id) => self
-                    .history()
-                    .is_some_and(|h| h.document().blue_live_piano_roll(slot, id).is_ok()),
+                Target::LiveCell(slot, id) => self.inspect_live_cell(slot, id, None).is_some(),
                 Target::BinRoll(slot, id) => self
                     .history()
                     .is_some_and(|h| h.document().clips_piano_roll(slot, id).is_ok()),
@@ -703,7 +701,7 @@ impl ProjectEditor {
         let embedded = match target {
             Target::PatternSource(row, key) => Some(self.inspect_source(key, row, None)),
             Target::BinRoll(slot, id) => Some(self.inspect_bin(slot, id)),
-            Target::LiveRoll(slot, id) => Some(self.inspect_live_roll(slot, id)),
+            Target::LiveCell(slot, id) => Some(self.inspect_live_cell(slot, id, None)),
             _ => None,
         };
         if let Some(next) = embedded {

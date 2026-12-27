@@ -4,6 +4,8 @@ use super::xml::{Element, Result, Writer};
 use super::{Issue, score::Object};
 use std::collections::HashSet;
 
+mod pattern_grid;
+pub use pattern_grid::BlueLivePatternGridPatch;
 mod piano_roll;
 pub use piano_roll::BlueLivePianoRollPatch;
 mod editing;

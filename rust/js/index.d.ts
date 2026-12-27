@@ -97,7 +97,9 @@ export interface ProjectBindings {
     pianoRoll(target: string): string;
     patternSourcePianoRoll(row: string, target: string): string;
     applyPatternSourcePianoRoll(input: string): boolean;
+    blueLivePatternGrid(slot: string, target: string): string;
     blueLivePianoRoll(slot: string, target: string): string;
+    applyBlueLivePatternGrid(input: string): boolean;
     applyBlueLivePianoRoll(input: string): boolean;
     clipsPianoRoll(slot: string, target: string): string;
     applyClipsPianoRoll(input: string): boolean;
@@ -1523,12 +1525,19 @@ interface GridPatchBase {
 }
 
 export interface PatternGridPatch extends GridPatchBase {
+  slot?: never;
   row?: never;
 }
 
 /** The row key and direct source key come from the same keyed Pattern layer. */
 export interface PatternSourceGridPatch extends GridPatchBase {
+  slot?: never;
   row: string;
+}
+
+export interface BlueLivePatternGridPatch extends GridPatchBase {
+  row?: never;
+  slot: BlueLiveSlot;
 }
 
 export interface PianoRollTarget {
@@ -2248,7 +2257,9 @@ export class BlueProject {
   pianoRoll(target: string): PianoRollProjection;
   patternSourcePianoRoll(row: string, target: string): PianoRollProjection;
   applyPatternSourcePianoRoll(patch: PatternSourcePianoRollPatch): boolean;
+  blueLivePatternGrid(slot: BlueLiveSlot, target: string): PatternGridProjection;
   blueLivePianoRoll(slot: BlueLiveSlot, target: string): PianoRollProjection;
+  applyBlueLivePatternGrid(patch: BlueLivePatternGridPatch): boolean;
   applyBlueLivePianoRoll(patch: BlueLivePianoRollPatch): boolean;
   clipsPianoRoll(slot: ClipsSlot, target: string): PianoRollProjection;
   applyClipsPianoRoll(patch: ClipsPianoRollPatch): boolean;

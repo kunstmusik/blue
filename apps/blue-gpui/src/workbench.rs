@@ -1236,7 +1236,7 @@ impl Workbench {
             Target::Score(_)
                 | Target::PatternSource(..)
                 | Target::BinRoll(..)
-                | Target::LiveRoll(..)
+                | Target::LiveCell(..)
                 | Target::TrackClip(_)
         ) && let Some(panels) = &self.project_panels
             && let Some(editor) = &panels.score_editor
@@ -1248,7 +1248,7 @@ impl Workbench {
             Target::Score(_)
             | Target::PatternSource(..)
             | Target::BinRoll(..)
-            | Target::LiveRoll(..) => PanelKey::ScoreEditor,
+            | Target::LiveCell(..) => PanelKey::ScoreEditor,
             Target::Instrument(_) => PanelKey::Orchestra,
             Target::Scores(_) | Target::Object(_) | Target::TrackClip(_) => PanelKey::Score,
         };
@@ -1258,9 +1258,30 @@ impl Workbench {
                 p.accept_selection(&selection.target, window, cx)
             });
             let editor = project.read(cx);
-            if matches!(
+            if matches!(selection.target, Target::LiveCell(..))
+                && editor.matches_target(&selection.target)
+                && let Some(binding) = editor.inspected_pattern()
+            {
+                window.defer(cx, move |window, cx| {
+                    let Some(owner) = owner.upgrade() else { return };
+                    if window.has_active_dialog(cx) {
+                        return;
+                    }
+                    let shell = owner.read(cx);
+                    if shell.score_panel_in(window, cx)
+                        && let Playback::Project(current) = &shell.playback
+                        && current
+                            .read(cx)
+                            .inspected_pattern()
+                            .is_some_and(|b| std::rc::Rc::ptr_eq(&b, &binding))
+                        && let Some(grid) = shell.score_panel().map(|panel| panel.pattern.clone())
+                    {
+                        grid.update(cx, |grid, cx| grid.focus_live_grid(window, cx));
+                    }
+                });
+            } else if matches!(
                 selection.target,
-                Target::PatternSource(..) | Target::BinRoll(..) | Target::LiveRoll(..)
+                Target::PatternSource(..) | Target::BinRoll(..) | Target::LiveCell(..)
             ) && editor.matches_target(&selection.target)
                 && let Some(binding) = editor.inspected_piano_roll()
             {

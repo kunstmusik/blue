@@ -528,21 +528,21 @@ impl BlueLive {
             return false;
         }
         let project = live.project.clone();
-        if let Some((_, id)) = project.read(cx).inspected_live_roll() {
+        if let Some((_, id)) = project.read(cx).inspected_live_cell() {
             // Even a press on the current cell moves focus. Settle before
             // capturing a menu revision so deferred blur cannot stale it.
-            let same_roll = matches!(target, Target::Cell(next) if next == id);
+            let same_cell = matches!(target, Target::Cell(next) if next == id);
             let Some(owner) = live.owner.upgrade() else {
                 return false;
             };
             if !owner.update(cx, |shell, cx| shell.settle_score_editor(window, cx)) {
                 return false;
             }
-            if !same_roll {
+            if !same_cell {
                 project.update(cx, |editor, cx| {
                     editor.accept_selection(&crate::project::Target::Scores(Vec::new()), window, cx)
                 });
-                if project.read(cx).inspected_live_roll().is_some() {
+                if project.read(cx).inspected_live_cell().is_some() {
                     return false;
                 }
             }
@@ -628,13 +628,10 @@ impl BlueLive {
         if let Some(cell) = cell {
             let label = if cell.enabled { "Disable" } else { "Enable" };
             let mut editor = Vec::new();
-            if piano_roll_cell(cell) {
+            if let Some(edit_label) = shared_editor(cell) {
                 // Keep the editor next to Add, before the structural commands
                 // that extend below the initial menu viewport at high zoom.
-                groups[0].insert(
-                    0,
-                    ("Edit Piano Roll", Some(Action::EditScore(cell.id.clone()))),
-                );
+                groups[0].insert(0, (edit_label, Some(Action::EditScore(cell.id.clone()))));
             }
             if cell.score_text.is_some() {
                 editor.push((

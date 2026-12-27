@@ -90,7 +90,9 @@ impl UndoOperation {
             Self::BlueLive(action) if action.is_preference() => Some(LiveEdit::Preference),
             // Preparing a new trigger reads the edited phrase. Already accepted
             // input, including held MIDI keys, keeps its original lease.
-            Self::BlueLivePianoRoll { .. } => Some(LiveEdit::Preference),
+            Self::BlueLivePianoRoll { .. } | Self::BlueLivePatternGrid { .. } => {
+                Some(LiveEdit::Preference)
+            }
             Self::MidiInput(_) | Self::BlueLive(_) => Some(LiveEdit::ManagedInput),
             Self::Mixer(MixerAction::Edit(edit)) => match edit {
                 MixerEdit::SetChannelLevel { .. }

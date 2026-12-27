@@ -5,6 +5,10 @@ GPL-3.0-or-later project with two same-name PianoRoll definitions, a text
 peer, two linked Instances of the second roll and an independent copy. Its
 tone instrument uses the same self-contained setup as the Blue Live study.
 
+[blue-live-pattern.blue](blue-live-pattern.blue) combines the Live Space setup
+below with Pulse from [exchange-study.blue](exchange-study.blue). Its two
+same-name PatternObjects have different IDs and enablement.
+
 [blue-live-piano-roll.blue](blue-live-piano-roll.blue) adapts Blue’s
 GPL-3.0-or-later Clips source study and live-two-tap mixer for two independent
 same-name Blue Live PianoRoll cells, one disabled, with a saved set, a text

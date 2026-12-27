@@ -178,6 +178,7 @@ fn change_label(kind: &ChangeKind, label: &'static str) -> &'static str {
         | ChangeKind::PianoRoll
         | ChangeKind::SoundObject
         | ChangeKind::NoteProcessors
+        | ChangeKind::BlueLivePatternRows { .. }
         | ChangeKind::PatternRows { .. }
         | ChangeKind::Layer
         | ChangeKind::Marker

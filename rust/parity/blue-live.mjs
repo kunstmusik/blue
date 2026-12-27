@@ -287,6 +287,46 @@ async function directRollCase() {
   });
 }
 
+function paintLivePattern(project, { selectedId, patternEdit }) {
+  const bins = project.getLiveData().getLiveObjectBins();
+  const pattern = bins.getLiveObjectByUniqueId(selectedId).getSoundObject();
+  assert.ok(pattern instanceof blue.PatternObject);
+  const { cells, enabled } = patternEdit.op;
+  for (const { row, step } of cells) pattern.getPattern(row).values[step] = enabled;
+}
+
+async function directPatternCase() {
+  const xml = readFileSync(new URL('../fixtures/blue-live-pattern.blue', import.meta.url), 'utf8');
+  const request = {
+    selectedId: 'two',
+    edits: [],
+    patternEdit: {
+      slot: { column: 0, row: 1 },
+      op: {
+        type: 'setSteps',
+        cells: [
+          { row: 0, step: 0 },
+          { row: 0, step: 4 },
+        ],
+        enabled: true,
+      },
+    },
+  };
+  const before = await batches(xml, request.selectedId, []);
+  const project = load(xml);
+  paintLivePattern(project, request);
+  const after = await batches(project.saveToString(), request.selectedId, []);
+  assert.equal(before.selected.length, 2);
+  assert.equal(after.selected.length, 4);
+  assert.deepEqual(after.enabled, before.enabled);
+  expected.set(request, {
+    name: 'Blue Live disabled PatternObject paint and selected trigger',
+    xml,
+    states: { before, after },
+  });
+}
+
+await directPatternCase();
 await directRollCase();
 
 export function blueLiveCases({ add }) {
@@ -294,6 +334,7 @@ export function blueLiveCases({ add }) {
 }
 
 export function blueLiveReference(project, blueLiveCase) {
+  if (blueLiveCase.patternEdit) paintLivePattern(project, blueLiveCase);
   if (blueLiveCase.rollMove) moveLiveNote(project, blueLiveCase);
   for (const edit of blueLiveCase.edits) applyEdit(project, edit);
   return { ...expected.get(blueLiveCase).states, xml: project.saveToString() };

@@ -29,12 +29,17 @@ pub(crate) struct PatternBinding {
     pub(crate) revision: u32,
     pub(crate) grid: PatternGridProjection,
     pub(crate) source_row: Option<String>,
+    pub(crate) live_slot: Option<BlueLiveSlot>,
     /// Positional transition into this revision only. Repeated names and
     /// duplicate contents cannot tell us which row moved.
     pub(crate) rows_changed: Option<PatternRowChange>,
 }
 
 impl PatternBinding {
+    pub(crate) fn placed(&self) -> bool {
+        self.source_row.is_none() && self.live_slot.is_none()
+    }
+
     pub(crate) fn patch(&self, op: PatternGridEdit) -> PatternGridPatch {
         PatternGridPatch {
             document: self.document.clone(),
@@ -200,18 +205,46 @@ impl ProjectEditor {
         Some((slot, &binding.roll.id))
     }
 
-    pub(crate) fn inspected_live_roll(&self) -> Option<(&BlueLiveSlot, &str)> {
-        let ObjectEditor::PianoRoll(binding) = &self.inspection.as_ref()?.editor else {
-            return None;
-        };
-        let RollOwner::Live(slot) = &binding.owner else {
-            return None;
-        };
-        Some((slot, &binding.roll.id))
+    pub(crate) fn inspected_live_cell(&self) -> Option<(&BlueLiveSlot, &str)> {
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::PianoRoll(binding) => {
+                let RollOwner::Live(slot) = &binding.owner else {
+                    return None;
+                };
+                Some((slot, &binding.roll.id))
+            }
+            ObjectEditor::Pattern(binding) => Some((binding.live_slot.as_ref()?, &binding.grid.id)),
+            _ => None,
+        }
     }
 
-    pub(super) fn inspect_live_roll(&self, slot: &BlueLiveSlot, id: &str) -> Option<Inspection> {
-        self.inspect_roll(None, RollOwner::Live(*slot), id)
+    pub(super) fn inspect_live_cell(
+        &self,
+        slot: &BlueLiveSlot,
+        id: &str,
+        change: Option<&ChangeKind>,
+    ) -> Option<Inspection> {
+        let doc = self.history()?.document();
+        let Ok(grid) = doc.blue_live_pattern_grid(slot, id) else {
+            return self.inspect_roll(None, RollOwner::Live(*slot), id);
+        };
+        let rows_changed = match change {
+            Some(ChangeKind::BlueLivePatternRows { target, change }) if target == id => {
+                Some(change.clone())
+            }
+            _ => None,
+        };
+        Some(Inspection {
+            key: None,
+            editor: ObjectEditor::Pattern(Rc::new(PatternBinding {
+                document: self.draft.as_ref()?.base.document.clone(),
+                revision: doc.revision(),
+                grid,
+                source_row: None,
+                live_slot: Some(*slot),
+                rows_changed,
+            })),
+        })
     }
 
     pub(super) fn inspect_bin(&self, slot: &ClipsSlot, id: &str) -> Option<Inspection> {
@@ -294,6 +327,7 @@ impl ProjectEditor {
                 revision: doc.revision(),
                 grid,
                 source_row: row.map(str::to_owned),
+                live_slot: None,
                 rows_changed,
             })),
         })
@@ -365,13 +399,13 @@ impl ProjectEditor {
         {
             self.inspection = if let Some((slot, id)) = self.inspected_bin() {
                 self.inspect_bin(slot, id)
-            } else if let Some((slot, id)) = self.inspected_live_roll() {
+            } else if let Some((slot, id)) = self.inspected_live_cell() {
                 // A row or column insertion can move the surviving object. Only
                 // a fresh projection may follow its ID, never an in-flight edit.
-                self.inspect_live_roll(slot, id).or_else(|| {
+                self.inspect_live_cell(slot, id, change).or_else(|| {
                     let live = self.history()?.document().blue_live().ok()?;
                     let cell = live.cells.iter().find(|cell| cell.id == id)?;
-                    self.inspect_live_roll(&cell.slot, id)
+                    self.inspect_live_cell(&cell.slot, id, change)
                 })
             } else {
                 inspection

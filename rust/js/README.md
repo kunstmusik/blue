@@ -154,6 +154,11 @@ Submit `applyClipsPianoRoll({ document, revision, slot, target, op })` using
 the same snapshot and local note operations as a placed roll. After moving or
 replacing a clip, read its new address and ID before editing.
 
+For a direct Blue Live PatternObject, use `blueLivePatternGrid(slot, target)`
+and `applyBlueLivePatternGrid({ document, revision, slot, target, op })`.
+Use the Live cell ID as target and the same edits as a placed grid.
+Preparation reads committed changes even if the cell is disabled and selected explicitly.
+
 For a direct Blue Live PianoRoll, use the cell's `{ column, row }` slot and
 object ID from `blueLive()` with `blueLivePianoRoll(slot, target)`. Submit
 `applyBlueLivePianoRoll({ document, revision, slot, target, op })` from that
