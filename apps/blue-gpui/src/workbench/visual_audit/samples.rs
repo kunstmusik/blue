@@ -11,6 +11,7 @@ use gpui_kit::component::{
 pub(super) enum Sample {
     Welcome,
     Panel(PanelKey),
+    Assignment(bool),
     Dialog,
     Popup,
     ProjectMenu(bool),
@@ -55,6 +56,8 @@ impl Sample {
         match self {
             Self::Welcome => ("Welcome", "startup"),
             Self::Panel(key) => (key.name(), key.shortcut().unwrap_or("action")),
+            Self::Assignment(false) => ("AssignmentBaseline", "orchestra-output"),
+            Self::Assignment(true) => ("AssignmentNotice", "assignment-notice"),
             Self::Dialog => ("Dialog", "converter"),
             Self::ProjectMenu(true) => ("ProjectMenu", "compact-controlled-toggles"),
             Self::ProjectMenu(false) => ("ProjectMenu", "in-window-project-menu"),
@@ -110,6 +113,31 @@ impl Sample {
             activate(app, main, &shell, key)?;
         }
         match self {
+            Self::Assignment(notice) => {
+                activate(app, main, &shell, PanelKey::Orchestra)?;
+                activate(app, main, &shell, PanelKey::Output)?;
+                if notice {
+                    app.update_window(main, |_, _, cx| {
+                        let player = shell.read(cx).player.clone();
+                        player.update(cx, |player, cx| {
+                            player.audit_assignment_notice();
+                            cx.notify();
+                        });
+                    })
+                    .map_err(io::Error::other)?;
+                    app.run_until_parked();
+                }
+                app.read(|cx| {
+                    let owner = shell.read(cx);
+                    for key in [PanelKey::Orchestra, PanelKey::Output] {
+                        let pane = owner.pane_for(key, cx).expect("registered panel");
+                        assert!(
+                            owner.active_panel(pane.entity_id().into(), cx),
+                            "inactive {key:?}"
+                        );
+                    }
+                });
+            }
             Self::Popup | Self::Detached => {
                 activate(app, main, &shell, PanelKey::Output)?;
                 let pane = app.read(|cx| {

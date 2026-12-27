@@ -61,6 +61,9 @@ pub(in crate::project) struct Strips {
     startup_rack: LiveMixerCandidate,
     private_gain: Option<super::private_gain::Owner>,
     delay_layout: Option<(u32, u32)>,
+    // An assignment can be replaced under its old number. Keep the key
+    // alongside the number without copying any instrument source.
+    assignments: Vec<(NodeId, String, bool)>,
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
 }
@@ -360,6 +363,25 @@ impl Strips {
 }
 
 impl LiveMixerRoutingStartup {
+    /// A continuing Score still dispatches even its later notes using the
+    /// assignment table compiled at startup. Names and editor text are not
+    /// part of that table.
+    pub fn assignment_layout_changed(&self, doc: &ProjectDocument) -> bool {
+        self.strips.document == doc.document_id()
+            && doc.project().is_some_and(|project| {
+                let current = project
+                    .assignment
+                    .iter()
+                    .zip(doc.identities.assignments())
+                    .map(|(voice, &key)| (key, voice.id.as_str(), voice.enabled));
+                current.ne(self
+                    .strips
+                    .assignments
+                    .iter()
+                    .map(|(key, id, enabled)| (*key, id.as_str(), *enabled)))
+            })
+    }
+
     /// Sample rate and control block size for private delay admission.
     pub fn cold_delay_layout(&self) -> Option<(u32, u32)> {
         self.strips.delay_layout
@@ -932,6 +954,12 @@ impl ProjectDocument {
             startup_rack: initial.clone(),
             private_gain: super::private_gain::owner(self, project)?,
             delay_layout: super::delay::startup_layout(project, plan),
+            assignments: project
+                .assignment
+                .iter()
+                .zip(self.identities.assignments())
+                .map(|(voice, &key)| (key, voice.id.clone(), voice.enabled))
+                .collect(),
             strip_keys: mixer
                 .channels()
                 .map(|(slot, _)| self.identities.mixer_channel_key(slot))

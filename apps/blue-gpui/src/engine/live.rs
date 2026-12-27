@@ -39,11 +39,30 @@ type RoutedValues = BTreeMap<u16, f64>;
 /// Drains without a successful restore before a refused one is abandoned.
 const RESTORE_LIMIT: u8 = 8;
 
-const DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play.";
+const DEFERRED: &str = "Some edits cannot be applied live. They will be heard on the next Play.";
 pub(super) const ORCHESTRA_PENDING: &str = "The instrument was edited in the project. The running pass keeps its current source until Apply to Audio or the next Play.";
 const UNCONFIRMED: &str = "The change was sent to the running pass. If the engine cannot take it, it is heard on the next Play.";
-const MACHINE_DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play. Apply to Audio in the Machine editor sends instrument changes now.";
 const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
+
+fn assignment_notice() -> String {
+    format!("{DEFERRED}\nHeld notes and later Score notes keep their original assignments.")
+}
+
+#[cfg(all(feature = "visual-audit", target_os = "macos"))]
+impl Player {
+    // Inject at the worker-to-Player boundary. The normal Output observer
+    // and log presentation run without starting a performance.
+    pub(crate) fn audit_assignment_notice(&mut self) {
+        assert!(!self.active());
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notice(assignment_notice());
+        self.new_notice = true;
+        self.refresh_messages();
+        assert!(self.messages().starts_with(&assignment_notice()));
+    }
+}
 
 /// Whether part of an edit can only be heard on the next Play.
 /// Whether controls that start behind an edit of this kind still deliver it.
@@ -506,6 +525,11 @@ impl Live {
             .filter(|_| republish)
             .and_then(|layout| mixer::routes(&self.queue, layout, doc));
         let rack = mixer::rack(&self.queue, doc);
+        let assignment_change = kind == LiveEdit::Compiled
+            && !self.live_input
+            && routing
+                .as_ref()
+                .is_some_and(|layout| layout.assignment_layout_changed(doc));
         let mut desired = self.queue.desired()?;
         // The next loop pass takes the same queue.
         self.epoch = desired.epoch;
@@ -530,7 +554,11 @@ impl Live {
         self.offered = waiting_code;
         desired.changed |= desired.preview.take().is_some();
         if kind == LiveEdit::Compiled && offers {
-            desired.notice = Some(MACHINE_DEFERRED.into());
+            desired.notice = Some(format!(
+                "{DEFERRED}\nApply to Audio in the Machine editor sends instrument changes now."
+            ));
+        } else if assignment_change {
+            desired.notice = Some(assignment_notice());
         } else if needs_replay(kind)
             || kind == LiveEdit::Clips && self.live_input
             || change.deferred.is_some()

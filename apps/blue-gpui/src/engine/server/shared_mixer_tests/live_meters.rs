@@ -162,3 +162,5 @@ fn shared_meters_follow_held_stereo_pcm_after_stop_replay_level_and_undo() {
         }
     }
 }
+
+mod routed_faders;

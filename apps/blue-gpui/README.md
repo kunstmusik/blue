@@ -1366,6 +1366,11 @@ This needs a Blue Engine with live mixer routing support. Changing a send
 level keeps a healthy pass running. Changes to the set of channels or other mixer
 layouts are heard on the next Play.
 
+If you renumber, disable or remove an Orchestra instrument during ordinary
+routed Score playback, Output explains that held notes and later Score notes
+keep their original assignments for this pass. Reusing a number does not
+give the new strip control of the old notes. Undo restores the original strip.
+
 Choose **Add Subchannel** to add a return routed to Master. Double-click
 its name or press F2 to rename it. Enter or blur commits and Escape cancels.
 Right-click the name or press Delete to remove the return. Confirming redirects

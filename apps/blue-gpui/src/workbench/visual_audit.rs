@@ -41,8 +41,11 @@ pub(super) fn offscreen_options(mut options: WindowOptions, cx: &App) -> WindowO
 
 pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
-    let (extended, moves) = match args.next().as_deref().and_then(|value| value.to_str()) {
-        Some("--visual-audit") => (false, false),
+    let command = args.next();
+    let command = command.as_deref().and_then(|value| value.to_str());
+    let assignment = command == Some("--assignment-audit");
+    let (extended, moves) = match command {
+        Some("--visual-audit" | "--assignment-audit") => (false, false),
         Some("--mixer-moves-audit") => (false, true),
         Some("--typography-audit") => (true, false),
         _ => return Ok(false),
@@ -139,9 +142,17 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             app.update(zoom::finish_writes);
             continue;
         }
-        let mut score_pixels = None;
+        let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        for sample in samples::samples(extended, percent) {
+        let captures = if assignment {
+            vec![
+                samples::Sample::Assignment(false),
+                samples::Sample::Assignment(true),
+            ]
+        } else {
+            samples::samples(extended, percent).collect()
+        };
+        for sample in captures {
             let (name, route) = sample.label();
             let (window, owner) = sample.open(&mut app, viewport, &fixture)?;
             if extended {
@@ -180,13 +191,16 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
-            if extended {
+            if extended || assignment {
                 match sample {
-                    samples::Sample::Panel(PanelKey::Score) => {
-                        score_pixels = Some(image.as_raw().clone())
+                    samples::Sample::Panel(PanelKey::Score)
+                    | samples::Sample::Assignment(false) => {
+                        baseline_pixels = Some(image.as_raw().clone())
                     }
-                    samples::Sample::Notification | samples::Sample::Recovered => {
-                        let baseline = score_pixels.as_ref().expect("Score captured first");
+                    samples::Sample::Notification
+                    | samples::Sample::Recovered
+                    | samples::Sample::Assignment(true) => {
+                        let baseline = baseline_pixels.as_ref().expect("baseline captured first");
                         let changed = image
                             .as_raw()
                             .as_chunks::<4>()
@@ -198,7 +212,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                             .count();
                         assert_eq!(
                             changed, 32,
-                            "{scenario}/{name} indistinguishable from Score"
+                            "{scenario}/{name} indistinguishable from baseline"
                         );
                     }
                     _ => {}
@@ -233,6 +247,8 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             ]) {
                 assert!(visits.contains(name), "missing visit {scenario}/{name}");
             }
+        } else if assignment {
+            assert_eq!(visits.len(), 2, "{scenario} assignment comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");
         }
