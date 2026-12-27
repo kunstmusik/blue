@@ -561,7 +561,18 @@ impl LiveMixerRoutingStartup {
                     })
                 })
                 .collect();
-            return Ok(state.with_dynamic_routes(sends, levels, pans, inserts, publishable));
+            let ordinary = plan
+                .shared_mixer
+                .is_none()
+                .then_some((self.strips.strip_keys.len(), self.send_owners.len()));
+            return Ok(state.with_dynamic_routes(
+                sends,
+                levels,
+                pans,
+                inserts,
+                publishable,
+                ordinary,
+            ));
         }
         let mut staged = self.strips.stage(doc)?;
         if strict {
@@ -1248,7 +1259,7 @@ impl ProjectDocument {
             ));
         }
         validate_send_profile(self, mixer)?;
-        let graph = project_graph(mixer, true, dynamic, &[])?;
+        let graph = project_graph(mixer, true, dynamic, &[], &[])?;
         let initial = self.startup_post_chain(project)?;
         if cold && !initial.processors.is_empty() {
             return Err(error("Cold routing requires an empty startup rack."));
@@ -1446,7 +1457,7 @@ pub(super) fn authored_graph(
     mixer: &Mixer,
     startup: bool,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
-    project_graph(mixer, startup, false, &[])
+    project_graph(mixer, startup, false, &[], &[])
 }
 
 fn project_graph(
@@ -1454,6 +1465,7 @@ fn project_graph(
     startup: bool,
     dynamic: bool,
     qualified: &[&Entry],
+    automated_strips: &[MixerChannelSlot],
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
     // Routed strips replace the stock gate bank. A stock Pre effect would
     // otherwise read a missing gate state and lose its bypass switch.
@@ -1482,7 +1494,7 @@ fn project_graph(
         }
     }
     if dynamic {
-        dynamic::qualify(mixer, qualified)?;
+        dynamic::qualify(mixer, qualified, automated_strips)?;
     } else if (startup && (!mixer.enabled || mixer.panning))
         || channels.iter().any(|(slot, channel)| {
             (startup && channel.automation[LEVEL_INDEX].enabled)

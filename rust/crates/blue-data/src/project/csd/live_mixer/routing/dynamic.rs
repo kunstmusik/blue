@@ -10,10 +10,14 @@ use crate::project::{
 mod cold;
 pub(super) mod warm;
 
-pub(super) fn qualify(mixer: &Mixer, qualified: &[&Entry]) -> Result<(), CompileError> {
+pub(super) fn qualify(
+    mixer: &Mixer,
+    qualified: &[&Entry],
+    automated_strips: &[MixerChannelSlot],
+) -> Result<(), CompileError> {
     if !mixer.enabled
         || mixer.channels().any(|(slot, ch)| {
-            ch.automation.iter().any(|lane| lane.enabled)
+            ch.automation.iter().any(|lane| lane.enabled) && !automated_strips.contains(&slot)
                 || ch.chains.iter().flatten().any(|entry| match entry {
                     Entry::Send(send) => {
                         slot == MixerChannelSlot::Master
@@ -183,10 +187,10 @@ impl Startup {
         doc: &ProjectDocument,
         project: &BlueData,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
-        self.project(startup, doc, project, None)
+        self.project(startup, doc, project, &[], &[])
     }
 
-    /// Only installed controls may coexist with one automated new Send.
+    /// Qualify all active lanes together, only for installed controls.
     /// Discard the graph here: neither publication nor gates take this path.
     pub(super) fn automated_controls(
         &self,
@@ -195,7 +199,44 @@ impl Startup {
         project: &BlueData,
         state: &EngineLiveState,
     ) -> Option<bool> {
+        let mut strips = Vec::new();
+        let mut sends = Vec::new();
         for (slot, channel) in project.mixer.channels() {
+            if channel.automation.iter().any(|lane| lane.enabled) {
+                let key = doc.identities.mixer_channel_key(slot);
+                let compiled = startup.strips.strip_keys.contains(&key);
+                if !compiled && !matches!(slot, MixerChannelSlot::Submix(_)) {
+                    return None;
+                }
+                let owner = doc.mixer_channel_id(key);
+                for (index, lane) in channel.automation.iter().enumerate() {
+                    if !lane.enabled {
+                        continue;
+                    }
+                    // Ordinary strip automation keeps its compiled writer. It must
+                    // not block release of an unrelated route or gain a new slot.
+                    if compiled {
+                        if !state.has_compiled_strip_lane(&owner, &channel.ids[index]) {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let kind = match index {
+                        LEVEL_INDEX => DynamicMixerKind::Level,
+                        BALANCE_INDEX if self.panning => DynamicMixerKind::Pan,
+                        _ => return None,
+                    };
+                    if !state.can_automate_route(
+                        kind,
+                        &owner,
+                        &channel.ids[index],
+                        channel.values[index],
+                    ) {
+                        return None;
+                    }
+                }
+                strips.push(slot);
+            }
             for tap in [MixerTap::Pre, MixerTap::Post] {
                 for (index, entry) in channel.chains[tap.slot()].iter().enumerate() {
                     let Entry::Send(send) = entry else { continue };
@@ -205,17 +246,24 @@ impl Startup {
                     let key = *doc.identities.mixer_entry_keys(slot, tap).get(index)?;
                     let owner = doc.mixer_entry_id(key);
                     if startup.owns_send(&owner)
-                        || !state.can_automate_send(&owner, &send.id, send.level)
+                        || !state.can_automate_route(
+                            DynamicMixerKind::Send,
+                            &owner,
+                            &send.id,
+                            send.level,
+                        )
                     {
                         return None;
                     }
-                    // A second automated Send still fails qualify().
-                    let check = self.project(startup, doc, project, Some(entry)).ok()?;
-                    return Some(!check.retain_effect() && !check.effect().processors.is_empty());
+                    sends.push(entry);
                 }
             }
         }
-        None
+        if strips.is_empty() && sends.is_empty() {
+            return None;
+        }
+        let check = self.project(startup, doc, project, &sends, &strips).ok()?;
+        Some(!check.retain_effect() && !check.effect().processors.is_empty())
     }
 
     fn project<'a>(
@@ -223,7 +271,8 @@ impl Startup {
         startup: &LiveMixerRoutingStartup,
         doc: &ProjectDocument,
         project: &'a BlueData,
-        automated_send: Option<&'a Entry>,
+        automated_sends: &[&'a Entry],
+        automated_strips: &[MixerChannelSlot],
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         let strips = &startup.strips;
         let mixer = &project.mixer;
@@ -257,8 +306,8 @@ impl Startup {
                 processor.into_iter().map(|(_, entry)| entry).collect(),
             )
         };
-        qualified.extend(automated_send);
-        let graph = project_graph(mixer, true, true, &qualified)?;
+        qualified.extend_from_slice(automated_sends);
+        let graph = project_graph(mixer, true, true, &qualified, automated_strips)?;
         let keys = Keys::new(doc, mixer);
         let sources = mixer.sources.len();
         if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
@@ -404,23 +453,35 @@ pub struct DynamicMixerTarget {
 }
 
 impl DynamicMixerTarget {
-    pub(in crate::project) fn is_new_send(&self) -> bool {
-        self.kind == DynamicMixerKind::Send
-            && (SEND_OFFSET..SEND_OFFSET * 2).contains(&self.token)
-            && self.incarnation > SLOT_EPOCH
+    /// The startup banks reserve dense prefixes even after a removal.
+    /// Only the host can verify the exact slot and incarnation in its receipt.
+    pub(in crate::project) fn is_new_control(&self, strips: usize, sends: usize) -> bool {
+        self.incarnation > SLOT_EPOCH
+            && match self.kind {
+                DynamicMixerKind::Send => {
+                    self.token.checked_sub(SEND_OFFSET).is_some_and(|index| {
+                        (sends..usize::from(SEND_OFFSET)).contains(&usize::from(index))
+                    })
+                }
+                DynamicMixerKind::Level | DynamicMixerKind::Pan => {
+                    (strips..MAX_SITES / 2).contains(&usize::from(self.token))
+                }
+            }
     }
 
     /// Motion stays in the domain authorized on acquisition. The captured
     /// target is immutable until the gesture is cancelled or superseded.
     pub fn accepts(&self, value: f64) -> bool {
-        preview_range(self.kind).contains(&value)
+        self.kind.range().contains(&value)
     }
 }
 
-fn preview_range(kind: DynamicMixerKind) -> std::ops::RangeInclusive<f64> {
-    match kind {
-        DynamicMixerKind::Send | DynamicMixerKind::Pan => 0.0..=1.0,
-        DynamicMixerKind::Level => -96.0..=12.0,
+impl DynamicMixerKind {
+    pub(in crate::project) fn range(self) -> std::ops::RangeInclusive<f64> {
+        match self {
+            DynamicMixerKind::Send | DynamicMixerKind::Pan => 0.0..=1.0,
+            DynamicMixerKind::Level => -96.0..=12.0,
+        }
     }
 }
 
@@ -444,10 +505,10 @@ fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Bindi
             .collect::<HashMap<_, _>>()
     });
     let mut bindings = Vec::new();
-    let mut add = |key, owner: String, id: &str, amount, kind| {
+    let mut add = |key, owner: String, id: &str, amount, kind: DynamicMixerKind| {
         // Old XML can carry a wider level range than the live fader.
         // Never start a preview whose original value cannot be restored.
-        let restorable = preview_range(kind).contains(&amount);
+        let restorable = kind.range().contains(&amount);
         if restorable && eligible.get(id) == Some(&owner) {
             bindings.push(Binding {
                 key,

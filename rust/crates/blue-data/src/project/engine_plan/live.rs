@@ -92,14 +92,18 @@ impl Switch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DynamicRoutes {
     None,
-    /// An automated Send prevents publication, but unrelated previews remain valid.
-    PreviewOnly,
-    Publishable,
+    Shared,
+    /// Automation prevents publication, but unrelated previews remain valid.
+    Ordinary {
+        startup_strips: usize,
+        startup_sends: usize,
+        publishable: bool,
+    },
 }
 
 impl DynamicRoutes {
     fn previews(self) -> bool {
-        matches!(self, Self::Publishable | Self::PreviewOnly)
+        !matches!(self, Self::None)
     }
 }
 
@@ -887,7 +891,13 @@ impl EngineLiveState {
             {
                 // Committed dynamic amounts travel with the full routing image.
                 // A restored preview does not mean that image was published.
-                if after.dynamic_routes == DynamicRoutes::PreviewOnly {
+                if matches!(
+                    after.dynamic_routes,
+                    DynamicRoutes::Ordinary {
+                        publishable: false,
+                        ..
+                    }
+                ) {
                     deferred = Some(LiveControlError::Unsupported);
                 }
                 continue;
@@ -1018,11 +1028,15 @@ impl EngineLiveState {
         pans: HashMap<String, [String; 4]>,
         inserts: bool,
         publishable: bool,
+        ordinary: Option<(usize, usize)>,
     ) -> Self {
-        self.dynamic_routes = if publishable {
-            DynamicRoutes::Publishable
-        } else {
-            DynamicRoutes::PreviewOnly
+        self.dynamic_routes = match ordinary {
+            Some((startup_strips, startup_sends)) => DynamicRoutes::Ordinary {
+                startup_strips,
+                startup_sends,
+                publishable,
+            },
+            None => DynamicRoutes::Shared,
         };
         self.routed_levels = levels;
         self.routed_pans = pans;
