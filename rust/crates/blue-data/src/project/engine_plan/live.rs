@@ -104,6 +104,7 @@ pub struct EngineLiveState {
     switches: HashMap<String, Switch>,
     /// Effects and Sends that are on and have no code in the pass.
     uncompiled: Vec<String>,
+    waiting_rack: Option<u64>,
     routed_sends: Option<Arc<HashSet<String>>>,
     /// Only startup owners still on their compiled strip and tap may preview.
     previewable_sends: HashSet<String>,
@@ -391,6 +392,7 @@ impl EnginePlan {
             gates,
             switches,
             uncompiled,
+            waiting_rack: None,
             routed_sends: None,
             previewable_sends: HashSet::new(),
         })
@@ -743,6 +745,27 @@ impl EngineLiveState {
     /// holds once they land. A value it can't take keeps its old fields, so a
     /// later projection asks for it again.
     pub fn advance_to(&self, after: &Self) -> Result<(EngineLiveUpdate, Self), LiveControlError> {
+        self.advance(after, true)
+    }
+
+    /// Compare an individual edit for user feedback. Automation can take
+    /// over a compiled control even when that makes a replacement rack
+    /// ineligible. This edit does not request a replacement. Delivery and
+    /// other pending controls still report their own failures.
+    pub fn update_for_edit(
+        &self,
+        after: &Self,
+        edit: crate::project::LiveEdit,
+    ) -> Result<EngineLiveUpdate, LiveControlError> {
+        self.advance(after, edit != crate::project::LiveEdit::Automation)
+            .map(|(change, _)| change)
+    }
+
+    fn advance(
+        &self,
+        after: &Self,
+        report_rack: bool,
+    ) -> Result<(EngineLiveUpdate, Self), LiveControlError> {
         self.check_successor(after)?;
         let before: HashMap<_, _> = self
             .parameters
@@ -815,6 +838,9 @@ impl EngineLiveState {
             .uncompiled
             .iter()
             .any(|switch| !self.uncompiled.contains(switch))
+            || (report_rack
+                && after.waiting_rack.is_some()
+                && after.waiting_rack != self.waiting_rack)
         {
             deferred = Some(LiveControlError::Unsupported);
         }
@@ -851,6 +877,7 @@ impl EngineLiveState {
     /// be offered again.
     pub fn told(mut self, after: &Self) -> Self {
         self.uncompiled.clone_from(&after.uncompiled);
+        self.waiting_rack = after.waiting_rack;
         // Keep pending values for the next commit, but a new gesture
         // must use the document's current Send owners and tap positions.
         self.previewable_sends.clone_from(&after.previewable_sends);
@@ -859,7 +886,12 @@ impl EngineLiveState {
     }
 
     /// Routes that the pass can't express. A new one says so.
-    pub(in crate::project) fn with_waiting(mut self, routes: Vec<String>) -> Self {
+    pub(in crate::project) fn with_waiting(
+        mut self,
+        routes: Vec<String>,
+        rack: Option<u64>,
+    ) -> Self {
+        self.waiting_rack = rack;
         self.uncompiled.extend(routes);
         self
     }

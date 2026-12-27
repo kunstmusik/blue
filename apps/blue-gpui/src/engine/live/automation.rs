@@ -64,7 +64,7 @@ impl Delivery {
                         || automation != next.automation.as_ref()
                         || next.automation.is_some()
                             && self.resolution(plan, &next.channel) != Some(&next.resolution)
-                        || owned && value != next.value
+                        || owned && value != Some(next.value)
                 });
                 match self.hand_over(plan, changes, send) {
                     Ok(()) => Ok(()),
@@ -88,8 +88,6 @@ impl Delivery {
                 ));
             }
         }
-        // Released channels take their values only after the deletions.
-        self.apply(plan, queue, self.committed.clone(), send)?;
         Ok(())
     }
 
@@ -106,23 +104,27 @@ impl Delivery {
     }
 
     /// Whether automation owns a channel, its installed curve and its value,
-    /// as last confirmed by the engine.
+    /// as last confirmed by the engine. A deleted curve with a refused
+    /// hold still owns the channel, with no known value.
     pub(super) fn lane<'a>(
         &'a self,
         plan: &'a EnginePlan,
         channel: &str,
-    ) -> (bool, Option<&'a EngineAutomation>, f64) {
+    ) -> (bool, Option<&'a EngineAutomation>, Option<f64>) {
+        if self.unconfirmed_holds.contains(channel) {
+            return (true, None, None);
+        }
         if let Some(lane) = self.confirmed.get(channel) {
-            return (lane.owned, lane.automation.as_ref(), lane.value);
+            return (lane.owned, lane.automation.as_ref(), Some(lane.value));
         }
         plan.controls
             .iter()
             .find(|control| control.channel == channel)
-            .map_or((false, None, 0.), |control| {
+            .map_or((false, None, None), |control| {
                 (
                     control.manual_locked,
                     control.automation.as_ref(),
-                    control.value,
+                    Some(control.value),
                 )
             })
     }
@@ -142,13 +144,20 @@ impl Delivery {
             .into_iter()
             .partition(|lane| self.lane(plan, &lane.channel).1.is_some());
         for lane in removed {
-            send(Write::Delete(lane.channel.clone()))?;
-            // A held lane has no definition and no manual owner.
-            let held = lane.owned.then(|| vec![(lane.channel.clone(), lane.value)]);
-            self.adopt(lane);
-            if let Some(value) = held {
-                send(Write::Controls(value))?;
+            if !self.unconfirmed_holds.contains(&lane.channel) {
+                send(Write::Delete(lane.channel.clone()))?;
             }
+            if lane.owned {
+                // Delete and the held write have distinct receipts. The
+                // last sample of the deleted curve is unknown. Fence the
+                // channel until a hold, new curve or release succeeds.
+                self.confirmed.remove(&lane.channel);
+                self.sounding.remove(&lane.channel);
+                self.committed.remove(&lane.channel);
+                self.unconfirmed_holds.insert(lane.channel.clone());
+                send(Write::Controls(vec![(lane.channel.clone(), lane.value)]))?;
+            }
+            self.adopt(lane);
         }
         for (lanes, write) in [
             (updated, Write::Automation as fn(_) -> _),
@@ -172,6 +181,7 @@ impl Delivery {
         self.sounding.remove(&channel);
         self.committed.remove(&channel);
         self.unknown.remove(&channel);
+        self.unconfirmed_holds.remove(&channel);
         if !lane.owned {
             self.committed.insert(channel.clone(), lane.manual_value());
             self.unknown.insert(channel.clone());

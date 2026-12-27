@@ -1451,8 +1451,12 @@ A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are
 `aout1 = ain1 * <gain>` and `aout2 = ain2 * <gain>`. Start with the
 effect enabled. Adjust the knob, bypass it or move it among eligible
-Post effects. Adding or replacing a knob, changing its binding or
-introducing automation requires another Play.
+Post effects. An installed gain can hand its existing control to Score
+automation. If the engine declines a value during handoff, Blue keeps
+manual writes from taking over the curve and may withhold an unmute or
+repeat. Correct the automation or start a new Play. Adding or replacing
+a knob, changing its binding or installing a new rack with automation
+can require another Play.
 
 One enabled Master Pre effect with the same two gain lines and a manual
 knob can stay in place while you change eligible Post effects. Adjust its

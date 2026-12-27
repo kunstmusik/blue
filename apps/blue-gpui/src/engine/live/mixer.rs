@@ -81,12 +81,21 @@ fn opens_gate(old: &LiveMixerRoutingGraph, next: &LiveMixerRoutingGraph) -> bool
     next.strips
         .iter()
         .zip(&old.strips)
-        .any(|(new, old)| new.gate > old.gate)
-        || next
-            .sends
-            .iter()
-            .zip(&old.sends)
-            .any(|(new, old)| new.gate > old.gate || (new.enabled && !old.enabled))
+        // Rerouting can expose a signal around a muted return without
+        // changing any gate scalar. A new tap can bypass attenuation too.
+        .any(|(new, old)| new.gate > old.gate || new.gate > 0. && new.output != old.output)
+        || next.sends.iter().zip(&old.sends).any(|(send, prior)| {
+            send.gate > prior.gate
+                || send.enabled
+                    && (!prior.enabled
+                        || send.gate > 0.
+                            && (send.destination != prior.destination
+                                || next.chains.iter().zip(&old.chains).any(|(new, old)| {
+                                    new != old
+                                        && new.contains(&send.token)
+                                        && !old.contains(&send.token)
+                                })))
+        })
 }
 
 #[derive(Clone)]
@@ -561,8 +570,9 @@ impl Queue {
             |doc| doc.live_mixer_candidate(layout),
             log,
             |revision, candidate| {
-                let blocked =
-                    delivery.held_back || !delivery.declined.is_empty() || delivery.stalled != 0;
+                let blocked = delivery.blocks_opening()
+                    || !delivery.declined.is_empty()
+                    || delivery.stalled != 0;
                 self.check_open(&candidate, blocked)?;
                 let applied = confirmed(revision, publish(revision, candidate.clone())?)?;
                 if applied.is_some() {
@@ -830,6 +840,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    mod gain_automation;
     use super::*;
     use blue_data::project::{EffectEdit, LiveEdit, MixerEdit, MixerTap, ProjectOperation};
 

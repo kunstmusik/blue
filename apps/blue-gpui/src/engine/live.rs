@@ -462,7 +462,7 @@ impl Live {
         // What is written follows from all that the pass still lacks.
         let change = self
             .queue
-            .projection(self.state.update_to(&next))
+            .projection(self.state.update_for_edit(&next, kind))
             .map_err(|e| e.to_string())?;
         let owners = self
             .queue
@@ -1092,9 +1092,15 @@ pub(super) struct Delivery {
     gates: Option<Vec<u8>>,
     /// The confirmed owner of each lane the pass has taken over or released.
     confirmed: BTreeMap<String, EngineAutomationValue>,
+    // A curve was removed, but its held value did not land. The current
+    // pass keeps playing with that channel reserved and no repeat seed.
+    unconfirmed_holds: std::collections::BTreeSet<String>,
     deferred: Vec<automation::Group>,
     /// Released channels, whose sounding value is wherever the curve left it.
     unknown: std::collections::BTreeSet<String>,
+    /// An automation handoff landed while another preview restoration
+    /// was declined. A transient preview cannot release this fence.
+    pending_restore: bool,
     /// A committed level was declined, so no gate may open.
     held_back: bool,
     /// The newest gate vector not yet sounding: declined, or waiting behind
@@ -1115,6 +1121,14 @@ enum Write {
 }
 
 impl Delivery {
+    fn blocks_opening(&self) -> bool {
+        self.held_back || self.pending_restore || self.awaiting_automation_value()
+    }
+
+    fn awaiting_automation_value(&self) -> bool {
+        !self.unconfirmed_holds.is_empty() || !self.unknown.is_empty()
+    }
+
     pub(super) fn flush(
         &mut self,
         plan: &EnginePlan,
@@ -1219,8 +1233,9 @@ impl Delivery {
                     // Restore cancelled fader previews before the new graph
                     // makes any of their strips audible.
                     let declined = self.apply(plan, queue, self.committed.clone(), &mut send)?;
+                    self.pending_restore &= !declined.is_empty();
                     update.block_open =
-                        !declined.is_empty() || self.held_back || !self.declined.is_empty();
+                        !declined.is_empty() || self.blocks_opening() || !self.declined.is_empty();
                     send(Write::Routing(update)).map_err(|e| e.to_string())?;
                     if let Some(sends) = queue.take_applied_routed() {
                         self.committed_routed = sends.clone();
@@ -1231,8 +1246,21 @@ impl Delivery {
                 }
                 Pending::Automation(revision, owners, proposal) => {
                     // A preview from the preceding revision no longer has an owner.
+                    let waiting = self.awaiting_automation_value() || self.pending_restore;
                     self.apply(plan, queue, self.committed.clone(), &mut send)?;
                     self.automation(plan, queue, revision, owners, proposal, &mut send)?;
+                    // Released channels take their values only after deletion.
+                    // This also retries an earlier preview restoration. Only
+                    // the latest complete receipt can authorize an opening.
+                    self.pending_restore = !self
+                        .apply(plan, queue, self.committed.clone(), &mut send)?
+                        .is_empty();
+                    if self.pending_restore {
+                        queue.desired()?.changed = true;
+                    }
+                    if waiting {
+                        self.resume_confirmed_gate(plan, queue, &mut send)?;
+                    }
                     continue;
                 }
             };
@@ -1286,6 +1314,7 @@ impl Delivery {
                 };
             }
             self.committed = committed;
+            self.pending_restore &= !declined.is_empty();
             // A cancelled preview may have written a level before any
             // commit. Its seed restore must also precede a gate opening.
             let refused_level = declined.values().any(|value| value.level);
@@ -1322,7 +1351,13 @@ impl Delivery {
                     .wanted_gates
                     .as_ref()
                     .is_some_and(|vector| self.closures(plan, vector).is_some());
-            values.retain(|channel, value| !(self.lane(plan, channel).0 || pending && value.level));
+            // A transient preview cannot confirm a released writer's
+            // committed level or qualify it for a loop restart.
+            values.retain(|channel, value| {
+                !(self.lane(plan, channel).0
+                    || self.unknown.contains(channel)
+                    || pending && value.level)
+            });
             sounding.extend(values);
             (Some(identity), routed)
         } else {
@@ -1330,6 +1365,9 @@ impl Delivery {
         };
         if self.apply(plan, queue, sounding, &mut send)?.is_empty() {
             self.stalled = 0;
+            if identity.is_none() && std::mem::take(&mut self.pending_restore) {
+                self.resume_confirmed_gate(plan, queue, &mut send)?;
+            }
         } else {
             let mut desired = queue.desired()?;
             let current = desired.preview.as_ref().map(|p| p.identity.clone());
@@ -1347,6 +1385,23 @@ impl Delivery {
             }
         }
         self.apply_routed(queue, identity, &routed, &mut send)
+    }
+
+    /// A fixed gate may have waited for a corrected automation value
+    /// and for other previews to return to their committed levels.
+    fn resume_confirmed_gate(
+        &mut self,
+        plan: &EnginePlan,
+        queue: &Queue,
+        send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
+    ) -> Result<(), String> {
+        if !self.blocks_opening()
+            && self.declined.is_empty()
+            && let Some(vector) = self.wanted_gates.take()
+        {
+            self.publish(plan, queue, vector, send)?;
+        }
+        Ok(())
     }
 
     fn pending_pre_bypass(
@@ -1420,7 +1475,7 @@ impl Delivery {
             queue.desired()?.changed = true;
         }
         self.wanted_gates = None;
-        if self.held_back && opens {
+        if self.blocks_opening() && opens {
             queue.desired()?.notice = Some(
                 "A mute or solo waits for a level that the engine declined. It applies once a level lands.".into(),
             );
@@ -1614,7 +1669,7 @@ impl Delivery {
         // Nothing can acknowledge a retry after this worker stopped.
         // Preserve the confirmed seeds and let the next real drain offer
         // the pending edits in order, including any waiting unmute.
-        if !self.declined.is_empty() || self.wanted_gates.is_some() || self.held_back {
+        if !self.declined.is_empty() || self.wanted_gates.is_some() || self.blocks_opening() {
             return queue.check();
         }
         self.drain(plan, queue, |write| {
@@ -1627,6 +1682,11 @@ impl Delivery {
     }
 
     pub(super) fn repeat(&mut self, plan: &EnginePlan) -> Result<EnginePlan, String> {
+        if self.pending_restore || self.awaiting_automation_value() {
+            return Err(
+                "Cannot repeat with an unconfirmed automation value. Start playback again.".into(),
+            );
+        }
         let mut lanes = self.confirmed.clone();
         let mut values = Vec::new();
         for (channel, value) in &self.committed {

@@ -404,7 +404,7 @@ impl LiveMixerRoutingStartup {
                 return Err(LiveControlError::BindingChanged);
             }
         }
-        if staged.chain.is_none() {
+        let waiting_rack = staged.chain.is_none().then(|| {
             // A subsequent unsupported body also waits for Play, even if
             // the call sites have not changed. Keep large drafts, display
             // names and comments out of the diagnostic identity.
@@ -418,11 +418,11 @@ impl LiveMixerRoutingStartup {
                     }
                 }
             }
-            staged.waiting.push(format!("rack:{}", rack.finish()));
-        }
+            rack.finish()
+        });
         let state = plan
             .validate_controls(doc, Some(&self.startup_sends), true)?
-            .with_waiting(std::mem::take(&mut staged.waiting))
+            .with_waiting(std::mem::take(&mut staged.waiting), waiting_rack)
             .with_native_routes(
                 self.send_owners.clone(),
                 std::mem::take(&mut staged.projected.previewable),
