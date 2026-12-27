@@ -188,6 +188,40 @@ pub(crate) fn publish_clips_revision(
     )
 }
 
+/// In a mixed pass the authored instrument precedes the generated readers.
+/// Check both declarations, including uniqueness, against the compiled graph.
+pub(crate) fn audio_targets_match(
+    score: &PreparedClipScore,
+    readers: usize,
+    orchestra: &str,
+) -> bool {
+    let mixed = readers < score.clips.len();
+    if score.tracks.len() > MAX_TRACKS
+        || score
+            .tracks
+            .iter()
+            .copied()
+            .ne(1..=score.tracks.len() as u32)
+    {
+        return false;
+    }
+    let targets = score
+        .tracks
+        .iter()
+        .map(|key| (key + u32::from(mixed)).to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let prefix = if mixed { "1 " } else { "" };
+    let matches = |marker: &str, expected: &str| {
+        orchestra
+            .lines()
+            .filter_map(|line| line.strip_prefix(marker))
+            .eq([expected])
+    };
+    matches(";@blue-clip-targets ", &format!("{prefix}{targets}"))
+        && matches(";@blue-shared-prepared-readers ", &targets)
+}
+
 /// Native peakVoiceRecords retains each event for two extra control
 /// periods. Bound every event separately, then charge only the densest
 /// cell on each Track. Use the higher count at floating-point boundaries.
@@ -260,18 +294,37 @@ pub(crate) fn publish_audio_clip(
             "The engine has too few shared audio reader slots",
         ));
     }
-    if readers.is_empty() || readers.len() != score.clips.len() || paths.len() != readers.len() {
+    if readers.is_empty()
+        || readers.len() > score.clips.len()
+        || paths.len() != readers.len()
+        || !score.events.is_empty()
+        || !audio_targets_match(score, readers.len(), &score.startup.csd_text)
+    {
         return Err(invalid());
     }
+    let mixed = readers.len() < score.clips.len();
     check_audio_capacity(score, limits, readers[0].sample_rate, quantum)?;
+    let mut bindings = readers.iter();
     let mut audio = BTreeMap::new();
-    for (bin, binding) in score.clips.iter().zip(readers) {
+    for bin in &score.clips {
+        // Only an all-numeric instrument cell may omit a reader binding.
+        // A missing path or binding cannot turn a reader into a synth note.
+        if mixed
+            && bin.events.iter().all(|event| {
+                event
+                    .pfields
+                    .first()
+                    .is_some_and(|p1| (1.0..2.0).contains(p1))
+            })
+        {
+            continue;
+        }
+        let binding = bindings.next().ok_or_else(invalid)?;
         let path = paths.get(&binding.media_id).ok_or_else(invalid)?;
         let [event] = bin.events.as_slice() else {
             return Err(invalid());
         };
-        if !score.events.is_empty()
-            || event.start_beat != 0.
+        if event.start_beat != 0.
             || event.end_beat != bin.length_beats
             || binding.track_key != bin.track_key
             || binding.key != event.key
@@ -285,7 +338,7 @@ pub(crate) fn publish_audio_clip(
             || binding.rendered_end == 0
             || binding.pfields != event.pfields
             || binding.pfields.len() != 14
-            || binding.pfields[0] != f64::from(bin.track_key)
+            || binding.pfields[0] != f64::from(bin.track_key) + f64::from(u32::from(mixed))
             || binding.pfields[11] != 0.
             || !path.is_absolute()
         {
@@ -296,6 +349,9 @@ pub(crate) fn publish_audio_clip(
         if audio.insert(bin.instance_id, (binding, fields)).is_some() {
             return Err(invalid());
         }
+    }
+    if bindings.next().is_some() {
+        return Err(invalid());
     }
     encode_clips(owner, revision, 0, score, None, limits, &audio)
 }
@@ -1467,6 +1523,124 @@ mod tests {
         track.events.swap(0, 1);
         track.events[1].media_id = 1;
         assert!(encode(&track.events, limits).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn mixed_scene_requires_exactly_the_prepared_subset_and_combined_capacity() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../tests/fixtures/mixed-scene.blue"),
+                "mixed.blue",
+                "wire",
+            )
+            .ok
+        );
+        let (mut score, track) = doc
+            .prepare_audio_bin(false, &mut |_| {
+                Ok(blue_data::project::HostReply::Audio {
+                    path: "/source.wav".into(),
+                    channels: 2,
+                    sample_rate: 48000,
+                    frames: 48000,
+                })
+            })
+            .unwrap();
+        let encode = |graph: &PreparedClipScore, readers: &[PreparedTrackEvent], limits| {
+            let paths = readers
+                .iter()
+                .map(|e| (e.media_id, PathBuf::from(format!("/m{}.wav", e.media_id))))
+                .collect();
+            publish_audio_clip(
+                Owner {
+                    session: 1,
+                    generation: 2,
+                },
+                3,
+                graph,
+                limits,
+                64,
+                readers,
+                &paths,
+            )
+        };
+        let limits = Limits {
+            readers: 2,
+            due: 3,
+            voices: 5,
+            ..audio_limits(3)
+        };
+        let payload = encode(&score, &track.events, limits).unwrap();
+        let tail = &payload[payload.len() - (2 + 2 * 56)..];
+        assert_eq!(&tail[..2], &2u16.to_le_bytes());
+        for (row, event) in tail[2..].chunks_exact(56).zip(&track.events) {
+            assert_eq!(&row[..8], &event.media_id.to_le_bytes());
+        }
+        assert!(encode(&score, &track.events[..1], limits).is_err());
+        for short in [
+            Limits { due: 2, ..limits },
+            Limits {
+                voices: 4,
+                ..limits
+            },
+            Limits {
+                readers: 1,
+                ..limits
+            },
+            Limits {
+                events: 2,
+                ..limits
+            },
+        ] {
+            assert!(encode(&score, &track.events, short).is_err());
+        }
+        // A 96-frame full-length note overlaps two previous cycles.
+        let mut short = score.clone();
+        let pulse = short
+            .clips
+            .iter_mut()
+            .find(|c| c.clip_id == "pulse")
+            .unwrap();
+        let beats = 96. / 48000.;
+        pulse.length_beats = beats;
+        pulse.events[0].end_beat = beats;
+        pulse.events[0].pfields[2] = beats;
+        assert!(
+            encode(
+                &short,
+                &track.events,
+                Limits {
+                    voices: 6,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            encode(
+                &short,
+                &track.events,
+                Limits {
+                    voices: 7,
+                    ..limits
+                }
+            )
+            .is_ok()
+        );
+        let mut bad = score.clone();
+        bad.startup.csd_text = bad
+            .startup
+            .csd_text
+            .replace("prepared-readers 2 3 4", "prepared-readers 1 2 3");
+        assert!(encode(&bad, &track.events, limits).is_err());
+        let note = score
+            .clips
+            .iter_mut()
+            .find(|c| c.clip_id == "pulse")
+            .unwrap();
+        note.events[0].pfields[0] = 3.;
+        assert!(encode(&score, &track.events, limits).is_err());
     }
 
     #[test]

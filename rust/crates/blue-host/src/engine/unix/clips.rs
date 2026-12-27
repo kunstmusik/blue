@@ -142,13 +142,6 @@ impl Peer<'_> {
         };
         let revision = wire_revision(score.revision);
         let payload = if let Some(media) = &media {
-            let targets = score
-                .tracks
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let declaration = format!(";@blue-shared-prepared-readers {targets}");
             if loop_range.is_some()
                 || score.document != media.score.document
                 || score.revision != media.score.revision
@@ -158,7 +151,7 @@ impl Peer<'_> {
                     .events
                     .iter()
                     .any(|event| rate != f64::from(event.sample_rate))
-                || !program.orchestra.lines().any(|line| line == declaration)
+                || !wire::audio_targets_match(&score, media.score.events.len(), &program.orchestra)
             {
                 return Err(EngineError::UnsupportedCapability(
                     "The launcher has no matching prepared audio reader",

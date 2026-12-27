@@ -6168,3 +6168,12 @@ Player SHALL launch eligible audio Tracks on one shared clock and allow a Track 
 
 - **WHEN** the composer launches two looping stereo Tracks, stops one, stops all and starts a fresh authorized run
 - **THEN** both excerpts start together, each repeats on its own period, the other Track continues through the first Stop, Stop All restores silence and replay uses the current recordings
+
+### Requirement: Launch mixed Clips on one clock
+
+Player SHALL run an eligible mixed scene in one managed audio session with independent Track Stop and shared retirement.
+
+#### Scenario: Mixed repeat and replay
+
+- **WHEN** the user launches a looping instrument with two audio Tracks, stops the instrument and then stops the scene
+- **THEN** all three start together, the recordings continue through the instrument Stop, global Stop restores silence and a fresh authorized run can replay the scene

@@ -3018,3 +3018,7 @@ A repeated bin may keep its instance number. [Clips actions](../../../apps/blue-
 ## Phase 258b Launch multiple audio Tracks
 
 The existing Clips scene, Track Stop and Check Playback actions use the same compiled graph as single-bin playback. No new view or interaction. The [engine checks](../host-execution/evidence.md#phase-258b-launch-multiple-audio-tracks) drive both Tracks through blue-host. Desktop checks here cover the ordinary launcher and Clips handlers. A measured two-Track run through physical UI controls remains unverified.
+
+## Phase 258c Launch mixed Clip scenes
+
+Launches keep a single Player and use existing Check Playback and Stop actions. No controls or visual changes. The [two-run host measurement](../host-execution/evidence.md#phase-258c-launch-mixed-clip-scenes) exercises actual engine audio. The 65 focused ordinary desktop checks exercise the launcher handlers separately. A physical scene launch and matched Clips captures remain open.

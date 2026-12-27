@@ -512,3 +512,11 @@ Ran [the two audio scene probes](../../../rust/crates/blue-host/tests/clips_laun
 The focused checks passed 24 model cases, two host unit cases, four ordinary launcher integration cases and 65 desktop cases. See [compiler checks](../csd-generation/evidence.md#phase-258b-launch-multiple-audio-tracks) and [desktop scope](../desktop-workbench/evidence.md#phase-258b-launch-multiple-audio-tracks). These tests do not cover a same-instance restart between a worker observation and engine receipt. That ordering needs a separate check.
 
 Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,446 tests and skipped 135 opt-in tests.
+
+## Phase 258c Launch mixed Clip scenes
+
+[The mixed study](../../../rust/crates/blue-host/tests/fixtures/mixed-scene.blue) starts a numeric loop and two prepared recordings on three Tracks. The [wire tests](../../../rust/crates/blue-host/src/engine/shared/wire.rs) check the exact prepared subset and combined capacity. [Host tests](../../../rust/crates/blue-host/tests/clips_launcher.rs) require both recordings and the same authorization even for a note-only request. Partial cancellation before Ready checks whether a launch still survives before allowing work after permission loss.
+
+Both paced-null cases passed on macOS arm64 with the local release engine. The mixed probe checks silence before the common launch and measures 750 Hz gain of 0.125 within 0.001 on each channel over the opening block and two 24,000-frame repeats. The independent stereo offsets remain after stopping the instrument. Stop All restores silence after the release block. Replay changes one recording's marker level. There were 26 ordinary model passes, one mixed wire check and five ordinary launcher integration passes. [Generator scope](../csd-generation/evidence.md#phase-258c-launch-mixed-clip-scenes) and [desktop scope](../desktop-workbench/evidence.md#phase-258c-launch-mixed-clip-scenes) describe what remains unverified.
+
+Passed `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm test`, `pnpm lint`. The ordinary desktop run passed 2,446 tests and skipped 135 opt-in tests.

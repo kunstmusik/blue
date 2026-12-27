@@ -1528,3 +1528,129 @@ fn check_ready_survivors(xml: &str) {
         session.stop().unwrap();
     }
 }
+
+const MIXED_SCENE: &str = include_str!("fixtures/mixed-scene.blue");
+
+#[test]
+fn mixed_scene_needs_the_complete_granted_recording_set_even_for_synth_launch() {
+    let root = Capture::new();
+    let doc = audio_document(MIXED_SCENE);
+    let options = audio_options(&root);
+    fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+    assert!(blue_host::prepare_launcher(&doc, false, &options).is_err());
+    fs::write(root.0.join("echo.wav"), stereo_take()).unwrap();
+    assert!(blue_host::prepare_launcher(&doc, false, &Default::default()).is_err());
+    assert!(
+        blue_host::prepare_launcher(&doc, false, &options)
+            .unwrap()
+            .2
+            .is_some()
+    );
+    options
+        .audio_revoked
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(blue_host::prepare_launcher(&doc, false, &options).is_err());
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn mixed_scene_repeats_notes_and_two_readers_until_individual_and_global_stop() {
+    let root = Capture::new();
+    let doc = audio_document(MIXED_SCENE);
+    fs::write(root.0.join("take.wav"), stereo_take()).unwrap();
+    for run in 1..=2 {
+        let echo = root.0.join("echo.wav");
+        let mut wave = stereo_take();
+        let level = run as i16 * 2048;
+        for frame in wave[44..].chunks_exact_mut(4) {
+            frame[..2].copy_from_slice(&level.to_le_bytes());
+            frame[2..].copy_from_slice(&(-level).to_le_bytes());
+        }
+        fs::write(&echo, wave).unwrap();
+        let options = audio_options(&root);
+        let (graph, _, media) = blue_host::prepare_launcher(&doc, false, &options).unwrap();
+        let name = format!("mixed-{run}.pcm");
+        let mut session =
+            EngineSession::prepare_audio_clip(root.config(&name), &media.unwrap(), run).unwrap();
+        let launches = graph
+            .clips
+            .iter()
+            .map(|bin| ClipLaunch {
+                track_key: bin.track_key,
+                instance_id: bin.instance_id,
+                entry: ClipEntry::FromStart,
+            })
+            .collect::<Vec<_>>();
+        let launch = session
+            .reserve_clips(&launches, ClipGrid::Immediate, true)
+            .unwrap();
+        let start = frame(&applied(&mut session, launch));
+        let state = state_after(&mut session, start + 48000 + 4096);
+        assert_eq!(state.tracks.len(), 3);
+        assert!(
+            state
+                .tracks
+                .iter()
+                .all(|t| matches!(t.source, ClipSource::Clip(_)))
+        );
+        // Replacing the recording must also prevent an isolated new synth
+        // launch through this same stale publication, without blocking Stop.
+        fs::write(&echo, stereo_take()).unwrap();
+        let pulse = launches.iter().find(|c| c.track_key == 2).unwrap();
+        assert!(matches!(
+            session.reserve_clips(std::slice::from_ref(pulse), ClipGrid::Immediate, true),
+            Err(DeliveryError::Rejected(_))
+        ));
+        let stop = session
+            .stop_clip(pulse.track_key, pulse.instance_id)
+            .unwrap();
+        let stopped = frame(&applied(&mut session, stop));
+        let state = state_after(&mut session, stopped + 26000);
+        assert_eq!(state.tracks[1].source, ClipSource::Stopped);
+        assert!(matches!(state.tracks[0].source, ClipSource::Clip(_)));
+        assert!(matches!(state.tracks[2].source, ClipSource::Clip(_)));
+        let stop = session.stop_all_clips(ClipGrid::Immediate).unwrap();
+        let end = frame(&applied(&mut session, stop));
+        state_after(&mut session, end + 4096);
+        session.stop().unwrap();
+
+        let path = root.0.join(name);
+        let left = mono(&path);
+        let bytes = fs::read(path).unwrap();
+        let right: Vec<_> = bytes[16..]
+            .chunks_exact(16)
+            .map(|s| f64::from_le_bytes(s[8..].try_into().unwrap()))
+            .collect();
+        let offset = f64::from(level) / 32768.;
+        for (channel, base) in [(&left, 0.125 + offset), (&right, -0.25 - offset)] {
+            assert!(channel[..start as usize].iter().all(|&x| x == 0.));
+            // 750 Hz is one period per control block. The two recordings
+            // add a known DC level while the instrument repeats every 0.5 s.
+            for cycle in [start, start + 24000, start + 48000] {
+                assert!((gain_over(channel, cycle, 750., 64) - 0.125).abs() < 0.001);
+                assert!((channel[cycle as usize] - base).abs() < 0.001);
+            }
+            assert!(
+                channel[(start + 19000) as usize..(start + 23900) as usize]
+                    .iter()
+                    .all(|&x| x == base)
+            );
+            assert!(
+                channel[(stopped + 4096) as usize..end as usize]
+                    .iter()
+                    .all(|&x| x == base)
+            );
+            assert!(
+                channel[(end + BLOCK) as usize..(end + 4096) as usize]
+                    .iter()
+                    .all(|&x| x == 0.)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires Blue Engine paced-null capture"]
+fn mixed_scene_ready_checks_only_the_surviving_reservation_after_track_cancel() {
+    check_ready_survivors(MIXED_SCENE);
+}

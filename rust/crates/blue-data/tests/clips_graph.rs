@@ -1052,3 +1052,101 @@ fn audio_scene_checks_the_entire_meter_grid_before_requesting_media() {
         }
     }
 }
+
+const MIXED_SCENE: &str = include_str!("../../blue-host/tests/fixtures/mixed-scene.blue");
+
+#[test]
+fn mixed_scene_separates_authored_notes_and_private_reader_targets() {
+    let saved = load(MIXED_SCENE).project().unwrap().save_xml();
+    let piano = swap(
+        &swap(
+            MIXED_SCENE,
+            "blue.soundObject.GenericScore",
+            "blue.soundObject.PianoRoll",
+        ),
+        "<score>i1 0 0.375 750 0.125</score>",
+        "<noteTemplate>i1 &lt;START&gt; &lt;DUR&gt; 750 0.125</noteTemplate><pianoNote><start>0</start><duration>0.375</duration></pianoNote>",
+    );
+    for input in [MIXED_SCENE, saved.as_str(), piano.as_str()] {
+        let doc = load(input);
+        let original = doc.project().unwrap().save_xml();
+        let revision = doc.revision();
+        for selected in [None, Some("pulse"), Some("take")] {
+            let diagnostics = doc.check_clip_playback("hit", selected).unwrap();
+            assert_eq!(diagnostics.len(), if selected.is_some() { 1 } else { 3 });
+            assert!(diagnostics.iter().all(|d| d.message.contains("grant")));
+        }
+        let mut requests = 0;
+        let (score, readers) = doc
+            .prepare_audio_bin(true, &mut |request| {
+                let HostRequest::Audio { path } = request else {
+                    panic!("unexpected runtime")
+                };
+                requests += 1;
+                Ok(HostReply::Audio {
+                    path: format!("/media/{path}"),
+                    sample_rate: 48000,
+                    channels: 2,
+                    frames: 48000,
+                })
+            })
+            .unwrap();
+        assert_eq!(requests, 2);
+        assert_eq!(score.tracks, [1, 2, 3]);
+        assert_eq!(readers.events.len(), 2);
+        assert_eq!(score.clips.len(), 3);
+        assert!(score.events.is_empty() && score.compiled_graph.is_none());
+        let csd = &score.startup.csd_text;
+        assert!(csd.contains(";@blue-clip-targets 1 2 3 4\n"));
+        assert!(csd.contains(";@blue-shared-prepared-readers 2 3 4\n"));
+        assert!(csd.contains("aPulse poscil"));
+        assert!(!csd.contains(".wav"));
+        let notes = score
+            .clips
+            .iter()
+            .find(|bin| bin.clip_id == "pulse")
+            .unwrap();
+        assert_eq!(notes.track_key, 2);
+        assert_eq!(notes.events.len(), 1);
+        assert_eq!(notes.events[0].pfields, [1., 0., 0.375, 750., 0.125]);
+        for (id, key) in [("echo", 1), ("take", 3)] {
+            let clip = score.clips.iter().find(|clip| clip.clip_id == id).unwrap();
+            let binding = readers
+                .events
+                .iter()
+                .find(|e| e.media_id == clip.instance_id)
+                .unwrap();
+            assert_ne!(clip.instance_id, notes.instance_id);
+            assert_eq!((clip.track_key, binding.track_key), (key, key));
+            assert_eq!(binding.path, format!("/media/{id}.wav"));
+            assert_eq!(binding.pfields[0], f64::from(key + 1));
+        }
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.project().unwrap().save_xml(), original);
+    }
+}
+
+#[test]
+fn mixed_scene_rejects_invalid_siblings_before_requesting_any_recording() {
+    let note = "i1 0 0.375 750 0.125";
+    for bad in [
+        swap(MIXED_SCENE, "take.wav", "take.flac"),
+        swap(MIXED_SCENE, "i1 0", "i2 0"),
+        swap(MIXED_SCENE, note, &format!("{note}\n").repeat(63)),
+        swap(MIXED_SCENE, "isEnabled=\"true\"", "isEnabled=\"false\""),
+        swap(
+            MIXED_SCENE,
+            "blue.orchestra.GenericInstrument",
+            "blue.orchestra.PythonInstrument",
+        ),
+    ] {
+        let doc = load(&bad);
+        let error = doc
+            .prepare_audio_bin(false, &mut |_| panic!("partial media request"))
+            .unwrap_err();
+        for id in ["pulse", "take"] {
+            let diagnostics = doc.check_clip_playback("hit", Some(id)).unwrap();
+            assert_eq!(diagnostics[0].message, error.message);
+        }
+    }
+}

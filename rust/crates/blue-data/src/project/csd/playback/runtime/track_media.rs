@@ -357,7 +357,15 @@ impl ProjectDocument {
                 mono_tracks.insert(track.id.to_owned());
             }
         }
-        let mut startup = startup(data, header, outputs, &targets, &mono_tracks, metering)?;
+        let mut startup = startup(
+            data,
+            header,
+            outputs,
+            &targets,
+            &mono_tracks,
+            metering,
+            Arrangement::default(),
+        )?;
         crate::project::EnginePlan::record_bounds(self, &mut startup);
         // Includes the complete generated graph with authored routes and
         // initial values. Media identity is established by the host lease.
@@ -452,11 +460,15 @@ pub(super) fn startup(
     targets: &[(&str, u32, bool)],
     mono_tracks: &HashSet<String>,
     metering: bool,
+    mut arrangement: Arrangement,
 ) -> Result<RenderCsdResult, CompileError> {
-    let mut arrangement = Arrangement::default();
+    // Mixed Clips prequalify an authored instrument before appending readers.
+    // The prepared Track Score and audio-only launcher start with none.
+    let mut clip_targets: Vec<_> = arrangement.iter().map(|a| a.id.clone()).collect();
+    let offset = clip_targets.len();
     let mut target_markers = Vec::new();
     for (index, &(track_id, channels, excerpt)) in targets.iter().enumerate() {
-        let target = (index + 1).to_string();
+        let target = (offset + index + 1).to_string();
         let post = track_clip_output(Some(&data.mixer), track_id, channels, outputs);
         // Cut at the same exclusive frame as the native reader binding, even
         // when Csound rounds p3 to a later control boundary. Counting rounded
@@ -476,9 +488,11 @@ pub(super) fn startup(
             Some(track_id.into()),
             None,
         );
+        clip_targets.push(target.clone());
         target_markers.push(target);
     }
     let target_markers = target_markers.join(" ");
+    let clip_targets = clip_targets.join(" ");
     let mut instruments = orchestra::render(
         &arrangement,
         &data.mixer,
@@ -502,7 +516,7 @@ pub(super) fn startup(
     instruments.finish_mixer(&mut helpers, &mut duration)?;
     result.meter_binding_map = instruments.meter_binding_map;
     result.csd_text = format!(
-        "<CsoundSynthesizer>\n\n<CsInstruments>\n{header}\n;@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets {target_markers}\n;@blue-score-shared-v1\n;@blue-shared-prepared-readers {target_markers}\n\n{}\n{}\n</CsInstruments>\n\n<CsScore>\n\nf 0 z\n{}\ne\n\n</CsScore>\n\n</CsoundSynthesizer>",
+        "<CsoundSynthesizer>\n\n<CsInstruments>\n{header}\n;@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets {clip_targets}\n;@blue-score-shared-v1\n;@blue-shared-prepared-readers {target_markers}\n\n{}\n{}\n</CsInstruments>\n\n<CsScore>\n\nf 0 z\n{}\ne\n\n</CsScore>\n\n</CsoundSynthesizer>",
         instruments.prelude,
         instruments.body,
         helpers.join("\n"),
