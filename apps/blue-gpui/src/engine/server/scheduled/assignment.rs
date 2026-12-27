@@ -97,6 +97,7 @@ impl State {
     // Keep an explicitly submitted version across further typing, but never
     // let it transfer to a newly installed instrument at the same key.
     pub(super) fn observe_assignment(&mut self, doc: &ProjectDocument, kind: LiveEdit) {
+        self.observe_owner(doc);
         self.observed_state = Some(doc.history_state());
         // A gain adjustment cannot clear a worker's Next Play diagnosis.
         let gain =
@@ -150,6 +151,14 @@ impl State {
         {
             return Status::NextPlay(
                 "The performance has not observed this project revision.".into(),
+            );
+        }
+        if self.owner.pending.is_some() {
+            return Status::Applying;
+        }
+        if self.owner.retired {
+            return Status::NextPlay(
+                "The original assignment is still retired. Play again.".into(),
             );
         }
         self.assignment.status(plan.authored_body(), body)
@@ -257,6 +266,7 @@ impl Schedule {
     pub(in crate::engine::server) fn cancel_publications(&self) {
         if let Ok(mut state) = self.lock() {
             state.cancel_track();
+            state.cancel_owner();
             if let Some(request) = &state.assignment.pending {
                 request.token.store(!request.revision, Ordering::Release);
             }

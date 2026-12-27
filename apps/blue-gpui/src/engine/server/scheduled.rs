@@ -1,6 +1,7 @@
 //! A scheduled Score has one worker, a bounded FIFO of committed snapshots
 //! and its own publication receipts. Only the worker can advance applied.
 mod assignment;
+mod retirement;
 pub(crate) use assignment::OrchestraApplyStatus;
 mod track;
 use super::{
@@ -35,6 +36,7 @@ struct State {
     // preserves history order across both, including Undo and Redo.
     orchestra: bool,
     assignment: assignment::Assignment,
+    owner: retirement::Owner,
     document: String,
     observed: u32,
     observed_state: Option<blue_data::project::HistoryState>,
@@ -322,6 +324,13 @@ impl Schedule {
                     if plan.track_owner().is_some() {
                         state.reconcile_track(voice.sounding_request)?;
                     } else {
+                        if state.owner.retired == voice.active
+                            || state.owner.request != voice.owner_request
+                        {
+                            return Err(
+                                "Lost the confirmed Orchestra assignment. Play again.".into()
+                            );
+                        }
                         state.assignment.reconcile(voice.sounding_request)?;
                     }
                 }
@@ -357,6 +366,10 @@ impl Schedule {
             if let Some((kind, document)) = next {
                 if kind == LiveEdit::Orchestra {
                     self.publish_assignment(&mut session, &document, &last, cancelled, &reporting)?;
+                    continue;
+                }
+                if kind == LiveEdit::Compiled {
+                    self.publish_owner(&mut session, &document, cancelled, &reporting)?;
                     continue;
                 }
                 let metering = self.lock()?.metering;

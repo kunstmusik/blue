@@ -325,6 +325,169 @@ fn scheduled_mixer_fader_mute_and_apply_share_the_sounding_pass(cx: &mut TestApp
     apply_and_travel(cx, &dry_mixer_score(), Voice::Mixer);
 }
 
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn scheduled_mixer_use_and_undo_preserve_the_held_voice_and_skip_the_retired_attack(
+    cx: &mut TestAppContext,
+) {
+    scheduled_retirement(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn scheduled_mixer_remove_and_undo_restore_the_same_instrument_and_strip(cx: &mut TestAppContext) {
+    scheduled_retirement(cx, true);
+}
+
+fn scheduled_retirement(cx: &mut TestAppContext, remove: bool) {
+    // C4 spans both acknowledgements. E4 would still be held at Undo, so
+    // reissuing that missed attack is audible even if it keeps its old end.
+    let xml = dry_mixer_score()
+        .replace("<duration>30</duration>", "<duration>7</duration>")
+        .replace(
+            "<start>9</start><duration>0.5</duration>",
+            "<start>3</start><duration>6</duration>",
+        )
+        .replace("<start>16</start>", "<start>8</start>");
+    let (dir, path, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("use.pcm");
+    let player = capture(&shell, cx, &pcm);
+    let (project, initial, owner, strip) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected an editable project");
+        };
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        assert!(!history.dirty());
+        let row = doc.instrument_targets().remove(0);
+        assert!(row.enabled);
+        (
+            project.clone(),
+            doc.revision(),
+            row.id,
+            doc.mixer_snapshot().channels[0].id.clone(),
+        )
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ShowOrchestra);
+    click_transport(cx, "blue-play");
+    let mut elapsed = None;
+    wait_for_revision(&player, cx, initial, &mut elapsed, 0.5);
+    let run = cx.update(|_, cx| player.read(cx).orchestra_apply_run().unwrap());
+
+    let mut wait = |cx: &mut VisualTestContext, receipt: &str, minimum: f64, before: f64| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            drive(cx);
+            let (position, messages) = cx.update(|_, cx| {
+                let p = player.read(cx);
+                assert!(
+                    p.active()
+                        && p.orchestra_apply_run()
+                            .is_some_and(|token| std::sync::Arc::ptr_eq(&token, &run)),
+                    "{}",
+                    p.messages()
+                );
+                (p.elapsed().unwrap(), p.messages())
+            });
+            assert!(
+                Some(position) >= elapsed && position < before && Instant::now() < deadline,
+                "waiting for {receipt} at {position}: {messages}"
+            );
+            elapsed = Some(position);
+            if messages.contains(receipt) && position >= minimum {
+                break;
+            }
+        }
+    };
+    for (revision, enabled, action) in [
+        (initial + 1, false, "retired"),
+        (initial + 2, true, "restored"),
+    ] {
+        if enabled {
+            cx.dispatch_action(crate::UndoProject);
+            cx.run_until_parked();
+        } else if remove {
+            use gpui_kit::{Modifiers, MouseButton, point, px};
+            let row = cx.debug_bounds("instrument-0").unwrap();
+            let at = point(row.left() + px(4.), row.center().y);
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+            click_transport(cx, "orchestra-remove");
+        } else {
+            click_transport(cx, "instrument-use-0");
+        }
+        cx.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            let doc = history.document();
+            let strips = doc.mixer_snapshot().channels;
+            if remove && !enabled {
+                assert!(doc.instrument_targets().is_empty());
+                assert_eq!(strips.len(), 1);
+                assert_ne!(strips[0].id, strip);
+            } else {
+                let row = doc.instrument_targets().remove(0);
+                assert_eq!(row.id, owner);
+                assert_eq!(row.enabled, enabled);
+                assert_eq!(strips[0].id, strip);
+            }
+            assert_eq!(doc.revision(), revision);
+            assert_eq!(history.dirty(), !enabled);
+        });
+        let receipt = format!("Orchestra project revision {revision} · assignment {action}");
+        if enabled {
+            wait(cx, &receipt, 5., 6.5);
+        } else {
+            wait(cx, &receipt, 0., 3.);
+            wait(cx, &receipt, 4., 5.);
+        }
+    }
+    wait(cx, "", 9., 11.);
+    click_transport(cx, "blue-stop");
+    let teardown = cx.update(|_, cx| {
+        let p = player.read(cx);
+        assert!(!p.active());
+        assert!(p.orchestra_apply_run().is_none());
+        p.generation.clone()
+    });
+    drop(teardown.lock().unwrap());
+    assert_eq!(fs::read_to_string(path).unwrap(), xml);
+
+    let (held, skipped, restored) = (261.625565, 329.627557, 391.995436);
+    check_orchestra_pcm(
+        &pcm,
+        &[
+            (0.1, held, skipped, 0.12),
+            (2.5, held, skipped, 0.12),
+            (3.2, held, skipped, 0.12),
+            (6.6, held, skipped, 0.12),
+            (7.3, held, skipped, 0.),
+            (8.2, restored, skipped, 0.12),
+            (8.2, held, skipped, 0.),
+        ],
+    );
+    // At 48 kHz, 46 samples are a quarter period of C4 to within 0.4%.
+    // Bound the envelope throughout withdrawal and restoration, including
+    // the actual acknowledgement boundaries between the pitch checks.
+    let bytes = fs::read(&pcm).unwrap();
+    let frames = bytes[16..].as_chunks::<16>().0;
+    for channel in [0, 8] {
+        let sample = |f: &[u8; 16]| f64::from_le_bytes(f[channel..channel + 8].try_into().unwrap());
+        let origin = frames.iter().position(|f| sample(f).abs() > 1e-6).unwrap();
+        let frames = &frames[origin..];
+        for i in (4800..6 * 48_000 + 43_200).step_by(32) {
+            let magnitude = sample(&frames[i]).hypot(sample(&frames[i + 46]));
+            assert!(
+                (magnitude - 0.12).abs() < 0.003,
+                "held voice changed at frame {i}: {magnitude}"
+            );
+        }
+    }
+}
+
 enum Voice {
     Direct,
     Builder,

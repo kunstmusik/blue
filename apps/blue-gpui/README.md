@@ -1373,6 +1373,14 @@ panning, processors, automation or independent writes into the bus. A refused
 transfer leaves the previous paths sounding. Replay to hear a new channel or a
 more complex change to the Mixer layout.
 
+A scheduled Score with a single eligible GenericInstrument can keep playing
+through an Orchestra edit. On a direct output or a dry stereo strip feeding
+Master without metering, **Apply to Audio** changes future notes. When you
+clear **Use** or remove that assignment, held notes finish on the same path.
+Once the engine confirms the edit, later attacks are skipped. Undo restores
+the original assignment for future notes without replaying missed attacks
+or applying source text you are still editing.
+
 If you renumber, disable or remove an Orchestra instrument during ordinary
 routed Score playback, Output explains that held notes and later Score notes
 keep their original assignments for this pass. Reusing a number does not

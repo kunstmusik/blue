@@ -1057,6 +1057,19 @@ impl Player {
             LiveEdit::Preference => LiveEdit::Stored,
             kind => kind,
         };
+        if kind == LiveEdit::Compiled && self.queue_owner_change(document) {
+            // Undo can also remove the last deferred edit. Only the exact
+            // startup state clears that notice. The owner still needs its
+            // separate acknowledgement before it is reported as restored.
+            if self.settle_compiled(document) {
+                self.retract_deferred();
+            }
+            if let Some(live) = &mut self.live {
+                live.advance(document);
+                self.retire_unavailable_live();
+            }
+            return Some(UNCONFIRMED);
+        }
         // Orchestra text is a project edit, even on an eligible pass. Only
         // Apply to Audio can publish a body, after this revision is observed.
         if kind == LiveEdit::Orchestra {
