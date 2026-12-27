@@ -48,9 +48,10 @@ fn family(operation: &ProjectOperation) -> usize {
         Op::PatternGrid(_) => 27,
         Op::PianoRoll(_) => 28,
         Op::PatternSourceGrid(_) => 29,
+        Op::ObjectiveDurations(_) => 30,
     }
 }
-const FAMILIES: usize = 30;
+const FAMILIES: usize = 31;
 
 // Lookups by name, since identities are new on every load.
 
@@ -247,6 +248,14 @@ fn project(directory: &std::path::Path, mixer_enabled: bool, routed: bool) -> Pa
     run(s, |d| {
         let layer = layer(d, 1);
         structure(d, StructureEdit::Create { layer, start: 0. })
+    });
+    run(s, |d| {
+        let edit = ProjectEdit {
+            title: None,
+            score_text: Some("i1 0 1.75 330".into()),
+            instrument: None,
+        };
+        ProjectOperation::Text(d.patch(Some(generic(d)), edit))
     });
     run(s, |d| {
         let layer = layer(d, 1);
@@ -625,6 +634,15 @@ fn rows() -> Vec<(&'static str, bool, bool, Make)> {
         ("remove selection", waits, |d| {
             let targets = vec![generic(d)];
             ProjectOperation::Selection(d.selection_patch(SelectionEdit::Remove { targets }))
+        }),
+        ("prepared objective duration", waits, |d| {
+            d.prepare_objective_durations_with_host(
+                &[generic(d)],
+                &mut |_| panic!("the control phrase needs no host"),
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap()
         }),
         ("object duration", waits, |d| {
             let edit = ObjectPropertyEdit::SetDuration {

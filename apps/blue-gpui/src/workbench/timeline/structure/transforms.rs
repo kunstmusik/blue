@@ -1,5 +1,7 @@
 //! Score selection commands share the popup's captured revision and owner.
 //! A Shift dialog owns only its text until the same selection can commit.
+mod objective;
+
 use super::*;
 use crate::style::{BlueButton, BlueTypography, TextRole};
 use blue_data::project::{SelectionEdit, SelectionTransform};
@@ -14,6 +16,7 @@ use std::collections::HashSet;
 pub(super) struct SelectionMenu {
     pub(super) targets: Vec<String>,
     has_clips: bool,
+    has_poly: bool,
     can_arrange: bool,
     poly_layer: Option<String>,
     minimum: f64,
@@ -40,6 +43,7 @@ impl Timeline {
         let mut tracks = false;
         let mut sound_layers = false;
         let mut has_clips = false;
+        let mut has_poly = false;
         let mut found = 0;
         let mut minimum = f64::INFINITY;
         let mut removable = true;
@@ -68,6 +72,7 @@ impl Timeline {
                         sound_layers |= section.kind != SectionKind::Tracks;
                         minimum = minimum.min(object.start_beat);
                         found += 1;
+                        has_poly |= object.kind.rsplit('.').next() == Some("PolyObject");
                         removable &= object.target.is_some() || object.can_remove_object;
                         if targets.len() == 1 {
                             let kind = object.kind.rsplit('.').next().unwrap_or(object.kind);
@@ -117,6 +122,7 @@ impl Timeline {
         Some(SelectionMenu {
             targets: targets.to_vec(),
             has_clips,
+            has_poly,
             can_arrange: !(tracks && sound_layers),
             poly_layer: poly_layer.filter(|_| removable),
             minimum,
@@ -197,7 +203,7 @@ impl Timeline {
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         drop(self.structure_popup.take());
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         let mut owner = owner.clone();
         owner.generation = self.structure_generation;
         let project = self.project.downgrade();
@@ -299,7 +305,7 @@ impl Timeline {
             return;
         }
         drop(self.structure_popup.take());
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         let mut owner = owner.clone();
         owner.generation = self.structure_generation;
         let host = window.window_handle();
@@ -351,7 +357,7 @@ impl Timeline {
         }
         if let Some(history) = self.project.read(cx).history() {
             let patch = history.document().selection_patch(op);
-            self.structure_generation += 1;
+            self.advance_structure_generation();
             cx.emit(ProjectOperation::Selection(patch));
         }
     }
@@ -370,7 +376,7 @@ impl Timeline {
         // The menu's ordinary dismissal must not invalidate the dialog that
         // replaced it. Retire only our menu subscription; Kit closes the popup.
         drop(self.structure_popup.take());
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         let mut owner = owner.clone();
         owner.generation = self.structure_generation;
         let host = window.window_handle();
@@ -528,13 +534,23 @@ impl SelectionMenu {
         }
 
         let objective = (!self.has_clips).then(|| {
-            owner.item(
+            let owner = owner.clone();
+            let targets = self.targets.clone();
+            crate::style::popup::identified(
                 "Set Subjective Time to Objective Time",
                 "score-set-objective-duration",
-                SelectionEdit::SetSubjectiveDurationToObjective {
-                    targets: self.targets.clone(),
-                },
             )
+            .on_click(move |_, window, cx| {
+                _ = owner.timeline.update(cx, |timeline, cx| {
+                    timeline.set_objective_duration(
+                        &owner,
+                        targets.clone(),
+                        self.has_poly,
+                        window,
+                        cx,
+                    );
+                });
+            })
         });
         if self.can_arrange {
             menu = menu.item(

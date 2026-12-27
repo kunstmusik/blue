@@ -41,7 +41,7 @@ impl Menu {
                     && s.audio_gesture.is_none()
                     && s.timing_rows.drag_axis().is_none()
                 {
-                    s.structure_generation += 1;
+                    s.advance_structure_generation();
                     run(s, w, cx);
                 }
             });

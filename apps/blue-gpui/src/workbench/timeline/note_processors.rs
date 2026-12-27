@@ -453,7 +453,7 @@ impl Timeline {
         self.cancel_placement(cx);
         self.cancel_curve_gesture(cx);
         self.cancel_multi_line(cx);
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         let form = cx.new(|cx: &mut Context<Draft>| {
             cx.observe_in(&project, window, |form, _, window, cx| {
                 form.check_scope(window, cx)

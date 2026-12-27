@@ -128,7 +128,7 @@ impl BlankSelection {
                         if let Some(targets) =
                             query.targets(&s.sections(), &press.layer, press.beat)
                         {
-                            s.structure_generation += 1;
+                            s.advance_structure_generation();
                             cx.emit(SelectScores(targets));
                         }
                     });

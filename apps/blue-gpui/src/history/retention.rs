@@ -64,7 +64,7 @@ fn typed_request(op: &ProjectOperation) -> Option<String> {
         PatternGrid(p) => serde_json::to_vec(&("patternGrid", p)),
         PatternSourceGrid(p) => serde_json::to_vec(&("sourceGrid", p)),
         PianoRoll(p) => serde_json::to_vec(&("piano", p)),
-        Freeze(_) | AudioRepair(_) => return None,
+        Freeze(_) | AudioRepair(_) | ObjectiveDurations(_) => return None,
     }
     .ok()?;
     Some(blue_host::sha256_hex(&bytes))

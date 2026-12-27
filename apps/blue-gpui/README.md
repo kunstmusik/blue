@@ -648,7 +648,7 @@ On Tracks, Reverse mirrors the occupied intervals and Align Center uses the cent
 
 Shift-click SoundObjects on one score surface to select a group. Right-click a selected object to align starts, centers or ends, follow the leader, reverse start positions, shift by signed beats or group the objects in a PolyObject. Shift refuses positions before zero. Each applied command is one undo step. Grouping creates new nested identities. Undo restores the original objects and their identities.
 
-**Set Subjective Time to Objective Time** measures GenericScore notes, host-free PolyObjects and linked definitions. Other objects retain their duration. Copy one SoundObject to replace compatible placements while keeping their timing. **Paste as PolyObject** preserves gaps between rows.
+**Set Subjective Time to Objective Time** measures GenericScore notes, PolyObjects and linked definitions. Other objects retain their duration. If a group needs a script or recording, first allow the corresponding runtime or audio folder for this project. The command measures the selected groups in the background and applies the result as one undoable change. Escape cancels it. Changing selection or starting a competing edit also cancels it. It never runs External commands or initializes unrelated scripts elsewhere in the project. Copy one SoundObject to replace compatible placements while keeping their timing. **Paste as PolyObject** preserves gaps between rows.
 
 Use **Convert to Machine** on a Python or External object to transfer its source without running it. Python On Load and External syntax settings do not transfer. Copy a BlueSynthBuilder instrument and use **Paste BSB As Machine** to create an independent audio Machine with fixed initial controls.
 

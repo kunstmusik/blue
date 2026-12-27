@@ -596,6 +596,9 @@ struct Generation<'a, 'h> {
     instance: Option<usize>,
     repetition: Repetition,
     private: Vec<PrivateVoice>,
+    /// Measurement has no project-wide initialization sweep. Initialize
+    /// marked scripts only when their selected placement is generated.
+    measuring: bool,
     /// Blue Live preparation, which also takes quoted names and strings.
     live: bool,
 }
@@ -683,6 +686,7 @@ impl<'a, 'h> Generation<'a, 'h> {
             instance: None,
             repetition: Repetition::None,
             private: vec![],
+            measuring: false,
             live: false,
         }
     }
@@ -1009,11 +1013,12 @@ fn score_object_test_notes(
 }
 
 impl Score {
-    /// Measure the raw phrase or fully generated PolyObject without a host.
+    /// Measure the raw phrase or fully generated PolyObject in the supplied session.
     /// This bypasses the project's render range and enclosing processors.
     pub(super) fn objective_note_duration(
         &self,
         object: &Object,
+        session: &mut Session<'_>,
     ) -> Result<Option<f64>, CompileError> {
         let (notes, origin) = match &object.content {
             Content::Generic(text) => (
@@ -1024,13 +1029,13 @@ impl Score {
                 0.,
             ),
             Content::Poly(_) => {
-                let mut session = Session::default();
                 let mut generation = Generation {
+                    measuring: session.callback.is_some(),
                     next: Some(1),
                     lines: render_lines::LineResources::new(Some(
                         crate::project::TableNumbers::empty(),
                     )),
-                    ..Generation::standalone(&mut session)
+                    ..Generation::standalone(session)
                 };
                 // The Objective Duration command measures all unmuted rows in
                 // the selected PolyObject, including rows that are not soloed.
@@ -1833,10 +1838,26 @@ impl Score {
             {
                 return Err(external_runtime_required(object));
             }
-            Content::Script { field, code, .. } => {
+            Content::Script {
+                field,
+                code,
+                on_load,
+                ..
+            } => {
+                let language = render_host::language(field);
+                if generation.measuring && *on_load {
+                    generation.session.script(
+                        PATH,
+                        language,
+                        "onLoad",
+                        code,
+                        timing.duration.beats,
+                        None,
+                    )?;
+                }
                 let text = generation.session.script(
                     PATH,
-                    render_host::language(field),
+                    language,
                     "score",
                     code,
                     timing.duration.beats,
@@ -2016,7 +2037,10 @@ impl Score {
                 let media = generation.session.audio(PATH, file).map_err(|error| {
                     CompileError::new(PATH, format!("FrozenSoundObject: {}", error.message))
                 })?;
-                if Some(i64::from(media.channels)) != *channels || media.channels > generation.count
+                // Measurement creates no output bus. Validate the file and stored
+                // channel count here, and capacity only when generating audio.
+                if Some(i64::from(media.channels)) != *channels
+                    || (!generation.measuring && media.channels > generation.count)
                 {
                     return Err(CompileError::new(
                         PATH,

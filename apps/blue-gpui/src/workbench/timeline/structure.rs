@@ -98,10 +98,11 @@ impl Timeline {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
+        self.objective_measurement = None;
         // Pending actions can outlive the popup. A layout transition revokes
         // their captured generation even if the original frame later returns.
         if self.structure_popup.is_none() {
-            self.structure_generation += 1;
+            self.advance_structure_generation();
         }
         self.cells.host_changed(host);
         self.audio_picker.host_changed(host);
@@ -125,7 +126,7 @@ impl Timeline {
             .as_ref()
             .is_some_and(|p| Some(p.scope.host) != host)
         {
-            self.structure_generation += 1;
+            self.advance_structure_generation();
             if let Some(open) = self.structure_popup.take() {
                 cx.defer(move |cx| {
                     let _ = open.popup.update(cx, |_, cx| cx.emit(DismissEvent));
@@ -152,7 +153,7 @@ impl Timeline {
             return Some(open.scope.axis);
         }
         let open = self.structure_popup.take()?;
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         window.defer(cx, move |window, cx| {
             let _ = open.popup.update(cx, |menu, cx| {
                 if menu.focus_handle(cx).contains_focused(window, cx)
@@ -322,7 +323,7 @@ impl Timeline {
         if self.structure_generation != generation || !self.structure_current(scope, window, cx) {
             return;
         }
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         if let Some(history) = self.project.read(cx).history() {
             cx.emit(ProjectOperation::Structure(
                 history.document().structure_patch(op),
@@ -622,7 +623,7 @@ impl Timeline {
                             && !s.inline_draft_blocked(cx)
                             && s.structure_popup.is_none()
                         {
-                            s.structure_generation += 1;
+                            s.advance_structure_generation();
                             keyboard.set(Some((
                                 s.structure_generation,
                                 Choices::Header(key.clone()),
@@ -651,7 +652,7 @@ impl Timeline {
             cx.listener(move |s, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 let _ = pressed.take();
-                s.structure_generation += 1;
+                s.advance_structure_generation();
                 let had_placement = s.placement.is_some() || s.stroke.is_some();
                 s.cancel_placement(cx);
                 if s.gesture.take().is_some() {
@@ -907,7 +908,7 @@ impl Timeline {
                         .is_some_and(|m| m.popup.entity_id() == menu.entity_id())
                     {
                         s.structure_popup = None;
-                        s.structure_generation += 1;
+                        s.advance_structure_generation();
                         cx.notify();
                     }
                 });
@@ -999,7 +1000,7 @@ impl Timeline {
                             if score.structure_generation == generation
                                 && score.structure_current(&request.scope, window, cx)
                             {
-                                score.structure_generation += 1;
+                                score.advance_structure_generation();
                                 cx.emit(request.clone());
                             }
                         });
@@ -1185,7 +1186,7 @@ fn clipboard_item(
     item.on_click(move |_, window, cx| {
         let _ = timeline.update(cx, |s, cx| {
             if s.structure_generation == generation && s.structure_current(&scope, window, cx) {
-                s.structure_generation += 1;
+                s.advance_structure_generation();
                 s.clipboard_command(request.clone(), targets.clone(), cx);
             }
         });

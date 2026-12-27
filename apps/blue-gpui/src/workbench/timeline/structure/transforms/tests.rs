@@ -62,6 +62,273 @@ fn targets(objects: &[TimelineObject]) -> Vec<String> {
         .collect()
 }
 
+fn scripted_group() -> String {
+    let (top, _) = SINE.split_once("<score>").unwrap();
+    format!(
+        r#"{top}<score><soundObject type="blue.soundObject.PolyObject">
+        <name>SoundObject Layer Group</name><timeBehavior>2</timeBehavior>
+        <soundLayer name="Layer 1">
+          <soundObject type="blue.soundObject.PolyObject">
+            <name>Group</name><startTime>0</startTime><subjectiveDuration>2</subjectiveDuration>
+            <timeBehavior>2</timeBehavior>
+            <soundLayer name="Child">
+              <soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="false">
+                <name>Generator</name><startTime>1</startTime><subjectiveDuration>8</subjectiveDuration>
+                <timeBehavior>2</timeBehavior><javaScriptCode>score = 'i1 0 3 440 0.2';</javaScriptCode>
+              </soundObject>
+            </soundLayer>
+          </soundObject>
+        </soundLayer></soundObject></score></blueData>"#
+    )
+}
+
+#[gpui::test]
+fn objective_duration_measures_a_granted_group_once_and_replays_without_grants(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::ScriptKind;
+
+    let (dir, shell, project, mut view) = setup(cx, &scripted_group());
+    view.update(|window, cx| {
+        window.activate_window();
+        project.update(cx, |project, cx| {
+            // Save As revokes the old audio folder. Its retired token cannot
+            // invalidate a later JavaScript-only measurement.
+            assert!(project.command(
+                crate::project::Command::SaveAs(&dir.path().join("measured.blue")),
+                |_| {},
+                window,
+                cx,
+            ));
+            project.allow(ScriptKind::JavaScript, crate::project::Grant::Once);
+            cx.notify();
+        });
+    });
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    let target = super::selection::object_selection_target(&original[0]);
+    select(&mut view, &timeline, vec![target]);
+    open_menu(&mut view);
+    assert!(cx.read(|cx| timeline.read(cx).objective_measurement.is_none()));
+    click(&mut view, "score-set-objective-duration");
+    let measured = cx.read(|cx| root_objects(&project, cx));
+    assert_eq!(measured[0].duration_beats, 4.);
+    assert_eq!(measured[0].key, original[0].key);
+    assert_eq!(measured[0].layers, original[0].layers);
+    view.update(|_, cx| {
+        project.update(cx, |project, cx| {
+            project.revoke(ScriptKind::JavaScript);
+            cx.notify();
+        });
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), measured);
+}
+
+#[gpui::test]
+fn objective_duration_rejects_a_revoked_request_even_after_regrant(cx: &mut TestAppContext) {
+    use crate::project::Grant;
+    use blue_data::project::ScriptKind;
+
+    let (_dir, shell, project, mut view) = setup(cx, &scripted_group());
+    view.update(|window, cx| {
+        window.activate_window();
+        project.update(cx, |project, cx| {
+            project.allow(ScriptKind::JavaScript, Grant::Once);
+            cx.notify();
+        });
+    });
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    let id = super::selection::object_selection_target(&original[0]);
+    select(&mut view, &timeline, vec![id.clone()]);
+    open_menu(&mut view);
+    // Delay delivery until the UI has revoked and restored the same grant.
+    view.update(|window, cx| {
+        timeline.update(cx, |score, cx| {
+            let captured = super::SelectionOwner {
+                timeline: cx.weak_entity(),
+                editor_revision: project.read(cx).editor_revision(),
+                scope: score.structure_popup.as_ref().unwrap().scope.clone(),
+                generation: score.structure_generation,
+            };
+            score.set_objective_duration(&captured, vec![id.clone()], true, window, cx);
+            let old_generation = score.structure_generation;
+            let first = score
+                .objective_measurement
+                .as_ref()
+                .unwrap()
+                .cancelled
+                .clone();
+            score.advance_structure_generation();
+            assert!(first.load(std::sync::atomic::Ordering::Acquire));
+
+            let second = super::SelectionOwner {
+                generation: score.structure_generation,
+                ..captured
+            };
+            score.set_objective_duration(&second, vec![id], true, window, cx);
+            assert!(!score.cancel_objective_measurement(old_generation));
+            assert!(score.objective_measurement.is_some());
+        });
+        project.update(cx, |project, cx| {
+            project.revoke(ScriptKind::JavaScript);
+            project.allow(ScriptKind::JavaScript, Grant::Once);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| timeline.read(cx).objective_measurement.is_none()));
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn objective_duration_never_grants_a_missing_runtime(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &scripted_group());
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    let target = super::selection::object_selection_target(&original[0]);
+    select(&mut view, &timeline, vec![target]);
+    open_menu(&mut view);
+    click(&mut view, "score-set-objective-duration");
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+    assert!(!cx.read(|cx| project.read(cx).javascript_enabled()));
+    let (_, detail) = view.pending_prompt().expect("explain the refused edit");
+    assert!(detail.contains("Cannot measure"), "{detail}");
+}
+
+#[gpui::test]
+fn objective_duration_reports_a_failed_worker_without_publishing_source(cx: &mut TestAppContext) {
+    let source = scripted_group().replace("score = 'i1 0 3 440 0.2';", "throw 'private source';");
+    let (_dir, shell, project, mut view) = setup(cx, &source);
+    view.update(|window, cx| {
+        window.activate_window();
+        project.update(cx, |project, cx| {
+            project.allow(
+                blue_data::project::ScriptKind::JavaScript,
+                crate::project::Grant::Once,
+            );
+            cx.notify();
+        });
+    });
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    let id = super::selection::object_selection_target(&original[0]);
+    select(&mut view, &timeline, vec![id]);
+    open_menu(&mut view);
+    click(&mut view, "score-set-objective-duration");
+    let (warning, detail) = view.pending_prompt().expect("explain generation failure");
+    assert_eq!(warning, "Cannot measure the selected SoundObjects");
+    assert!(!detail.contains("private source"));
+    assert!(cx.read(|cx| timeline.read(cx).objective_measurement.is_none()));
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn objective_duration_retires_when_the_user_moves_on(cx: &mut TestAppContext) {
+    use blue_data::project::{ProjectCodeField, ScriptKind};
+    enum Interrupt {
+        Escape,
+        Selection,
+        Draft,
+        Frame,
+        Mixer,
+    }
+    for interrupt in [
+        Interrupt::Escape,
+        Interrupt::Selection,
+        Interrupt::Draft,
+        Interrupt::Frame,
+        Interrupt::Mixer,
+    ] {
+        let (_dir, shell, project, mut view) = setup(cx, &scripted_group());
+        view.update(|window, cx| {
+            window.activate_window();
+            project.update(cx, |project, cx| {
+                project.allow(ScriptKind::JavaScript, crate::project::Grant::Once);
+                cx.notify();
+            });
+        });
+        let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+        let original = cx.read(|cx| root_objects(&project, cx));
+        let id = super::selection::object_selection_target(&original[0]);
+        select(&mut view, &timeline, vec![id.clone()]);
+        if matches!(interrupt, Interrupt::Mixer) {
+            view.dispatch_action(crate::ShowMixer);
+            view.run_until_parked();
+        }
+        open_menu(&mut view);
+        // Submit and interrupt before the executor can publish a completed reply.
+        let cancelled = view.update(|window, cx| {
+            let token = timeline.update(cx, |score, cx| {
+                let owner = super::SelectionOwner {
+                    timeline: cx.weak_entity(),
+                    editor_revision: project.read(cx).editor_revision(),
+                    scope: score.structure_popup.as_ref().unwrap().scope.clone(),
+                    generation: score.structure_generation,
+                };
+                score.set_objective_duration(&owner, vec![id], true, window, cx);
+                score
+                    .objective_measurement
+                    .as_ref()
+                    .unwrap()
+                    .cancelled
+                    .clone()
+            });
+            match interrupt {
+                Interrupt::Escape => {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+                }
+                Interrupt::Selection => timeline.update(cx, |_, cx| cx.emit(SelectScores(vec![]))),
+                Interrupt::Frame => {
+                    timeline.update(cx, |score, cx| score.structure_host_changed(None, cx))
+                }
+                Interrupt::Mixer => {
+                    let mixer = shell.read(cx).mixer.clone().unwrap();
+                    mixer.update(cx, |panel, cx| panel.test_start_render_time(window, cx));
+                }
+                Interrupt::Draft => {
+                    let editor = project
+                        .read(cx)
+                        .project_code_editor(ProjectCodeField::Tables)
+                        .unwrap()
+                        .clone();
+                    editor.update(cx, |input, cx| {
+                        input.set_value("; keep this draft", window, cx)
+                    });
+                }
+            }
+            token
+        });
+        if matches!(interrupt, Interrupt::Mixer) {
+            assert!(cx.read(|cx| shell.read(cx).mixer_editing(cx)));
+            assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            assert!(!cx.read(|cx| shell.read(cx).mixer_editing(cx)));
+        }
+        view.run_until_parked();
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+        assert!(cx.read(|cx| timeline.read(cx).objective_measurement.is_none()));
+        assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+        assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+        match interrupt {
+            Interrupt::Selection => {
+                assert!(cx.read(|cx| project.read(cx).score_selection().is_empty()))
+            }
+            Interrupt::Draft => assert!(cx.read(|cx| project.read(cx).pending(cx))),
+            Interrupt::Escape | Interrupt::Frame | Interrupt::Mixer => {}
+        }
+    }
+}
+
 #[gpui::test]
 fn follow_the_leader_and_convert_commit_as_individual_score_edits(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx, &two_phrases());

@@ -16,18 +16,23 @@ use super::{
     structure::{LayerPosition, edit_layer},
 };
 use crate::project::{
-    ChangeKind, EditError, PlacementKey, ProjectDocument,
+    ChangeKind, CompileHost, EditError, HistoryState, HostRequest, PlacementKey, ProjectDocument,
+    ProjectOperation,
     editing::{
         identity::{DetachedKeys, IdentityIndex, Kind, NodeId},
         target_key,
     },
+    host::Session,
     operation::{named, named_patch},
 };
 pub use clipboard::{ScoreClipboard, ScoreClipboardEntry};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 macro_rules! clipboard_fields {
@@ -185,7 +190,17 @@ pub(in crate::project) enum SelectionAction {
     History(SelectionHistory),
 }
 
-/// Only the originating document's linear history can replay these values.
+/// A private duration swap bound to the exact snapshot used for generation.
+/// No wire patch can supply measured values.
+#[derive(Retained, Clone, Debug)]
+pub struct ObjectiveDurationsPatch {
+    pub(in crate::project) document: String,
+    pub(in crate::project) revision: u32,
+    pub(in crate::project) history_state: HistoryState,
+    pub(in crate::project) values: SelectionHistory,
+}
+
+/// Only the originating snapshot or its linear history may apply these values.
 #[derive(Retained, Clone, Debug)]
 pub(in crate::project) struct SelectionHistory(Inverse);
 
@@ -287,6 +302,61 @@ impl ProjectDocument {
         }
     }
 
+    /// Explicit worker-only alternative to the host-free selection edit.
+    /// The caller authorizes each request, bounds and cancels active host work,
+    /// and rechecks grants and selection before submitting the returned command.
+    /// Neither the callback nor the cancellation flag enters project history.
+    pub fn prepare_objective_durations_with_host(
+        &self,
+        targets: &[String],
+        host: &mut CompileHost<'_>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Option<ProjectOperation>, EditError> {
+        let score = &self
+            .compilable()
+            .map_err(|_| EditError::ObjectiveDurationUnavailable)?
+            .score;
+        let (mut sources, _) = resolve_selection(
+            score,
+            &self.identities,
+            &self.document,
+            targets.iter().map(String::as_str),
+        )?;
+        // Host requests must follow the captured order, even across rows.
+        sources.sort_by_key(|source| source.input);
+        let mut request = |input| {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Measurement cancelled.".into());
+            }
+            // A Machine carries its command line as script input even for
+            // Python and Clojure. Only the language selects an executable.
+            if let HostRequest::Script { language, .. } = &input
+                && !matches!(language.as_str(), "javascript" | "python" | "clojure")
+            {
+                return Err("External commands are unavailable for measurement.".into());
+            }
+            host(input)
+        };
+        let mut session = Session {
+            callback: Some(&mut request),
+            python_processor: true,
+            cancelled: Some(cancelled.clone()),
+            ..Session::default()
+        };
+        let plan = transform::prepare_objective_durations(score, &sources, &mut session)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(EditError::ObjectiveDurationUnavailable);
+        }
+        Ok((!plan.is_empty()).then(|| {
+            ProjectOperation::ObjectiveDurations(ObjectiveDurationsPatch {
+                document: self.document.clone(),
+                revision: self.revision,
+                history_state: self.history_state(),
+                values: SelectionHistory(Inverse::Duration(plan.into())),
+            })
+        }))
+    }
+
     pub(in crate::project) fn swap_selection(
         &mut self,
         action: &mut SelectionAction,
@@ -299,7 +369,11 @@ impl ProjectDocument {
             SelectionAction::Edit(SelectionEdit::SetSubjectiveDurationToObjective { targets }) => {
                 let (sources, _) =
                     resolve_selection(score, index, document, targets.iter().map(String::as_str))?;
-                let plan = transform::prepare_objective_durations(score, &sources)?;
+                let plan = transform::prepare_objective_durations(
+                    score,
+                    &sources,
+                    &mut Session::default(),
+                )?;
                 if plan.is_empty() {
                     return Ok(None);
                 }

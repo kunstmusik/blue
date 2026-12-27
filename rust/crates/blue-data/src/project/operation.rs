@@ -133,6 +133,7 @@ pub enum ProjectOperation {
     ScoreTiming(super::ScoreTimingPatch),
     Structure(super::StructurePatch),
     Freeze(super::FreezePatch),
+    ObjectiveDurations(super::score::selection::ObjectiveDurationsPatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
     Automation(super::AutomationPatch),
@@ -478,6 +479,11 @@ impl ProjectOperation {
                 patch.revision,
                 UndoOperation::Selection(SelectionAction::Edit(patch.op)),
             ),
+            Self::ObjectiveDurations(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Selection(SelectionAction::History(patch.values)),
+            ),
             Self::Freeze(patch) => (
                 patch.document,
                 patch.revision,
@@ -503,13 +509,18 @@ impl ProjectDocument {
         &mut self,
         operation: ProjectOperation,
     ) -> Result<Option<ProjectChange>, EditError> {
-        // A prepared Freeze holds values from its source snapshot. Cloned
-        // documents can diverge while retaining the same ID and revision.
-        let wrong_freeze_state = matches!(&operation, ProjectOperation::Freeze(patch)
-            if patch.history_state != self.history_state);
+        // Cloned documents can diverge while retaining the same ID and revision.
+        // Prepared values are valid only on the snapshot that produced them.
+        let wrong_state = match &operation {
+            ProjectOperation::Freeze(patch) => patch.history_state != self.history_state,
+            ProjectOperation::ObjectiveDurations(patch) => {
+                patch.history_state != self.history_state
+            }
+            _ => false,
+        };
         let (document, revision, operation) = operation.into_parts();
         let next = self.checked_revision(&document, Some(revision))?;
-        if wrong_freeze_state {
+        if wrong_state {
             return Err(EditError::HistoryStateMismatch);
         }
         self.transition(document, next, operation, None)

@@ -1,5 +1,11 @@
 use blue_data::project::{
-    EditError, ProjectChange, ProjectDocument, ProjectOperation, SelectionEdit, SelectionTransform,
+    EditError, HostReply, HostRequest, ProjectChange, ProjectDocument, ProjectOperation,
+    SelectionEdit, SelectionTransform,
+};
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 const SINE: &str = include_str!("../../../fixtures/sine.blue");
@@ -256,4 +262,400 @@ fn grouping_mixed_families_rekeys_children_but_preserves_shared_references() {
     doc.replay(&redo.inverse).unwrap();
     assert_eq!(doc.keyed_score_timeline(), current);
     assert_eq!(xml(&doc), after);
+}
+
+fn scripted_fixture() -> String {
+    fixture()
+        .replace(
+            r#"<soundLayer name="Unsoloed">"#,
+            r#"<soundLayer name="Unsoloed">
+                <soundObject type="JavaScriptObject" onLoadProcessable="true">
+                    <startTime>3</startTime><subjectiveDuration>8</subjectiveDuration>
+                    <timeBehavior>2</timeBehavior><javaScriptCode>selected</javaScriptCode>
+                </soundObject>"#,
+        )
+        .replace(
+            r#"<soundLayer name="Muted" muted="true">"#,
+            r#"<soundLayer name="Muted" muted="true">
+                <soundObject type="JavaScriptObject" onLoadProcessable="true">
+                    <javaScriptCode>unreachable</javaScriptCode>
+                </soundObject>"#,
+        )
+}
+
+fn measured_reply(request: HostRequest) -> HostReply {
+    let HostRequest::Script {
+        language,
+        phase,
+        code,
+        ..
+    } = request
+    else {
+        panic!("unexpected host service")
+    };
+    assert_eq!(language, "javascript");
+    assert_eq!(code, "selected");
+    let text = match phase.as_str() {
+        "onLoad" => "",
+        "score" => "i1 1 -3",
+        _ => panic!("unexpected phase"),
+    };
+    HostReply::Text { text: text.into() }
+}
+
+#[test]
+fn authorized_measurement_replays_exact_coordinates_without_the_host() {
+    let mut doc = load(&scripted_fixture());
+    let keys = targets(&doc);
+    let before = xml(&doc);
+    let initial = doc.history_state();
+    let mut calls = 0;
+    let operation = doc
+        .prepare_objective_durations_with_host(
+            &keys,
+            &mut |request| {
+                calls += 1;
+                Ok(measured_reply(request))
+            },
+            Arc::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(xml(&doc), before);
+    assert_eq!(doc.history_state(), initial);
+
+    let mut other = load(&scripted_fixture());
+    assert_eq!(
+        other.submit(operation.clone()).unwrap_err(),
+        EditError::WrongDocument
+    );
+    let change = doc.submit(operation.clone()).unwrap().unwrap();
+    let after = xml(&doc);
+    assert_eq!(xml(&load(&after)), after);
+    let timeline = doc.keyed_score_timeline();
+    let row = &timeline[0].layers[0].objects;
+    // Absolute end 5 + 3 + 1 + 3, minus the selected parent's start at beat 5.
+    assert_eq!(row[2].duration_beats, 7.);
+    assert_eq!(row[0].duration_beats, 4.);
+    assert_eq!(row[3].duration_beats, 3.);
+    assert_eq!(targets(&doc), keys);
+    assert!(
+        doc.prepare_objective_durations_with_host(
+            &keys,
+            &mut |request| Ok(measured_reply(request)),
+            Arc::default()
+        )
+        .unwrap()
+        .is_none()
+    );
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.history_state(), initial);
+    assert_eq!(xml(&doc), before);
+    assert!(doc.submit(operation).is_err());
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(xml(&doc), after);
+    assert_eq!(targets(&doc), keys);
+}
+
+#[test]
+fn measured_durations_reject_a_divergent_clone_at_the_same_revision() {
+    let mut first = load(&scripted_fixture());
+    let mut second = first.clone();
+    let keys = targets(&first);
+    for (doc, beats) in [(&mut first, 1.), (&mut second, 2.)] {
+        edit(
+            doc,
+            SelectionEdit::Transform {
+                targets: vec![keys[2].clone()],
+                transform: SelectionTransform::Shift { beats },
+            },
+        )
+        .unwrap()
+        .unwrap();
+    }
+    assert_eq!(first.revision(), second.revision());
+    assert_ne!(first.history_state(), second.history_state());
+    let prepared = first
+        .prepare_objective_durations_with_host(
+            &keys,
+            &mut |request| Ok(measured_reply(request)),
+            Arc::default(),
+        )
+        .unwrap()
+        .unwrap();
+    let before = xml(&second);
+    assert_eq!(
+        second.submit(prepared.clone()).unwrap_err(),
+        EditError::HistoryStateMismatch
+    );
+    assert_eq!(xml(&second), before);
+    assert!(first.submit(prepared).unwrap().is_some());
+}
+
+#[test]
+fn refusal_and_cancellation_after_a_successful_request_leave_history_intact() {
+    let source = scripted_fixture()
+        .replace(
+            r#"onLoadProcessable="true""#,
+            r#"onLoadProcessable="false""#,
+        )
+        .replace(
+            r#"<soundLayer name="Solo" solo="true">"#,
+            r#"<soundLayer name="Solo" solo="true">
+                <soundObject type="JavaScriptObject">
+                    <javaScriptCode>first</javaScriptCode>
+                </soundObject>"#,
+        );
+    let doc = load(&source);
+    let keys = targets(&doc);
+    let before = xml(&doc);
+    let state = doc.history_state();
+    for cancel in [false, true] {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut calls = 0;
+        let result = doc.prepare_objective_durations_with_host(
+            &keys,
+            &mut |_| {
+                calls += 1;
+                if calls == 2 {
+                    if !cancel {
+                        return Err("grant denied".into());
+                    }
+                    cancelled.store(true, Ordering::Release);
+                }
+                Ok(HostReply::Text {
+                    text: "i1 0 6".into(),
+                })
+            },
+            cancelled.clone(),
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(result.unwrap_err(), EditError::ObjectiveDurationUnavailable);
+        assert_eq!(xml(&doc), before);
+        assert_eq!(doc.history_state(), state);
+    }
+    let mut duplicate = keys.clone();
+    duplicate.push(keys[2].clone());
+    assert_eq!(
+        doc.prepare_objective_durations_with_host(&duplicate, &mut |_| panic!(), Arc::default())
+            .unwrap_err(),
+        EditError::DuplicateScoreTarget
+    );
+}
+
+#[test]
+fn empty_generated_group_and_external_commands_fail_closed() {
+    for (object, expected) in [
+        (
+            r#"<soundObject type="JavaScriptObject"><javaScriptCode>silent</javaScriptCode></soundObject>"#,
+            EditError::InvalidPlacementBounds,
+        ),
+        (
+            r#"<soundObject type="External"><text>source</text><commandLine>tool</commandLine></soundObject>"#,
+            EditError::ObjectiveDurationUnavailable,
+        ),
+    ] {
+        let source = fixture().replace(
+            r#"<soundLayer name="Mixed">"#,
+            &format!(
+                r#"<soundLayer name="Mixed">
+                    <soundObject type="PolyObject"><soundLayer>{object}</soundLayer></soundObject>"#
+            ),
+        );
+        let doc = load(&source);
+        let keys = targets(&doc);
+        let result = doc.prepare_objective_durations_with_host(
+            &[keys[1].clone(), keys[0].clone()],
+            &mut |request| {
+                assert!(matches!(request, HostRequest::Script { code, .. } if code == "silent"));
+                Ok(HostReply::Text {
+                    text: String::new(),
+                })
+            },
+            Arc::default(),
+        );
+        assert_eq!(result.unwrap_err(), expected);
+        assert_eq!(doc.revision(), 0);
+    }
+}
+
+// Electron's score-object-test.test.ts measures the six-beat result of one
+// nested processor at beat ten. Also exercise the Track command, where an
+// unrelated clip must not be opened to measure a selected SoundObject.
+#[test]
+fn measured_child_processor_uses_local_bounds_on_score_and_track() {
+    let group = r#"<soundObject type="blue.soundObject.PolyObject">
+        <name>Measured</name><startTime>10</startTime>
+        <subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+        <soundLayer><soundObject type="blue.soundObject.GenericScore">
+          <timeBehavior>2</timeBehavior><score>i1 0 2 440</score>
+          <noteProcessorChain>
+            <noteProcessor type="blue.noteProcessor.PythonProcessor"><code>extend</code></noteProcessor>
+          </noteProcessorChain>
+        </soundObject></soundLayer></soundObject>"#;
+    let track = include_str!("../../../fixtures/mixer-track-audio-interleaved.blue");
+    for source in [
+        fixture().replace(
+            r#"<soundLayer name="Mixed">"#,
+            &format!(r#"<soundLayer name="Mixed">{group}"#),
+        ),
+        track.replacen("</track>", &format!("{group}</track>"), 1),
+    ] {
+        let mut doc = load(&source);
+        let before = doc.keyed_score_timeline();
+        let object = before[0].layers[0]
+            .objects
+            .iter()
+            .find(|o| o.name == "Measured")
+            .unwrap();
+        let key = object.key.to_opaque_id();
+        let mut calls = 0;
+        let op = doc
+            .prepare_objective_durations_with_host(
+                &[key],
+                &mut |request| {
+                    let HostRequest::PythonProcessor { code, mut notes } = request else {
+                        panic!("unrelated host work")
+                    };
+                    calls += 1;
+                    assert_eq!(code, "extend");
+                    assert_eq!(notes.len(), 1);
+                    assert_eq!(notes[0].subjective_duration, 2.);
+                    notes[0].subjective_duration = 6.;
+                    notes[0].pfields[2] = "6".into();
+                    Ok(HostReply::Notes { notes })
+                },
+                Arc::default(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls, 1);
+        let change = doc.submit(op).unwrap().unwrap();
+        let after = doc.keyed_score_timeline();
+        let placed = after[0].layers[0]
+            .objects
+            .iter()
+            .find(|o| o.key == object.key)
+            .unwrap();
+        assert_eq!((placed.start_beat, placed.duration_beats), (10., 6.));
+        doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.keyed_score_timeline(), before);
+    }
+}
+
+#[test]
+fn measure_frozen_child_validates_media_without_an_output_bus() {
+    for stored in [1, 2] {
+        let frozen = format!(
+            r#"<soundObject type="PolyObject">
+            <startTime>3</startTime><subjectiveDuration>1</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <soundLayer><soundObject type="FrozenSoundObject">
+              <startTime>1</startTime><subjectiveDuration>3</subjectiveDuration>
+              <numChannels>{stored}</numChannels><frozenWaveFileName>mix.wav</frozenWaveFileName>
+              <soundObject type="JavaScriptObject"><javaScriptCode>never</javaScriptCode></soundObject>
+            </soundObject></soundLayer></soundObject>"#
+        );
+        let mut doc = load(&fixture().replace(
+            r#"<soundLayer name="Mixed">"#,
+            &format!(r#"<soundLayer name="Mixed">{frozen}"#),
+        ));
+        let keys = [targets(&doc)[0].clone()];
+        let original = doc.keyed_score_timeline();
+        for channels in [3 - stored, stored] {
+            let mut calls = 0;
+            let measured = doc.prepare_objective_durations_with_host(
+                &keys,
+                &mut |request| {
+                    let HostRequest::Audio { path } = request else {
+                        panic!("the retained original must stay inert");
+                    };
+                    calls += 1;
+                    assert_eq!(path, "mix.wav");
+                    Ok(HostReply::Audio {
+                        path,
+                        channels,
+                        sample_rate: 44100,
+                        frames: 3 * 44100,
+                    })
+                },
+                Arc::default(),
+            );
+            assert_eq!(calls, 1);
+            if channels != stored {
+                assert_eq!(
+                    measured.unwrap_err(),
+                    EditError::ObjectiveDurationUnavailable
+                );
+                assert_eq!(doc.keyed_score_timeline(), original);
+            } else {
+                let accepted = doc.submit(measured.unwrap().unwrap()).unwrap().unwrap();
+                assert_eq!(
+                    doc.keyed_score_timeline()[0].layers[0].objects[0].duration_beats,
+                    4.
+                );
+                doc.replay(&accepted.inverse).unwrap();
+                assert_eq!(doc.keyed_score_timeline(), original);
+            }
+        }
+    }
+}
+
+#[test]
+fn measurement_preserves_machine_arguments_without_enabling_external_execution() {
+    for runtime in ["JAVASCRIPT", "PYTHON", "CLOJURE", "EXTERNAL"] {
+        let machine = format!(
+            r#"<soundObject type="PolyObject">
+          <subjectiveDuration>2</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <soundLayer><soundObject type="Machine"><outputMode>SCORE</outputMode>
+            <timeBehavior>2</timeBehavior>
+            <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name><instrumentText/></instrument>
+            <scoreGeneration mode="SCRIPT" languageType="{runtime}">
+              <code>selected</code><noteText/><commandLine>parameter</commandLine>
+            </scoreGeneration><comment/>
+          </soundObject></soundLayer></soundObject>"#
+        );
+        let mut doc = load(&fixture().replace(
+            r#"<soundLayer name="Mixed">"#,
+            &format!(r#"<soundLayer name="Mixed">{machine}"#),
+        ));
+        let mut calls = 0;
+        let measured = doc.prepare_objective_durations_with_host(
+            &[targets(&doc)[0].clone()],
+            &mut |request| {
+                let HostRequest::Script {
+                    language,
+                    code,
+                    command,
+                    ..
+                } = request
+                else {
+                    panic!("unexpected service")
+                };
+                assert_ne!(runtime, "EXTERNAL");
+                calls += 1;
+                assert_eq!(language, runtime.to_ascii_lowercase());
+                assert_eq!(code, "selected");
+                assert_eq!(command.as_deref(), Some("parameter"));
+                Ok(HostReply::Text {
+                    text: "i1 0 4".into(),
+                })
+            },
+            Arc::default(),
+        );
+        if runtime == "EXTERNAL" {
+            assert_eq!(calls, 0);
+            assert_eq!(
+                measured.unwrap_err(),
+                EditError::ObjectiveDurationUnavailable
+            );
+        } else {
+            assert_eq!(calls, 1);
+            doc.submit(measured.unwrap().unwrap()).unwrap().unwrap();
+            assert_eq!(
+                doc.keyed_score_timeline()[0].layers[0].objects[0].duration_beats,
+                4.
+            );
+        }
+    }
 }

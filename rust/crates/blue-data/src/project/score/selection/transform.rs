@@ -246,6 +246,7 @@ pub(super) struct DurationEdit {
 pub(super) fn prepare_objective_durations(
     score: &Score,
     sources: &[Source],
+    session: &mut Session<'_>,
 ) -> Result<Vec<DurationEdit>, EditError> {
     let mut edits = Vec::with_capacity(sources.len());
     let mut changed = false;
@@ -254,7 +255,7 @@ pub(super) fn prepare_objective_durations(
         let original = object.basic.duration;
         let beats = match &object.content {
             Content::Generic(_) | Content::Poly(_) => score
-                .objective_note_duration(object)
+                .objective_note_duration(object, session)
                 .map_err(|_| EditError::ObjectiveDurationUnavailable)?
                 .ok_or(EditError::InvalidPlacementBounds)?,
             Content::Instance(id) if id != "null" => score

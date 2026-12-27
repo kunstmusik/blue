@@ -193,7 +193,7 @@ impl Timeline {
                 && let Some(edit) = self.layer_selection.push(&self.sections(), down)
             {
                 self.layer_selection.reveal = true;
-                self.structure_generation += 1;
+                self.advance_structure_generation();
                 cx.emit(ProjectOperation::Structure(
                     history.document().structure_patch(edit),
                 ));

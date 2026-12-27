@@ -80,6 +80,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::NoteProcessors(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Freeze(p) => p.label(),
+            ProjectOperation::ObjectiveDurations(_) => "Set Subjective Time to Objective Time",
             ProjectOperation::Selection(p) => p.op.label(),
         };
         Self::Operation(Box::new(edit), label)

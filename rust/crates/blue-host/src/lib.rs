@@ -223,6 +223,26 @@ pub fn compile_playback_observed(
     })
 }
 
+/// One disposable runtime for an explicit Score measurement. Only the selected
+/// objects can request audio, and External commands are never a measurement host.
+pub fn prepare_objective_durations(
+    document: &ProjectDocument,
+    targets: &[String],
+    options: &Options,
+) -> Result<Option<blue_data::project::ProjectOperation>, String> {
+    let mut options = options.clone().with_project_media(document);
+    options.external = false;
+    let mut media = media::Media::inspect(Vec::new(), &options);
+    generate(document, &options, &mut media, |_, _, callback| {
+        document
+            .prepare_objective_durations_with_host(targets, callback, options.cancelled.clone())
+            .map_err(|error| CompileError {
+                path: "Score",
+                message: error.to_string(),
+            })
+    })
+}
+
 /// Prepare the launcher graph, running only the scripts the options allow.
 pub fn prepare_clips(
     doc: &ProjectDocument,
@@ -541,6 +561,36 @@ mod tests {
             javascript: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    #[cfg(feature = "javascript")]
+    fn objective_measurement_observes_existing_grants_and_cancellation() {
+        let (top, _) = SINE.split_once("<score>").unwrap();
+        let mut doc = load(&format!(
+            r#"{top}<score><soundObject type="PolyObject"><soundLayer>
+            <soundObject type="PolyObject"><subjectiveDuration>2</subjectiveDuration>
+            <timeBehavior>2</timeBehavior>
+            <soundLayer><soundObject type="JavaScriptObject" onLoadProcessable="false">
+            <timeBehavior>2</timeBehavior><javaScriptCode>score = 'i1 0 3';</javaScriptCode>
+            </soundObject></soundLayer></soundObject></soundLayer></soundObject></score></blueData>"#
+        ));
+        let key = doc.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        let targets = &[key];
+        assert!(prepare_objective_durations(&doc, targets, &Options::default()).is_err());
+        let authorized = enabled();
+        let op = prepare_objective_durations(&doc, targets, &authorized)
+            .unwrap()
+            .unwrap();
+        authorized.cancelled.store(true, Ordering::Release);
+        assert!(prepare_objective_durations(&doc, targets, &authorized).is_err());
+        assert!(doc.submit(op).unwrap().is_some());
+        assert_eq!(
+            doc.keyed_score_timeline()[0].layers[0].objects[0].duration_beats,
+            3.
+        );
     }
 
     #[test]

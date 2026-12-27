@@ -93,7 +93,7 @@ impl Timeline {
         self.cancel_placement(cx);
         self.cancel_curve_gesture(cx);
         self.cancel_multi_line(cx);
-        self.structure_generation += 1;
+        self.advance_structure_generation();
     }
 
     pub(super) fn show_timing_map(

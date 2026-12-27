@@ -386,6 +386,7 @@ pub(super) struct Timeline {
     pub(super) paste_dialog:
         std::rc::Weak<std::cell::Cell<Option<gpui_kit::component::dialog::DialogId>>>,
     structure_generation: u64,
+    objective_measurement: Option<ObjectiveMeasurement>,
     audio_picker: audio::import::ImportToken,
     file_ghost: Option<files::FileGhost>,
     file_length: Option<files::FileLength>,
@@ -460,7 +461,31 @@ fn score_wheel(event: &ScrollEvent, mac: bool) -> ScoreWheel {
     }
 }
 
+/// The Score holds the cancellation bit outside the future. Cancelling a GPUI
+/// task alone can defer dropping its captures until the executor polls it.
+struct ObjectiveMeasurement {
+    cancelled: Arc<AtomicBool>,
+    _task: Task<()>,
+    _subscriptions: [Subscription; 4],
+}
+
+impl Drop for ObjectiveMeasurement {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl Timeline {
+    fn advance_structure_generation(&mut self) {
+        self.objective_measurement = None;
+        self.structure_generation += 1;
+    }
+
+    fn cancel_objective_measurement(&mut self, generation: u64) -> bool {
+        self.structure_generation == generation && self.objective_measurement.take().is_some()
+    }
+
     // Settle before borrowing the Timeline mutably. Only shared text can
     // advance the revision for geometry-dependent gestures. A discrete
     // layer control rechecks the stable layer key after field settlement.
@@ -690,6 +715,7 @@ impl Timeline {
             track_copy_target: None,
             paste_dialog: Default::default(),
             structure_generation: 0,
+            objective_measurement: None,
             audio_picker: Default::default(),
             file_ghost: None,
             file_length: None,
@@ -805,7 +831,7 @@ impl Timeline {
         self.curves.clear_pointer();
         self.curves.editor.reset();
         self.reset_multi_line(cx);
-        self.structure_generation += 1;
+        self.advance_structure_generation();
         self.reveal_range_start = false;
         self.paste_point = None;
         self.layer_selection = Default::default();

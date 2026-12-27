@@ -507,6 +507,15 @@ pub(super) fn format_beats(beats: f64) -> String {
 
 #[cfg(test)]
 impl MixerPanel {
+    pub(in crate::workbench) fn test_start_render_time(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = Scope::new(self, window, cx).unwrap();
+        self.start_extra_render_time_draft(&scope, window, cx);
+    }
+
     pub(in crate::workbench) fn test_set_composing(
         &mut self,
         value: &str,
