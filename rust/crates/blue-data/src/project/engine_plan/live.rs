@@ -242,11 +242,19 @@ impl EnginePlan {
         }
         let mixer = &project.mixer;
         let mut parameters = document.automation_parameters();
+        // A Track or assignment can keep its key across replacement. Even
+        // identical parameter IDs then belong to a different instrument.
+        let marks = document.instrument_marks();
+        let knobs = (!self.knob_bindings.is_empty()).then(|| super::knob_bindings(project));
+        let same_knob = |id: &str| {
+            self.knob_bindings.get(id).is_none_or(|widget| {
+                knobs.as_ref().and_then(|current| current.get(id)) == Some(widget)
+            })
+        };
         if running {
-            // A Track keeps its identity when its instrument is replaced. The
-            // new instrument's controls are not the ones this pass compiled.
-            let marks = document.replaced_track_instruments();
-            parameters.retain(|p| marks.get(&p.owner) == self.track_marks.get(&p.owner));
+            parameters.retain(|p| {
+                marks.get(&p.owner) == self.instrument_marks.get(&p.owner) && same_knob(&p.id)
+            });
         }
         // A control the pass compiled, still on the owner it compiled.
         let compiled_controls: HashSet<_> = self
@@ -332,6 +340,9 @@ impl EnginePlan {
             // A running pass leaves out a control that no longer fits what it
             // compiled, and keeps the rest.
             if p.owner != binding.owner
+                || (!running
+                    && (marks.get(&p.owner) != self.instrument_marks.get(&p.owner)
+                        || !same_knob(&p.id)))
                 || p.name != compiled.name
                 || p.min != binding.min
                 || p.max != binding.max

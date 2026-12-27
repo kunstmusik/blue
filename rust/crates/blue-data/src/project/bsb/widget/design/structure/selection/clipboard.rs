@@ -5,7 +5,7 @@ use crate::project::bsb::widget::design::structure::{
     MAX_EXPANDED_KEY_BYTES, authored_key, available, children_mut, reserve_id, reserved_names,
     slots, valid_authored_key, valid_coord, walk,
 };
-use crate::project::bsb::widget::{ReadState, Settings, Widget};
+use crate::project::bsb::widget::{Dial, ReadState, Settings, Widget};
 use crate::project::mixer::{Parameter, Resolution};
 use crate::project::xml::{Element, Writer};
 use crate::project::{EditError, bsb::Preset};
@@ -236,6 +236,12 @@ fn rekey(
     };
     widget.meta.id = Some(identity());
     match &mut widget.settings {
+        Settings::Dial {
+            style: Dial::Knob { incarnation, .. },
+            ..
+        } => {
+            *incarnation = Default::default();
+        }
         Settings::Group { children, .. } => {
             for child in children {
                 rekey(child, seed, next, ids, dropdown_ids);

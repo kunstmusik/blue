@@ -343,8 +343,8 @@ impl Schedule {
                 .lock()
                 .map_err(|_| "Cannot publish shared Score position")?
                 .elapsed = Some(elapsed);
-            // Every edit older than the move popped above reaches the engine
-            // before its publication. A newer one may too.
+            // Drain control edits before publishing a move or an explicit
+            // definition. Later writes stay on this queue across the receipt.
             self.check_health()?;
             reporting.check_health()?;
             reporting.flush_edits(&mut delivery, &mut session)?;

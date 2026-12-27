@@ -967,3 +967,27 @@ fn audio_bin_requires_the_reader_and_its_exact_install_receipt() {
     }
     fs::remove_dir_all(&private.dir).unwrap();
 }
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_writable_orchestra_requires_confirmed_writes_before_play() {
+    let xml = include_str!("../../../../../../fixtures/scheduled-parameter-mixer.blue")
+        .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
+        .replace("blueMixerOut aTone, aTone", "outs aTone, aTone");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "voice.blue", "voice").ok);
+    let writer = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_writable_live_orchestra(&writer, false).unwrap();
+    // This peer offers live Orchestra but no ordered control writes.
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "meters-orchestra");
+    let error =
+        EngineSession::start_live_orchestra_with_plan(config, &startup, &writer, 1).unwrap_err();
+    assert!(
+        matches!(error, EngineError::UnsupportedCapability(message)
+        if message.contains("confirmed live writes")),
+        "{error}"
+    );
+    assert!(!fs::read(trace).unwrap().contains(&0x37));
+    fs::remove_dir_all(&private.dir).unwrap();
+}

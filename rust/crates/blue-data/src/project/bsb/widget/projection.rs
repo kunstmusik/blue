@@ -9,6 +9,7 @@ use crate::project::{
     mixer::{Parameter, Resolution},
 };
 use serde::Serialize;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,7 +275,69 @@ pub struct BsbLine {
     pub lock: Option<BsbBindingLock>,
 }
 
+/// The serialized widget ID alone can be reused by a replacement in the same document.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct KnobIdentity {
+    id: String,
+    incarnation: Arc<()>,
+}
+
+impl PartialEq for KnobIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.incarnation, &other.incarnation)
+    }
+}
+
 impl Widget {
+    /// For a qualified single-parameter voice or gain.
+    pub(in crate::project) fn bound_knob(
+        &self,
+        parameter: &Parameter,
+        id: &str,
+    ) -> Option<KnobIdentity> {
+        let mut result = None;
+        self.visit_knob_bindings(std::slice::from_ref(parameter), |_, widget| {
+            if widget.id == id {
+                result = Some(widget);
+            }
+        });
+        result
+    }
+
+    /// Record the same unambiguous knob bindings as the editor without
+    /// allocating a complete interface during each live projection. A curve
+    /// changes who writes the channel, not which widget owns it.
+    pub(in crate::project) fn visit_knob_bindings(
+        &self,
+        parameters: &[Parameter],
+        mut visit: impl FnMut(&str, KnobIdentity),
+    ) {
+        let bindings = Bindings::new(self, parameters);
+        let mut pending = vec![self];
+        while let Some(widget) = pending.pop() {
+            match &widget.settings {
+                Settings::Group { children, .. } => pending.extend(children),
+                Settings::Dial {
+                    style: Dial::Knob { incarnation, .. },
+                    ..
+                } if widget.meta.automate => {
+                    if let Ok(Some(index)) = bindings.resolve(&widget.meta.name, "", true)
+                        && let Some(id) = &widget.meta.id
+                    {
+                        visit(
+                            &parameters[index].id,
+                            KnobIdentity {
+                                id: id.clone(),
+                                incarnation: Arc::clone(incarnation),
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(in crate::project) fn projection(
         &self,
         parameters: &[Parameter],
@@ -424,6 +487,7 @@ impl Projection<'_> {
                     label,
                     show,
                     font,
+                    ..
                 } => BsbKind::Knob {
                     min: *min,
                     max: *max,

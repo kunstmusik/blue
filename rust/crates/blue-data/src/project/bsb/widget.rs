@@ -305,6 +305,9 @@ enum Settings {
 #[derive(Retained, Clone, Debug)]
 enum Dial {
     Knob {
+        // Clones and history retain this allocation. Reading XML and adding
+        // or copying a knob must never inherit a live writer by authored ID.
+        incarnation: std::sync::Arc<()>,
         width: i64,
         label: String,
         show: bool,
@@ -549,6 +552,7 @@ impl Widget {
                         value = value * (max - min) + min;
                     }
                     Dial::Knob {
+                        incarnation: Default::default(),
                         width: dimension(n, "knobWidth", 60)?,
                         label: n.string_or("label", "label")?,
                         show: n.bool_or("labelEnabled", false)?,

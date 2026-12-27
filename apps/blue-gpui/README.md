@@ -1478,8 +1478,13 @@ requires a new performance. Reverting to the sounding code clears the
 Modified label even if the project still has unsaved changes.
 
 This works for a scheduled Score with one eligible numeric GenericInstrument
-or fixed-control BlueSynthBuilder assignment and the mixer off. Finish
-competing drafts, text composition or code completion before applying.
+or fixed-control BlueSynthBuilder assignment and the mixer off. A direct
+stereo BlueSynthBuilder with one eligible manual knob can also use this
+during Play. Change the knob on Interface and send new instrument code
+from Code. The knob affects held and future notes. The new code applies to
+future notes. Changing the knob, its binding or automation in the designer
+may require a new Play. Finish competing drafts, text composition or code
+completion before applying.
 
 When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
 values. **Edit → Undo** and **Redo** operate on the focused text buffer

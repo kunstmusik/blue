@@ -237,9 +237,14 @@ fn prepare_shared_score(
     metering: bool,
     writes: bool,
 ) -> Result<Option<SharedScore>, String> {
-    // A live Orchestra takes no control writes. Writable controls use the
-    // plain scheduled Score.
-    if !writes && let Ok(orchestra) = document.prepare_live_orchestra_with(metering) {
+    // Bind the assignment to this exact writer generation. Other writable
+    // layouts still get a chance to play as a plain scheduled Score.
+    let orchestra = if writes {
+        document.prepare_writable_live_orchestra(plan, metering)
+    } else {
+        document.prepare_live_orchestra_with(metering)
+    };
+    if let Ok(orchestra) = orchestra {
         return Ok(Some(SharedScore::Scheduled(
             orchestra.score().clone(),
             Some(Box::new(orchestra)),
@@ -510,6 +515,33 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&ordinary, &owner));
         assert!(media.matches_plan(&ordinary));
+    }
+
+    #[test]
+    fn writable_builder_uses_the_compiled_writer_and_keeps_plain_schedule_fallback() {
+        let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue")
+            .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
+            .replace("blueMixerOut aTone, aTone", "outs aTone, aTone");
+        let prepared = prepare(&xml, None);
+        let writer = prepared.result.unwrap();
+        assert!(prepared.live.unwrap().requires_ordinary_writer());
+        let Some(SharedScore::Scheduled(_, Some(startup))) = prepared.shared_score else {
+            panic!("Missing writable Orchestra");
+        };
+        assert!(startup.matches_live_writer(&writer));
+
+        // The same binding can still take immediate writes when the voice
+        // doesn't qualify for definition replacement.
+        let other = prepare(
+            &xml.replace("BSBKnob", "BSBHSlider")
+                .replace("<label>Gain</label>", "<bdresolution>-1</bdresolution>"),
+            None,
+        );
+        assert!(other.live.unwrap().requires_ordinary_writer());
+        assert!(matches!(
+            other.shared_score,
+            Some(SharedScore::Scheduled(_, None))
+        ));
     }
 
     #[test]

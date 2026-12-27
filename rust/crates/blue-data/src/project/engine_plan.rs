@@ -2,6 +2,7 @@
 //! The numeric projection remains the Electron-compatible result. For the
 //! elapsed-time protocol see native/blue-engine/README.md and the MIT
 //! @blue/data automation/parameter-runtime.ts reference.
+use super::bsb::KnobIdentity;
 use super::csd::Strips;
 use super::{
     AutomationParameter, CompileError, PlaybackParameter, ProjectDocument, RenderCsdResult,
@@ -30,6 +31,38 @@ pub use stock::StockScore;
 const CLOCK_PATH: &str = "/blueData/score";
 const CONTROL_PATH: &str = "/blueData";
 
+fn knob_bindings(project: &super::BlueData) -> HashMap<String, KnobIdentity> {
+    let mut knobs = HashMap::new();
+    let mut record = |parameter: &str, widget| {
+        knobs.insert(parameter.to_owned(), widget);
+    };
+    let assignments = project.assignment.iter().map(|a| &a.instrument);
+    let tracks = project
+        .score
+        .instrument_track_layers()
+        .filter_map(|(_, _, _, _, layer)| layer.instrument.as_deref());
+    for instrument in assignments.chain(tracks) {
+        if let Some(interface) = instrument.automation_interface() {
+            interface
+                .root
+                .visit_knob_bindings(instrument.parameters(), &mut record);
+        }
+    }
+    for (_, channel) in project.mixer.channels() {
+        for entry in channel.chains.iter().flatten() {
+            if let super::mixer::Entry::Effect(effect) = entry
+                && !effect.parameters.is_empty()
+            {
+                effect
+                    .interface
+                    .root
+                    .visit_knob_bindings(&effect.parameters, &mut record);
+            }
+        }
+    }
+    knobs
+}
+
 /// A single compilation and the host controls qualified against that revision.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,9 +85,12 @@ pub struct EnginePlan {
     pub(super) routed: Arc<Mutex<Option<Arc<Strips>>>>,
     #[serde(skip)]
     source_state: super::HistoryState,
-    /// The Track instruments this pass was compiled with, by control owner.
+    /// The Track and assignment instruments this pass was compiled with, by control owner.
     #[serde(skip)]
-    track_marks: Arc<HashMap<String, NodeId>>,
+    instrument_marks: Arc<HashMap<String, NodeId>>,
+    /// Both parameter and widget IDs may be reused after removing a knob.
+    #[serde(skip)]
+    knob_bindings: Arc<HashMap<String, KnobIdentity>>,
     #[serde(skip)]
     pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
@@ -87,6 +123,11 @@ pub struct MachineChannelOwner {
 }
 
 impl EnginePlan {
+    /// A parked live-input catalog cannot own a scheduled Score.
+    pub(super) fn is_score_writer(&self) -> bool {
+        !self.live_only
+    }
+
     /// The same pass with the code of effects that are off replaced by
     /// passthroughs, to start again when their code is what failed.
     pub fn without_closed_effects(&self) -> Option<Self> {
@@ -332,6 +373,20 @@ struct ClockSource {
 }
 
 impl ProjectDocument {
+    fn instrument_marks(&self) -> HashMap<String, NodeId> {
+        let mut marks = self.replaced_track_instruments();
+        let document = Arc::from(self.document.as_str());
+        for &key in self.identities.assignments() {
+            if let Some(mark) = self.identities.assignment_mark(key) {
+                marks.insert(
+                    super::AssignmentKey::new(&document, key).to_opaque_id(),
+                    mark,
+                );
+            }
+        }
+        marks
+    }
+
     /// Compile one ordinary, host-free playback pass. Reject bindings or
     /// clock/curve combinations the elapsed-time engine cannot reproduce.
     pub fn to_realtime_engine_plan(&self) -> Result<EnginePlan, CompileError> {
@@ -468,7 +523,8 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             routed: Default::default(),
             source_state: self.history_state.clone(),
-            track_marks: Arc::new(self.replaced_track_instruments()),
+            instrument_marks: Arc::new(self.instrument_marks()),
+            knob_bindings: Arc::new(knob_bindings(data)),
             track_recordings: Default::default(),
             live_only: false,
             machines: Arc::new(machines),
@@ -594,7 +650,8 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             routed: Default::default(),
             source_state: self.history_state.clone(),
-            track_marks: Arc::new(self.replaced_track_instruments()),
+            instrument_marks: Arc::new(self.instrument_marks()),
+            knob_bindings: Arc::new(knob_bindings(data)),
             track_recordings: Default::default(),
             live_only: true,
             machines: Default::default(),

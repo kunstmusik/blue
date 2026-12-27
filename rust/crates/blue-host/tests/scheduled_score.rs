@@ -112,6 +112,10 @@ fn frame(beat: f64) -> usize {
 }
 
 fn read_pcm(path: &Path) -> Vec<f64> {
+    read_channel(path, 0)
+}
+
+fn read_channel(path: &Path, channel: usize) -> Vec<f64> {
     let pcm = fs::read(path).unwrap();
     assert_eq!(&pcm[..8], b"BLUEMAST");
     assert_eq!(
@@ -121,7 +125,7 @@ fn read_pcm(path: &Path) -> Vec<f64> {
     assert_eq!(u32::from_le_bytes(pcm[12..16].try_into().unwrap()), 2);
     pcm[16..]
         .chunks_exact(16)
-        .map(|frame| f64::from_le_bytes(frame[..8].try_into().unwrap()))
+        .map(|frame| f64::from_le_bytes(frame[channel * 8..][..8].try_into().unwrap()))
         .collect()
 }
 
@@ -591,13 +595,21 @@ fn live_orchestra_preserves_held_audio_and_recovers_from_refusal() {
     assert!(gain(&samples, at(16.08), 0.085, after_undo + 550.) < 0.005);
 }
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
-fn live_builder_body_switches_only_future_attacks_and_recovers_with_fixed_knob_pcm() {
+fn change_gain(doc: &mut ProjectDocument, value: f64) {
     use blue_data::project::{ArrangementEdit, BsbEdit};
-    use blue_host::engine::OrchestraApplied;
+    let assignment = doc.instrument_targets().remove(0).id;
+    let widget = doc.bsb_interface(&assignment).unwrap().widgets.remove(0).id;
+    let control = doc.arrangement_patch(ArrangementEdit::Bsb {
+        target: assignment,
+        edit: BsbEdit::SetValue { widget, value },
+    });
+    doc.submit(ProjectOperation::Arrangement(control))
+        .unwrap()
+        .unwrap();
+}
 
-    let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue")
+fn builder_score() -> String {
+    include_str!("../../../fixtures/scheduled-parameter-mixer.blue")
         .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
         .replace("blueMixerOut aTone, aTone", "outs aTone, aTone")
         .replace(
@@ -607,12 +619,24 @@ fn live_builder_body_switches_only_future_attacks_and_recovers_with_fixed_knob_p
         .replace(
             "<start>16</start><duration>0.75</duration>",
             "<start>23</start><duration>0.75</duration>",
-        );
+        )
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn live_builder_body_switches_only_future_attacks_and_recovers_with_fixed_knob_pcm() {
+    use blue_host::engine::OrchestraApplied;
+
+    let xml = builder_score();
     let mut document = ProjectDocument::default();
     let loaded = document.load_xml(&xml, "live-builder.blue", "live-builder-pcm");
     assert!(loaded.ok, "{loaded:?}");
     let original = document.instrument_targets().remove(0).text.unwrap();
     let startup = document.prepare_live_orchestra().unwrap();
+    let writer = document.to_realtime_engine_plan().unwrap();
+    let writable = document
+        .prepare_writable_live_orchestra(&writer, false)
+        .unwrap();
     assert!(startup.startup_csd().contains("gk_blue_auto0 init 0.5"));
     assert!(startup.source().contains("aEnv * p5 * gk_blue_auto0, p4"));
 
@@ -626,25 +650,18 @@ fn live_builder_body_switches_only_future_attacks_and_recovers_with_fixed_knob_p
     let revised = original.replace("p5 * <gain>, p4", "p5 * <gain> * 0.75, p4 + 550");
     assert_ne!(revised, original);
     let mut changed_control = document.clone();
-    let assignment = changed_control.instrument_targets().remove(0).id;
-    let widget = changed_control
-        .bsb_interface(&assignment)
-        .unwrap()
-        .widgets
-        .remove(0)
-        .id;
-    let control = changed_control.arrangement_patch(ArrangementEdit::Bsb {
-        target: assignment,
-        edit: BsbEdit::SetValue {
-            widget,
-            value: 0.25,
-        },
-    });
-    changed_control
-        .submit(ProjectOperation::Arrangement(control))
-        .unwrap()
-        .unwrap();
+    change_gain(&mut changed_control, 0.25);
     change_body(&mut changed_control, revised.clone());
+    // A writer-free session cannot borrow a candidate's authority, even
+    // though its original seed and voice match the other startup.
+    assert!(matches!(
+        session.replace_orchestra(
+            writable
+                .prepare_replacement(&changed_control, false)
+                .unwrap()
+        ),
+        Err(DeliveryError::InvalidInput(_))
+    ));
     let wrong_seed = changed_control.prepare_live_orchestra().unwrap();
     assert!(wrong_seed.startup_csd().contains("gk_blue_auto0 init 0.25"));
     assert!(matches!(
@@ -752,4 +769,162 @@ fn live_builder_body_switches_only_future_attacks_and_recovers_with_fixed_knob_p
     }
     assert!((0.055..0.065).contains(&gain(&samples, at(16.08), 0.085, pitch(16.))));
     assert!(gain(&samples, at(16.08), 0.085, pitch(16.) + 550.) < 0.005);
+}
+
+#[test]
+fn live_builder_writer_must_belong_to_the_exact_startup_before_launch() {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&builder_score(), "voice.blue", "voice").ok);
+    let writer = doc.to_realtime_engine_plan().unwrap();
+    let fixed = doc.prepare_live_orchestra().unwrap();
+    let startup = doc.prepare_writable_live_orchestra(&writer, false).unwrap();
+    let config = || EngineConfig::new("missing-engine".into(), "missing-zmq".into());
+    let refused = |result| {
+        assert!(
+            matches!(result, Err(blue_host::engine::EngineError::InvalidInput(_))),
+            "{result:?}"
+        );
+    };
+    refused(EngineSession::start_live_orchestra(config(), &startup, 1));
+    refused(EngineSession::start_live_orchestra_with_plan(
+        config(),
+        &fixed,
+        &writer,
+        1,
+    ));
+    let other = doc.to_realtime_engine_plan().unwrap();
+    refused(EngineSession::start_live_orchestra_with_plan(
+        config(),
+        &startup,
+        &other,
+        1,
+    ));
+    let mutations: [fn(&mut blue_data::project::EnginePlan); 7] = [
+        |p| p.revision += 1,
+        |p| p.controls[0].channel.push('x'),
+        |p| p.controls[0].parameter_id.push('x'),
+        |p| p.controls[0].manual_locked = true,
+        |p| p.controls[0].value = 0.25,
+        |p| p.controls[0].max = 2.,
+        |p| p.controls.push(p.controls[0].clone()),
+    ];
+    for mutate in mutations {
+        let mut forged = writer.clone();
+        mutate(&mut forged);
+        refused(EngineSession::start_live_orchestra_with_plan(
+            config(),
+            &startup,
+            &forged,
+            1,
+        ));
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn a_writable_builder_keeps_one_gain_and_held_phase_across_refusal_move_and_apply_pcm() {
+    use blue_host::engine::OrchestraApplied;
+
+    // Sustain the later attack long enough to hear both voices change gain.
+    let xml = builder_score().replace(
+        "<start>9</start><duration>0.5</duration>",
+        "<start>9</start><duration>4</duration>",
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "voice.blue", "writer-pcm").ok);
+    let writer = doc.to_realtime_engine_plan().unwrap();
+    let channel = writer.controls[0].channel.clone();
+    let startup = doc.prepare_writable_live_orchestra(&writer, false).unwrap();
+    let original = startup.authored_body();
+    let root = CaptureDirectory::new();
+    let reference = root.disk_reference(&doc);
+    let path = root.0.join("builder-writer.pcm");
+    let mut session =
+        EngineSession::start_live_orchestra_with_plan(root.config(&path), &startup, &writer, 1)
+            .unwrap();
+    let first = wait_beat(&mut session, 1.);
+    assert!(matches!(
+        session.write_controls(vec![("other".into(), 1.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    change_gain(&mut doc, 0.25);
+    session
+        .write_controls(vec![(channel.clone(), 0.25)])
+        .unwrap();
+    change_body(
+        &mut doc,
+        original.replace("aTone poscil", "aBad linseg 0, aEnv, 1\naTone poscil"),
+    );
+    let bad = startup.prepare_replacement(&doc, false).unwrap();
+    assert!(matches!(
+        session.replace_orchestra(bad),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let mut fork = doc.clone();
+    change_body(&mut doc, original.replace(", p4", ", p4 + 550"));
+    change_body(&mut fork, original.replace(", p4", ", p4 + 330"));
+    let stale = startup.prepare_replacement(&doc, false).unwrap();
+    move_note(&mut doc, 11.);
+    move_note(&mut fork, 11.);
+    session
+        .publish_scheduled(startup.note_move_score(&doc).unwrap())
+        .unwrap();
+    for invalid in [
+        stale,
+        startup.prepare_replacement(&fork, false).unwrap(),
+        doc.prepare_live_orchestra().unwrap(),
+    ] {
+        assert!(matches!(
+            session.replace_orchestra(invalid),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+    }
+    let moved = wait_beat(&mut session, 5.);
+    assert_eq!(moved.applied_revision, doc.revision());
+    assert_eq!(moved.orchestra.unwrap().sounding_request, 0);
+    let candidate = startup.prepare_replacement(&doc, false).unwrap();
+    let OrchestraApplied::Applied {
+        request,
+        frame: applied,
+        ..
+    } = session.replace_orchestra(candidate).unwrap()
+    else {
+        panic!("Corrected body did not apply")
+    };
+    assert!(applied >= moved.frame && applied < first.origin_frame + frame(9.) as u64);
+    wait_beat(&mut session, 12.);
+    session.write_controls(vec![(channel, 0.75)]).unwrap();
+    let last = wait_beat(&mut session, 15.5);
+    assert_eq!(last.run_token, first.run_token);
+    assert_eq!(last.origin_frame, first.origin_frame);
+    assert_eq!(last.orchestra.unwrap().sounding_request, request);
+    session.stop().unwrap();
+
+    let held = startup.score().events[0].pfields[3];
+    let later = startup.score().events[1].pfields[3];
+    let half: Vec<_> = reference.iter().map(|sample| sample * 0.5).collect();
+    let center = (applied - first.origin_frame) as usize;
+    for side in 0..2 {
+        let pcm = read_channel(&path, side);
+        let pcm = &pcm[first.origin_frame as usize..];
+        let level = |beat, pitch, expected: f64| {
+            let actual = gain(pcm, frame(beat), 0.12, pitch);
+            assert!(
+                (actual - expected).abs() < 0.002,
+                "side {side} beat {beat} {pitch} Hz: {actual} vs {expected}"
+            );
+        };
+        level(0.2, held, 0.06);
+        level(4., held, 0.03);
+        let residual = phase_residual(pcm, &half, center - 128..center + 128);
+        assert!(residual < 0.002, "held phase across adoption: {residual}");
+        level(9.2, held, 0.03);
+        level(9.2, later, 0.);
+        level(9.2, later + 550., 0.);
+        for (beat, amplitude) in [(11.2, 0.03), (14., 0.09)] {
+            level(beat, held, amplitude);
+            level(beat, later + 550., amplitude);
+            level(beat, later, 0.);
+        }
+    }
 }

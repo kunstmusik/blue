@@ -98,7 +98,12 @@ impl State {
     // let it transfer to a newly installed instrument at the same key.
     pub(super) fn observe_assignment(&mut self, doc: &ProjectDocument, kind: LiveEdit) {
         self.observed_state = Some(doc.history_state());
-        if kind != LiveEdit::Stored || self.observed.checked_add(1) != Some(doc.revision()) {
+        // A gain adjustment cannot clear a worker's Next Play diagnosis.
+        let gain =
+            kind == LiveEdit::Manual && self.plan.as_ref().is_some_and(|p| p.has_live_writer());
+        if (!gain && kind != LiveEdit::Stored)
+            || self.observed.checked_add(1) != Some(doc.revision())
+        {
             self.assignment.last_program_change = doc.revision();
         }
         self.assignment.changed_dependencies = self.plan.as_ref().is_some_and(|plan| {
@@ -107,7 +112,8 @@ impl State {
 
         if let Some(request) = &self.assignment.pending
             && let Some(plan) = &self.plan
-            && !plan.matches_assignment(doc, &plan.owner().to_opaque_id())
+            && (!plan.matches_assignment(doc, &plan.owner().to_opaque_id())
+                || plan.has_live_writer() && self.assignment.changed_dependencies)
         {
             request.token.store(!request.revision, Ordering::Release);
             if let Some(index) = self
@@ -292,7 +298,7 @@ impl Schedule {
         }
         // A fixed-program change waits for replay. A bad body alone can be
         // corrected here. Recheck against the Score *after* preceding moves.
-        let candidate = doc.prepare_live_orchestra_with(metering);
+        let candidate = plan.prepare_replacement(doc, metering);
         let incompatible = match &candidate {
             Ok(next) => plan.check_replacement(next, score).err(),
             Err(_) => plan.note_move_score(doc).err(),
@@ -411,6 +417,17 @@ impl Player {
 
 #[cfg(test)]
 impl Player {
+    /// Simulate a subsequent status poll confirming the startup definition.
+    pub(crate) fn rollback_test_assignment(&self) {
+        self.assignment_schedule()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .assignment
+            .reconcile(0)
+            .unwrap();
+    }
+
     /// Simulate the scheduled worker taking one assignment from the FIFO.
     pub(crate) fn finish_test_assignment(&mut self, result: Result<u64, &str>) {
         let mut state = self.assignment_schedule().unwrap().lock().unwrap();
@@ -608,14 +625,7 @@ mod tests {
         edit(&mut player, &mut doc, &id, &c);
         queue(&player, &doc, &id, &c);
         player.finish_test_assignment(Err("refused C"));
-        player
-            .assignment_schedule()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .assignment
-            .reconcile(0)
-            .unwrap();
+        player.rollback_test_assignment();
         assert_eq!(
             player.orchestra_apply_status(&doc, &id, &initial),
             Status::Loaded

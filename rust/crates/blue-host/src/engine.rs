@@ -914,6 +914,38 @@ impl EngineSession {
         plan: &blue_data::project::LiveOrchestraPlan,
         id: u64,
     ) -> Result<Self, EngineError> {
+        if plan.has_live_writer() {
+            return Err(EngineError::InvalidInput(
+                "This live Orchestra requires its original control catalog".into(),
+            ));
+        }
+        Self::start_live_orchestra_mode(config, plan, None, id)
+    }
+
+    /// Install one manual Builder control alongside its scheduled voice.
+    /// Only the plan that qualified this startup can authorize writes.
+    pub fn start_live_orchestra_with_plan(
+        config: EngineConfig,
+        plan: &blue_data::project::LiveOrchestraPlan,
+        writer: &blue_data::project::EnginePlan,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        let score = plan.score();
+        check_catalog(writer, &score.document, score.revision, &score.startup)?;
+        if !plan.matches_live_writer(writer) {
+            return Err(EngineError::InvalidInput(
+                "The control writer differs from the live Orchestra startup".into(),
+            ));
+        }
+        Self::start_live_orchestra_mode(config, plan, Some(writer), id)
+    }
+
+    fn start_live_orchestra_mode(
+        config: EngineConfig,
+        plan: &blue_data::project::LiveOrchestraPlan,
+        writer: Option<&blue_data::project::EnginePlan>,
+        id: u64,
+    ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             if config
@@ -923,6 +955,12 @@ impl EngineSession {
             {
                 return Err(EngineError::UnsupportedCapability(
                     "Live Orchestra requires Score playback without meter bindings",
+                ));
+            }
+            let (channels, gates) = shared_catalog(writer);
+            if gates.is_some() || channels.len() != usize::from(writer.is_some()) {
+                return Err(EngineError::InvalidInput(
+                    "Unexpected live Orchestra controls or gates".into(),
                 ));
             }
             let csd = plan.startup_csd();
@@ -937,7 +975,7 @@ impl EngineSession {
                 EngineProgram {
                     orchestra: orchestra.into(),
                     score: score.into(),
-                    channels: Vec::new(),
+                    channels,
                 },
                 None,
                 Some(Preparation::LiveOrchestra(Box::new(plan.clone()))),
@@ -945,7 +983,7 @@ impl EngineSession {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
-            let _ = (config, plan, id);
+            let _ = (config, plan, writer, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }

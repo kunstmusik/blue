@@ -1127,3 +1127,298 @@ fn note_moves_keep_the_running_startup_across_live_owned_values_only() {
         assert!(changed.retaining_startup(&applied).is_err(), "{to}");
     }
 }
+
+#[test]
+fn writable_builder_preserves_the_running_seed_through_drag_apply_and_note_move() {
+    use blue_data::project::{ArrangementEdit, BsbEdit};
+    let mut doc = load(&direct_builder(), "knob");
+    let engine = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_writable_live_orchestra(&engine, true).unwrap();
+    let frozen = doc.prepare_live_orchestra_with(true).unwrap();
+    assert!(startup.has_live_writer());
+    assert!(startup.matches_live_writer(&engine.clone()));
+    assert!(!frozen.has_live_writer());
+    assert_eq!(startup.startup_csd(), frozen.startup_csd());
+    assert!(startup.check_replacement(&frozen, startup.score()).is_err());
+    assert!(frozen.check_replacement(&startup, frozen.score()).is_err());
+    assert!(startup.prepare_replacement(&doc, false).is_err());
+    assert!(!startup.matches_live_writer(&doc.to_realtime_engine_plan().unwrap()));
+
+    let target = startup.owner().to_opaque_id();
+    let patch = doc.arrangement_patch(ArrangementEdit::Bsb {
+        target,
+        edit: BsbEdit::SetValue {
+            widget: "voice-knob".into(),
+            value: 1. / 3.,
+        },
+    });
+    let knob = doc
+        .submit(ProjectOperation::Arrangement(patch))
+        .unwrap()
+        .unwrap();
+    assert!(doc.prepare_live_orchestra_with(true).is_err());
+    assert!(startup.matches_assignment_dependencies(&doc));
+    let changed_gain = startup.prepare_replacement(&doc, true).unwrap();
+    assert_eq!(changed_gain.source(), startup.source());
+    assert_eq!(changed_gain.startup_csd(), startup.startup_csd());
+    assert!(!changed_gain.matches_live_writer(&engine));
+    assert_eq!(
+        changed_gain.score().startup_dependency_signature,
+        startup.score().startup_dependency_signature
+    );
+    let body = edit_builder_body(&mut doc, |voice| {
+        voice.text = voice.text.replace("p4\n", "p4 + 55\n");
+    });
+    let moved = move_note(&mut doc, 1, 11.);
+    let saved = doc.project().unwrap().save_xml();
+    let next = startup.prepare_replacement(&doc, true).unwrap();
+    let notes = startup.note_move_score(&doc).unwrap();
+    assert_eq!(
+        notes
+            .note_move_from(startup.score())
+            .unwrap()
+            .new_start_beat,
+        11.
+    );
+    assert_eq!(notes.startup.csd_text, startup.score().startup.csd_text);
+    assert_eq!(
+        notes.startup_dependency_signature,
+        startup.score().startup_dependency_signature
+    );
+    assert!(next.matches_note_move_body(&notes));
+    assert!(next.source().contains("gk_blue_auto0, p4 + 55"));
+    assert!(startup.check_replacement(&next, startup.score()).is_err());
+    startup.check_replacement(&next, &notes).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    assert_eq!(next.history_state(), doc.history_state());
+
+    doc.replay(&moved.inverse).unwrap();
+    doc.replay(&body.inverse).unwrap();
+    let redo = doc.replay(&knob.inverse).unwrap();
+    assert_eq!(
+        doc.prepare_live_orchestra_with(true).unwrap().startup_csd(),
+        startup.startup_csd()
+    );
+    doc.replay(&redo.inverse).unwrap();
+    assert!(doc.prepare_live_orchestra_with(true).is_err());
+    assert_eq!(
+        startup.prepare_replacement(&doc, true).unwrap().source(),
+        startup.source()
+    );
+}
+
+#[test]
+fn writable_builder_refuses_foreign_or_changed_control_authority() {
+    use blue_data::project::{ArrangementEdit, BsbEdit, BsbProperty};
+    let mut doc = load(&direct_builder(), "bound");
+    let engine = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_writable_live_orchestra(&engine, false).unwrap();
+    let parked = doc.prepare_live_input_plan().unwrap().1;
+    assert!(doc.prepare_writable_live_orchestra(&parked, false).is_err());
+    for tamper in 0..6 {
+        let mut other = engine.clone();
+        let control = &mut other.controls[0];
+        match tamper {
+            0 => control.channel.push('1'),
+            1 => control.owner.push('1'),
+            2 => control.parameter_id.push('1'),
+            3 => control.value = 0.25,
+            4 => control.resolution = "0.1".into(),
+            _ => control.manual_locked = true,
+        }
+        assert!(!startup.matches_live_writer(&other));
+        assert!(doc.prepare_writable_live_orchestra(&other, false).is_err());
+    }
+    for xml in [
+        SCORE.to_string(),
+        PARAMETER_MIXER.to_string(),
+        direct_builder().replace("p5 * &lt;gain&gt;", "p5 * 0.5"),
+        direct_builder().replace("p5 * &lt;gain&gt;", "p5 * gk_blue_auto0"),
+    ] {
+        let unsupported = load(&xml, "other");
+        let plan = unsupported.to_realtime_engine_plan().unwrap();
+        assert!(
+            unsupported
+                .prepare_writable_live_orchestra(&plan, false)
+                .is_err()
+        );
+    }
+    let patch = doc.arrangement_patch(ArrangementEdit::Bsb {
+        target: startup.owner().to_opaque_id(),
+        edit: BsbEdit::SetProperty {
+            widget: "voice-knob".into(),
+            property: BsbProperty::Range {
+                minimum: -1.,
+                maximum: 2.,
+            },
+        },
+    });
+    doc.submit(ProjectOperation::Arrangement(patch))
+        .unwrap()
+        .unwrap();
+    assert!(!startup.matches_assignment_dependencies(&doc));
+    assert!(startup.prepare_replacement(&doc, false).is_err());
+    assert!(startup.note_move_score(&doc).is_err());
+}
+
+#[test]
+fn replacing_an_assignment_cannot_reuse_its_sounding_knob_until_undo() {
+    use blue_data::project::{ArrangementEdit, BsbEdit, BsbWidgetType};
+    let mut doc = load(SCORE, "reused-knob");
+    let target = doc.instrument_targets()[0].id.clone();
+    let apply = |doc: &mut ProjectDocument, edit| {
+        let patch = doc.arrangement_patch(edit);
+        doc.submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap()
+    };
+    let add_knob = |doc: &mut ProjectDocument| {
+        let knob = apply(
+            doc,
+            ArrangementEdit::Bsb {
+                target: target.clone(),
+                edit: BsbEdit::AddWidget {
+                    parent: None,
+                    widget: "voice-knob".into(),
+                    kind: BsbWidgetType::Knob,
+                    x: 0,
+                    y: 0,
+                },
+            },
+        );
+        let text = edit_builder_body(doc, |voice| {
+            voice.text = "aTone poscil p5 * <bsbObj1>, p4\nouts aTone, aTone".into();
+        });
+        [text, knob]
+    };
+    let install = |doc: &mut ProjectDocument| {
+        let converted = apply(
+            doc,
+            ArrangementEdit::ConvertGenericToBsb {
+                target: target.clone(),
+            },
+        );
+        let [text, knob] = add_knob(doc);
+        [text, knob, converted]
+    };
+    install(&mut doc);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_writable_live_orchestra(&plan, false).unwrap();
+    let knob = &plan.controls[0];
+    let check = |doc: &ProjectDocument, reaches: bool| {
+        assert_eq!(startup.matches_assignment_dependencies(doc), reaches);
+        assert_eq!(
+            plan.manual_preview(doc, &target, &knob.parameter_id, 0.25)
+                .is_ok(),
+            reaches
+        );
+        assert_eq!(
+            plan.running_state(doc)
+                .unwrap()
+                .manual_preview(&target, &knob.parameter_id, 0.25)
+                .is_ok(),
+            reaches
+        );
+    };
+    check(&doc, true);
+
+    // Replace just the knob on the same assignment. Removing the code reference
+    // first lets the designer recreate identical XML, even the generated IDs.
+    let mut branch = doc.clone();
+    let saved = branch.project().unwrap().save_xml();
+    let detached = edit_builder_body(&mut branch, |voice| {
+        voice.text = "aTone poscil p5, p4\nouts aTone, aTone".into();
+    });
+    let removed = apply(
+        &mut branch,
+        ArrangementEdit::Bsb {
+            target: target.clone(),
+            edit: BsbEdit::RemoveWidgets {
+                widgets: vec!["voice-knob".into()],
+            },
+        },
+    );
+    let [restored, added] = add_knob(&mut branch);
+    assert_eq!(branch.project().unwrap().save_xml(), saved);
+    let fresh = branch.to_realtime_engine_plan().unwrap();
+    assert_eq!(fresh.controls, plan.controls);
+    assert!(
+        branch
+            .prepare_writable_live_orchestra(&fresh, false)
+            .is_ok()
+    );
+    check(&branch, false);
+    assert!(startup.prepare_replacement(&branch, false).is_err());
+    assert!(startup.note_move_score(&branch).is_err());
+    let redo: Vec<_> = [restored, added, removed, detached]
+        .into_iter()
+        .map(|edit| branch.replay(&edit.inverse).unwrap())
+        .collect();
+    check(&branch, true);
+    for change in redo.into_iter().rev() {
+        branch.replay(&change.inverse).unwrap();
+    }
+    check(&branch, false);
+    check(&doc, true);
+    let replaced = apply(
+        &mut doc,
+        ArrangementEdit::ReplaceWithGeneric {
+            target: target.clone(),
+        },
+    );
+    let edits = install(&mut doc);
+    assert_eq!(
+        plan.controls,
+        doc.to_realtime_engine_plan().unwrap().controls
+    );
+    check(&doc, false);
+    let redo: Vec<_> = edits
+        .into_iter()
+        .chain([replaced])
+        .map(|edit| doc.replay(&edit.inverse).unwrap())
+        .collect();
+    check(&doc, true);
+    for change in redo.into_iter().rev() {
+        doc.replay(&change.inverse).unwrap();
+    }
+    check(&doc, false);
+}
+
+#[test]
+fn writable_builder_preserves_the_knob_in_the_source_of_later_note_moves() {
+    use blue_data::project::{ArrangementEdit, BsbEdit};
+    let mut doc = load(&direct_builder(), "later-moves");
+    let engine = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_writable_live_orchestra(&engine, false).unwrap();
+    let gain = doc.arrangement_patch(ArrangementEdit::Bsb {
+        target: startup.owner().to_opaque_id(),
+        edit: BsbEdit::SetValue {
+            widget: "voice-knob".into(),
+            value: 0.25,
+        },
+    });
+    doc.submit(ProjectOperation::Arrangement(gain))
+        .unwrap()
+        .unwrap();
+    move_note(&mut doc, 1, 11.);
+    let first = startup.note_move_score(&doc).unwrap();
+    assert_eq!(
+        first
+            .note_move_from(startup.score())
+            .unwrap()
+            .new_start_beat,
+        11.
+    );
+    edit_builder_body(&mut doc, |voice| {
+        voice.always_on = Some("kLater init 1".into())
+    });
+    move_note(&mut doc, 1, 13.);
+    assert!(startup.note_move_score(&doc).is_err());
+    let projected = first.with_note_moves(&doc).unwrap();
+    let second = startup.note_move_score(&projected).unwrap();
+    assert_eq!(second.note_move_from(&first).unwrap().new_start_beat, 13.);
+    assert_eq!(
+        second.startup_dependency_signature,
+        startup.score().startup_dependency_signature
+    );
+}

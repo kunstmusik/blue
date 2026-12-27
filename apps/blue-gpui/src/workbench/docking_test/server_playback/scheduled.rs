@@ -240,9 +240,28 @@ fn scheduled_note_move_undo_and_redo_keep_playing_then_replay_the_saved_revision
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
 fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) {
+    apply_and_travel(cx, FIXTURE, false);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn writable_builder_knob_and_apply_share_the_sounding_pass(cx: &mut TestAppContext) {
+    // Let G4 sustain while the same knob changes both old and new voices.
+    let xml = include_str!("../../../../../../rust/fixtures/scheduled-parameter-mixer.blue")
+        .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
+        .replace("blueMixerOut aTone, aTone", "outs aTone, aTone")
+        .replace(
+            "<start>16</start><duration>0.5</duration>",
+            "<start>16</start><duration>4</duration>",
+        );
+    apply_and_travel(cx, &xml, true);
+}
+
+fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
+    use gpui_kit::{Modifiers, point, px};
     // Leave room for a refusal and correction before E4, then apply
     // between attacks. C4 spans the entire edit and both attacks.
-    let xml = FIXTURE
+    let xml = fixture
         .replace("<start>9</start>", "<start>4</start>")
         .replace("<start>16</start>", "<start>7</start>");
     let (dir, path, input) = editable(&xml);
@@ -285,11 +304,12 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
         });
         cx.run_until_parked();
     };
+    let control_revision = u32::from(writable);
     let check = |cx: &mut VisualTestContext, revision: u32, text: &str, dirty: bool| {
         cx.update(|_, cx| {
             let history = project.read(cx).history().unwrap();
             let doc = history.document();
-            assert_eq!(doc.revision(), initial + revision);
+            assert_eq!(doc.revision(), initial + control_revision + revision);
             assert_eq!(history.dirty(), dirty);
             assert_eq!(doc.instrument_targets()[0].text.as_deref(), Some(text));
             assert!(!player.read(cx).orchestra_apply_busy());
@@ -327,6 +347,16 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
         }
     };
 
+    if writable {
+        wait(cx, "", 0.5, 4.);
+        let center = cx.debug_bounds("bsb-stop-0").unwrap().center();
+        // Bottom-right at the end of the dial, from half gain to full.
+        cx.simulate_click(center + point(px(5.), px(5.)), Modifiers::default());
+        cx.run_until_parked();
+        check(cx, 0, &original, true);
+        click_transport(cx, "orchestra-tab-code");
+        assert!(cx.debug_bounds("orchestra-apply-modified").is_none());
+    }
     edit(cx, &replacement);
     for (i, action) in [Command::Apply, Command::Undo, Command::Redo]
         .into_iter()
@@ -338,7 +368,7 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
             cx,
             i as u32 + 1,
             if changed { &replacement } else { &original },
-            changed,
+            changed || writable,
         );
         assert_eq!(
             cx.debug_bounds("orchestra-apply-modified").is_some(),
@@ -357,7 +387,10 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
     // keeps the edit and the first attack must still use the original.
     edit(cx, &invalid);
     click_transport(cx, "orchestra-apply-audio");
-    let refused = format!("Orchestra project revision {} could not apply", initial + 4);
+    let refused = format!(
+        "Orchestra project revision {} could not apply",
+        initial + control_revision + 4
+    );
     wait(cx, &refused, 0., 4.);
     check(cx, 4, &invalid, true);
     assert!(cx.debug_bounds("orchestra-apply-failed").is_some());
@@ -374,7 +407,7 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
     click_transport(cx, "orchestra-apply-audio");
     let applied = format!(
         "Orchestra project revision {} · applied definition 1",
-        initial + 5
+        initial + control_revision + 5
     );
     wait(cx, &applied, 0., 7.);
     check(cx, 5, &replacement, false);
@@ -389,6 +422,17 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
     }
     // The replaceable status line may change after the receipt.
     wait(cx, "", 7.6, 30.);
+    if writable {
+        click_transport(cx, "orchestra-tab-interface");
+        let center = cx.debug_bounds("bsb-stop-0").unwrap().center();
+        cx.simulate_click(center + point(px(-5.), px(-5.)), Modifiers::default());
+        cx.run_until_parked();
+        check(cx, 6, &replacement, true);
+        wait(cx, "", 9.1, 11.);
+        command(cx, Command::Undo);
+        check(cx, 7, &replacement, false);
+        wait(cx, "", 10.5, 11.);
+    }
     let stop = |cx: &mut VisualTestContext| {
         click_transport(cx, "blue-stop");
         let teardown = cx.update(|_, cx| {
@@ -406,19 +450,37 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
     check_orchestra_pcm(
         &pcm,
         &[
-            (0.1, held, held + 550.),
-            (4.1, held, held + 550.),
-            (4.1, first, first + 550.),
-            (7.1, held, held + 550.),
-            (7.1, second + 550., second),
+            (0.1, held, held + 550., if writable { 0.06 } else { 0.12 }),
+            (4.1, held, held + 550., 0.12),
+            (4.1, first, first + 550., 0.12),
+            (7.1, held, held + 550., 0.12),
+            (7.1, second + 550., second, 0.12),
         ],
     );
 
+    if writable {
+        check_orchestra_pcm(
+            &pcm,
+            &[
+                (8.6, held, held + 550., 0.04),
+                (8.6, second + 550., second, 0.04),
+                (10., held, held + 550., 0.12),
+                (10., second + 550., second, 0.12),
+            ],
+        );
+    }
     let replay = dir.path().join("replay.pcm");
     capture(&shell, cx, &replay);
     click_transport(cx, "blue-play");
-    wait_for_revision(&player, cx, initial + 5, &mut None, 0.6);
-    check(cx, 5, &replacement, false);
+    let replay_revision = if writable { 7 } else { 5 };
+    wait_for_revision(
+        &player,
+        cx,
+        initial + control_revision + replay_revision,
+        &mut None,
+        0.6,
+    );
+    check(cx, replay_revision, &replacement, false);
     assert!(cx.update(|_, cx| {
         player
             .read(cx)
@@ -426,10 +488,10 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
             .is_some_and(|current| !std::sync::Arc::ptr_eq(&current, &run))
     }));
     stop(cx);
-    check_orchestra_pcm(&replay, &[(0.1, held + 550., held)]);
+    check_orchestra_pcm(&replay, &[(0.1, held + 550., held, 0.12)]);
 }
 
-fn check_orchestra_pcm(path: &std::path::Path, checks: &[(f64, f64, f64)]) {
+fn check_orchestra_pcm(path: &std::path::Path, checks: &[(f64, f64, f64, f64)]) {
     let bytes = fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
     let rate = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
@@ -441,7 +503,7 @@ fn check_orchestra_pcm(path: &std::path::Path, checks: &[(f64, f64, f64)]) {
             |frame: &[u8; 16]| f64::from_le_bytes(frame[channel..channel + 8].try_into().unwrap());
         // The managed server can capture silent blocks before Score starts.
         let origin = frames.iter().position(|f| sample(f).abs() > 1e-6).unwrap();
-        for &(at, present, absent) in checks {
+        for &(at, present, absent, expected) in checks {
             let start = origin + (at * rate as f64).round() as usize;
             let window = &frames[start..start + rate * 3 / 10];
             let amplitude = |hz: f64| {
@@ -456,7 +518,7 @@ fn check_orchestra_pcm(path: &std::path::Path, checks: &[(f64, f64, f64)]) {
             };
             let (wanted, other) = (amplitude(present), amplitude(absent));
             assert!(
-                wanted > 0.10 && other < 0.01,
+                (wanted - expected).abs() < 0.01 && other < 0.01,
                 "{at}s: {present} Hz measured {wanted}, {absent} Hz measured {other}"
             );
         }

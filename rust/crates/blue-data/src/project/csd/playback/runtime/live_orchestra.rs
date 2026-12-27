@@ -4,7 +4,9 @@
 use super::orchestra::{SHARED_VOICE_PREFIX, SHARED_VOICE_SUFFIX};
 use super::scheduled::{ScheduledScore, orchestra::statements};
 use crate::project::{
-    AssignmentKey, CompileError, HistoryState, LayerKey, ProjectDocument,
+    AssignmentKey, BsbKind, CompileError, EngineControl, EngineControlPolicy, EnginePlan,
+    HistoryState, LayerKey, ProjectDocument,
+    bsb::KnobIdentity,
     editing::identity::NodeId,
     instrument::{BSB, GENERIC, GenericInstrument},
 };
@@ -45,6 +47,7 @@ pub struct LiveOrchestraPlan {
     authored: String,
     authored_name: String,
     builder: Option<BuilderDependencies>,
+    writer: Option<Arc<KnobWriter>>,
     source: String,
     score: ScheduledScore,
     declaration: Range<usize>,
@@ -102,6 +105,48 @@ struct LiveVoice<'a> {
     assignment_mark: Option<NodeId>,
     assignment_id: Option<&'a str>,
     instrument: &'a GenericInstrument,
+}
+
+/// Only the startup holding this binding can substitute its own seed.
+#[derive(Debug)]
+struct KnobWriter {
+    generation: Arc<()>,
+    control: EngineControl,
+    widget: KnobIdentity,
+}
+
+fn knob_id(voice: &LiveVoice<'_>, control: &EngineControl) -> Option<KnobIdentity> {
+    let [parameter] = voice.instrument.parameters() else {
+        return None;
+    };
+    let interface = voice.instrument.control_interface(Vec::new()).ok()?;
+    let [widget] = interface.widgets.as_slice() else {
+        return None;
+    };
+    let BsbKind::Knob {
+        min,
+        max,
+        value,
+        binding,
+        ..
+    } = &widget.kind
+    else {
+        return None;
+    };
+    (binding.manual_id() == Some(control.parameter_id.as_str())
+        && parameter.id == control.parameter_id
+        && parameter.name == widget.name
+        && parameter.automation.resolution_text() == control.resolution
+        && parameter.control().bounds == (control.min, control.max)
+        && (*min, *max) == (control.min, control.max)
+        && *value == parameter.automation.fixed
+        && (*min..=*max).contains(value))
+    .then_some(())?;
+    voice
+        .instrument
+        .automation_interface()?
+        .root
+        .bound_knob(parameter, &widget.id)
 }
 
 impl ProjectDocument {
@@ -165,12 +210,50 @@ impl ProjectDocument {
             authored: authored.text.clone(),
             authored_name: authored.name.clone(),
             builder,
+            writer: None,
             source,
             score,
             declaration,
             dependency_declaration,
             metering,
         })
+    }
+
+    /// Admit a single direct-output builder under the ordinary pass's
+    /// confirmed manual control catalog. No writer is implied by a BSB alone.
+    pub fn prepare_writable_live_orchestra(
+        &self,
+        engine: &EnginePlan,
+        metering: bool,
+    ) -> Result<LiveOrchestraPlan, CompileError> {
+        let [control] = engine.controls.as_slice() else {
+            return Err(unavailable());
+        };
+        let voice = self.live_orchestra_owner()?;
+        let widget = knob_id(&voice, control).ok_or_else(unavailable)?;
+        let mut plan = self.prepare_live_orchestra_with(metering)?;
+        let [parameter] = plan.score.startup.parameters.as_slice() else {
+            return Err(unavailable());
+        };
+        if control.owner != plan.owner.to_opaque_id()
+            || control.manual_locked
+            || control.policy != EngineControlPolicy::Continuous
+            || control.value != parameter.value
+            || control.channel != parameter.compilation_var_name
+            || control.parameter_id != parameter.unique_id
+            || !plan.uses_control(control)
+        {
+            return Err(unavailable());
+        }
+        plan.writer = Some(Arc::new(KnobWriter {
+            generation: engine.binding_generation.clone(),
+            control: control.clone(),
+            widget,
+        }));
+        if !plan.matches_live_writer(engine) {
+            return Err(unavailable());
+        }
+        Ok(plan)
     }
 
     fn live_orchestra_owner(&self) -> Result<LiveVoice<'_>, CompileError> {
@@ -254,6 +337,9 @@ impl LiveOrchestraPlan {
         header(document).is_ok_and(|current| current == startup)
             && document.live_orchestra_owner().is_ok_and(|voice| {
                 self.same_assignment(&voice)
+                    && self.writer.as_ref().is_none_or(|writer| {
+                        knob_id(&voice, &writer.control).as_ref() == Some(&writer.widget)
+                    })
                     && BuilderDependencies::capture(voice.instrument)
                         .is_ok_and(|current| current == self.builder)
             })
@@ -307,6 +393,92 @@ impl LiveOrchestraPlan {
         csd
     }
 
+    pub fn has_live_writer(&self) -> bool {
+        self.writer.is_some()
+    }
+
+    /// Recheck even a cloned catalog: its public controls can have changed.
+    pub fn matches_live_writer(&self, engine: &EnginePlan) -> bool {
+        self.writer.as_ref().is_some_and(|writer| {
+            engine.is_score_writer()
+                && Arc::ptr_eq(&writer.generation, &engine.binding_generation)
+                && engine.controls.as_slice() == std::slice::from_ref(&writer.control)
+                && engine.matches_document(&self.score.source)
+                && engine.matches_shared_startup(
+                    &self.score.document,
+                    self.score.revision,
+                    &self.score.startup,
+                )
+        })
+    }
+
+    fn uses_control(&self, control: &EngineControl) -> bool {
+        let Some(builder) = &self.builder else {
+            return false;
+        };
+        let [(key, symbol)] = builder.replacements.as_slice() else {
+            return false;
+        };
+        symbol == &control.channel
+            && statements(&self.authored).any(|line| line.contains(&format!("<{key}>")))
+            && self
+                .source
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(|token| token == control.channel)
+    }
+
+    /// Keep both generated startup signatures exact, even after a drag to a
+    /// value the CSD initializer cannot represent. The installed writer owns
+    /// the actual value. Only a detached compilation copy takes the old seed.
+    pub fn prepare_replacement(
+        &self,
+        document: &ProjectDocument,
+        metering: bool,
+    ) -> Result<Self, CompileError> {
+        if self.metering != metering {
+            return Err(unavailable());
+        }
+        let Some(writer) = &self.writer else {
+            return document.prepare_live_orchestra_with(metering);
+        };
+        self.prepare_with_knob(document.clone(), writer)
+    }
+
+    fn prepare_with_knob(
+        &self,
+        mut snapshot: ProjectDocument,
+        writer: &KnobWriter,
+    ) -> Result<Self, CompileError> {
+        if !self.matches_assignment_dependencies(&snapshot) {
+            return Err(unavailable());
+        }
+        fn seed(snapshot: &mut ProjectDocument) -> Result<&mut f64, CompileError> {
+            let voice = snapshot
+                .current
+                .as_mut()
+                .ok_or_else(unavailable)?
+                .assignment
+                .iter_mut()
+                .find(|a| a.enabled)
+                .ok_or_else(unavailable)?;
+            let [parameter] = voice.instrument.automation_parameters_mut() else {
+                return Err(unavailable());
+            };
+            Ok(&mut parameter.automation.fixed)
+        }
+        let authored = std::mem::replace(seed(&mut snapshot)?, writer.control.value);
+        let mut candidate = snapshot.prepare_live_orchestra_with(self.metering)?;
+        // Later note moves can project onto this source after a deferred edit.
+        // Keep the authored knob and parameter together in that projection.
+        *seed(&mut snapshot)? = authored;
+        candidate.score.source = Arc::new(snapshot);
+        if !candidate.uses_control(&writer.control) {
+            return Err(unavailable());
+        }
+        candidate.writer = self.writer.clone();
+        Ok(candidate)
+    }
+
     /// Retain the startup body while qualifying a Score edit. This detached
     /// projection has no effect on the authored draft or the live source map.
     pub fn note_move_score(
@@ -327,7 +499,10 @@ impl LiveOrchestraPlan {
         // Changing only the display name is not a DSP dependency. Keep the
         // original name in the detached engine signature for note moves.
         current.instrument.name.clone_from(&self.authored_name);
-        let score = snapshot.prepare_live_orchestra_with(self.metering)?;
+        let score = match &self.writer {
+            Some(writer) => self.prepare_with_knob(snapshot, writer)?,
+            None => snapshot.prepare_live_orchestra_with(self.metering)?,
+        };
         self.check_fixed_program(&score)?;
         let mut moved = score.score;
         moved.moved_body = Some(Arc::new(MovedBody {
@@ -378,7 +553,13 @@ impl LiveOrchestraPlan {
 
     fn check_fixed_program(&self, candidate: &Self) -> Result<(), CompileError> {
         // A metered startup never compares against an unmetered one.
-        if self.metering != candidate.metering
+        let same_writer = match (&self.writer, &candidate.writer) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        if !same_writer
+            || self.metering != candidate.metering
             || self.owner != candidate.owner
             || self.assignment_mark != candidate.assignment_mark
             || self.target != candidate.target

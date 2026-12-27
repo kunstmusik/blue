@@ -18,6 +18,7 @@ pub(super) fn widget(kind: BsbWidgetType, id: &str, x: i64, y: i64) -> Widget {
         Knob => (
             "Knob",
             dial(Dial::Knob {
+                incarnation: Default::default(),
                 width: 60,
                 label: "label".into(),
                 show: true,

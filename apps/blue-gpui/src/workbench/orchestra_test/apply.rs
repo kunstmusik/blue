@@ -25,13 +25,14 @@ struct Study {
 }
 
 fn scheduled(cx: &mut TestAppContext, xml: &str) -> (Study, VisualTestContext) {
-    schedule_with_writer(cx, xml, false)
+    schedule_with_writer(cx, xml, false, true)
 }
 
 fn schedule_with_writer(
     cx: &mut TestAppContext,
     xml: &str,
     writable: bool,
+    orchestra: bool,
 ) -> (Study, VisualTestContext) {
     let (dir, shell, mut view) = open_score(cx, xml, true);
     show(&mut view, &shell);
@@ -53,7 +54,7 @@ fn schedule_with_writer(
         doc.prepare_live_orchestra().unwrap();
     }
     player.update(cx, |player, cx| {
-        player.install_test_schedule(&doc, !writable);
+        player.install_test_schedule_of(plan.into(), &doc, orchestra);
         cx.notify();
     });
     view.run_until_parked();
@@ -494,12 +495,141 @@ fn literal_builder_apply_belongs_to_code_and_a_changed_literal_requires_replay(
 }
 
 #[gpui::test]
-fn writable_builder_keeps_immediate_controls_but_defers_source(cx: &mut TestAppContext) {
+fn writable_builder_cannot_resume_an_apply_with_a_changed_binding(cx: &mut TestAppContext) {
+    use blue_data::project::{ArrangementEdit, BsbEdit, BsbProperty, ProjectOperation};
+    let (study, mut view) = schedule_with_writer(cx, &direct_builder(), true, true);
+    click(&mut view, "orchestra-tab-code");
+    edit(
+        &mut view,
+        &study.project,
+        "aTone poscil p5 * <gain>, p4 + 550\nouts aTone, aTone",
+    );
+    click(&mut view, ACTION);
+    badge(&mut view, Some(APPLYING));
+    assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 1);
+    // Keep the scheduled worker parked as it would be on Pause. Do not
+    // let a request cross a change to the gain channel's meaning.
+    view.update(|window, cx| {
+        let project = study.project.read(cx);
+        let doc = project.document().unwrap();
+        let target = project.instruments()[0].id.clone();
+        let op = ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Bsb {
+            target,
+            edit: BsbEdit::SetProperty {
+                widget: "voice-knob".into(),
+                property: BsbProperty::Range {
+                    minimum: -1.,
+                    maximum: 2.,
+                },
+            },
+        }));
+        study
+            .shell
+            .update(cx, |owner, cx| owner.instrument_operation(&op, window, cx));
+    });
+    badge(&mut view, Some(NEXT));
+    assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 0);
+    view.dispatch_action(crate::UndoProject);
+    badge(&mut view, Some(MODIFIED));
+    assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 0);
+    click(&mut view, ACTION);
+    badge(&mut view, Some(APPLYING));
+}
+
+#[gpui::test]
+fn writable_builder_keeps_gain_and_applied_body_independent(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px};
+    let (study, mut view) = schedule_with_writer(cx, &direct_builder(), true, true);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let gain = |cx: &TestAppContext, expected: f64| {
+        assert_eq!(
+            cx.read(|cx| study.player.read(cx).take_committed_values()),
+            Some(vec![vec![("voice-gain".to_owned(), expected)]])
+        );
+    };
+    let center = view.debug_bounds("bsb-stop-0").unwrap().center();
+    let top = center + point(px(0.), px(-5.));
+    let left = center + point(px(-5.), px(-5.));
+    let mods = Modifiers::default();
+    view.simulate_mouse_down(top, MouseButton::Left, mods);
+    view.simulate_mouse_move(left, Some(MouseButton::Left), mods);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let values = study.player.read(cx).preview_values();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].1, "voice-gain");
+        assert!((values[0].2 - 1. / 3.).abs() < 1e-6);
+    });
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(left, MouseButton::Left, mods);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(study.player.read(cx).preview_values().is_empty());
+        assert!(!study.project.read(cx).history().unwrap().dirty());
+    });
+    change_gain(&study, &mut view);
+    gain(cx, 0.25);
+    click(&mut view, "orchestra-tab-code");
+    badge(&mut view, None);
+    edit(
+        &mut view,
+        &study.project,
+        "aTone poscil p5 * <gain>, p4 + 550\nouts aTone, aTone",
+    );
+    view.dispatch_action(crate::SaveProject);
+    badge(&mut view, Some(MODIFIED));
+    assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 0);
+    click(&mut view, ACTION);
+    badge(&mut view, Some(APPLYING));
+    click(&mut view, "orchestra-tab-interface");
+    view.simulate_click(top, mods);
+    view.run_until_parked();
+    gain(cx, 0.5);
+    click(&mut view, "orchestra-tab-code");
+    badge(&mut view, Some(APPLYING));
+    let revision = cx.read(|cx| study.project.read(cx).document().unwrap().revision());
+    study.player.update(cx, |player, cx| {
+        player.finish_test_assignment(Ok(1));
+        cx.notify();
+    });
+    badge(&mut view, None);
+    cx.read(|cx| {
+        assert_eq!(
+            study.project.read(cx).document().unwrap().revision(),
+            revision
+        );
+        assert_eq!(study.player.read(cx).take_committed_values(), Some(vec![]));
+    });
+    view.dispatch_action(crate::UndoProject);
+    badge(&mut view, None);
+    gain(cx, 0.25);
+    assert!(!cx.read(|cx| study.project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    badge(&mut view, None);
+    gain(cx, 0.5);
+    assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 0);
+
+    // A later initialization failure restores only the sounding body.
+    // The same knob keeps its writer and the failed source stays visible.
+    study.player.update(cx, |player, cx| {
+        player.rollback_test_assignment();
+        cx.notify();
+    });
+    badge(&mut view, Some(FAILED));
+    change_gain(&study, &mut view);
+    gain(cx, 0.25);
+    badge(&mut view, Some(FAILED));
+    assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 0);
+}
+
+#[gpui::test]
+fn plain_schedule_fallback_keeps_immediate_controls_but_defers_source(cx: &mut TestAppContext) {
     let xml = direct_builder().replace(
         "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5 * &lt;gain&gt;, p4",
         "aTone poscil 0.12 * &lt;gain&gt;, 440",
     );
-    let (study, mut view) = schedule_with_writer(cx, &xml, true);
+    let (study, mut view) = schedule_with_writer(cx, &xml, true, false);
     change_gain(&study, &mut view);
     assert_eq!(
         cx.read(|cx| study.player.read(cx).take_committed_values()),

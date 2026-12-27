@@ -8,7 +8,7 @@ pub(super) mod launcher;
 mod scheduled;
 mod stock;
 mod track_media;
-use blue_data::project::{EngineLiveState, EnginePlan, ScheduledScore};
+use blue_data::project::{EngineLiveState, EnginePlan, LiveOrchestraPlan, ScheduledScore};
 use blue_host::engine::{
     EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
 };
@@ -261,11 +261,7 @@ impl Drop for Run {
 }
 
 enum SharedRequest {
-    Scheduled(
-        ScheduledScore,
-        Schedule,
-        Option<Box<blue_data::project::LiveOrchestraPlan>>,
-    ),
+    Scheduled(ScheduledScore, Schedule, Option<Box<LiveOrchestraPlan>>),
     Stock(blue_data::project::StockScore),
     TrackMedia(blue_host::PreparedTrackMedia),
 }
@@ -630,11 +626,20 @@ impl Request {
                     SharedRequest::Scheduled(score, schedule, orchestra) => {
                         schedule.check_health()?;
                         if let Some(plan) = orchestra {
-                            match EngineSession::start_live_orchestra(
-                                configure_shared(),
-                                plan,
-                                pass,
-                            ) {
+                            let start = match writer {
+                                Some(writer) => EngineSession::start_live_orchestra_with_plan(
+                                    configure_shared(),
+                                    plan,
+                                    writer,
+                                    pass,
+                                ),
+                                None => EngineSession::start_live_orchestra(
+                                    configure_shared(),
+                                    plan,
+                                    pass,
+                                ),
+                            };
+                            match start {
                                 Err(EngineError::UnsupportedCapability(_))
                                     if !cancelled.load(Ordering::Acquire) =>
                                 {
@@ -1103,20 +1108,27 @@ impl Run {
 
 /// A plan with nothing to write shares as it is. Otherwise the shared
 /// startup must hold exactly the plan's catalog, which excludes automation
-/// and pass-private controls. A live Orchestra never takes writes.
+/// and pass-private controls. A writable Orchestra also pins the exact
+/// startup plan that supplied its manual gain.
 fn schedule_matches(
     score: &ScheduledScore,
-    orchestra: bool,
+    orchestra: Option<&LiveOrchestraPlan>,
     plan: &EnginePlan,
     live: Option<&EngineLiveState>,
 ) -> bool {
     score.document == plan.document
         && score.revision == plan.revision
-        && live.is_none_or(|state| {
-            !state.requires_ordinary_writer()
-                || !orchestra
-                    && plan.matches_shared_startup(&score.document, score.revision, &score.startup)
-        })
+        && match (
+            live.is_some_and(EngineLiveState::requires_ordinary_writer),
+            orchestra,
+        ) {
+            (false, Some(startup)) => !startup.has_live_writer(),
+            (false, None) => true,
+            (true, candidate) => {
+                plan.matches_shared_startup(&score.document, score.revision, &score.startup)
+                    && candidate.is_none_or(|startup| startup.matches_live_writer(plan))
+            }
+        }
 }
 
 /// Metering alone never forces the ordinary writer: a shared candidate is
@@ -1134,7 +1146,7 @@ fn select_shared(
     }
     match candidate? {
         SharedScore::Scheduled(score, orchestra)
-            if schedule_matches(&score, orchestra.is_some(), plan, live) =>
+            if schedule_matches(&score, orchestra.as_deref(), plan, live) =>
         {
             let queue = Schedule::new(
                 &score.document,
@@ -1559,14 +1571,13 @@ impl Player {
     ) {
         let state = plan.live_state(document).unwrap();
         let compiled = Compiled::stand_in(&plan.document, plan.source_state());
-        self.live = state
-            .requires_ordinary_writer()
-            .then(|| live::Live::new(plan, state));
-        let initial = if orchestra {
-            document.prepare_live_orchestra().ok()
-        } else {
-            None
+        let writes = state.requires_ordinary_writer();
+        let initial = match (orchestra, writes) {
+            (false, _) => None,
+            (true, false) => document.prepare_live_orchestra().ok(),
+            (true, true) => document.prepare_writable_live_orchestra(&plan, false).ok(),
         };
+        self.live = writes.then(|| live::Live::new(plan, state));
         let schedule = Schedule::new(document.document_id(), document.revision(), false, initial);
         schedule.serve(orchestra);
         self.set_test_pass(0.5);
@@ -1878,12 +1889,12 @@ mod tests {
             (plan, score, state)
         };
         let (fixed, mut score, state) = prepare(NOTES);
-        assert!(schedule_matches(&score, false, &fixed, Some(&state)));
+        assert!(schedule_matches(&score, None, &fixed, Some(&state)));
         score.revision += 1;
-        assert!(!schedule_matches(&score, false, &fixed, Some(&state)));
+        assert!(!schedule_matches(&score, None, &fixed, Some(&state)));
 
-        // The parameter is compiled into startup but does not qualify for
-        // ordinary manual writes. Removing the mixer leaves it schedulable.
+        // Direct output can share a single knob with the live Orchestra,
+        // but only on the original compiled plan.
         let frozen_voice = MIXER
             .replace(
                 "<enabled>true</enabled><extraRenderTime>",
@@ -1892,7 +1903,7 @@ mod tests {
             .replace("blueMixerOut aTone, aTone", "outs aTone, aTone");
         let (plan, score, state) = prepare(&frozen_voice);
         assert_eq!(score.startup.parameters.len(), 1);
-        assert!(schedule_matches(&score, false, &plan, Some(&state)));
+        assert!(schedule_matches(&score, None, &plan, Some(&state)));
 
         let manual = frozen_voice.replace(
             "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5 * &lt;gain&gt;, p4",
@@ -1906,14 +1917,28 @@ mod tests {
                 .manual_preview(&gain.owner, &gain.parameter_id, 0.25)
                 .is_ok()
         );
-        // Writable controls share through their catalog, never through a
-        // live Orchestra.
-        assert!(schedule_matches(&score, false, &plan, Some(&state)));
-        assert!(!schedule_matches(&score, true, &plan, Some(&state)));
+        assert!(schedule_matches(&score, None, &plan, Some(&state)));
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&frozen_voice, "schedule.blue", "admission").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let state = plan.live_state(&doc).unwrap();
+        let startup = doc.prepare_writable_live_orchestra(&plan, false).unwrap();
+        let score = startup.score();
+        assert!(schedule_matches(score, Some(&startup), &plan, Some(&state)));
+        assert!(!schedule_matches(score, Some(&startup), &plan, None));
+        let frozen = doc.prepare_live_orchestra().unwrap();
+        assert!(!schedule_matches(score, Some(&frozen), &plan, Some(&state)));
+        let other = doc.to_realtime_engine_plan().unwrap();
+        assert!(!schedule_matches(
+            score,
+            Some(&startup),
+            &other,
+            Some(&state)
+        ));
 
         let (plan, score, state) = prepare(MIXER);
-        assert!(!schedule_matches(&score, false, &fixed, None));
-        assert!(schedule_matches(&score, false, &plan, None));
+        assert!(!schedule_matches(&score, None, &fixed, None));
+        assert!(schedule_matches(&score, None, &plan, None));
         let level = plan
             .controls
             .iter()
@@ -1925,10 +1950,10 @@ mod tests {
                 .is_ok()
         );
         assert!(state.requires_ordinary_writer());
-        assert!(schedule_matches(&score, false, &plan, Some(&state)));
+        assert!(schedule_matches(&score, None, &plan, Some(&state)));
         let mut stale = score.clone();
         stale.startup.mixer_gate_bindings = None;
-        assert!(!schedule_matches(&stale, false, &plan, Some(&state)));
+        assert!(!schedule_matches(&stale, None, &plan, Some(&state)));
     }
 
     #[test]
