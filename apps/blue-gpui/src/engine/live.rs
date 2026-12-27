@@ -6,7 +6,10 @@ use blue_data::project::{EngineAutomationValue, EngineLiveUpdate};
 use blue_data::project::{
     EngineLiveState, EngineManualValue, EnginePlan, LiveControlError, LiveEdit, ProjectDocument,
 };
-use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
+use blue_host::engine::{AutomationUpdate, DeliveryError, DynamicMixerControl, EngineSession};
+
+mod dynamic_preview;
+use dynamic_preview::Drag;
 
 mod automation;
 mod mixer;
@@ -117,6 +120,7 @@ fn batches(mut changed: Vec<(String, f64)>, values: &Values) -> Vec<Vec<(String,
 }
 
 struct Overlay {
+    dynamic: Option<Drag<DynamicMixerControl>>,
     identity: Arc<()>,
     values: Values,
     routed: RoutedValues,
@@ -124,6 +128,13 @@ struct Overlay {
 
 #[derive(Default)]
 struct Desired {
+    dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
+    dynamic_pending: bool,
+    /// Only a successful native adoption supersedes an active override.
+    dynamic_adoption: Option<u64>,
+    /// A deferred edit may refer to another tap even when the parameter
+    /// identity is unchanged. Previous receipts cannot reauthorize it.
+    dynamic_floor: u32,
     readback: Option<observation::Readback>,
     mixer: mixer::Mailbox,
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
@@ -215,6 +226,7 @@ impl Queue {
     pub(super) fn finish_pass(&self) -> Result<(), String> {
         let mut desired = self.desired()?;
         desired.readback = None;
+        desired.dynamic_controls = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
         desired.changed = true;
@@ -455,6 +467,11 @@ impl Live {
             return;
         };
         desired.changed |= desired.preview.take().is_some();
+        if routing.is_some_and(|r| r.is_dynamic()) {
+            desired.dynamic_floor = doc.revision();
+            desired.dynamic_controls = None;
+            desired.routed_queued = None;
+        }
         desired.notice = Some(format!("{DEFERRED} {reason}"));
     }
 
@@ -694,6 +711,7 @@ fn merge_values(desired: &mut Desired, edits: &mut Vec<Pending>) -> bool {
 /// Dropping a superseded lease cannot restore over a newer committed value.
 pub(crate) struct Preview {
     identity: Arc<()>,
+    dynamic: bool,
     queue: Weak<Mutex<Desired>>,
     failed: Arc<AtomicBool>,
     state: Arc<EngineLiveState>,
@@ -739,6 +757,31 @@ impl Preview {
             return false;
         };
         let queue = Queue(queue, self.failed.clone());
+        if self.dynamic {
+            let [(owner, id, value)] = targets.as_slice() else {
+                return false;
+            };
+            let Ok(mut desired) = queue.desired() else {
+                return false;
+            };
+            let Some(current) = desired.preview.as_mut() else {
+                return false;
+            };
+            let Some(drag) = &mut current.dynamic else {
+                return false;
+            };
+            let target = drag.control.target();
+            if !Arc::ptr_eq(&current.identity, &self.identity)
+                || &target.owner != owner
+                || &target.parameter_id != id
+                || !target.accepts(*value)
+            {
+                return false;
+            }
+            drag.value = *value;
+            desired.changed = true;
+            return true;
+        }
         let Some((values, routed)) = resolve(&queue, &self.state, self.routing.as_deref(), targets)
         else {
             return false;
@@ -807,13 +850,47 @@ impl Player {
             Some((_, routed)) if routing.is_some() => routed,
             _ => &live.state,
         };
-        let (values, routed) = resolve(&live.queue, state, routing.as_deref(), targets)?;
         let identity = Arc::new(());
+        // A Mixer drag addresses exactly one parameter. Resolve it against
+        // the immutable control list issued by this running engine.
+        let dynamic = match targets.as_slice() {
+            [(owner, id, value)]
+                if routing.as_ref().is_some_and(|r| r.is_dynamic())
+                    && state.dynamic_preview(owner, id, *value) =>
+            {
+                Some((owner.clone(), id.clone(), *value))
+            }
+            _ => None,
+        };
+        let (values, routed) = if dynamic.is_some() {
+            (Values::new(), RoutedValues::new())
+        } else {
+            resolve(&live.queue, state, routing.as_deref(), targets)?
+        };
         let mut desired = live.queue.desired().ok()?;
         if desired.epoch != live.epoch {
             return None;
         }
+        let dynamic = if let Some((owner, id, value)) = dynamic {
+            if desired.dynamic_pending || !matches!(desired.mixer, mixer::Mailbox::Active(_)) {
+                return None;
+            }
+            let control = desired.dynamic_controls.as_ref()?.iter().find(|c| {
+                let target = c.target();
+                target.owner == owner && target.parameter_id == id
+            })?;
+            Some(Drag {
+                identity: identity.clone(),
+                control: control.clone(),
+                value,
+                committed: control.target().amount,
+            })
+        } else {
+            None
+        };
+        let is_dynamic = dynamic.is_some();
         desired.preview = Some(Overlay {
+            dynamic,
             identity: identity.clone(),
             values,
             routed,
@@ -821,6 +898,7 @@ impl Player {
         desired.changed = true;
         Some(Preview {
             identity,
+            dynamic: is_dynamic,
             queue: Arc::downgrade(&live.queue.0),
             failed: live.queue.1.clone(),
             state: state.clone(),
@@ -1174,6 +1252,7 @@ impl Player {
 
 #[derive(Default)]
 pub(super) struct Delivery {
+    dynamic: Option<Drag<DynamicMixerControl>>,
     sounding: Values,
     committed: Values,
     /// Last accepted non-preview gains while the authored bypass awaits
@@ -1214,6 +1293,7 @@ enum Write {
     Gates(Vec<u8>),
     Routing(mixer::RoutingUpdate),
     RoutingControl(u16, f64),
+    Dynamic(DynamicMixerControl, f64),
 }
 
 impl Delivery {
@@ -1238,6 +1318,7 @@ impl Delivery {
             Write::Create(entries) => session.create_automations(entries),
             Write::Controls(values) => session.write_controls(values),
             Write::Routing(update) => queue.deliver_routing(update, session, log),
+            Write::Dynamic(control, value) => session.write_dynamic_mixer_control(&control, value),
             Write::RoutingControl(token, value) => session.write_mixer_routing_control(
                 token,
                 blue_host::engine::MixerRouteControlKind::Send,
@@ -1293,7 +1374,10 @@ impl Delivery {
             Write::Delete(_) | Write::Automation(_) | Write::Create(_) => {
                 panic!("unexpected automation")
             }
-            Write::Gates(_) | Write::Routing(_) | Write::RoutingControl(..) => {
+            Write::Gates(_)
+            | Write::Routing(_)
+            | Write::Dynamic(..)
+            | Write::RoutingControl(..) => {
                 panic!("unexpected gate change")
             }
         })
@@ -1323,6 +1407,11 @@ impl Delivery {
             let Some(edit) = queue.desired()?.pending.pop_front() else {
                 break;
             };
+            if !matches!(&edit, Pending::Routing(_)) {
+                dynamic_preview::restore(&mut self.dynamic, &mut |c, v| {
+                    send(Write::Dynamic(c, v))
+                })?;
+            }
             let mut edit = match edit {
                 Pending::Controls(edit) => edit,
                 Pending::Routing(mut update) => {
@@ -1332,7 +1421,15 @@ impl Delivery {
                     self.pending_restore &= !declined.is_empty();
                     update.block_open =
                         !declined.is_empty() || self.blocks_opening() || !self.declined.is_empty();
-                    send(Write::Routing(update)).map_err(|e| e.to_string())?;
+                    // The native block uses overrides only at their original
+                    // audible revision. Restoring before adoption would
+                    // momentarily play the starting volume on fader release.
+                    dynamic_preview::publish(&mut self.dynamic, queue, || {
+                        send(Write::Routing(update)).map_err(|e| e.to_string())
+                    })?;
+                    dynamic_preview::restore(&mut self.dynamic, &mut |c, v| {
+                        send(Write::Dynamic(c, v))
+                    })?;
                     if let Some(sends) = queue.take_applied_routed() {
                         self.committed_routed = sends.clone();
                         self.sounding_routed = sends;
@@ -1436,6 +1533,13 @@ impl Delivery {
                 .as_ref()
                 .map(|p| (p.identity.clone(), p.values.clone(), p.routed.clone()))
         };
+        if self.dynamic.as_ref().is_some_and(|drag| {
+            !preview
+                .as_ref()
+                .is_some_and(|(id, _, _)| Arc::ptr_eq(id, &drag.identity))
+        }) {
+            dynamic_preview::restore(&mut self.dynamic, &mut |c, v| send(Write::Dynamic(c, v)))?;
+        }
         let mut sounding = self.committed.clone();
         let (identity, routed) = if let Some((identity, mut values, routed)) = preview {
             // A position, width or side preview would be read under the
@@ -1480,7 +1584,42 @@ impl Delivery {
                 }
             }
         }
-        self.apply_routed(queue, identity, &routed, &mut send)
+        self.apply_routed(queue, identity.clone(), &routed, &mut send)?;
+        let target = {
+            let mut desired = queue.desired()?;
+            // Ordinary writes above may have blocked. A replacement drag
+            // must wait for a fresh drain that restores the previous one.
+            if !desired.pending.is_empty() || desired.changed {
+                return Ok(());
+            }
+            let target = desired
+                .preview
+                .as_ref()
+                .filter(|p| {
+                    identity
+                        .as_ref()
+                        .is_some_and(|id| Arc::ptr_eq(id, &p.identity))
+                })
+                .and_then(|p| p.dynamic.clone());
+            if target.is_some()
+                && (self.blocks_opening()
+                    || !self.declined.is_empty()
+                    || self.stalled != 0
+                    || self.pending_restore)
+            {
+                desired.preview = None;
+                desired.notice = Some(
+                    "Live Mixer preview is unavailable because a control write was declined."
+                        .into(),
+                );
+                None
+            } else {
+                target
+            }
+        };
+        dynamic_preview::apply(queue, &mut self.dynamic, target, &mut |c, v| {
+            send(Write::Dynamic(c, v))
+        })
     }
 
     /// A fixed gate may have waited for a corrected automation value
@@ -1918,6 +2057,7 @@ mod tests {
 
     fn overlay(sends: &[(u16, f64)]) -> Overlay {
         Overlay {
+            dynamic: None,
             identity: Arc::new(()),
             values: Values::new(),
             routed: sends.iter().copied().collect(),
@@ -2349,6 +2489,7 @@ mod tests {
                     | Write::Automation(_)
                     | Write::Create(_)
                     | Write::Routing(_)
+                    | Write::Dynamic(..)
                     | Write::RoutingControl(..) => panic!("unexpected write"),
                     Write::Gates(_) => order.push("mute"),
                     Write::Controls(values) => {

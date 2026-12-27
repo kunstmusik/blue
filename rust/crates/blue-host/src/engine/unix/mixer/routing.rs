@@ -561,12 +561,14 @@ impl Session {
                     return Err(DeliveryError::Fenced);
                 }
                 let target = control.target();
+                if !target.accepts(value) {
+                    return Err(DeliveryError::InvalidInput(
+                        "Invalid dynamic mixer value.".into(),
+                    ));
+                }
                 let kind = if target.send {
                     MixerRouteControlKind::Send
                 } else {
-                    if !(-96.0..=12.0).contains(&value) {
-                        return Err(DeliveryError::InvalidInput("Invalid return level".into()));
-                    }
                     MixerRouteControlKind::Level
                 };
                 if self.control_incarnation(target.token, kind) != Some(target.incarnation) {

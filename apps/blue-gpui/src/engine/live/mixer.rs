@@ -388,6 +388,7 @@ impl super::Desired {
         let fence = fence.clone();
         fence.store(document.revision(), Ordering::Release);
         replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
+        self.dynamic_pending |= layout.is_dynamic();
         let update = Pending::Routing(RoutingUpdate {
             decision,
             block_open: false,
@@ -795,9 +796,43 @@ impl Queue {
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), DeliveryError> {
+        let layout = update.layout.clone();
+        let mut gates_only = false;
+        let revision = update.document.revision();
+        let mut confirmed_controls = None;
+        let mut adoption = None;
         self.deliver_routing_with(update, log, |candidate, desired| {
-            session.publish_current_routing_and_effect(candidate, desired)
-        })
+            gates_only = candidate.gates_only();
+            let receipt = session.publish_current_routing_and_effect(candidate, desired)?;
+            adoption = receipt.as_ref().map(|r| r.audible_revision);
+            confirmed_controls = session.confirmed_dynamic_routes();
+            Ok(receipt)
+        })?;
+        if layout.is_dynamic() {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if matches!(state.mixer, Mailbox::Active(_))
+                && state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &layout))
+            {
+                // A gate-only receipt can refresh existing handles, but
+                // cannot establish a topology after a refused publication.
+                if adoption.is_some() {
+                    state.dynamic_adoption = adoption;
+                }
+                if revision >= state.dynamic_floor
+                    && (!gates_only || state.dynamic_controls.is_some())
+                {
+                    state.dynamic_controls = confirmed_controls;
+                }
+                state.dynamic_pending = state
+                    .pending
+                    .iter()
+                    .any(|p| matches!(p, Pending::Routing(_)));
+            }
+        }
+        Ok(())
     }
 
     fn deliver_routing_with(

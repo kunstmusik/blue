@@ -109,6 +109,7 @@ pub struct EngineLiveState {
     /// Only a return created during this run has a native fader. Its pan
     /// controls and the compiled faders still follow their ordinary policy.
     routed_levels: HashMap<String, String>,
+    dynamic_routes: bool,
     /// Only startup owners still on their compiled strip and tap may preview.
     previewable_sends: HashSet<String>,
     machines: Arc<Machines>,
@@ -398,6 +399,7 @@ impl EnginePlan {
             waiting_rack: None,
             routed_sends: None,
             routed_levels: HashMap::new(),
+            dynamic_routes: false,
             previewable_sends: HashSet::new(),
         })
     }
@@ -674,6 +676,33 @@ impl EngineLiveState {
             .collect()
     }
 
+    /// Validate the current author's side of a transient route gesture.
+    /// The host must also match its own confirmed, pass-local handle.
+    pub fn dynamic_preview(&self, owner: &str, parameter_id: &str, value: f64) -> bool {
+        if !self.dynamic_routes || !value.is_finite() || parameter_id.is_empty() {
+            return false;
+        }
+        let level = self
+            .routed_levels
+            .get(owner)
+            .is_some_and(|id| id == parameter_id);
+        let send = self
+            .routed_sends
+            .as_ref()
+            .is_some_and(|s| s.contains(owner));
+        let valid =
+            (level && (-96.0..=12.0).contains(&value)) || (send && (0.0..=1.0).contains(&value));
+        valid
+            && self.parameters.iter().any(|p| {
+                p.owner == owner
+                    && p.id == parameter_id
+                    && p.kind == "mixer"
+                    && p.eligible
+                    && !p.enabled
+                    && (p.min..=p.max).contains(&value)
+            })
+    }
+
     /// Validate a transient preview value for a routed Send amount.
     pub fn send_preview(
         &self,
@@ -897,6 +926,9 @@ impl EngineLiveState {
         // Keep pending values for the next commit, but a new gesture
         // must use the document's current Send owners and tap positions.
         self.previewable_sends.clone_from(&after.previewable_sends);
+        // A deferred move can leave a valid numeric control on the wrong
+        // tap. Only a fresh qualifying projection can re-enable preview.
+        self.dynamic_routes = false;
         self.switches.clone_from(&after.switches);
         self
     }
@@ -921,6 +953,7 @@ impl EngineLiveState {
         sends: HashSet<String>,
         levels: HashMap<String, String>,
     ) -> Self {
+        self.dynamic_routes = true;
         self.routed_levels = levels;
         self.uncompiled.retain(|entry| !entry.starts_with("send:"));
         for switch in self.switches.values_mut() {

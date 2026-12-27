@@ -258,6 +258,18 @@ pub struct DynamicMixerTarget {
     pub send: bool,
 }
 
+impl DynamicMixerTarget {
+    /// Motion stays in the domain authorized on acquisition. The captured
+    /// target is immutable until the gesture is cancelled or superseded.
+    pub fn accepts(&self, value: f64) -> bool {
+        preview_range(self.send).contains(&value)
+    }
+}
+
+fn preview_range(send: bool) -> std::ops::RangeInclusive<f64> {
+    if send { 0.0..=1.0 } else { -96.0..=12.0 }
+}
+
 #[derive(Debug, Clone)]
 struct Binding {
     key: NodeId,
@@ -270,21 +282,18 @@ struct Binding {
 fn bindings(doc: &ProjectDocument, mixer: &Mixer, startup: &Strips) -> Vec<Binding> {
     // Inventory also excludes ambiguous parameter identities, even if their
     // physical slots are distinct. Disabled Sends retain their amount.
-    let eligible: HashMap<_, _> = doc
-        .automation_parameters()
-        .into_iter()
-        .filter(|p| p.kind == "mixer" && p.eligible && !p.enabled && !p.id.is_empty())
-        .map(|p| (p.id, p.owner))
-        .collect();
+    let eligible = std::cell::LazyCell::new(|| {
+        doc.automation_parameters()
+            .into_iter()
+            .filter(|p| p.kind == "mixer" && p.eligible && !p.enabled && !p.id.is_empty())
+            .map(|p| (p.id, p.owner))
+            .collect::<HashMap<_, _>>()
+    });
     let mut bindings = Vec::new();
     let mut add = |key, owner: String, id: &str, amount, send| {
         // Old XML can carry a wider level range than the live fader.
         // Never start a preview whose original value cannot be restored.
-        let restorable = if send {
-            (0.0..=1.0).contains(&amount)
-        } else {
-            (-96.0..=12.0).contains(&amount)
-        };
+        let restorable = preview_range(send).contains(&amount);
         if restorable && eligible.get(id) == Some(&owner) {
             bindings.push(Binding {
                 key,

@@ -50,6 +50,20 @@ fn dynamic_gates_send_and_return_levels_do_not_claim_compiled_writers() {
     assert!(added.manual_preview(&room.id, level, -7.).is_err());
     assert!(added.manual_preview(&send.id, amount, 0.4).is_err());
     assert!(added.send_preview(&send.id, amount, 0.4).is_err());
+    assert!(added.dynamic_preview(&send.id, amount, 0.4));
+    assert!(
+        !added
+            .clone()
+            .told(&added)
+            .dynamic_preview(&send.id, amount, 0.4)
+    );
+    assert!(added.dynamic_preview(&room.id, level, -7.));
+    assert!(!before.dynamic_preview(&room.id, level, -7.));
+    assert!(!added.dynamic_preview(&room.id, amount, 0.4));
+    assert!(!added.dynamic_preview(&source.id, level, -7.));
+    assert!(!added.dynamic_preview(&send.id, amount, 1.1));
+    assert!(!added.dynamic_preview(&send.id, amount, f64::NAN));
+    assert!(!added.dynamic_preview(&room.id, level, -97.));
     for edit in [
         MixerEdit::SetChannelLevel {
             target: room.id.clone(),

@@ -143,12 +143,16 @@ fn held_stereo_score_adopts_new_return_send_copy_and_history_in_one_run() {
         "{messages}"
     );
 
+    verify_windows(&stereo, &scales, STEP, 0.5);
+}
+
+fn verify_windows(stereo: &[Vec<f64>; 2], scales: &[f64], step: f64, offset: f64) {
     // Each step spans whole cycles in both lanes. An interrupted oscillator
     // or doubled path can fail the waveform check even at the right pitch.
     for (signal, hz, input) in [(&stereo[0], 448., 0.16), (&stereo[1], 712., 0.08)] {
-        let reference = window(signal, 0.5, 0.125);
-        for (i, scale) in scales.into_iter().enumerate() {
-            let samples = window(signal, i as f64 * STEP + 0.5, 0.125);
+        let reference = window(signal, offset, 0.125);
+        for (i, scale) in scales.iter().copied().enumerate() {
+            let samples = window(signal, i as f64 * step + offset, 0.125);
             let amplitude = tone(samples, hz);
             let expected = input * gain(-6.) * scale;
             let peak_error = samples
@@ -163,4 +167,156 @@ fn held_stereo_score_adopts_new_return_send_copy_and_history_in_one_run() {
             assert!(peak_error < 1e-5, "{hz} Hz window {i}: {peak_error}");
         }
     }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn held_dynamic_return_and_send_previews_cancel_commit_and_reject_a_retired_drag() {
+    // Both tones span whole cycles every 125 ms. Leave several hundred
+    // milliseconds between a command and its measured window.
+    const STEP: f64 = 0.625;
+    let source = gain(-6.);
+    let room = gain(-9.);
+    let committed = (source + 0.25) * room;
+    let scales = [
+        1.,
+        source,
+        source,
+        source,
+        source * room,
+        (source + 1.) * room,
+        committed,
+        (source + 0.25) * gain(-15.), // return preview
+        committed,                    // cancel
+        (source + 0.75) * room,       // Send preview
+        (source + 0.5) * room,        // commit a different final amount
+        committed,                    // undo
+        (source + 0.125) * room,      // drag interrupted by removal
+        source * room,
+        committed,               // undo restores a new incarnation
+        (source + 0.375) * room, // stale update and drop cannot cancel this drag
+        committed,
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("dynamic-preview.pcm"));
+    let mut history = ProjectHistory::new(study());
+    let doc = history.document();
+    let request = play_as_workbench(
+        &mut player,
+        doc,
+        PlaybackSnapshot::for_test(doc.clone(), false),
+    );
+    assert_dynamic(&request);
+    let mut stage = 0;
+    let mut gesture: Option<crate::engine::Preview> = None;
+    let mut baseline = None;
+    let stereo = perform_stereo(&mut player, request, |player, elapsed| {
+        if stage + 1 == scales.len() || elapsed < STEP * (stage + 1) as f64 {
+            return;
+        }
+        let doc = history.document();
+        let channels = doc.mixer_snapshot().channels;
+        let send = || &channels[0].pre[0];
+        let mut reconcile = true;
+        match stage {
+            0..=5 => step(&mut history, stage),
+            6 | 8 | 11 | 14 => {
+                let (owner, parameter, initial, value) = if stage == 6 {
+                    baseline = Some(doc.mixer_snapshot());
+                    let id = &channels[1].id;
+                    (
+                        id,
+                        doc.mixer_control_parameter_id(id, None).unwrap(),
+                        -9.,
+                        -15.,
+                    )
+                } else {
+                    let entry = send();
+                    let value = match stage {
+                        8 => 0.75,
+                        11 => 0.125,
+                        _ => 0.375,
+                    };
+                    (
+                        &entry.id,
+                        entry.send.as_ref().unwrap().parameter_id.as_str(),
+                        0.25,
+                        value,
+                    )
+                };
+                let targets = |value| vec![(owner.clone(), parameter.to_owned(), value)];
+                if stage == 14 {
+                    assert!(!gesture.as_ref().unwrap().update(targets(1.)));
+                }
+                // Wait for a confirmed address. A route proposal or a
+                // different revision is not permission to preview.
+                let Some(lease) =
+                    player.preview(doc.document_id(), doc.revision(), targets(initial))
+                else {
+                    assert!(
+                        elapsed < STEP * (stage + 1) as f64 + 0.25,
+                        "No preview binding at stage {stage}: {}",
+                        player.messages()
+                    );
+                    return;
+                };
+                assert!(lease.update(targets(value)));
+                if stage == 14 {
+                    let stale = gesture.take().unwrap();
+                    assert!(!stale.update(targets(1.)));
+                    drop(stale);
+                }
+                gesture = Some(lease);
+                reconcile = false;
+            }
+            7 | 15 => {
+                drop(gesture.take().unwrap());
+                reconcile = false;
+            }
+            9 | 12 => {
+                let target = send().id.clone();
+                let edit = if stage == 9 {
+                    MixerEdit::SetSendAmount {
+                        target,
+                        amount: 0.5,
+                    }
+                } else {
+                    MixerEdit::RemoveEntry { target }
+                };
+                let label = edit.label();
+                let operation = ProjectOperation::Mixer(doc.mixer_patch(edit));
+                history
+                    .perform(operation, label, &[], None)
+                    .unwrap()
+                    .unwrap();
+            }
+            10 | 13 => {
+                history.travel(false).unwrap().unwrap();
+            }
+            _ => unreachable!(),
+        }
+        if reconcile {
+            let kind = history.live_change(matches!(stage, 10 | 13)).unwrap();
+            let notice = player.reconcile(Some((history.document(), kind)));
+            assert_eq!(notice, None, "stage {stage}: {}", player.messages());
+            if stage == 9 {
+                drop(gesture.take().unwrap());
+            }
+        }
+        if matches!(stage, 6..=8 | 10..=11 | 13..=15) {
+            assert_eq!(
+                &history.document().mixer_snapshot(),
+                baseline.as_ref().unwrap()
+            );
+        }
+        stage += 1;
+    });
+    assert_eq!(stage + 1, scales.len());
+    let messages = player.messages().to_lowercase();
+    assert!(
+        !messages.contains("using ordinary mixer playback") && !messages.contains("next play"),
+        "{messages}"
+    );
+    verify_windows(&stereo, &scales, STEP, 0.375);
 }
