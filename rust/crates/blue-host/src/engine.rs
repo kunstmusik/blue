@@ -434,6 +434,13 @@ pub enum EngineError {
     Worker,
 }
 
+impl EngineError {
+    /// A definitive rejection of the optional companion before startup.
+    /// Only this capability refusal can benefit from a smaller routed program.
+    pub const SHARED_MIXER_COMPILE_REFUSAL: &'static str =
+        "Shared Mixer routing declined by compiler";
+}
+
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

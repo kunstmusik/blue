@@ -163,6 +163,40 @@ fn shared_projections_reject_another_layout_gate_history_or_writer_before_previe
     );
 }
 
+#[test]
+fn shared_insert_dispatch_uses_the_original_dry_launcher_and_its_exact_catalog() {
+    let doc = load(&launcher(7));
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let plain = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let insert = doc
+        .prepare_shared_cold_mixer_routing(&score, &plan)
+        .unwrap();
+    assert!(!plain.dynamic_owners().unwrap().supports_cold_placements());
+    let owners = insert.dynamic_owners().unwrap();
+    assert!(owners.supports_cold_placements());
+    assert!(owners.cold_placements().is_empty());
+    assert!(insert.matches_shared_plan(&score, &plan));
+    assert!(!insert.matches_plan(&plan));
+    assert_eq!(insert.graph, plain.graph);
+    assert!(insert.csd_text.contains("opcode blueMixerColdApply,"));
+    assert!(!plain.csd_text.contains("opcode blueMixerColdApply,"));
+    let header = "\tinstr 8\t;Blue Mixer Instrument";
+    let (voices, body) = insert.csd_text.split_once(header).unwrap();
+    assert!(voices.contains("ga_bluemix_0_0 +="));
+    assert!(body.contains("blueMixerColdApply"));
+    assert_eq!(
+        body.split_once("<CsScore>").unwrap().1,
+        score.startup.csd_text.split_once("<CsScore>").unwrap().1
+    );
+    insert.live_state(&plan, &doc).unwrap();
+    let (_, foreign) = doc.prepare_clips(true, Default::default()).unwrap();
+    assert!(
+        doc.prepare_shared_cold_mixer_routing(&score, &foreign)
+            .is_err()
+    );
+    assert!(insert.installed_controls(&foreign, &doc).is_err());
+}
+
 fn score_and_clips() -> String {
     launcher(1).replace(
         r#"<track name="First" uniqueId="first"/>"#,

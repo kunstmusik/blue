@@ -576,6 +576,8 @@ Use the [Electron gesture matrix](specs/desktop-workbench/live-mixer-gestures.md
 
   - **273e.** [Score-first playback](specs/desktop-workbench/evidence.md#phase-273e-score-starts-a-shared-mixer) can launch a Clip after an eligible Send change, retain the unaffected Track and return to Score. Preserve ordinary Score for unsupported layouts, release tails, time windows and local capacity limits.
 
+  - **273f.** [Shared stereo inserts](specs/host-execution/evidence.md#phase-273f-shared-stereo-insert-transitions) can cross a Send, bypass and return through history while a Clip is held. Qualify real processor state and control dependencies separately.
+
 - **273.5. Mixer and launcher test organization.** Immediately after the live Mixer work, extract substantial inline suites into `engine/live/mixer/tests.rs` and `engine/server/launcher/tests.rs`. Preserve existing child suites, shared fixtures, visibility and production behavior. Group by behavior where useful. Compare discovered tests, ignored audio cases, include paths and CI filters before and after. Isolate concurrent Clips capture folders after a test collision in Phase 270t. Record the convention in root AGENTS.md, run desktop verification and independently review the separate maintenance commit. See the [Phase 217 engineering audit](specs/rust-development/evidence.md).
 
 ### Parallel platform work

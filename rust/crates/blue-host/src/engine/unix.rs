@@ -1294,7 +1294,7 @@ impl<'a> Peer<'a> {
                 return Err(EngineError::UnsupportedCapability(if orchestra {
                     "Live Orchestra layout declined by compiler"
                 } else {
-                    "Shared Mixer routing declined by compiler"
+                    EngineError::SHARED_MIXER_COMPILE_REFUSAL
                 }));
             }
             result => protocol::ack(result?)?,

@@ -1164,6 +1164,25 @@ impl ProjectDocument {
         score: &crate::project::PreparedClipScore,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        self.shared_routing(score, plan, false)
+    }
+
+    /// Opt in to new processor tokens on the same initially dry launcher.
+    /// Keep the Send-only companion available for engines that decline this one.
+    pub fn prepare_shared_cold_mixer_routing(
+        &self,
+        score: &crate::project::PreparedClipScore,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
+        self.shared_routing(score, plan, true)
+    }
+
+    fn shared_routing(
+        &self,
+        score: &crate::project::PreparedClipScore,
+        plan: &EnginePlan,
+        cold: bool,
+    ) -> Result<LiveMixerRoutingStartup, CompileError> {
         let data = self.compilable()?;
         let mixer = &data.mixer;
         let [assignment] = data.assignment.iter().as_slice() else {
@@ -1191,7 +1210,7 @@ impl ProjectDocument {
                 "Shared routing requires the original dry stereo launcher and manual controls.",
             ));
         }
-        self.prepare_routing(plan, true, false, true)
+        self.prepare_routing(plan, true, cold, true)
     }
 
     fn prepare_routing(

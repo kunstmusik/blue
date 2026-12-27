@@ -332,3 +332,245 @@ fn capture_routes(metered: bool) {
         }
     }
 }
+
+fn apply_edit(doc: &mut ProjectDocument, edit: MixerEdit) -> blue_data::project::ProjectChange {
+    doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+        .unwrap()
+        .unwrap()
+}
+
+fn insert(channel: &str, code: &str) -> MixerEdit {
+    MixerEdit::AddEffect {
+        channel: channel.into(),
+        tap: MixerTap::Post,
+        edits: vec![blue_data::project::EffectEdit::Definition {
+            name: "Stereo trim".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: code.into(),
+            comments: String::new(),
+        }],
+    }
+}
+
+const TRIM: &str = "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25";
+
+#[test]
+fn shared_insert_candidates_cannot_bind_the_parallel_send_only_companion() {
+    let mut doc = study();
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let plain = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let startup = doc
+        .prepare_shared_cold_mixer_routing(&score, &plan)
+        .unwrap();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    apply_edit(&mut doc, insert(&source, TRIM));
+    assert!(doc.live_mixer_routing_update(&plain).is_err());
+    let mut candidate = doc.live_mixer_routing_update(&startup).unwrap();
+    assert!(
+        candidate
+            .resolve_dynamic(&plain.dynamic_owners().unwrap(), 8, 8)
+            .is_err()
+    );
+    let owners = candidate
+        .resolve_dynamic(&startup.dynamic_owners().unwrap(), 8, 8)
+        .unwrap();
+    assert_eq!(
+        owners.cold_placements(),
+        [(doc.mixer_snapshot().channels[0].post[0].id.clone(), 1, 0)]
+    );
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn held_clip_stereo_insert_follows_send_order_bypass_and_removal_history() {
+    let mut doc = study();
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_cold_mixer_routing(&score, &plan)
+        .unwrap();
+    let root = Capture::new();
+    let mut session = EngineSession::prepare_clips_with_routing(
+        root.config("inserts.pcm"),
+        &score,
+        &plan,
+        &startup,
+        1,
+        None,
+    )
+    .unwrap();
+    let owner = session.launch_name().to_owned();
+    let low = score
+        .clips
+        .iter()
+        .find(|clip| clip.clip_id == "low")
+        .unwrap();
+    let launch = ClipLaunch {
+        track_key: low.track_key,
+        instance_id: low.instance_id,
+        entry: ClipEntry::FromStart,
+    };
+    let ticket = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let initial = applied(&mut session, ticket);
+    let start = frame(&initial);
+    let stable = |session: &mut EngineSession, after: u64| {
+        let state = state_after(session, after + u64::from(RATE) / 5);
+        assert_eq!(session.launch_name(), owner);
+        assert_eq!(state.run_token, initial.receipt.run_token);
+        let track = state
+            .tracks
+            .iter()
+            .find(|track| track.track_key == low.track_key)
+            .unwrap();
+        assert_eq!(track.source, ClipSource::Clip(low.instance_id));
+        let (phase, period) = track.phase_frames.unwrap();
+        let elapsed = (state.frame - start) as f64;
+        assert!(elapsed < period && (phase - elapsed).abs() <= BLOCK as f64);
+        after + u64::from(RATE) / 10
+    };
+    let dry = stable(&mut session, start);
+    let publish = |session: &mut EngineSession, doc: &ProjectDocument, revision| {
+        let after = adopt(
+            session,
+            doc,
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            revision,
+        );
+        stable(session, after)
+    };
+
+    apply_edit(&mut doc, MixerEdit::AddSubchannel {});
+    publish(&mut session, &doc, 1);
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let wet = 10_f64.powf(room.level / 20.);
+    apply_edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id.clone(),
+            tap: MixerTap::Post,
+            destination: room.id,
+        },
+    );
+    let parallel = publish(&mut session, &doc, 2);
+    apply_edit(&mut doc, insert(&source.id, TRIM));
+    let target = doc.mixer_snapshot().channels[0].post[1].id.clone();
+    let after_send = publish(&mut session, &doc, 3);
+    apply_edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: target.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    let before_send = publish(&mut session, &doc, 4);
+
+    // An unavailable input dependency cannot replace the installed trim or
+    // consume an audible revision. Keep measuring the same Clip on refusal.
+    let rejected = apply_edit(
+        &mut doc,
+        insert(
+            &source.id,
+            "kGain chnget \"other\"\naout1 = ain1 * kGain\naout2 = ain2",
+        ),
+    );
+    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    let now = session.clips_state().unwrap().frame;
+    let held = stable(&mut session, now);
+    doc.replay(&rejected.inverse).unwrap();
+    let bypass = apply_edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    let bypassed = publish(&mut session, &doc, 5);
+    doc.replay(&bypass.inverse).unwrap();
+    let enabled = publish(&mut session, &doc, 6);
+    let removal = apply_edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: target.clone(),
+        },
+    );
+    let retired = publish(&mut session, &doc, 7);
+    let undo = doc.replay(&removal.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot().channels[0].post[0].id, target);
+    let restored = publish(&mut session, &doc, 8);
+    doc.replay(&undo.inverse).unwrap();
+    let removed_again = publish(&mut session, &doc, 9);
+    session.stop().unwrap();
+
+    let bytes = fs::read(root.0.join("inserts.pcm")).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    let width = RATE as usize / 20;
+    for (lane, trim) in [0.5, 0.25].into_iter().enumerate() {
+        let pcm = bytes[16..]
+            .chunks_exact(16)
+            .map(|frame| {
+                let i = lane * 8;
+                f64::from_le_bytes(frame[i..i + 8].try_into().unwrap())
+            })
+            .collect::<Vec<_>>();
+        let amplitude = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
+        assert!((gain(&pcm, dry, 220.) - amplitude).abs() < 1e-4);
+        let both = 1. + wet;
+        let mut from = dry as usize;
+        let mut previous = 1.;
+        for (first, scale) in [
+            (parallel, both),
+            (after_send, trim + wet),
+            (before_send, trim * both),
+            (held, trim * both),
+            (bypassed, both),
+            (enabled, trim * both),
+            (retired, both),
+            (restored, trim * both),
+            (removed_again, both),
+        ] {
+            // Eleven cycles give the dry phase at every intervening frame.
+            // stable() samples 100 ms after each reported change.
+            let settled = first as usize;
+            let edge = settled - RATE as usize / 10;
+            let reference = |i: usize| pcm[dry as usize + (i - dry as usize) % width];
+            let last = RATE as usize / 100 - 1;
+            let offset = reference(edge - 1) * previous - reference(edge) * scale;
+            for (j, &sample) in pcm[from..settled + width].iter().enumerate() {
+                let i = from + j;
+                let old = reference(i) * previous;
+                let new = reference(i) * scale;
+                let expected = if i < edge {
+                    old
+                } else if i >= edge + last {
+                    new
+                } else if first == parallel {
+                    // The Send has its own gate ramp. It stays between the
+                    // endpoints while the dry path continues at full level.
+                    sample.clamp(old.min(new), old.max(new))
+                } else {
+                    let t = (i - edge) as f64 / last as f64;
+                    if first == before_send {
+                        // Moving a live processor corrects the step at Master
+                        // using the last sample, then decays that offset.
+                        new + offset * (1. - t)
+                    } else {
+                        old + (new - old) * t
+                    }
+                };
+                assert!(
+                    (sample - expected).abs() < 1e-5,
+                    "lane {lane}, frame {i}, change {edge}: {} expected {expected}",
+                    sample
+                );
+            }
+            previous = scale;
+            from = settled + width;
+        }
+    }
+}

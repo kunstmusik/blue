@@ -1577,6 +1577,7 @@ impl Startup {
                                 plan: plan.clone(),
                                 state: state.clone(),
                                 routing: None,
+                                inserts: None,
                                 require_routing: false,
                                 hand_over: hand_over.clone(),
                             }),
@@ -1719,7 +1720,13 @@ impl Startup {
                     None
                 };
                 let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
+                let inserts = if routing.is_some() {
+                    shared_inserts(&self.document, &score, &plan)?
+                } else {
+                    None
+                };
                 Some(Controls {
+                    inserts,
                     routing,
                     require_routing: mixer_score.is_some(),
                     plan: Arc::new(plan),
@@ -2043,7 +2050,27 @@ fn shared_routing(
     score: &PreparedClipScore,
     plan: &EnginePlan,
 ) -> Result<Option<SharedRouting>, String> {
-    let layout = match doc.prepare_shared_mixer_routing(score, plan) {
+    shared_layout(doc, plan, doc.prepare_shared_mixer_routing(score, plan))
+}
+
+fn shared_inserts(
+    doc: &ProjectDocument,
+    score: &PreparedClipScore,
+    plan: &EnginePlan,
+) -> Result<Option<SharedRouting>, String> {
+    shared_layout(
+        doc,
+        plan,
+        doc.prepare_shared_cold_mixer_routing(score, plan),
+    )
+}
+
+fn shared_layout(
+    doc: &ProjectDocument,
+    plan: &EnginePlan,
+    prepared: Result<LiveMixerRoutingStartup, blue_data::project::CompileError>,
+) -> Result<Option<SharedRouting>, String> {
+    let layout = match prepared {
         Ok(layout) => layout,
         Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
         Err(_) => return Ok(None),
@@ -2097,11 +2124,30 @@ fn score_routing(
     shared_routing(doc, score, plan)?.ok_or_else(unavailable)
 }
 
+/// Only the compiler's definitive refusal is safe to retry with the original
+/// Send-only companion. Keep its controls paired with the actual admission.
+fn admit_shared_layout<T>(
+    plain: &SharedRouting,
+    inserts: Option<&SharedRouting>,
+    cancelled: &AtomicBool,
+    mut prepare: impl FnMut(&LiveMixerRoutingStartup) -> Result<T, EngineError>,
+) -> (SharedRouting, Result<T, EngineError>) {
+    if let Some(inserts) = inserts {
+        match prepare(&inserts.0) {
+            Err(EngineError::UnsupportedCapability(EngineError::SHARED_MIXER_COMPILE_REFUSAL))
+                if !cancelled.load(Ordering::Acquire) => {}
+            result => return (inserts.clone(), result),
+        }
+    }
+    (plain.clone(), prepare(&plain.0))
+}
+
 /// The controls of a launcher startup, handed to the UI once it runs.
 struct Controls {
     plan: Arc<EnginePlan>,
     state: EngineLiveState,
     routing: Option<SharedRouting>,
+    inserts: Option<SharedRouting>,
     require_routing: bool,
     hand_over: HandOver,
 }
@@ -2240,15 +2286,20 @@ fn perform(
         }
     };
     let mut routing = controls.as_ref().and_then(|c| c.routing.clone());
-    let mut admission = if let (Some((layout, _)), Some(plan)) = (&routing, plan.as_deref()) {
-        match EngineSession::prepare_clips_with_routing(
-            config.clone(),
-            &score,
-            plan,
-            layout,
-            run,
-            saved_loop,
-        ) {
+    let mut admission = if let (Some(plain), Some(plan)) = (&routing, plan.as_deref()) {
+        let inserts = controls.as_ref().and_then(|c| c.inserts.as_ref());
+        let (admitted, result) = admit_shared_layout(plain, inserts, cancelled, |layout| {
+            EngineSession::prepare_clips_with_routing(
+                config.clone(),
+                &score,
+                plan,
+                layout,
+                run,
+                saved_loop,
+            )
+        });
+        routing = Some(admitted);
+        match result {
             Err(EngineError::UnsupportedCapability(reason))
                 if !cancelled.load(Ordering::Acquire) =>
             {
@@ -4305,84 +4356,203 @@ mod tests {
     }
 
     #[test]
-    fn launcher_handoff_never_installs_a_deferred_layout_with_a_fader() {
-        use blue_data::project::{MixerEdit, ProjectOperation};
+    fn shared_insert_refusal_retries_only_a_definitively_declined_compiler_layout() {
+        let doc = dry_shared_project();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let plain = shared_routing(&doc, &score, &plan).unwrap().unwrap();
+        let inserts = shared_inserts(&doc, &score, &plan).unwrap().unwrap();
+        let cancelled = AtomicBool::new(false);
+        for (refusal, stopped, expected) in [
+            (None, false, vec![true]),
+            (
+                Some(EngineError::UnsupportedCapability(
+                    EngineError::SHARED_MIXER_COMPILE_REFUSAL,
+                )),
+                false,
+                vec![true, false],
+            ),
+            (
+                Some(EngineError::UnsupportedCapability(
+                    EngineError::SHARED_MIXER_COMPILE_REFUSAL,
+                )),
+                true,
+                vec![true],
+            ),
+            (Some(EngineError::Timeout("routing")), false, vec![true]),
+            (
+                Some(EngineError::UnsupportedCapability("missing live routing")),
+                false,
+                vec![true],
+            ),
+        ] {
+            let mut attempts = Vec::new();
+            let success = refusal.is_none() || expected.len() == 2;
+            let mut refusal = refusal;
+            let (selected, result) =
+                admit_shared_layout(&plain, Some(&inserts), &cancelled, |layout| {
+                    attempts.push(layout.dynamic_owners().unwrap().supports_cold_placements());
+                    cancelled.store(stopped, Ordering::Release);
+                    refusal.take().map_or(Ok(()), Err)
+                });
+            assert_eq!(attempts, expected);
+            assert_eq!(result.is_ok(), success);
+            let chosen = if expected.len() == 2 {
+                &plain
+            } else {
+                &inserts
+            };
+            assert!(Arc::ptr_eq(&selected.0, &chosen.0));
+            assert!(Arc::ptr_eq(&selected.1, &chosen.1));
+        }
+    }
 
-        for after_ready in [false, true] {
+    #[test]
+    fn launcher_queues_a_stereo_trim_only_on_the_confirmed_insert_layout() {
+        use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectOperation};
+
+        for cold in [true, false] {
             let mut doc = dry_shared_project();
             let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
             let state = plan.live_state(&doc).unwrap();
-            let route = shared_routing(&doc, &score, &plan).unwrap().unwrap();
-            let plan = Arc::new(plan);
+            let routing = if cold {
+                shared_inserts(&doc, &score, &plan)
+            } else {
+                shared_routing(&doc, &score, &plan)
+            }
+            .unwrap()
+            .unwrap();
             let (mut player, ready, _performer) = starting(&doc);
             let queue = crate::engine::live::Queue::default();
             let handle = player.server.as_ref().unwrap().launcher.as_ref().unwrap();
-            let hand_over = HandOver {
+            HandOver {
                 ready,
                 unheard: handle.unheard.clone(),
-            };
-            let publish = || {
-                hand_over
-                    .publish(plan.clone(), state, queue.clone(), Some(route))
-                    .unwrap()
-            };
-            let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
-            let layout = MixerEdit::AddSubchannel {};
-            let edit = |doc: &mut ProjectDocument, edit| {
-                doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
-                    .unwrap()
-                    .unwrap()
-            };
-            let change = edit(&mut doc, layout);
-            if after_ready {
-                publish();
-                player.advance_live_input_revision(&doc, Some(true));
-            } else {
-                player.advance_live_input_revision(&doc, Some(true));
-                publish();
             }
+            .publish(Arc::new(plan), state, queue.clone(), Some(routing))
+            .unwrap();
             player.adopt_live_input();
             assert!(!queue.has_pending());
-            let fader = edit(
-                &mut doc,
-                MixerEdit::SetChannelLevel {
-                    target: master.id,
-                    level: 0.,
-                },
-            );
-            player.reconcile(Some((&doc, fader.inverse.live_edit().unwrap())));
-            let mut writes = Vec::new();
-            crate::engine::live::Delivery::default()
-                .record(&plan, &queue, &mut writes)
+            let patch = doc.mixer_patch(MixerEdit::AddEffect {
+                channel: doc.mixer_snapshot().channels[0].id.clone(),
+                tap: MixerTap::Post,
+                edits: vec![EffectEdit::Definition {
+                    name: "Stereo trim".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25".into(),
+                    comments: String::new(),
+                }],
+            });
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+            assert_eq!(queue.has_pending(), cold);
+            assert!(player.clips_active() && !player.failed);
+        }
+    }
+
+    #[test]
+    fn launcher_handoff_never_installs_a_deferred_layout_with_a_fader() {
+        use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectOperation};
+
+        for cold in [true, false] {
+            for after_ready in [false, true] {
+                let mut doc = dry_shared_project();
+                let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+                let state = plan.live_state(&doc).unwrap();
+                let route = if cold {
+                    shared_inserts(&doc, &score, &plan)
+                } else {
+                    shared_routing(&doc, &score, &plan)
+                }
+                .unwrap()
                 .unwrap();
-            assert_eq!(writes, ["study-gain=0"]);
-            let mute = edit(
-                &mut doc,
-                MixerEdit::SetChannelGates {
-                    target: source.id,
-                    muted: Some(true),
-                    solo: None,
-                },
-            );
-            player.reconcile(Some((&doc, mute.inverse.live_edit().unwrap())));
-            writes.clear();
-            crate::engine::live::Delivery::default()
-                .record(&plan, &queue, &mut writes)
-                .unwrap();
-            assert_eq!(writes, ["switch barrier"]);
-            for action in [mute, fader] {
-                let undo = doc.replay(&action.inverse).unwrap();
+                let plan = Arc::new(plan);
+                let (mut player, ready, _performer) = starting(&doc);
+                let queue = crate::engine::live::Queue::default();
+                let handle = player.server.as_ref().unwrap().launcher.as_ref().unwrap();
+                let hand_over = HandOver {
+                    ready,
+                    unheard: handle.unheard.clone(),
+                };
+                let publish = || {
+                    hand_over
+                        .publish(plan.clone(), state, queue.clone(), Some(route))
+                        .unwrap()
+                };
+                let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+                let layout = if cold {
+                    MixerEdit::AddEffect {
+                        channel: source.id.clone(),
+                        tap: MixerTap::Post,
+                        edits: vec![EffectEdit::Definition {
+                            name: "Trim".into(),
+                            inputs: 2,
+                            outputs: 2,
+                            modern: true,
+                            code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25".into(),
+                            comments: String::new(),
+                        }],
+                    }
+                } else {
+                    MixerEdit::AddSubchannel {}
+                };
+                let edit = |doc: &mut ProjectDocument, edit| {
+                    doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+                        .unwrap()
+                        .unwrap()
+                };
+                let change = edit(&mut doc, layout);
+                if after_ready {
+                    publish();
+                    player.advance_live_input_revision(&doc, Some(true));
+                } else {
+                    player.advance_live_input_revision(&doc, Some(true));
+                    publish();
+                }
+                player.adopt_live_input();
+                assert!(!queue.has_pending());
+                let fader = edit(
+                    &mut doc,
+                    MixerEdit::SetChannelLevel {
+                        target: master.id,
+                        level: 0.,
+                    },
+                );
+                player.reconcile(Some((&doc, fader.inverse.live_edit().unwrap())));
+                let mut writes = Vec::new();
+                crate::engine::live::Delivery::default()
+                    .record(&plan, &queue, &mut writes)
+                    .unwrap();
+                assert_eq!(writes, ["study-gain=0"]);
+                let mute = edit(
+                    &mut doc,
+                    MixerEdit::SetChannelGates {
+                        target: source.id,
+                        muted: Some(true),
+                        solo: None,
+                    },
+                );
+                player.reconcile(Some((&doc, mute.inverse.live_edit().unwrap())));
+                writes.clear();
+                crate::engine::live::Delivery::default()
+                    .record(&plan, &queue, &mut writes)
+                    .unwrap();
+                assert_eq!(writes, ["switch barrier"]);
+                for action in [mute, fader] {
+                    let undo = doc.replay(&action.inverse).unwrap();
+                    player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
+                }
+                crate::engine::live::Delivery::default()
+                    .record(&plan, &queue, &mut writes)
+                    .unwrap();
+                let undo = doc.replay(&change.inverse).unwrap();
                 player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
+                assert!(player.take_single_route());
+                let redo = doc.replay(&undo.inverse).unwrap();
+                player.reconcile(Some((&doc, redo.inverse.live_edit().unwrap())));
+                assert!(player.take_single_route() && player.clips_active() && !player.failed);
             }
-            crate::engine::live::Delivery::default()
-                .record(&plan, &queue, &mut writes)
-                .unwrap();
-            let undo = doc.replay(&change.inverse).unwrap();
-            player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
-            assert!(player.take_single_route());
-            let redo = doc.replay(&undo.inverse).unwrap();
-            player.reconcile(Some((&doc, redo.inverse.live_edit().unwrap())));
-            assert!(player.take_single_route() && player.clips_active() && !player.failed);
         }
     }
 
