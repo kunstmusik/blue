@@ -1,5 +1,6 @@
 //! A whole project in the launcher on a running engine: two instruments, an
 //! effect and a Send, with controls moved on the sounding loop. Measured in PCM.
+mod session;
 use super::{blue_x7, capture, click_transport, control_edits, drive, editable, open_input};
 use crate::{
     engine::{

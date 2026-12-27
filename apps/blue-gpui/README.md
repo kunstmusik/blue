@@ -1601,6 +1601,8 @@ You can also start with a clip or scene, then choose **Join Score** in Clips. Sc
 
 On the shared transport, the primary control switches to **Pause** and then **Resume**. Resume before launching another scene or returning a Track. With Project Audio powered, **Stop** parks the session for replay. Turn off Project Audio to end it. Ordinary playback and unpowered Stop still end the performance.
 
+While Clips and Score share a performance, **All Notes Off** releases managed input notes. **Stop All Clips** leaves the joined Score playing. The instrument fader affects notes using that instrument, including Blue Live and MIDI. A return fader changes the contribution through that return. Editing a fader with Project Audio off does not start playback.
+
 ## Use local Track audio
 
 When you open an editable, saved project with recordings, select **Choose Folder…**

@@ -18,6 +18,8 @@ mod host;
 mod macos;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::workbench) use tests::simulate_input_termination;
 
 #[cfg(any(target_os = "macos", test))]
 use crate::engine::input::MidiTarget;
@@ -344,7 +346,7 @@ trait Sink {
     ) -> Result<Self::Held, String>;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 impl Sink for Port {
     type Held = Arc<Press>;
 

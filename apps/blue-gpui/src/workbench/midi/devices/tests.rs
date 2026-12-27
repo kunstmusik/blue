@@ -630,3 +630,64 @@ fn track_focus_change_releases_the_original_note_before_routing_the_next_attack(
     assert_eq!(blocks, 2);
     assert_eq!(result.unwrap_err(), "Disconnected.");
 }
+
+/// Feed the device loop without opening an endpoint. Repeated presses share
+/// one Port voice but each consumes a position in the device's release FIFO.
+pub(in crate::workbench) fn simulate_input_termination(
+    port: &crate::engine::input::Port,
+    doc: &ProjectDocument,
+    overflow: bool,
+    mut while_held: impl FnMut(),
+) {
+    use super::MAX_HELD;
+    const DISCONNECTED: &str = "Synthetic endpoint disconnected.";
+    const FULL: &str = "Too many unreleased physical MIDI presses. Input was stopped.";
+    let note = Message::NoteOn {
+        channel: 1,
+        key: 69,
+        velocity: 80,
+    };
+    let second = if overflow {
+        Ok(vec![note; MAX_HELD])
+    } else {
+        Err(DISCONNECTED)
+    };
+    let mut reader = Fake(VecDeque::from([Ok(vec![note]), second]));
+    let held = Mutex::new(Voices::default());
+    let presses = std::cell::Cell::new(0);
+    let mut voice = None;
+    let result = run(
+        &mut reader,
+        port,
+        doc,
+        |channel| {
+            assert_eq!(channel, 1);
+            presses.set(presses.get() + 1);
+            Some(MidiTarget::Number(1))
+        },
+        &AtomicBool::new(false),
+        &held,
+        || {
+            assert!(voice.is_none(), "unexpected additional device poll");
+            {
+                let bank = held.lock().unwrap();
+                assert_eq!(bank.count, 1);
+                let press = bank.notes[&(1, 69)][0].as_ref().unwrap();
+                assert!(press.active());
+                voice = Some(Arc::downgrade(press));
+            }
+            while_held();
+            assert!(voice.as_ref().unwrap().upgrade().unwrap().active());
+        },
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        if overflow { FULL } else { DISCONNECTED }
+    );
+    assert_eq!(presses.get(), if overflow { MAX_HELD } else { 1 });
+    assert!(reader.0.is_empty());
+    assert!(voice.expect("missing held callback").upgrade().is_none());
+    let bank = held.lock().unwrap();
+    assert_eq!(bank.count, 0);
+    assert!(bank.notes.is_empty());
+}

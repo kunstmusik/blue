@@ -1,6 +1,8 @@
 //! The MIDI Input pane publishes finalized field changes through project history.
 //! Menus, temporary inputs and Scala requests are bound to their presentation.
 mod devices;
+#[cfg(test)]
+pub(in crate::workbench) use devices::simulate_input_termination;
 pub(crate) use devices::{
     MidiDeviceSummary, device_labels, discover_midi_preferences,
     supported as midi_discovery_supported,
