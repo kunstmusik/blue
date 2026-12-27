@@ -1341,3 +1341,12 @@ When a supported newly installed private gain moves or changes its coefficient t
 - **WHEN** the gain is moved from the source to a Subchannel fed by a Send and then edited in place
 - **THEN** independently measured stereo output follows the changed parallel path
 - **AND** the dry signal remains present on the same pass
+
+### Requirement: Bind the existing writer during live Orchestra startup
+
+The host SHALL use the verified control catalog and gate plan of the qualified scheduled Mixer. It SHALL reject an unrelated writer or an incompatible plan before launch.
+
+#### Scenario: Use controls across an assignment revision
+
+- **WHEN** a revised body starts a later note during an older release
+- **THEN** both voices follow the same confirmed strip and unsupported requests leave the accepted source intact

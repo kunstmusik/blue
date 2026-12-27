@@ -1422,3 +1422,6 @@ fn writable_builder_preserves_the_knob_in_the_source_of_later_note_moves() {
         startup.score().startup_dependency_signature
     );
 }
+
+#[path = "scheduled_score/mixer_voice.rs"]
+mod mixer_voice;

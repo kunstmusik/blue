@@ -12,6 +12,8 @@ use crate::project::{
 };
 use std::{ops::Range, sync::Arc};
 
+mod mixer;
+
 const PATH: &str = "/blueData/arrangement";
 const MARKER: &str = ";@blue-live-orchestra-";
 const VOICE_START: &str = concat!(
@@ -48,6 +50,8 @@ pub struct LiveOrchestraPlan {
     authored_name: String,
     builder: Option<BuilderDependencies>,
     writer: Option<Arc<KnobWriter>>,
+    mixer: Option<Arc<mixer::Writer>>,
+    mixer_program: Option<mixer::Program>,
     source: String,
     score: ScheduledScore,
     declaration: Range<usize>,
@@ -160,12 +164,20 @@ impl ProjectDocument {
         &self,
         metering: bool,
     ) -> Result<LiveOrchestraPlan, CompileError> {
+        self.prepare_orchestra(metering, None)
+    }
+
+    fn prepare_orchestra(
+        &self,
+        metering: bool,
+        mixer: Option<Arc<mixer::Writer>>,
+    ) -> Result<LiveOrchestraPlan, CompileError> {
         let LiveVoice {
             owner,
             assignment_mark,
             instrument: authored,
             ..
-        } = self.live_orchestra_owner()?;
+        } = self.live_orchestra_owner(mixer.is_some())?;
         let score = match owner {
             LiveOrchestraOwner::Assignment(_) => self.prepare_scheduled_score_with(metering)?,
             LiveOrchestraOwner::Track { .. } => self.scheduled_track_score(metering)?,
@@ -203,6 +215,10 @@ impl ProjectDocument {
         {
             return Err(unavailable());
         }
+        let mixer_program = mixer
+            .as_ref()
+            .map(|_| mixer::check_program(&score, &source, declaration.end))
+            .transpose()?;
         Ok(LiveOrchestraPlan {
             owner,
             assignment_mark,
@@ -211,6 +227,8 @@ impl ProjectDocument {
             authored_name: authored.name.clone(),
             builder,
             writer: None,
+            mixer,
+            mixer_program,
             source,
             score,
             declaration,
@@ -219,17 +237,33 @@ impl ProjectDocument {
         })
     }
 
-    /// Admit a single direct-output builder under the ordinary pass's
-    /// confirmed manual control catalog. No writer is implied by a BSB alone.
+    /// Admit a direct builder or a single dry Generic Mixer voice under
+    /// the exact ordinary pass catalog. Neither implies a writer by itself.
     pub fn prepare_writable_live_orchestra(
         &self,
         engine: &EnginePlan,
         metering: bool,
     ) -> Result<LiveOrchestraPlan, CompileError> {
+        if self.compilable()?.mixer.enabled {
+            if metering {
+                return Err(unavailable());
+            }
+            let writer = mixer::Writer::capture(self, engine)?;
+            let plan = self.prepare_orchestra(false, Some(Arc::new(writer)))?;
+            // A caller can edit public gate locators on a cloned plan.
+            // Compare them with the fresh scheduled catalog before binding
+            // any effect entry by its compiled channel ordinal.
+            if !plan.matches_live_writer(engine)
+                || self.bind_engine_plan(engine.playback.clone())?.controls != engine.controls
+            {
+                return Err(unavailable());
+            }
+            return Ok(plan);
+        }
         let [control] = engine.controls.as_slice() else {
             return Err(unavailable());
         };
-        let voice = self.live_orchestra_owner()?;
+        let voice = self.live_orchestra_owner(false)?;
         let widget = knob_id(&voice, control).ok_or_else(unavailable)?;
         let mut plan = self.prepare_live_orchestra_with(metering)?;
         let [parameter] = plan.score.startup.parameters.as_slice() else {
@@ -256,8 +290,11 @@ impl ProjectDocument {
         Ok(plan)
     }
 
-    fn live_orchestra_owner(&self) -> Result<LiveVoice<'_>, CompileError> {
+    fn live_orchestra_owner(&self, mixer: bool) -> Result<LiveVoice<'_>, CompileError> {
         let data = self.compilable()?;
+        if data.mixer.enabled != mixer {
+            return Err(unavailable());
+        }
         if data.assignment.iter().next().is_none() && !data.mixer.enabled {
             // The event collector independently requires exactly this Track,
             // one direct PianoRoll and no other group or layer.
@@ -288,7 +325,7 @@ impl ProjectDocument {
             .filter(|(_, a)| a.enabled);
         let (slot, assignment) = enabled.next().ok_or_else(unavailable)?;
         if enabled.next().is_some()
-            || data.mixer.enabled
+            || (mixer && assignment.instrument.kind != GENERIC)
             || !assignment.instrument.enabled()
             || !matches!(assignment.instrument.kind, GENERIC | BSB)
         {
@@ -319,7 +356,7 @@ impl LiveOrchestraPlan {
     pub fn matches_assignment(&self, document: &ProjectDocument, assignment: &str) -> bool {
         matches!(&self.owner, LiveOrchestraOwner::Assignment(key) if key.to_opaque_id() == assignment)
             && document
-                .live_orchestra_owner()
+                .live_orchestra_owner(self.has_mixer_writer())
                 .is_ok_and(|voice| self.same_assignment(&voice))
     }
 
@@ -335,14 +372,20 @@ impl LiveOrchestraPlan {
             return false;
         };
         header(document).is_ok_and(|current| current == startup)
-            && document.live_orchestra_owner().is_ok_and(|voice| {
-                self.same_assignment(&voice)
-                    && self.writer.as_ref().is_none_or(|writer| {
-                        knob_id(&voice, &writer.control).as_ref() == Some(&writer.widget)
-                    })
-                    && BuilderDependencies::capture(voice.instrument)
-                        .is_ok_and(|current| current == self.builder)
-            })
+            && self
+                .mixer
+                .as_ref()
+                .is_none_or(|writer| writer.matches_layout(document))
+            && document
+                .live_orchestra_owner(self.has_mixer_writer())
+                .is_ok_and(|voice| {
+                    self.same_assignment(&voice)
+                        && self.writer.as_ref().is_none_or(|writer| {
+                            knob_id(&voice, &writer.control).as_ref() == Some(&writer.widget)
+                        })
+                        && BuilderDependencies::capture(voice.instrument)
+                            .is_ok_and(|current| current == self.builder)
+                })
     }
 
     /// A forked document may advance to the same revision with different edits.
@@ -380,25 +423,37 @@ impl LiveOrchestraPlan {
     }
 
     pub fn startup_csd(&self) -> String {
-        // One direct source and no helpers: one contiguous bank introduces
-        // no reordering relative to another instrument or a mixer.
+        // Rewrite from the end so the original declaration offsets stay valid.
         let mut csd = self.score.startup.csd_text.clone();
+        let route = if let Some(program) = &self.mixer_program {
+            program.lower(&mut csd);
+            mixer::markers(self.target)
+        } else {
+            String::new()
+        };
         csd.replace_range(
             self.declaration.clone(),
             &format!(
-                "{MARKER}v1\n{MARKER}source {} 64 65 79\ninstr 64\n{VOICE_START}{}\n{VOICE_END}endin\n\n",
+                "{MARKER}v1\n{MARKER}source {} 64 65 79\n{route}instr 64\n{VOICE_START}{}\n{VOICE_END}endin\n\n",
                 self.target, self.source
             ),
         );
         csd
     }
 
+    pub fn has_mixer_writer(&self) -> bool {
+        self.mixer.is_some()
+    }
+
     pub fn has_live_writer(&self) -> bool {
-        self.writer.is_some()
+        self.writer.is_some() || self.has_mixer_writer()
     }
 
     /// Recheck even a cloned catalog: its public controls can have changed.
     pub fn matches_live_writer(&self, engine: &EnginePlan) -> bool {
+        if let Some(writer) = &self.mixer {
+            return writer.matches(engine, &self.score);
+        }
         self.writer.as_ref().is_some_and(|writer| {
             engine.is_score_writer()
                 && Arc::ptr_eq(&writer.generation, &engine.binding_generation)
@@ -437,6 +492,12 @@ impl LiveOrchestraPlan {
     ) -> Result<Self, CompileError> {
         if self.metering != metering {
             return Err(unavailable());
+        }
+        if let Some(writer) = &self.mixer {
+            if !self.same_assignment(&document.live_orchestra_owner(true)?) {
+                return Err(unavailable());
+            }
+            return writer.prepare(document);
         }
         let Some(writer) = &self.writer else {
             return document.prepare_live_orchestra_with(metering);
@@ -485,7 +546,7 @@ impl LiveOrchestraPlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<ScheduledScore, CompileError> {
-        if !self.same_assignment(&document.live_orchestra_owner()?) {
+        if !self.same_assignment(&document.live_orchestra_owner(self.has_mixer_writer())?) {
             return Err(unavailable());
         }
         let mut snapshot = document.clone();
@@ -499,9 +560,10 @@ impl LiveOrchestraPlan {
         // Changing only the display name is not a DSP dependency. Keep the
         // original name in the detached engine signature for note moves.
         current.instrument.name.clone_from(&self.authored_name);
-        let score = match &self.writer {
-            Some(writer) => self.prepare_with_knob(snapshot, writer)?,
-            None => snapshot.prepare_live_orchestra_with(self.metering)?,
+        let score = if let Some(writer) = &self.writer {
+            self.prepare_with_knob(snapshot, writer)?
+        } else {
+            self.prepare_replacement(&snapshot, self.metering)?
         };
         self.check_fixed_program(&score)?;
         let mut moved = score.score;
@@ -558,7 +620,13 @@ impl LiveOrchestraPlan {
             (Some(left), Some(right)) => Arc::ptr_eq(left, right),
             _ => false,
         };
+        let same_mixer = match (&self.mixer, &candidate.mixer) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        };
         if !same_writer
+            || !same_mixer
             || self.metering != candidate.metering
             || self.owner != candidate.owner
             || self.assignment_mark != candidate.assignment_mark

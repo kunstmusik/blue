@@ -932,6 +932,7 @@ fn a_writable_builder_keeps_one_gain_and_held_phase_across_refusal_move_and_appl
 mod scheduled_score {
     use super::*;
     mod mixer_order;
+    mod mixer_voice;
 
     // One dry stereo strip feeding Master, with no inserts or panning.
     fn dry_score(target: u32, first_beats: u32) -> ProjectDocument {

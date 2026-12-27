@@ -1155,7 +1155,7 @@ impl EngineSession {
         Self::start_live_orchestra_mode(config, plan, None, id)
     }
 
-    /// Install one manual Builder control alongside its scheduled voice.
+    /// Install the scheduled voice’s manual Builder control or dry Mixer writer.
     /// Only the plan that qualified this startup can authorize writes.
     pub fn start_live_orchestra_with_plan(
         config: EngineConfig,
@@ -1181,17 +1181,27 @@ impl EngineSession {
     ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
-            if config
-                .project
-                .as_ref()
-                .is_some_and(|output| output.meter_manifest.is_some())
+            // A layout for a disabled Mixer is inert. The new dry-strip
+            // profile cannot also claim a metered shared writer.
+            if (plan.has_mixer_writer() && config.shared_meters.is_some())
+                || config
+                    .project
+                    .as_ref()
+                    .is_some_and(|output| output.meter_manifest.is_some())
             {
                 return Err(EngineError::UnsupportedCapability(
                     "Live Orchestra requires Score playback without meter bindings",
                 ));
             }
             let (channels, gates) = shared_catalog(writer);
-            if gates.is_some() || channels.len() != usize::from(writer.is_some()) {
+            // The plan already matched the exact catalog and binding generation.
+            // Only its dry Mixer profile carries a source and Master with gates.
+            let valid = if plan.has_mixer_writer() {
+                gates.is_some() && channels.len() == 2
+            } else {
+                gates.is_none() && channels.len() == usize::from(writer.is_some())
+            };
+            if !valid {
                 return Err(EngineError::InvalidInput(
                     "Unexpected live Orchestra controls or gates".into(),
                 ));
@@ -1210,7 +1220,7 @@ impl EngineSession {
                     score: score.into(),
                     channels,
                 },
-                None,
+                gates,
                 Some(Preparation::LiveOrchestra(Box::new(plan.clone()))),
             )
         }

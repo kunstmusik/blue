@@ -3621,8 +3621,14 @@ The workbench SHALL show run-scoped mixer meters whenever metering is requested.
 
 #### Scenario: Live Orchestra has no mixer meters
 
-- **WHEN** a Scheduled session admits a live Orchestra, which requires the mixer to be disabled
+- **WHEN** a Scheduled session admits a live Orchestra with its Mixer disabled
 - **THEN** no meter layout is configured and the metering request does not prevent instrument replacement
+
+#### Scenario: Live Orchestra with a direct stereo strip
+
+- **WHEN** a scheduled GenericInstrument uses a qualified direct stereo Mixer strip without meters
+- **THEN** the Mixer follows the private voice bank and the desktop retains the unmetered writer for fader and gate edits
+- **AND** an enabled meter layout uses the metered Score route instead of claiming live replacement
 
 #### Scenario: Engine publishes no meter frame
 

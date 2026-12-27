@@ -240,7 +240,7 @@ fn scheduled_note_move_undo_and_redo_keep_playing_then_replay_the_saved_revision
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
 fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) {
-    apply_and_travel(cx, FIXTURE, false);
+    apply_and_travel(cx, FIXTURE, Voice::Direct);
 }
 
 #[gpui::test]
@@ -254,10 +254,86 @@ fn writable_builder_knob_and_apply_share_the_sounding_pass(cx: &mut TestAppConte
             "<start>16</start><duration>0.5</duration>",
             "<start>16</start><duration>4</duration>",
         );
-    apply_and_travel(cx, &xml, true);
+    apply_and_travel(cx, &xml, Voice::Builder);
 }
 
-fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
+fn dry_mixer_score() -> String {
+    // Start both strips at unity for the same baseline as the direct voice.
+    let (_, mixer) = include_str!("../../../../../../rust/fixtures/scheduled-parameter-mixer.blue")
+        .split_once("<mixer ")
+        .unwrap();
+    let (mixer, _) = mixer.split_once("</mixer>").unwrap();
+    let mixer = mixer
+        .replace("panningEnabled=\"true\"", "panningEnabled=\"false\"")
+        .replace("<level>-3</level>", "<level>0</level>")
+        .replace("<level>-6</level>", "<level>0</level>")
+        .replace("value=\"-3\"", "value=\"0\"")
+        .replace("value=\"-6\"", "value=\"0\"");
+    FIXTURE
+        .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
+        .replace(
+            "</arrangement>",
+            &format!("</arrangement><mixer {mixer}</mixer>"),
+        )
+        .replace(
+            "<start>16</start><duration>0.5</duration>",
+            "<start>16</start><duration>9</duration>",
+        )
+        .replace(
+            "<start>16</start><duration>0.75</duration>",
+            "<start>24</start><duration>0.75</duration>",
+        )
+}
+
+#[test]
+fn scheduled_mixer_admits_only_a_dry_unmetered_assignment_for_apply() {
+    use crate::project::{PlaybackSnapshot, SharedScore, metering_requested};
+
+    let dry = dry_mixer_score();
+    let metered = dry.replace(
+        "<extraRenderTime>",
+        "<enableMeters>true</enableMeters><extraRenderTime>",
+    );
+    let panned = dry.replace("panningEnabled=\"false\"", "panningEnabled=\"true\"");
+    for (xml, meters, admitted) in [
+        (&dry, false, true),
+        (&metered, true, false),
+        (&panned, false, false),
+    ] {
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "dry.blue", "scheduled-mixer").ok);
+        assert_eq!(metering_requested(&doc), meters);
+        let result =
+            PlaybackSnapshot::for_test(doc, meters).compile(Default::default(), Default::default());
+        let plan = result.result.unwrap();
+        assert_eq!(result.meter_layout.is_some(), meters);
+        assert!(result.live.unwrap().requires_ordinary_writer());
+        let Some(SharedScore::Scheduled(score, orchestra)) = result.shared_score else {
+            panic!("Expected scheduled playback with meters={meters}, admitted={admitted}");
+        };
+        assert!(plan.matches_shared_startup(&score.document, score.revision, &score.startup));
+        assert_eq!(orchestra.is_some(), admitted);
+        if let Some(startup) = orchestra {
+            assert!(startup.has_mixer_writer() && startup.matches_live_writer(&plan));
+        }
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn scheduled_mixer_fader_mute_and_apply_share_the_sounding_pass(cx: &mut TestAppContext) {
+    apply_and_travel(cx, &dry_mixer_score(), Voice::Mixer);
+}
+
+enum Voice {
+    Direct,
+    Builder,
+    Mixer,
+}
+
+fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, voice: Voice) {
+    let builder = matches!(voice, Voice::Builder);
+    let mixer = matches!(voice, Voice::Mixer);
     use gpui_kit::{Modifiers, point, px};
     // Leave room for a refusal and correction before E4, then apply
     // between attacks. C4 spans the entire edit and both attacks.
@@ -304,7 +380,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
         });
         cx.run_until_parked();
     };
-    let control_revision = u32::from(writable);
+    let control_revision = u32::from(builder);
     let check = |cx: &mut VisualTestContext, revision: u32, text: &str, dirty: bool| {
         cx.update(|_, cx| {
             let history = project.read(cx).history().unwrap();
@@ -347,7 +423,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
         }
     };
 
-    if writable {
+    if builder {
         wait(cx, "", 0.5, 4.);
         let center = cx.debug_bounds("bsb-stop-0").unwrap().center();
         // Bottom-right at the end of the dial, from half gain to full.
@@ -368,7 +444,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
             cx,
             i as u32 + 1,
             if changed { &replacement } else { &original },
-            changed || writable,
+            changed || builder,
         );
         assert_eq!(
             cx.debug_bounds("orchestra-apply-modified").is_some(),
@@ -422,7 +498,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
     }
     // The replaceable status line may change after the receipt.
     wait(cx, "", 7.6, 30.);
-    if writable {
+    if builder {
         click_transport(cx, "orchestra-tab-interface");
         let center = cx.debug_bounds("bsb-stop-0").unwrap().center();
         cx.simulate_click(center + point(px(-5.), px(-5.)), Modifiers::default());
@@ -432,6 +508,53 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
         command(cx, Command::Undo);
         check(cx, 7, &replacement, false);
         wait(cx, "", 10.5, 11.);
+    }
+    if mixer {
+        use blue_data::project::MixerEdit;
+        let source = cx.update(|_, cx| {
+            project
+                .read(cx)
+                .document()
+                .unwrap()
+                .mixer_snapshot()
+                .channels
+                .remove(0)
+                .id
+        });
+        let change = |cx: &mut VisualTestContext, edit| {
+            let patch = cx.update(|_, cx| project.read(cx).document().unwrap().mixer_patch(edit));
+            command(
+                cx,
+                Command::Operation(Box::new(ProjectOperation::Mixer(patch)), "Mixer edit"),
+            );
+            assert!(cx.debug_bounds("orchestra-apply-next-play").is_none());
+            assert!(cx.debug_bounds("orchestra-apply-modified").is_none());
+        };
+        change(
+            cx,
+            MixerEdit::SetChannelLevel {
+                target: source.clone(),
+                level: -6.,
+            },
+        );
+        check(cx, 6, &replacement, true);
+        wait(cx, "", 9.5, 10.);
+        change(
+            cx,
+            MixerEdit::SetChannelGates {
+                target: source,
+                muted: Some(true),
+                solo: None,
+            },
+        );
+        check(cx, 7, &replacement, true);
+        wait(cx, "", 11., 11.5);
+        command(cx, Command::Undo);
+        check(cx, 8, &replacement, true);
+        wait(cx, "", 12.5, 13.);
+        command(cx, Command::Undo);
+        check(cx, 9, &replacement, false);
+        wait(cx, "", 14., 15.);
     }
     let stop = |cx: &mut VisualTestContext| {
         click_transport(cx, "blue-stop");
@@ -450,7 +573,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
     check_orchestra_pcm(
         &pcm,
         &[
-            (0.1, held, held + 550., if writable { 0.06 } else { 0.12 }),
+            (0.1, held, held + 550., if builder { 0.06 } else { 0.12 }),
             (4.1, held, held + 550., 0.12),
             (4.1, first, first + 550., 0.12),
             (7.1, held, held + 550., 0.12),
@@ -458,7 +581,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
         ],
     );
 
-    if writable {
+    if builder {
         check_orchestra_pcm(
             &pcm,
             &[
@@ -469,10 +592,25 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, writable: bool) {
             ],
         );
     }
+    if mixer {
+        for (at, amplitude) in [(8.8, 0.06), (10.5, 0.), (12., 0.06), (13.5, 0.12)] {
+            check_orchestra_pcm(
+                &pcm,
+                &[
+                    (at, held, held + 550., amplitude),
+                    (at, second + 550., second, amplitude),
+                ],
+            );
+        }
+    }
     let replay = dir.path().join("replay.pcm");
     capture(&shell, cx, &replay);
     click_transport(cx, "blue-play");
-    let replay_revision = if writable { 7 } else { 5 };
+    let replay_revision = match voice {
+        Voice::Builder => 7,
+        Voice::Mixer => 9,
+        Voice::Direct => 5,
+    };
     wait_for_revision(
         &player,
         cx,
