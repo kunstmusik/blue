@@ -1496,6 +1496,13 @@ own parameter. Turning panning off preserves the settings.
 
 With panning enabled at the start of an ordinary stereo Score pass, you can change a compiled strip’s mode, the pan law and boost while listening. On a supported stereo Score that starts with empty chains, you can keep adjusting those strips while adding Subchannels and Sends. You can adjust Balance on a new Subchannel in that pass. Its Pre and Post Sends both take the signal before Balance. Shared playback and switching a new Subchannel to Stereo Pan or Dual Pan need a new Play. A refused setting keeps the previous value.
 
+On an ordinary stereo Score with an empty Mixer and a verified mono Track,
+you can insert one independent stereo gain on that Track’s Pre or Post chain.
+The panner switches to stereo during insertion and returns to mono after
+the last fade block on removal. This requires panning on and no Sends,
+Subchannels or active strip automation. Scheduled Track playback keeps its
+existing reader. The live gain switch applies to ordinary playback only.
+
 Right-click a **Pre** or **Post** chain and choose **Add New Effect**.
 The draft starts in Edit Mode with two inputs, two outputs and Modern style.
 **OK** appends and selects the new effect. **Cancel** leaves the chain alone.

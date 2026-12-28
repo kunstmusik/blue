@@ -33,23 +33,33 @@ pub(crate) fn midi_tracks() -> String {
 }
 
 pub(crate) fn write_track_wave(path: &std::path::Path, left: i16, right: i16) {
+    write_constant_wave(path, &[left, right], 1);
+}
+
+pub(crate) fn write_mono_track_wave(path: &std::path::Path, value: i16, seconds: u32) {
+    write_constant_wave(path, &[value], seconds);
+}
+
+fn write_constant_wave(path: &std::path::Path, frame: &[i16], seconds: u32) {
     const RATE: u32 = 48_000;
-    const DATA_BYTES: u32 = RATE * 4;
+    let channels = frame.len() as u16;
+    let stride = channels * 2;
+    let size = seconds * RATE * u32::from(stride);
     let mut bytes = Vec::from(b"RIFF".as_slice());
-    bytes.extend_from_slice(&(36 + DATA_BYTES).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16_u32.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&2_u16.to_le_bytes());
-    bytes.extend_from_slice(&RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RATE * 4).to_le_bytes());
-    bytes.extend_from_slice(&4_u16.to_le_bytes());
-    bytes.extend_from_slice(&16_u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&DATA_BYTES.to_le_bytes());
-    for _ in 0..RATE {
-        bytes.extend_from_slice(&left.to_le_bytes());
-        bytes.extend_from_slice(&right.to_le_bytes());
+    bytes.extend((36 + size).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    bytes.extend(1_u16.to_le_bytes());
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(RATE.to_le_bytes());
+    bytes.extend((RATE * u32::from(stride)).to_le_bytes());
+    bytes.extend(stride.to_le_bytes());
+    bytes.extend(16_u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(size.to_le_bytes());
+    let sample: Vec<_> = frame.iter().flat_map(|value| value.to_le_bytes()).collect();
+    for _ in 0..RATE * seconds {
+        bytes.extend_from_slice(&sample);
     }
     std::fs::write(path, bytes).unwrap();
 }

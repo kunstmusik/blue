@@ -2,6 +2,7 @@
 //! end of the chain contains an identically named processor.
 mod insertion;
 mod manual_gain;
+mod mono_pan;
 mod occupied;
 mod sample;
 mod silent;

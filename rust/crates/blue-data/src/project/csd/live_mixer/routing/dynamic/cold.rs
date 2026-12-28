@@ -29,12 +29,44 @@ pub(in super::super) struct Image(Vec<Insert>);
 type Site = (String, usize, usize);
 
 impl Image {
-    pub(super) fn mono_track_gain(&self, tracks: &HashMap<NodeId, String>) -> bool {
+    pub(super) fn downstream_only(&self, doc: &ProjectDocument, project: &BlueData) -> bool {
+        // Master Post runs downstream of the pan switch. Preserve the
+        // ordinary route-only profile's independently qualified chain.
+        let master = doc.identities.mixer_channel_key(MixerChannelSlot::Master);
+        self.0.is_empty()
+            || (self.0.iter().all(|item| {
+                item.strip == master
+                    && item.tap == MixerTap::Post
+                    && item.processor.binding.is_none()
+                    && item.private.is_none()
+                    && item.processor.stateful.is_none()
+                    && item.automation.is_none()
+            }) && doc.qualified_post_chain(project, None).is_ok())
+    }
+
+    pub(super) fn mono_track_layout(
+        &self,
+        tracks: &HashMap<NodeId, String>,
+        mixer: &Mixer,
+        doc: &ProjectDocument,
+        project: &BlueData,
+    ) -> bool {
         use crate::project::csd::live_mixer::LiveMixerInput;
+        if self.downstream_only(doc, project) {
+            return true;
+        }
         match self.0.as_slice() {
-            [] => true,
             [one] => {
-                tracks.contains_key(&one.strip)
+                mixer.subs.is_empty()
+                    && !mixer.channels().any(|(_, ch)| {
+                        ch.automation.iter().any(|lane| lane.enabled)
+                            || ch
+                                .chains
+                                .iter()
+                                .flatten()
+                                .any(|entry| matches!(entry, Entry::Send(_)))
+                    })
+                    && tracks.contains_key(&one.strip)
                     && one.private.is_none()
                     && one.processor.binding.is_none()
                     && one.processor.stateful.is_none()

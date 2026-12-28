@@ -369,7 +369,16 @@ impl MixerStartup {
             {
                 return Ok(None);
             }
-            let routing = match doc.prepare_dynamic_mixer_routing(plan) {
+            // Only an observed mono Track can switch pan law for a live
+            // insert. Other panned Scores keep their route-only companion.
+            let companion = doc.prepare_cold_mixer_routing(plan).or_else(|error| {
+                if error.is_live_state_unavailable() {
+                    Err(error)
+                } else {
+                    doc.prepare_dynamic_mixer_routing(plan)
+                }
+            });
+            let routing = match companion {
                 Ok(routing) => routing,
                 Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
                 Err(_) => return Ok(None),

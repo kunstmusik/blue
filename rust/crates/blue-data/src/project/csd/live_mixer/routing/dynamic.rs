@@ -263,18 +263,24 @@ impl Startup {
                 delay_absent,
                 // Unknown or pending processors may close, never open,
                 // gates on the acknowledged graph.
-                cold: if !self.mono_tracks.is_empty() {
+                cold: if self.cold.is_none() {
+                    None
+                } else if self.mono_tracks.is_empty() {
+                    cold::project(doc, project, startup)
+                        .ok()
+                        .map(|(image, _)| image)
+                } else if let Ok((image, _)) = cold::project(doc, project, startup)
+                    && image.downstream_only(doc, project)
+                {
+                    // Gate edits retain the confirmed routes and their automation
+                    // writers. Master Post cannot switch the Track pan law.
+                    Some(image)
+                } else {
                     // An unchanged gain alone cannot prove the layout. A
                     // deferred Send or panning edit must not open a gate.
                     self.candidate(startup, doc, project)
                         .ok()
                         .and_then(|candidate| candidate.dynamic?.cold)
-                } else if self.cold.is_some() {
-                    cold::project(doc, project, startup)
-                        .ok()
-                        .map(|(image, _)| image)
-                } else {
-                    None
                 },
                 keys: Keys {
                     strips,
@@ -478,25 +484,15 @@ impl Startup {
             )
         };
         if !self.mono_tracks.is_empty()
-            && (!mixer.subs.is_empty()
-                || mixer.channels().any(|(_, ch)| {
-                    ch.automation.iter().any(|lane| lane.enabled)
-                        || ch
-                            .chains
-                            .iter()
-                            .flatten()
-                            .any(|entry| matches!(entry, Entry::Send(_)))
-                })
-                || !cold
-                    .as_ref()
-                    .is_some_and(|image| image.mono_track_gain(&self.mono_tracks))
-                || mixer.sources.iter().enumerate().any(|(i, ch)| {
-                    strips
-                        .strip_keys
-                        .get(i)
-                        .and_then(|key| self.mono_tracks.get(key))
-                        .is_some_and(|id| id != &ch.association)
-                }))
+            && (!cold.as_ref().is_some_and(|image| {
+                image.mono_track_layout(&self.mono_tracks, mixer, doc, project)
+            }) || mixer.sources.iter().enumerate().any(|(i, ch)| {
+                strips
+                    .strip_keys
+                    .get(i)
+                    .and_then(|key| self.mono_tracks.get(key))
+                    .is_some_and(|id| id != &ch.association)
+            }))
         {
             return Err(error(
                 "Live mono Track panning supports one independent stereo gain on the original Track and no Sends or Subchannels.",

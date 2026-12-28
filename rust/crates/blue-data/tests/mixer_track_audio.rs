@@ -779,10 +779,10 @@ fn a_verified_mono_track_switches_pan_law_only_in_the_ordered_score() {
     }
 }
 
-#[test]
-fn mono_track_admission_excludes_unobserved_tracks_and_other_routes_even_for_unmute() {
-    use blue_data::project::{EffectEdit, MixerTap};
-    let compile = |doc: &ProjectDocument, mono: bool| {
+mod mono_admission {
+    use super::*;
+    use blue_data::project::{EffectEdit, EnginePlan, MixerTap, ProjectChange};
+    fn compile(doc: &ProjectDocument, mono: bool) -> EnginePlan {
         doc.compile_playback_with_host(
             false,
             &HashMap::new(),
@@ -796,78 +796,192 @@ fn mono_track_admission_excludes_unobserved_tracks_and_other_routes_even_for_unm
             },
         )
         .unwrap()
-    };
-    let stereo = load(&XML.replace("<numChannels>1", "<numChannels>2"));
-    assert!(
-        stereo
-            .prepare_cold_mixer_routing(&compile(&stereo, false))
-            .is_err()
-    );
-
-    let mut doc = load(XML);
-    let plan = compile(&doc, true);
-    let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
-    let owners = startup.dynamic_owners().unwrap();
-    let [mono, stereo, master] = doc.mixer_snapshot().channels.try_into().unwrap();
-    let apply = |doc: &mut ProjectDocument, edit| {
+    }
+    fn apply(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
         doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
             .unwrap()
             .unwrap()
-    };
-    let insert = |channel: &str, code: &str| MixerEdit::AddEffect {
-        channel: channel.into(),
-        tap: MixerTap::Pre,
-        edits: vec![EffectEdit::Definition {
-            name: "Gain".into(),
-            inputs: 2,
-            outputs: 2,
-            modern: true,
-            code: code.into(),
-            comments: String::new(),
-        }],
-    };
-    let gain = "aout1 = ain1 * 0.5\naout2 = ain2";
-    for edit in [
-        insert(&stereo.id, gain),
-        insert(&master.id, gain),
-        insert(&mono.id, "aout1 = ain2\naout2 = ain1"),
-        insert(&mono.id, "aout1 = ain1 + ain2\naout2 = ain2"),
-        MixerEdit::AddSubchannel {},
-        MixerEdit::AddSend {
-            channel: mono.id.clone(),
-            tap: MixerTap::Post,
-            destination: master.id.clone(),
-        },
-    ] {
-        let mut changed = doc.clone();
-        let undo = apply(&mut changed, edit);
-        assert!(changed.live_mixer_routing_update(&startup).is_err());
+    }
+    fn insert(channel: &str, code: &str) -> MixerEdit {
+        pre_or_post(channel, code, MixerTap::Pre)
+    }
+    fn pre_or_post(channel: &str, code: &str, tap: MixerTap) -> MixerEdit {
+        MixerEdit::AddEffect {
+            channel: channel.into(),
+            tap,
+            edits: vec![EffectEdit::Definition {
+                name: "Gain".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: code.into(),
+                comments: String::new(),
+            }],
+        }
+    }
+    const GAIN: &str = "aout1 = ain1 * 0.5\naout2 = ain2";
+
+    #[test]
+    fn dry_routing_and_master_post_keep_automated_controls_through_mute() {
+        let doc = load(&XML.replace("</score>",r#"<soundObject type="blue.soundObject.PolyObject"><soundLayer name="Automation"/></soundObject></score>"#));
+        let plan = compile(&doc, true);
+        let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        let owners = startup.dynamic_owners().unwrap();
+        let [mono, _, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        // The cold companion must still admit the dry routing gestures of
+        // the ordinary panned graph. Adding a gain still requires a clear path.
+        for edit in [
+            MixerEdit::AddSubchannel {},
+            MixerEdit::AddSend {
+                channel: mono.id.clone(),
+                tap: MixerTap::Post,
+                destination: master.id.clone(),
+            },
+        ] {
+            let mut changed = doc.clone();
+            apply(&mut changed, edit);
+            let mut dry = changed.live_mixer_routing_update(&startup).unwrap();
+            let routed = dry.resolve_dynamic(&owners, 16, 16).unwrap();
+            assert!(routed.cold_placements().is_empty());
+            let channels = changed.mixer_snapshot().channels;
+            assert_eq!(dry.graph().strips.len(), channels.len());
+            assert_eq!(dry.graph().sends.len(), channels[0].post.len());
+            let mut post_doc = changed.clone();
+            apply(&mut post_doc, pre_or_post(&master.id, GAIN, MixerTap::Post));
+            let ordinary = post_doc
+                .live_mixer_routing_update(&doc.prepare_dynamic_mixer_routing(&plan).unwrap())
+                .unwrap();
+            let mut post = post_doc.live_mixer_routing_update(&startup).unwrap();
+            let post_owners = post.resolve_dynamic(&routed, 16, 16).unwrap();
+            assert_eq!(ordinary.effect().processors.len(), 1);
+            assert_eq!(post.effect().processors.len(), 1);
+
+            use blue_data::project::{AutomationEdit, DynamicMixerKind};
+            let control = routed
+                .controls()
+                .iter()
+                .find(|target| {
+                    target.kind
+                        == if channels.len() == 4 {
+                            DynamicMixerKind::Level
+                        } else {
+                            DynamicMixerKind::Send
+                        }
+                })
+                .unwrap();
+            for (mut automated, baseline) in [(changed.clone(), &routed), (post_doc, &post_owners)]
+            {
+                let automation = automated.automation_snapshot();
+                let target = automation
+                    .parameters
+                    .iter()
+                    .find(|p| p.owner == control.owner && p.id == control.parameter_id)
+                    .unwrap();
+                let layer = automation
+                    .layers
+                    .iter()
+                    .find(|l| l.accepts(target))
+                    .unwrap()
+                    .id
+                    .clone();
+                let patch = automated.automation_patch(
+                    layer,
+                    AutomationEdit::Assign {
+                        owner: control.owner.clone(),
+                        id: control.parameter_id.clone(),
+                        enable: true,
+                    },
+                );
+                automated
+                    .submit(ProjectOperation::Automation(patch))
+                    .unwrap()
+                    .unwrap();
+                assert!(automated.live_mixer_routing_update(&startup).is_err());
+                let active = automated
+                    .live_mixer_routing_with_automation(&startup, &plan)
+                    .unwrap()
+                    .resolve_dynamic(baseline, 16, 16)
+                    .unwrap();
+                assert_eq!(active.required_automation().len(), 1);
+                let mut receipt = active;
+                for muted in [true, false] {
+                    apply(
+                        &mut automated,
+                        MixerEdit::SetChannelGates {
+                            target: mono.id.clone(),
+                            muted: Some(muted),
+                            solo: None,
+                        },
+                    );
+                    let mut gates = automated.live_mixer_routing_gates(&startup).unwrap();
+                    receipt = gates.resolve_dynamic(&receipt, 16, 16).unwrap();
+                    assert_eq!(gates.graph().strips[0].gate, if muted { 0. } else { 1. });
+                    assert_eq!(receipt.required_automation().len(), 1);
+                }
+            }
+            let added = apply(&mut changed, insert(&mono.id, GAIN));
+            assert!(changed.live_mixer_routing_update(&startup).is_err());
+            assert!(
+                changed
+                    .live_mixer_routing_with_automation(&startup, &plan)
+                    .is_err()
+            );
+            changed.replay(&added.inverse).unwrap();
+            let mut restored = changed.live_mixer_routing_update(&startup).unwrap();
+            restored.resolve_dynamic(&routed, 16, 16).unwrap();
+            assert_eq!(restored.graph(), dry.graph());
+        }
+    }
+    #[test]
+    fn mono_track_admission_excludes_unobserved_tracks_and_other_routes_even_for_unmute() {
+        let stereo = load(&XML.replace("<numChannels>1", "<numChannels>2"));
         assert!(
-            changed
-                .live_mixer_routing_with_automation(&startup, &plan)
+            stereo
+                .prepare_cold_mixer_routing(&compile(&stereo, false))
                 .is_err()
         );
-        let mute = apply(
-            &mut changed,
-            MixerEdit::SetChannelGates {
-                target: mono.id.clone(),
-                muted: Some(true),
-                solo: None,
-            },
-        );
-        let mut close = changed.live_mixer_routing_gates(&startup).unwrap();
-        let muted = close.resolve_dynamic(&owners, 16, 16).unwrap();
-        assert_eq!(close.graph().strips[0].gate, 0.);
-        changed.replay(&mute.inverse).unwrap();
-        let mut open = changed.live_mixer_routing_gates(&startup).unwrap();
-        assert!(open.resolve_dynamic(&muted, 16, 16).is_err());
-        changed.replay(&undo.inverse).unwrap();
-        let mut restored = changed.live_mixer_routing_gates(&startup).unwrap();
-        restored.resolve_dynamic(&muted, 16, 16).unwrap();
-        assert_eq!(restored.graph().strips[0].gate, 1.);
+
+        let mut doc = load(XML);
+        let plan = compile(&doc, true);
+        let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        let owners = startup.dynamic_owners().unwrap();
+        let [mono, stereo, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        for edit in [
+            insert(&stereo.id, GAIN),
+            insert(&master.id, GAIN),
+            insert(&mono.id, "aout1 = ain2\naout2 = ain1"),
+            insert(&mono.id, "aout1 = ain1 + ain2\naout2 = ain2"),
+        ] {
+            let mut changed = doc.clone();
+            let undo = apply(&mut changed, edit);
+            assert!(changed.live_mixer_routing_update(&startup).is_err());
+            assert!(
+                changed
+                    .live_mixer_routing_with_automation(&startup, &plan)
+                    .is_err()
+            );
+            let mute = apply(
+                &mut changed,
+                MixerEdit::SetChannelGates {
+                    target: mono.id.clone(),
+                    muted: Some(true),
+                    solo: None,
+                },
+            );
+            let mut close = changed.live_mixer_routing_gates(&startup).unwrap();
+            let muted = close.resolve_dynamic(&owners, 16, 16).unwrap();
+            assert_eq!(close.graph().strips[0].gate, 0.);
+            changed.replay(&mute.inverse).unwrap();
+            let mut open = changed.live_mixer_routing_gates(&startup).unwrap();
+            assert!(open.resolve_dynamic(&muted, 16, 16).is_err());
+            changed.replay(&undo.inverse).unwrap();
+            let mut restored = changed.live_mixer_routing_gates(&startup).unwrap();
+            restored.resolve_dynamic(&muted, 16, 16).unwrap();
+            assert_eq!(restored.graph().strips[0].gate, 1.);
+        }
+        apply(&mut doc, insert(&mono.id, GAIN));
+        let target = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+        apply(&mut doc, MixerEdit::DuplicateEffect { target });
+        assert!(doc.live_mixer_routing_update(&startup).is_err());
     }
-    apply(&mut doc, insert(&mono.id, gain));
-    let target = doc.mixer_snapshot().channels[0].pre[0].id.clone();
-    apply(&mut doc, MixerEdit::DuplicateEffect { target });
-    assert!(doc.live_mixer_routing_update(&startup).is_err());
 }

@@ -246,6 +246,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Mono Track, first stereo gain](../csd-generation/evidence.md#phase-310a-switch-mono-track-panning-at-stereo-insertion) — Ordinary host insertion and Undo on Pre and Post, including stereo through retirement and the return to mono. One verified mono Track, an independent stereo gain and an otherwise empty rack. No scheduled or shared writer claim.
 
+[Ordinary panned mono Track](../desktop-workbench/evidence.md#phase-310b-play-verified-mono-track-inserts-on-the-desktop) — Desktop Post gain Paste, Undo and Redo, same pass and both Master outputs. Dry Send and Subchannel automation with and without a Master Post gain survive mute and unmute in the model. Scheduled selection and capability refusal have separate simulated tests.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

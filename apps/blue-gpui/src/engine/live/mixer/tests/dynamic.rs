@@ -42,6 +42,66 @@ pub(super) fn start_with_panning(panning: bool) -> (ProjectDocument, Live, Mixer
 }
 
 #[test]
+fn ordinary_panned_tracks_keep_dry_routing_and_fixed_fallback_without_assuming_mono() {
+    use blue_data::project::{CsdOptions, HostReply, HostRequest};
+
+    let fixture = include_str!("../../../../../../../rust/fixtures/mixer-track-audio.blue");
+    for mono in [true, false] {
+        let channels = if mono { 1 } else { 2 };
+        let xml = fixture.replace("<numChannels>1", &format!("<numChannels>{channels}"));
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "track.blue", "track").ok);
+        let plan = doc
+            .compile_playback_with_host(
+                false,
+                &Default::default(),
+                CsdOptions {
+                    emit_metering: true,
+                },
+                &mut |request| {
+                    let HostRequest::Audio { path } = request else {
+                        panic!("{request:?}")
+                    };
+                    Ok(HostReply::Audio {
+                        channels: if path == "mono.wav" { channels } else { 2 },
+                        path,
+                        sample_rate: 44_100,
+                        frames: 44_100,
+                    })
+                },
+            )
+            .unwrap();
+        let mut startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(layout, Some(_), _) = &startup else {
+            panic!("expected routed startup with a fixed fallback")
+        };
+        assert_eq!(
+            layout.dynamic_owners().unwrap().supports_cold_placements(),
+            mono
+        );
+        let mut attempts = 0;
+        startup
+            .admit(&Queue::default(), &Default::default(), |choice| {
+                attempts += 1;
+                match choice {
+                    MixerStartup::Routing(..) => Err(EngineError::UnsupportedCapability("routing")),
+                    MixerStartup::Effects(fixed) => {
+                        assert!(fixed.matches_plan(&plan));
+                        assert_eq!(
+                            fixed.csd_text,
+                            doc.prepare_dynamic_mixer_fallback(&plan).unwrap().csd_text
+                        );
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(matches!(startup, MixerStartup::Effects(_)));
+    }
+}
+
+#[test]
 fn fresh_levels_share_the_topology_while_compiled_levels_remain_barriers() {
     let (mut doc, mut live, startup) = start();
     let queue = live.queue();

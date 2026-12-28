@@ -444,6 +444,33 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_mono_track_keeps_its_reader_when_the_pan_companion_is_available() {
+        use crate::test_support::{TRACK_MEDIA, write_mono_track_wave};
+        let dir = tempfile::tempdir().unwrap();
+        write_mono_track_wave(&dir.path().join("source.wav"), 8192, 1);
+        let xml = TRACK_MEDIA
+            .replace("<enabled>false</enabled>", "<enabled>true</enabled>")
+            .replace("<mixer>", r#"<mixer panningEnabled="true">"#)
+            .replace(
+                "<numChannels>2</numChannels>",
+                "<numChannels>1</numChannels>",
+            );
+        let ready = prepare(
+            &xml,
+            Some(Options {
+                audio_root: Some(dir.path().canonicalize().unwrap()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(ready.host_channels.unwrap().get("source.wav"), Some(&1));
+        assert!(ready.mixer.is_none());
+        assert!(matches!(
+            ready.shared_score,
+            Some(SharedScore::TrackMedia(..))
+        ));
+    }
+
+    #[test]
     fn authorized_track_without_mixer_prepares_media_and_keeps_the_ordinary_plan() {
         use crate::test_support::{TRACK_MEDIA, write_track_wave};
 
