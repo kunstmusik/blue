@@ -590,9 +590,12 @@ impl ParallelOrigin {
 }
 
 pub(super) struct RoutingUpdate {
+    epoch: u64,
     // A receipt-matching restoration can clear a refusal but can never
     // install a writer that disappeared while this update was queued.
     gain_paste: bool,
+    // A compiled edit can restore the Mixer while still needing replay.
+    compiled_recheck: bool,
     gain_preview: Option<super::Drag<super::PreviewControl>>,
     dependency: Option<dependency::Stage>,
     // Freeze the refusal in force at this barrier. A later invalid toggle
@@ -638,6 +641,15 @@ impl RoutingUpdate {
 }
 
 impl super::Desired {
+    fn owns_routing(&self, epoch: u64, layout: &Arc<LiveMixerRoutingStartup>) -> bool {
+        self.epoch == epoch
+            && matches!(self.mixer, Mailbox::Active(_))
+            && self
+                .routing
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, layout))
+    }
+
     pub(super) fn waiting_for_strip(&self, owner: &str) -> bool {
         self.compiled_subchannels.get(owner).is_some_and(|pending| {
             pending.upgrade().is_some()
@@ -676,7 +688,7 @@ impl super::Desired {
     }
 
     pub(super) fn gain_image_unchanged(&self, proof: &LiveMixerRoutingCandidate) -> bool {
-        self.shared_routes.is_none()
+        proof.inserted_gain_gate_clock() == Some(self.shared_routes.is_some())
             && (self
                 .gate_owners
                 .as_ref()
@@ -699,6 +711,30 @@ impl super::Desired {
                     .resolve_dynamic(owners, 256, 1024)
                     .is_ok_and(|next| owners.same_switches(&next))
         })
+    }
+
+    pub(super) fn needs_gain_recheck(&self, proof: &LiveMixerRoutingCandidate) -> bool {
+        self.blocked_cold_inserts.is_some() && self.gain_image_unchanged(proof)
+    }
+
+    pub(super) fn recheck_gain(
+        &mut self,
+        layout: &Arc<LiveMixerRoutingStartup>,
+        doc: &ProjectDocument,
+        proof: LiveMixerRoutingCandidate,
+    ) -> Result<(), String> {
+        self.queue_route(
+            layout.clone(),
+            Box::new(doc.clone()),
+            false,
+            true,
+            Some(Box::new(proof)),
+        )?;
+        if let Some(Pending::Routing(update)) = self.pending.back_mut() {
+            update.compiled_recheck = true;
+        }
+        self.changed = true;
+        Ok(())
     }
 
     fn confirm_inserts(&mut self, revision: u32) {
@@ -978,7 +1014,9 @@ impl super::Desired {
             self.pending_inserts = Arc::downgrade(&fence);
         }
         let update = Pending::Routing(RoutingUpdate {
+            epoch: self.epoch,
             gain_paste: false,
+            compiled_recheck: false,
             gain_preview: None,
             dependency: None,
             declined_bypasses: self.declined_bypasses.clone(),
@@ -1204,17 +1242,13 @@ impl Live {
         layout: &LiveMixerRoutingStartup,
         doc: &ProjectDocument,
     ) -> Option<LiveMixerRoutingCandidate> {
-        if self.live_input
-            || self.catching_up
-            || self.held_layout
-            || !self.dependencies.has_gain_paste()
-        {
+        if self.catching_up || self.held_layout || !self.dependencies.has_gain_paste() {
             return None;
         }
         self.queue
             .compiled(doc.live_mixer_gates_with_inserted_gain(layout, &self.plan))
             .ok()
-            .filter(|proof| proof.proves_inserted_gain_gate())
+            .filter(|proof| proof.inserted_gain_gate_clock() == Some(self.live_input))
     }
 
     // Never let strict_routes (used for arbitrary control and structural
@@ -1226,26 +1260,37 @@ impl Live {
         doc: &ProjectDocument,
         original: LiveEdit,
     ) -> Option<Routes> {
-        if self.live_input
-            || self.catching_up
+        if self.catching_up
             || self.held_layout
             || !layout.is_dynamic()
             || !matches!(
                 original,
-                LiveEdit::MixerEffects | LiveEdit::MixerStructure | LiveEdit::Bypass
+                LiveEdit::MixerEffects
+                    | LiveEdit::MixerStructure
+                    | LiveEdit::Bypass
+                    | LiveEdit::MixerRouting
+                    | LiveEdit::MixerSendEnabled
+                    | LiveEdit::MixerSendAmount
             )
         {
             return None;
         }
         let proposal = self
             .queue
-            .compiled(doc.live_mixer_routing_with_inserted_gain(layout, &self.plan))
+            .compiled(if self.live_input {
+                doc.shared_live_mixer_routing_with_inserted_gain(layout, &self.plan)
+            } else {
+                doc.live_mixer_routing_with_inserted_gain(layout, &self.plan)
+            })
             .ok();
-        let paste = original != LiveEdit::Bypass
+        let paste = matches!(original, LiveEdit::MixerEffects | LiveEdit::MixerStructure)
             && proposal
                 .as_ref()
                 .and_then(|c| c.inserted_gain_automation())
-                .is_some_and(|lane| self.dependencies.permits_gain_paste(doc, &lane.owner));
+                .is_some_and(|lane| {
+                    lane.uses_project_beats() == self.live_input
+                        && self.dependencies.permits_gain_paste(doc, &lane.owner)
+                });
         // A mute or independently compiled fader can rule out the startup
         // graph. An identity witness can still confirm the installed image.
         let candidate = if paste {
@@ -1261,13 +1306,15 @@ impl Live {
             }
             // Keep the full, settled restoration when it qualifies. Pending
             // owners and independently written controls are receipt-only.
+            // Shared restorations only attest to the previously installed
+            // beat writer. Keep the comparison behind any queued paste.
             proposal
-                .filter(|_| state.pending_inserts.upgrade().is_none())
+                .filter(|_| !self.live_input && state.pending_inserts.upgrade().is_none())
                 .unwrap_or(proof)
         };
         {
             let state = self.queue.desired().ok()?;
-            if state.shared_routes.is_some()
+            if state.shared_routes.is_some() != self.live_input
                 || state.dynamic_lanes.has_writers()
                 || state.dynamic_lanes.deferred_topology.is_some()
                 || state.dynamic_lanes.deferred_manual.is_some()
@@ -1336,7 +1383,9 @@ impl Live {
         // Only this paste can claim the non-Master switch for publication.
         // Keep installed_controls for comparing subsequent independent edits:
         // a fader change or mute need not requalify the original paste graph.
-        let projected = if automated {
+        // Shared admission is Master Post only. Its installed controls already
+        // carry the launcher clock and need no extra strip switch.
+        let projected = if automated && !self.live_input {
             let layout = routing.as_ref().ok_or("Missing Score routing.")?;
             Some(
                 self.queue
@@ -1413,15 +1462,8 @@ impl Live {
         // before its queued switch reaches the worker.
         let switch_proof = routing
             .as_ref()
-            .filter(|_| {
-                gate && !close_only && !self.live_input && self.dependencies.has_gain_paste()
-            })
-            .and_then(|layout| {
-                self.queue
-                    .compiled(doc.live_mixer_gates_with_inserted_gain(layout, &self.plan))
-                    .ok()
-            })
-            .filter(|proposal| proposal.gates_only() && proposal.proves_inserted_gain_gate());
+            .filter(|_| gate && !close_only)
+            .and_then(|layout| self.gain_witness(layout, doc));
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
@@ -1435,7 +1477,7 @@ impl Live {
                 // but only against the actual receipt at delivery. This is
                 // always a gate-only request, never a retry of the paste.
                 let switches = match switch_proof {
-                    Some(proof) if desired.shared_routes.is_none() => Ok(proof),
+                    Some(proof) if desired.shared_routes.is_some() == self.live_input => Ok(proof),
                     _ => doc.live_mixer_routing_gates(&layout),
                 };
                 Some(Box::new(switches.map_err(|err| err.to_string())?))
@@ -1800,7 +1842,9 @@ impl Queue {
                     continue;
                 };
                 let update = RoutingUpdate {
+                    epoch: state.epoch,
                     gain_paste: false,
+                    compiled_recheck: false,
                     gain_preview: None,
                     dependency: None,
                     declined_bypasses: state.declined_bypasses.clone(),
@@ -1942,6 +1986,7 @@ impl Queue {
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), DeliveryError> {
+        let epoch = update.epoch;
         let handoff = update
             .dependency
             .as_ref()
@@ -1986,12 +2031,7 @@ impl Queue {
         }
         if layout.is_dynamic() {
             let mut state = self.desired().map_err(delivery_failure)?;
-            if matches!(state.mixer, Mailbox::Active(_))
-                && state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &layout))
-            {
+            if state.owns_routing(epoch, &layout) {
                 // A gate-only receipt can refresh existing handles, but
                 // cannot establish a topology after a refused publication.
                 if adoption.is_some() {
@@ -2047,7 +2087,9 @@ impl Queue {
     ) -> Result<(), DeliveryError> {
         self.delivery_check()?;
         let RoutingUpdate {
+            epoch,
             gain_paste,
+            compiled_recheck,
             dependency,
             declined_bypasses,
             cold_refusal,
@@ -2061,8 +2103,11 @@ impl Queue {
             ..
         } = update;
         let revision = document.revision();
-        let (epoch, owners, gain_rack, shared) = {
+        let (owners, gain_rack, shared) = {
             let mut state = self.desired().map_err(delivery_failure)?;
+            if !state.owns_routing(epoch, &layout) {
+                return Ok(());
+            }
             if desired.load(Ordering::Acquire) != revision {
                 // A superseded switch cannot authorize the next gain.
                 if gate && layout.is_dynamic() {
@@ -2077,7 +2122,6 @@ impl Queue {
                 return Ok(());
             }
             (
-                state.epoch,
                 state.gate_owners.clone(),
                 state.bound_gain().then(|| state.audible_rack.clone()),
                 state.shared_routes.is_some(),
@@ -2111,12 +2155,19 @@ impl Queue {
             {
                 return Ok(());
             }
-            let exact =
-                !shared && state.pending_switch.is_none() && state.matches_gain_receipt(proof);
+            let exact = proof.inserted_gain_gate_clock() == Some(shared)
+                && state.shared_routes.is_some() == shared
+                && state.pending_switch.is_none()
+                && state.matches_gain_receipt(proof);
             if exact {
                 state.confirm_inserts(revision);
             }
             drop(state);
+            if compiled_recheck {
+                // A read-only comparison never clears a separate replay
+                // notice or retries a lost installation.
+                return Ok(());
+            }
             let outcome = if exact {
                 Ok(None)
             } else {
@@ -2133,7 +2184,8 @@ impl Queue {
                 // A full confirmed restoration in front of this gate also
                 // supersedes the earlier refusals captured on enqueue.
                 let blocked = |at| revision > at && at >= state.bypasses_confirmed_at;
-                shared
+                proof.inserted_gain_gate_clock() != Some(shared)
+                    || state.shared_routes.is_some() != shared
                     || [cold_refusal, state.cold_delivery_refusal]
                         .into_iter()
                         .flatten()
@@ -2226,11 +2278,7 @@ impl Queue {
                 && let [initial] = layout.initial().processors.as_slice()
             {
                 let mut state = self.desired().map_err(delivery_failure)?;
-                if state.epoch == epoch
-                    && state
-                        .routing
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &layout))
+                if state.owns_routing(epoch, &layout)
                     && desired.load(Ordering::Acquire) == revision
                     && let Some(audible) = &state.audible_rack
                     && audible.processors.iter().any(|old| {
@@ -2252,12 +2300,20 @@ impl Queue {
             }
         }
         let gates_only = candidate.as_ref().is_ok_and(|c| c.gates_only());
-        let automated = candidate
-            .as_ref()
-            .is_ok_and(|c| c.inserted_gain_automation().is_some())
-            || owners
+        // Undo has no proposed writer. Check the retiring receipt's clock
+        // as well as any incoming lane against this exact session.
+        let writers = [
+            candidate
                 .as_ref()
-                .is_some_and(|o| o.inserted_gain_automation().is_some());
+                .ok()
+                .and_then(|c| c.inserted_gain_automation()),
+            owners.as_ref().and_then(|o| o.inserted_gain_automation()),
+        ];
+        let automated = writers.iter().any(Option::is_some);
+        let wrong_clock = writers
+            .iter()
+            .flatten()
+            .any(|lane| lane.uses_project_beats() != shared);
         let manual_gain_change = !gates_only
             && owners
                 .as_ref()
@@ -2294,6 +2350,9 @@ impl Queue {
                 }
             }
             let mut state = self.desired().map_err(delivery_failure)?;
+            if !state.owns_routing(epoch, &layout) {
+                return Ok(());
+            }
             let opening_only = gates_only
                 && resolved
                     .as_ref()
@@ -2325,7 +2384,7 @@ impl Queue {
                 if automated
                     && !gates_only
                     && (resolved.is_none()
-                        || shared
+                        || wrong_clock
                         || candidate.inserted_gain_automation().is_some()
                             && !gain_paste
                             && !self
@@ -2478,11 +2537,25 @@ impl Queue {
                         "Mixer gates cannot open because a control value was declined.".into(),
                     ));
                 }
+                if !self
+                    .desired()
+                    .map_err(delivery_failure)?
+                    .owns_routing(epoch, &layout)
+                {
+                    return Err(DeliveryError::Fenced);
+                }
                 publish(candidate, desired.clone())
                     .and_then(|receipt| confirmed(revision, receipt))
                     .map(|applied| (applied, graph, rack, mutes, transferred))
             });
-        // What the engine applied is audible even if a newer edit superseded it.
+        // A newer edit can supersede the document while this pass still
+        // hears the receipt. A replacement pass must never inherit it.
+        let mut state = self.desired().map_err(delivery_failure)?;
+        if !state.owns_routing(epoch, &layout)
+            && !matches!(outcome, Err(DeliveryError::Unresolved(_)))
+        {
+            return Ok(());
+        }
         let outcome = outcome.and_then(|(applied, graph, rack, mutes, transferred)| {
             // Gate-only requests are resolved by the host against its
             // confirmed graph. Never install the placeholder as a receipt.
@@ -2514,7 +2587,6 @@ impl Queue {
                     "Could not confirm the complete Mixer routing and processor order.".into(),
                 ));
             }
-            let mut state = self.desired().map_err(delivery_failure)?;
             // A mute under Solo can be a confirmed no-op on the wire.
             state.confirmed_mutes = mutes;
             state.return_transferred = transferred;
@@ -2543,6 +2615,7 @@ impl Queue {
             }
             Ok(applied)
         });
+        drop(state);
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
         }
@@ -2561,13 +2634,7 @@ impl Queue {
                     .as_ref()
                     .zip(resolved.as_ref())
                     .is_some_and(|(old, (_, next))| changed_saved_send(&layout.graph, old, next));
-            if (saved_amount || ordered_change)
-                && state.epoch == epoch
-                && state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &layout))
-            {
+            if (saved_amount || ordered_change) && state.owns_routing(epoch, &layout) {
                 state.dynamic_lanes.defer_manual(revision);
             }
         }
@@ -2575,13 +2642,7 @@ impl Queue {
         // handback before the next route proposal. Keep that refusal fenced.
         if layout.is_dynamic() && !gates_only && outcome.is_err() {
             let mut state = self.desired().map_err(delivery_failure)?;
-            if state.epoch == epoch
-                && state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &layout))
-                && state.dynamic_lanes.has_writers()
-            {
+            if state.owns_routing(epoch, &layout) && state.dynamic_lanes.has_writers() {
                 state
                     .dynamic_lanes
                     .deferred_topology
@@ -2592,12 +2653,7 @@ impl Queue {
             && desired.load(Ordering::Acquire) == revision
         {
             let mut state = self.desired().map_err(delivery_failure)?;
-            if state.epoch == epoch
-                && state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|route| Arc::ptr_eq(route, &layout))
-            {
+            if state.owns_routing(epoch, &layout) {
                 state.cold_delivery_refusal = Some(revision);
             }
         }
@@ -2605,12 +2661,7 @@ impl Queue {
             let mut state = self.desired().map_err(delivery_failure)?;
             // A successful no-op also confirms the switches on the
             // host's current graph. An old or retired receipt never does.
-            if state.epoch == epoch
-                && matches!(state.mixer, Mailbox::Active(_))
-                && state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|route| Arc::ptr_eq(route, &layout))
+            if state.owns_routing(epoch, &layout)
                 && state.pending_switch.is_none_or(|old| revision >= old)
             {
                 if let Some(stage) = &dependency
@@ -2672,14 +2723,7 @@ impl Queue {
         if held_knob && !gates_only && outcome.is_ok() {
             let message = "The committed gain waits until the effect is enabled.".to_owned();
             let mut state = self.desired().map_err(delivery_failure)?;
-            if state.epoch == epoch
-                && matches!(state.mixer, Mailbox::Active(_))
-                && state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &layout))
-                && desired.load(Ordering::Acquire) == revision
-            {
+            if state.owns_routing(epoch, &layout) && desired.load(Ordering::Acquire) == revision {
                 state.wait_for_mixer(revision, message.clone());
                 log.lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -2689,14 +2733,7 @@ impl Queue {
         }
         if shared && !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             let mut state = self.desired().map_err(delivery_failure)?;
-            if state.epoch != epoch
-                || !matches!(state.mixer, Mailbox::Active(_))
-                || !state
-                    .routing
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &layout))
-                || desired.load(Ordering::Acquire) != revision
-            {
+            if !state.owns_routing(epoch, &layout) || desired.load(Ordering::Acquire) != revision {
                 return Ok(());
             }
             if let Some(feedback) = &mut state.shared_routes

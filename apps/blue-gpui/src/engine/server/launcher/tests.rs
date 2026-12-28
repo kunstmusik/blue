@@ -1,4 +1,5 @@
 mod saved;
+mod shared_gain;
 use super::*;
 
 const FIXTURE: &str =

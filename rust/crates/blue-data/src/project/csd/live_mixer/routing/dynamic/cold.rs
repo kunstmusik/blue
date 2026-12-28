@@ -562,7 +562,18 @@ impl ProjectDocument {
             return Err(mismatch());
         }
         profile.check_inputs(&startup.strips, mixer, &Keys::new(self, mixer))?;
-        let graph = project_graph(mixer, true, true, &[entry], &[], None)?;
+        let graph = project_graph(
+            mixer,
+            true,
+            true,
+            &[entry],
+            &[],
+            startup
+                .strips
+                .shared_sources
+                .as_ref()
+                .and_then(SharedSources::track_slot),
+        )?;
         if !profile.same_gain_routing(graph) {
             return Err(mismatch());
         }
@@ -625,7 +636,9 @@ impl LiveMixerRoutingStartup {
         let profile = self.dynamic.as_ref()?;
         let mixer = &project.mixer;
         if self.shared != plan.shared_mixer.is_some()
-            || self.shared && (policy != GatePolicy::Routes || self.requires_send_automation())
+            || self.shared
+                && (!matches!(policy, GatePolicy::Routes | GatePolicy::Only)
+                    || self.requires_send_automation())
             || !self.matches_pass(plan, !self.shared)
             || self.strips.document != plan.document
             || plan.revision != profile.revision
@@ -673,6 +686,11 @@ impl LiveMixerRoutingStartup {
             .automation_parameters()
             .into_iter()
             .find(|p| p.owner == owner && p.id == binding.parameter_id())?;
+        // Shared switches may attest only to the enabled beat writer.
+        // A switch cannot release the parameter to manual control.
+        if self.shared && !parameter.enabled {
+            return None;
+        }
         let manual_value = if parameter.enabled {
             if policy == GatePolicy::Amount {
                 return None;
@@ -985,13 +1003,21 @@ impl LiveMixerRoutingOwners {
 impl LiveMixerRoutingCandidate {
     /// Check the proposed witness against the actual receipt before reopening.
     pub fn proves_inserted_gain_gate(&self) -> bool {
-        self.gates_only()
-            && self
-                .dynamic
-                .as_ref()
-                .and_then(|p| p.cold.as_ref())
-                .and_then(Image::inserted_gain_automation)
-                .is_some()
+        self.inserted_gain_gate_clock().is_some()
+    }
+
+    /// A switch can attest to a clock without exposing a publishable lane.
+    /// True denotes shared project beats, false denotes Score seconds.
+    pub fn inserted_gain_gate_clock(&self) -> Option<bool> {
+        if !self.gates_only() {
+            return None;
+        }
+        self.dynamic
+            .as_ref()?
+            .cold
+            .as_ref()?
+            .inserted_gain_automation()
+            .map(LiveMixerGainAutomation::uses_project_beats)
     }
 
     /// Compare the image behind an independent edit to an earlier queued

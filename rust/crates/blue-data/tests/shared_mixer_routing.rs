@@ -642,6 +642,8 @@ mod paired;
 mod source;
 mod track;
 
+pub(super) use track::track_xml;
+
 mod route_curves {
     mod attached;
     mod bootstrap;

@@ -8,7 +8,7 @@ const GROUP: &str = r#"<channelListGroups><channelList association="launcher" li
     <channel association="second"><name/><outChannel>Master</outChannel><level>-9</level></channel>
     </channelList></channelListGroups>"#;
 
-fn track_xml(paired: bool, grouped: bool) -> String {
+pub(crate) fn track_xml(paired: bool, grouped: bool) -> String {
     let mut xml = launcher(7)
         .replacen("<score>", r#"<score trackLayerMuteSoloMode="audio">"#, 1)
         .replace(

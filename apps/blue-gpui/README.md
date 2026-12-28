@@ -1553,6 +1553,13 @@ the previous value. Releasing the knob commits one edit. Undo and Redo
 update the same processor. Reassign the parameter to resume its retained line.
 If Blue defers a change, play again to hear it.
 
+When Score and Clips share playback, you can paste one compatible stereo
+gain into **Master Post**. Start with no effects, keep the routing unchanged
+and use one continuous linear automation line beginning at beat zero, with
+no value steps. The gain follows the current project beat. Undo removes it.
+Redo uses the beat playing when the gain returns. Replay to hear edits to
+the line or a change back to manual control.
+
 On a supported stereo Score, start with an empty chain or with compatible
 stereo effects already in place. Add a two-channel trim before or after a Send. Moving it ahead
 of the Send changes what the Send hears. Duplicate the trim and move the

@@ -1135,25 +1135,27 @@ impl Live {
                     let topology_refused = self.queue.desired()?.dynamic_lanes.deferred_topology.is_some();
                     topology_refused && self.state.unprojected_dynamic_manual_to(doc)
                 });
-        // A compiled-only change (e.g. extra render time) cannot use the
-        // ordinary rack projection for a pasted Score writer. An unchanged
-        // image needs no route write or new insert refusal. This test can
-        // neither confirm a pending paste nor clear a prior refusal.
-        let unchanged_gain = kind == LiveEdit::Compiled
-            && routes.is_none()
-            && !self.state.mixer_switches_changed(&next)
-            && routing
-                .as_ref()
-                .and_then(|layout| self.gain_witness(layout, doc))
-                .is_some_and(|proof| {
-                    self.queue.desired().is_ok_and(|state| {
-                        state.gain_image_unchanged(&proof)
-                            || state.shared_routes.is_none()
-                                && state.gate_owners.as_ref().is_some_and(|owners| {
-                                    owners.same_inserted_gain_except_control(&proof)
-                                })
-                    })
-                });
+        // Compiled edits can also restore an exact Mixer image (for
+        // example Undo of a panning change). Compare it in queue order
+        // without implying that other compiled edits reached the engine.
+        let gain_proof = routing
+            .as_ref()
+            .filter(|_| {
+                kind == LiveEdit::Compiled
+                    && routes.is_none()
+                    && !self.state.mixer_switches_changed(&next)
+            })
+            .and_then(|layout| self.gain_witness(layout, doc));
+        let unchanged_gain = gain_proof.as_ref().is_some_and(|proof| {
+            self.queue.desired().is_ok_and(|state| {
+                state.gain_image_unchanged(proof)
+                    || state.shared_routes.is_none()
+                        && state
+                            .gate_owners
+                            .as_ref()
+                            .is_some_and(|owners| owners.same_inserted_gain_except_control(proof))
+            })
+        });
         let republish = structural && !unchanged_gain || dynamic_level && routes.is_some();
         let switches_changed =
             dynamic && structural && routes.is_none() && self.state.mixer_switches_changed(&next);
@@ -1248,9 +1250,19 @@ impl Live {
         } else {
             0
         };
-        if desired.pending.len() + edits.len() + reserve + usize::from(startup_route.is_some())
+        let recheck = routing
+            .as_ref()
+            .zip(gain_proof)
+            .filter(|(_, proof)| unchanged_gain && desired.needs_gain_recheck(proof));
+        if desired.pending.len()
+            + edits.len()
+            + reserve
+            + usize::from(startup_route.is_some())
+            + usize::from(recheck.is_some())
             > 128
-            && (startup_route.is_some() || !merge_values(&mut desired, &mut edits))
+            && (startup_route.is_some()
+                || recheck.is_some()
+                || !merge_values(&mut desired, &mut edits))
         {
             if republish {
                 desired.fence_unresolved_inserts(doc);
@@ -1346,7 +1358,9 @@ impl Live {
             desired.changed = true;
         }
         if edits.is_empty() {
-            if republish && let Some(layout) = routing {
+            if let Some((layout, proof)) = recheck {
+                desired.recheck_gain(layout, doc, proof)?;
+            } else if republish && let Some(layout) = routing {
                 desired.publish_routes(layout, doc, routes, switches_changed)?;
             }
             return Ok(());
@@ -1363,7 +1377,9 @@ impl Live {
         }
         desired.pending.extend(edits);
         desired.changed = true;
-        if republish && let Some(layout) = routing {
+        if let Some((layout, proof)) = recheck {
+            desired.recheck_gain(layout, doc, proof)?;
+        } else if republish && let Some(layout) = routing {
             desired.publish_routes(layout, doc, routes, switches_changed)?;
         }
         Ok(())

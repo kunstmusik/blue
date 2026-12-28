@@ -1,6 +1,7 @@
-//! An ordinary Score paste is the only gesture that may introduce this
+//! An observed paste is the only gesture that may introduce this
 //! writer. The simulated receipts exercise desktop ordering independently
 //! of the host's definition lifetime and measured audio tests.
+mod shared;
 use super::*;
 use blue_data::project::{LiveMixerGainAutomation, ProjectChange};
 
@@ -194,10 +195,17 @@ fn older_paste_history_cannot_borrow_the_latest_gain_authority() {
 
 #[test]
 fn a_switch_can_reopen_only_the_confirmed_gain_even_if_paste_is_still_queued() {
+    check_queued_switch(|| {
+        let (doc, live, startup) = start();
+        live.queue().activate_mixer(&startup);
+        (doc, live)
+    });
+}
+
+fn check_queued_switch(start: impl Fn() -> (ProjectDocument, Live)) {
     for reject in [false, true] {
-        let (mut doc, mut live, startup) = start();
+        let (mut doc, mut live) = start();
         let queue = live.queue();
-        queue.activate_mixer(&startup);
         let change = paste(&mut doc, MixerTap::Post);
         commit(&doc, &mut live, &change);
         let source = doc.mixer_snapshot().channels[0].id.clone();
@@ -580,10 +588,17 @@ fn restoring_an_installed_gain_preserves_a_prior_mute_or_independent_fader() {
 
 #[test]
 fn restoring_behind_a_pending_paste_only_consults_the_result_of_that_paste() {
+    check_pending_restore(|| {
+        let (doc, live, startup) = start();
+        live.queue().activate_mixer(&startup);
+        (doc, live)
+    });
+}
+
+fn check_pending_restore(start: impl Fn() -> (ProjectDocument, Live)) {
     for reject in [false, true] {
-        let (mut doc, mut live, startup) = start();
+        let (mut doc, mut live) = start();
         let queue = live.queue();
-        queue.activate_mixer(&startup);
         let change = paste(&mut doc, MixerTap::Post);
         commit(&doc, &mut live, &change);
         let patch = doc.mixer_patch(MixerEdit::AddSubchannel {});

@@ -1,6 +1,35 @@
 //! A shared writer follows the launcher's parked or running project beat.
 use super::*;
-use crate::shared_mixer_routing::launcher;
+use crate::shared_mixer_routing::{launcher, track_xml};
+
+#[test]
+fn shared_gain_gate_keeps_the_linked_track_with_an_inherited_strip_name() {
+    let mut doc = load(&track_xml(true, true), "shared-gain-track");
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let cold = doc
+        .prepare_shared_cold_mixer_routing(&score, &plan)
+        .unwrap();
+    let effect = automated(&doc, &manual_gain_study());
+    paste(&mut doc, effect);
+    let queued = doc
+        .shared_live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let track = &doc.mixer_snapshot().channels[0];
+    assert_eq!(track.association, "second");
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: track.id.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let witness = doc
+        .live_mixer_gates_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert_eq!(witness.inserted_gain_gate_clock(), Some(true));
+    assert!(witness.witnesses_queued_gain(&queued));
+}
 
 #[test]
 fn shared_gain_keeps_authored_beats_across_a_cut_and_history_without_granting_writes() {
@@ -41,9 +70,16 @@ fn shared_gain_keeps_authored_beats_across_a_cut_and_history_without_granting_wr
         doc.live_mixer_routing_with_inserted_gain(&cold, &plan)
             .is_err()
     );
+    let witness = doc
+        .live_mixer_gates_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert_eq!(witness.inserted_gain_gate_clock(), Some(true));
+    assert!(witness.inserted_gain_automation().is_none());
     assert!(
-        doc.live_mixer_gates_with_inserted_gain(&cold, &plan)
-            .is_err()
+        !cold
+            .dynamic_owners()
+            .unwrap()
+            .matches_cold_inserts(&witness)
     );
     assert!(doc.live_mixer_inserted_gain_curve(&cold, &plan).is_err());
     assert!(doc.live_mixer_inserted_gain_mode(&cold, &plan).is_err());
