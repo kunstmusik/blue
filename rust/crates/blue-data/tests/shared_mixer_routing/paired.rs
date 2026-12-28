@@ -205,7 +205,7 @@ fn solo_selects_only_its_saved_destination_and_both_taps_when_shared() {
 }
 
 #[test]
-fn a_pair_does_not_admit_unused_subchannels_or_sends_outside_the_source() {
+fn idle_subchannels_are_allowed_but_subchannel_sends_still_wait() {
     let mut doc = reopened(true);
     let [source, first, _, master] = doc.mixer_snapshot().channels.try_into().unwrap();
     for edit in [
@@ -220,13 +220,15 @@ fn a_pair_does_not_admit_unused_subchannels_or_sends_outside_the_source() {
         },
         MixerEdit::AddSubchannel {},
     ] {
+        let idle = !matches!(edit, MixerEdit::AddSend { .. });
         let change = mix(&mut doc, edit);
         let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
-        assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
-        assert!(
-            doc.prepare_shared_cold_mixer_routing(&score, &plan)
-                .is_err()
-        );
+        for prepared in [
+            doc.prepare_shared_mixer_routing(&score, &plan),
+            doc.prepare_shared_cold_mixer_routing(&score, &plan),
+        ] {
+            assert_eq!(prepared.is_ok(), idle);
+        }
         assert_eq!(plan.playback.csd_text, score.startup.csd_text);
         doc.replay(&change.inverse).unwrap();
     }

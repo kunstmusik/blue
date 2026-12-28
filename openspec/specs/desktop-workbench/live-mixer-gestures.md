@@ -276,6 +276,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 314a [Same-tap Sends after reopening](../csd-generation/evidence.md#phase-314a-reopen-ordered-sends-on-a-shared-mixer-tap) — Four saved Sends to one Subchannel retain independent amounts. Checked a disabled entry and a zero-level entry, preview, enabling and Undo on both taps. Model-only capacity boundary. Score-first admission above two Pre Sends remains separate.
 
+314b [Nested main outputs](../csd-generation/evidence.md#phase-314b-reopen-shared-subchannel-output-paths) — A held Clip fed three successive Subchannels and a parallel Pre Send. Redirecting the middle output to Master and undoing it each gave one measured correction. Device deadlines and maximum-size playback remain unmeasured.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

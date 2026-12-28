@@ -800,7 +800,8 @@ pub(super) fn shared_delay_layout(mixer: &Mixer) -> bool {
 
 // Every source Send occupies its own token in authored Pre/Post order,
 // even if disabled, silent or targeting the same bus as another Send.
-// Every Subchannel must be empty and addressed by at least one Send.
+// Subchannels can be idle or feed other Subchannels through their output.
+// Their own Pre/Post chains remain empty.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
     shared_layout(mixer, None)
 }
@@ -814,19 +815,33 @@ fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
     if !shared_strip_capacity(mixer)
         || !mixer.enabled
         || mixer.panning
+        || mixer.master.output != "Master"
         || mixer.channels().any(|(slot, channel)| {
-            channel.output != "Master"
-                || channel.automation.iter().any(|lane| lane.enabled)
+            channel.automation.iter().any(|lane| lane.enabled)
                 || (!matches!(slot, MixerChannelSlot::Source(_))
                     && channel.chains.iter().any(|chain| !chain.is_empty()))
         })
     {
         return false;
     }
-    if mixer.subs.len() > 2 {
+    // Stock generation accepts alias-only outputs. Shared gates require
+    // exact names. Walking the stock order backwards also proves that every
+    // bus reaches Master, including muted or otherwise unused buses.
+    let mut downstream = std::collections::HashSet::from(["Master"]);
+    for index in mixer.render_sub_slots().into_iter().rev() {
+        let sub = &mixer.subs[index];
+        if !downstream.contains(sub.output.as_str()) || !downstream.insert(&sub.name) {
+            return false;
+        }
+    }
+    if mixer
+        .sources
+        .iter()
+        .any(|channel| !downstream.contains(channel.output.as_str()))
+    {
         return false;
     }
-    let mut addressed = [false; 2];
+    downstream.remove("Master");
     for (index, entry) in mixer
         .sources
         .iter()
@@ -840,15 +855,13 @@ fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
         let Entry::Send(send) = entry else {
             return false;
         };
-        let Some(destination) = mixer.subs.iter().position(|sub| sub.name == send.target) else {
-            return false;
-        };
-        if send.automation.enabled && attached != Some(send.id.as_str()) {
+        if !downstream.contains(send.target.as_str())
+            || send.automation.enabled && attached != Some(send.id.as_str())
+        {
             return false;
         }
-        addressed[destination] = true;
     }
-    addressed[..mixer.subs.len()].iter().all(|used| *used)
+    true
 }
 
 fn bare_panned_mixer(mixer: &Mixer) -> bool {

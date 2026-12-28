@@ -148,7 +148,14 @@ impl ProjectDocument {
             .next()
             .filter(|s| s.enabled && s.automation.enabled && !s.id.is_empty())
             .ok_or_else(unsupported)?;
+        // The private manual view below also supports idle and nested
+        // Subchannels. Keep the automated launch on its single direct path.
         if sends.next().is_some()
+            || project.mixer.subs.len() != 1
+            || project
+                .mixer
+                .channels()
+                .any(|(_, channel)| channel.output != "Master")
             || self.has_audio_bins()
             || !clip_requirements(project)?.is_empty()
         {

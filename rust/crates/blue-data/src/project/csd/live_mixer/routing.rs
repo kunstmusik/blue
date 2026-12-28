@@ -1470,7 +1470,7 @@ impl ProjectDocument {
                 ));
             }
             return Err(error(
-                "Shared routing requires the original stereo launcher with manual controls and source Sends to at most two empty Subchannels, each addressed.",
+                "Shared routing requires the original stereo launcher with manual controls, source Sends only to Subchannels and acyclic outputs to Master.",
             ));
         }
         let sources = shared_source_owners(data)

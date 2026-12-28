@@ -458,6 +458,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 Phase 314a [shared manual Send order](specs/csd-generation/evidence.md#phase-314a-reopen-ordered-sends-on-a-shared-mixer-tap) covers repeated destinations on the same tap. A guarded Clips-first run checked four Sends at each tap separately, both with and without meters. Larger layouts remain partially verified.
 
+Phase 314b [shared output routing](specs/csd-generation/evidence.md#phase-314b-reopen-shared-subchannel-output-paths) covers saved nested main outputs and empty Subchannels. A metered Clips-first capture verifies a parallel Send converging with the main path, a live output change and Undo.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -958,8 +958,21 @@ impl LiveMixerRoutingStartup {
         if keys.strips != self.strips.strip_keys || keys.sends != self.strips.send_keys {
             return false;
         }
-        // The ordered keys fix strip slots and Send owners but not their
-        // attachments. Compare every tap even when its gate is closed.
+        // With the ordered strip keys unchanged, a compiled slot still
+        // identifies the same bus through renames. Compare every output,
+        // including silent or disconnected strips, against that exact owner.
+        let channels: Vec<_> = mixer.channels().map(|(_, channel)| channel).collect();
+        for (channel, strip) in channels.iter().zip(&self.graph.strips) {
+            if strip.role != 2
+                && channels
+                    .get(usize::from(strip.output))
+                    .is_none_or(|target| target.name != channel.output)
+            {
+                return false;
+            }
+        }
+        // The ordered keys fix Send owners but not their attachments.
+        // Compare every tap even when its gate is closed.
         let mut compiled = self.graph.sends.iter();
         for (tap, chain) in mixer
             .sources
@@ -977,10 +990,9 @@ impl LiveMixerRoutingStartup {
                 };
                 if token != route.token
                     || self.startup_sends.get(&send.id) != Some(&send.enabled)
-                    || mixer
-                        .channels()
-                        .nth(usize::from(route.destination))
-                        .is_none_or(|(_, channel)| channel.name != send.target)
+                    || channels
+                        .get(usize::from(route.destination))
+                        .is_none_or(|channel| channel.name != send.target)
                 {
                     return false;
                 }

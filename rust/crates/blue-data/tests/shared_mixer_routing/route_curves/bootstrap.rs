@@ -135,8 +135,14 @@ fn reopened_curve_requires_the_sealed_launch_and_the_original_project_clock() {
 #[test]
 fn automated_launch_rejects_disabled_attachments_extra_routes_and_non_send_lanes() {
     let doc = curve(MixerTap::Post);
-    let send = doc.mixer_snapshot().channels[0].post[0].id.clone();
+    let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let send = source.post[0].id.clone();
     for change in [
+        MixerEdit::AddSubchannel {},
+        MixerEdit::SetOutput {
+            target: source.id,
+            destination: sub.id,
+        },
         MixerEdit::SetEntryEnabled {
             target: send.clone(),
             enabled: false,

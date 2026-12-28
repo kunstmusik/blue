@@ -2,6 +2,7 @@ use super::*;
 
 mod automated;
 mod delay;
+mod outputs;
 mod repeated;
 
 // Use different non-unity gains on the source and Subchannel. A single

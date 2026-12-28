@@ -689,6 +689,8 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
             MixerEdit::MoveEntry { .. }
                 | MixerEdit::SetEntryEnabled { .. }
                 | MixerEdit::AddSend { .. }
+                | MixerEdit::AddSubchannel {}
+                | MixerEdit::SetOutput { .. }
         );
         let change = mix(&mut doc, edit);
         assert!(!startup.matches_shared_startup_layout(&doc));
@@ -717,6 +719,7 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
 mod delay;
 mod multi;
 mod ordered;
+mod outputs;
 mod paired;
 mod source;
 mod track;
