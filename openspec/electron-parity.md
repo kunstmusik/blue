@@ -484,6 +484,8 @@ Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-
 
 During shared playback, [disabling and restoring a voice](specs/desktop-workbench/evidence.md#phase-316h-reconcile-shared-assignment-removal-and-restoration) retains its previous body and the sibling's output. This covers a single eligible withdrawal at a time. Structural changes to the strip itself still require separate admission.
 
+[Moving an admitted instrument](specs/host-execution/evidence.md#phase-316j-move-a-shared-assignment-into-a-reserved-number) is opt-in compiler and host evidence for a single reserved destination. Desktop renumbering and arbitrary reuse remain open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

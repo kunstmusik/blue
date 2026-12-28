@@ -16,7 +16,9 @@ mod mixer;
 mod retire;
 mod shared;
 pub use retire::LiveOrchestraOwnerChange;
-pub use shared::{SharedLiveOrchestraPlan, SharedOrchestraBank, SharedOrchestraOwnerChange};
+pub use shared::{
+    SharedLiveOrchestraPlan, SharedOrchestraBank, SharedOrchestraMove, SharedOrchestraOwnerChange,
+};
 
 const PATH: &str = "/blueData/arrangement";
 const FIRST_ADDRESS: u32 = 64;

@@ -2,6 +2,7 @@ use super::*;
 use crate::scheduled_score::edit_builder_body;
 use blue_data::project::{ArrangementEdit, EnginePlan, LiveMixerRoutingStartup, PreparedClipScore};
 
+mod moves;
 mod ownership;
 
 fn reopened(number: u32) -> ProjectDocument {

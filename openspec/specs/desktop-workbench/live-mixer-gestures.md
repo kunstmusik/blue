@@ -302,6 +302,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Shared dispatch after Undo](../desktop-workbench/evidence.md#phase-316h-reconcile-shared-assignment-removal-and-restoration) exercises a real Arrangement checkbox, rejection while disabled, delayed decisions, supersession and graph recovery in both edit orders. It does not admit arbitrary reassignment to a new owner.
 
+[One reserved move](../host-execution/evidence.md#phase-316j-move-a-shared-assignment-into-a-reserved-number) on the silent engine checks 1 → 8 → 1, a held peer on 7, withdrawn attack refusal and Master-last mixing. This does not establish general number reuse.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -54,6 +54,36 @@ impl Fence {
         Ok(bytes)
     }
 
+    /// One v2 transaction. The original owner survives both directions;
+    /// only the public number and its reserved route change.
+    pub fn move_owner(
+        self,
+        owner: u32,
+        from: u32,
+        to: u32,
+        source: &str,
+    ) -> Result<Vec<u8>, EngineError> {
+        if from == to
+            || (owner != from && owner != to)
+            || ![from, to].iter().all(|n| (1..=32767).contains(n))
+        {
+            return Err(EngineError::InvalidInput("Invalid Orchestra move.".into()));
+        }
+        let mut bytes = self.bytes();
+        bytes[0] = 2;
+        bytes.push(2);
+        for (tag, target) in [(1, from), (0, to)] {
+            bytes.push(tag);
+            bytes.extend(target.to_le_bytes());
+            bytes.extend(u64::from(owner).to_le_bytes());
+        }
+        for value in [0, self.request, u64::from(to)] {
+            bytes.extend(value.to_le_bytes());
+        }
+        append_source(&mut bytes, source)?;
+        Ok(bytes)
+    }
+
     pub fn prepare(self, target: u32, source: &str) -> Result<Vec<u8>, EngineError> {
         let mut bytes = self.bytes();
         for value in [u64::from(target), self.request, u64::from(target)] {
@@ -225,6 +255,38 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn renumber_preserves_the_original_owner_on_install_and_undo() {
+        let fence = Fence {
+            owner: Owner {
+                session: 1,
+                generation: 2,
+            },
+            request: 9,
+            base: 3,
+            score: 4,
+            mixer: 1,
+        };
+        for (from, to) in [(1u32, 8u32), (8, 1)] {
+            let bytes = fence.move_owner(1, from, to, "a=1").unwrap();
+            assert_eq!(bytes[0], 2);
+            assert_eq!(&bytes[1..57], &fence.bytes()[1..]);
+            assert_eq!(&bytes[57..59], &[2, 1]);
+            assert_eq!(&bytes[59..63], &from.to_le_bytes());
+            assert_eq!(&bytes[63..71], &1u64.to_le_bytes());
+            assert_eq!(bytes[71], 0);
+            assert_eq!(&bytes[72..76], &to.to_le_bytes());
+            assert_eq!(&bytes[76..84], &1u64.to_le_bytes());
+            assert_eq!(&bytes[84..92], &0u64.to_le_bytes());
+            assert_eq!(&bytes[92..100], &9u64.to_le_bytes());
+            assert_eq!(&bytes[100..108], &u64::from(to).to_le_bytes());
+            assert_eq!(&bytes[108..], b"\x03\0\0\0a=1");
+        }
+        for (from, to) in [(1, 1), (0, 1), (7, 8), (1, 32768)] {
+            assert!(fence.move_owner(1, from, to, "a=1").is_err());
+        }
     }
 
     #[test]

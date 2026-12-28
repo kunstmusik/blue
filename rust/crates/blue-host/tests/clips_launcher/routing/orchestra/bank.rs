@@ -148,4 +148,5 @@ fn sparse_bodies_keep_independent_receipts_and_reversed_strips() {
     }
 }
 
+mod moves;
 mod owners;

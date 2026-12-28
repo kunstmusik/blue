@@ -732,6 +732,7 @@ enum OrchestraEdit {
 }
 
 enum SharedOrchestraEdit {
+    Move(Box<blue_data::project::SharedOrchestraMove>),
     Body(Box<blue_data::project::SharedLiveOrchestraPlan>),
     Owner(Box<blue_data::project::SharedOrchestraOwnerChange>),
 }
@@ -2598,6 +2599,23 @@ impl EngineSession {
         self.orchestra_edit(|reply| {
             Command::ReplaceSharedOrchestra(
                 SharedOrchestraEdit::Body(Box::new(candidate)),
+                desired,
+                reply,
+            )
+        })
+    }
+
+    /// Move one active assignment between its original and reserved numbers.
+    /// Return the confirmed source request independently of dispatch changes.
+    pub fn move_shared_orchestra(
+        &mut self,
+        change: blue_data::project::SharedOrchestraMove,
+        desired: Arc<AtomicU32>,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        self.latest_clip_poll = None;
+        self.orchestra_edit(|reply| {
+            Command::ReplaceSharedOrchestra(
+                SharedOrchestraEdit::Move(Box::new(change)),
                 desired,
                 reply,
             )

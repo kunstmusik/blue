@@ -12,6 +12,7 @@ use crate::engine::{
 };
 use blue_data::project::{
     HistoryState, LiveOrchestraPlan, ScheduledScore, SharedLiveOrchestraPlan, SharedOrchestraBank,
+    SharedOrchestraMove,
 };
 use std::{
     collections::BTreeMap,
@@ -21,6 +22,7 @@ use std::{
 };
 
 enum Adoption<'a> {
+    Move(&'a SharedOrchestraMove),
     Body(u32, &'a str),
     Owner(u32, bool, Option<OwnerFence>),
 }
@@ -169,7 +171,10 @@ impl Voice {
 // Source predecessors belong to individual public instrument numbers.
 pub(super) struct Session<P = LiveOrchestraPlan> {
     startup: P,
+    // Keep the original bootstrap key for the entire run. A move only
+    // changes its public dispatch address after confirmed adoption.
     voices: BTreeMap<u32, Voice>,
+    moved: Option<Box<SharedOrchestraMove>>,
     mixer: u64,
     // The scheduled pass also fences independently published note moves.
     owner_fence: Option<OwnerFence>,
@@ -215,7 +220,10 @@ impl Stage {
 
 impl Session<SharedOrchestraBank> {
     pub(super) fn accepts_events(&self, score: &blue_data::project::PreparedClipScore) -> bool {
-        self.startup.accepts_events(score)
+        match &self.moved {
+            Some(change) => change.accepts_events(score),
+            None => self.startup.accepts_events(score),
+        }
     }
 }
 
@@ -223,6 +231,7 @@ impl<P> Session<P> {
     fn from_startup(plan: P, mixer: u64, voices: BTreeMap<u32, Voice>) -> Self {
         Self {
             voices,
+            moved: None,
             mixer,
             owner_fence: None,
             startup: plan,
@@ -231,6 +240,27 @@ impl<P> Session<P> {
             revision: 0,
             failure_cursor: 0,
         }
+    }
+
+    fn public_target(&self, owner: u32) -> u32 {
+        self.moved
+            .as_ref()
+            .filter(|change| change.target() == owner)
+            .map_or(owner, |change| change.to())
+    }
+
+    fn check_move(&self, owner: u32, from: u32, to: u32) -> Result<(), DeliveryError> {
+        if !self.voice(owner)?.active
+            || self.public_target(owner) != from
+            || from == to
+            || (owner != from && owner != to)
+            || self.voices.keys().any(|&key| self.public_target(key) == to)
+        {
+            return Err(DeliveryError::InvalidInput(
+                "The original Orchestra owner or its vacant destination changed.".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn voice(&self, target: u32) -> Result<&Voice, DeliveryError> {
@@ -547,11 +577,13 @@ impl Peer<'_> {
             .ok_or_else(unavailable)
             .and_then(|live| {
                 self.observe_orchestra_revision(live, clips.owner, clips.wire_revision, deadline)?;
-                Ok(live
+                let mut states: Vec<_> = live
                     .voices
                     .iter()
-                    .map(|(&number, voice)| (number, live.state(voice)))
-                    .collect())
+                    .map(|(&owner, voice)| (live.public_target(owner), live.state(voice)))
+                    .collect();
+                states.sort_unstable_by_key(|row| row.0);
+                Ok(states)
             });
         self.clips = Some(clips);
         result
@@ -575,6 +607,7 @@ impl Peer<'_> {
             let (target, revision) = match edit {
                 SharedOrchestraEdit::Body(plan) => (plan.target(), plan.revision()),
                 SharedOrchestraEdit::Owner(change) => (change.target(), change.revision()),
+                SharedOrchestraEdit::Move(change) => (change.target(), change.revision()),
             };
             let current = || desired.load(Ordering::Acquire) == revision;
             if !current() {
@@ -583,7 +616,22 @@ impl Peer<'_> {
             let startup = live.startup.voice(target).ok_or_else(|| {
                 DeliveryError::InvalidInput("Unknown shared Orchestra target.".into())
             })?;
+            if !matches!(edit, SharedOrchestraEdit::Move(_)) && live.public_target(target) != target
+            {
+                return Err(DeliveryError::Rejected("Restore the original instrument number before changing its body or activation.".into()));
+            }
             let adoption = match edit {
+                SharedOrchestraEdit::Move(change) => {
+                    if !self.structural_orchestra {
+                        return Err(DeliveryError::Unsupported);
+                    }
+                    startup
+                        .check_move(change)
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    live.check_move(target, change.from(), change.to())?;
+                    live.pin_shared_owner(target, revision, change.history_state())?;
+                    Adoption::Move(change)
+                }
                 SharedOrchestraEdit::Body(plan) => {
                     startup
                         .check_replacement(plan)
@@ -608,6 +656,11 @@ impl Peer<'_> {
             }
             let voice = live.voice(target)?;
             let prepare = match &adoption {
+                Adoption::Move(change) => Some(
+                    fence
+                        .move_owner(target, change.from(), change.to(), &voice.sounding.source)
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?,
+                ),
                 Adoption::Body(_, source) if *source == voice.sounding.source => None,
                 Adoption::Body(_, source) => Some(
                     fence
@@ -783,6 +836,7 @@ impl Peer<'_> {
             return Err(DeliveryError::Fenced);
         }
         let target = match adoption {
+            Adoption::Move(change) => change.target(),
             Adoption::Body(target, _) | Adoption::Owner(target, ..) => target,
         };
         let base_request = live.voice(target)?.sounding.request;
@@ -834,6 +888,10 @@ impl Peer<'_> {
             .ok_or_else(|| DeliveryError::Unresolved(unexpected_map()))?;
         let body = matches!(adoption, Adoption::Body(..));
         match adoption {
+            Adoption::Move(change) => {
+                voice.adopt_owner(fence.request, true);
+                live.moved = (change.to() != target).then(|| Box::new(change.clone()));
+            }
             Adoption::Body(_, source) => voice.adopt(fence.request, source),
             Adoption::Owner(_, active, scheduled_fence) => {
                 voice.adopt_owner(fence.request, active);
@@ -1001,6 +1059,18 @@ mod tests {
             live.voices[&1].requested.source,
             live.voices[&7].requested.source
         );
+    }
+
+    #[test]
+    fn moves_reject_an_absent_inactive_or_occupied_owner_before_preparation() {
+        let mut live = sparse_bank();
+        assert!(live.check_move(1, 1, 8).is_ok());
+        assert!(live.check_move(1, 8, 1).is_err());
+        assert!(live.check_move(1, 1, 7).is_err());
+        assert!(live.check_move(8, 8, 2).is_err());
+        live.voices.get_mut(&1).unwrap().adopt_owner(3, false);
+        assert!(live.check_move(1, 1, 8).is_err());
+        assert_eq!(live.public_target(1), 1);
     }
 
     #[test]

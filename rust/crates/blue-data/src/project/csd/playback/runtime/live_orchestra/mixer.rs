@@ -9,7 +9,7 @@ const ADDRESS: u32 = LAST_PRIVATE_ADDRESS + 1;
 
 #[derive(Clone, Debug)]
 pub(super) struct Program {
-    address: u32,
+    pub(super) address: u32,
     header: Range<usize>,
     event: Range<usize>,
 }

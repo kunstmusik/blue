@@ -7,6 +7,8 @@ use crate::project::{
 };
 use std::{collections::HashSet, fmt::Write};
 
+mod moves;
+pub use moves::SharedOrchestraMove;
 mod ownership;
 pub use ownership::SharedOrchestraOwnerChange;
 
@@ -27,6 +29,7 @@ pub struct SharedLiveOrchestraPlan {
 
 #[derive(Debug)]
 struct Admission {
+    reservation: Option<(u32, u32)>,
     retained: ownership::RetainedOwners,
     voices: Vec<Voice>,
     history: HistoryState,
@@ -72,6 +75,28 @@ impl ProjectDocument {
         score: &PreparedClipScore,
         engine: &EnginePlan,
         routing: &LiveMixerRoutingStartup,
+    ) -> Result<SharedOrchestraBank, CompileError> {
+        self.prepare_bank(score, engine, routing, None)
+    }
+
+    /// Reserve one unoccupied public number above the existing assignments.
+    pub fn prepare_movable_shared_orchestra_bank(
+        &self,
+        score: &PreparedClipScore,
+        engine: &EnginePlan,
+        routing: &LiveMixerRoutingStartup,
+        owner: u32,
+        destination: u32,
+    ) -> Result<SharedOrchestraBank, CompileError> {
+        self.prepare_bank(score, engine, routing, Some((owner, destination)))
+    }
+
+    fn prepare_bank(
+        &self,
+        score: &PreparedClipScore,
+        engine: &EnginePlan,
+        routing: &LiveMixerRoutingStartup,
+        reservation: Option<(u32, u32)>,
     ) -> Result<SharedOrchestraBank, CompileError> {
         if self.routing_projection
             || !routing.matches_shared_plan(score, engine)
@@ -125,8 +150,9 @@ impl ProjectDocument {
             return Err(changed());
         }
         voices.sort_by_key(|voice| voice.target);
-        let startup = lower(&voices, score, routing, numbers)?;
+        let startup = lower(&voices, score, routing, numbers, reservation)?;
         let bank = SharedOrchestraBank(Arc::new(Admission {
+            reservation,
             retained: ownership::RetainedOwners::capture(self)?,
             voices,
             history: self.history_state(),
@@ -148,6 +174,7 @@ fn lower(
     score: &PreparedClipScore,
     routing: &LiveMixerRoutingStartup,
     numbers: &[u32],
+    reservation: Option<(u32, u32)>,
 ) -> Result<String, CompileError> {
     let mut blocks = voices.iter().enumerate().collect::<Vec<_>>();
     blocks.sort_by_key(|(_, v)| v.declaration.start);
@@ -162,8 +189,9 @@ fn lower(
     {
         return Err(changed());
     }
-    let address = mixer::mixer_address(voices.len())?;
-    let program = mixer::check_image(&score.startup, &startup, numbers, end)?;
+    let address = mixer::mixer_address(voices.len() + usize::from(reservation.is_some()))?;
+    let mut program = mixer::check_image(&score.startup, &startup, numbers, end)?;
+    program.address = address;
     let mut manifest = format!("{MARKER}v1\n");
     for (index, voice) in voices.iter().enumerate() {
         let start = address_of(index);
@@ -178,9 +206,33 @@ fn lower(
         .unwrap();
         writeln!(manifest, "{MARKER}route {} {left} {right}", voice.target).unwrap();
     }
+    let mut cold = String::new();
+    if let Some((owner, to)) = reservation {
+        let voice = voices
+            .iter()
+            .find(|v| v.target == owner)
+            .ok_or_else(changed)?;
+        if to >= FIRST_ADDRESS || voices.iter().any(|v| v.target >= to) {
+            return Err(changed());
+        }
+        let start = address_of(voices.len());
+        let [left, right] = mixer::buses(voice.strip);
+        writeln!(
+            manifest,
+            "{MARKER}cold {to} {start} {} {}",
+            start + 1,
+            start + BANK_WIDTH - 1
+        )
+        .unwrap();
+        writeln!(manifest, "{MARKER}route {to} {left} {right}").unwrap();
+        cold = format!(
+            "instr {start}\n{VOICE_START}aSilent init 0\n{left} += aSilent\n{right} += aSilent\n{VOICE_END}endin\n\n"
+        );
+    }
     writeln!(manifest, "{MARKER}mixer {address}").unwrap();
     // Change the later ranges first, always using the admitted routing image.
     program.lower(&mut startup);
+    startup.insert_str(end, &cold);
     for (index, voice) in blocks.into_iter().rev() {
         startup.replace_range(
             voice.declaration.clone(),
@@ -192,6 +244,12 @@ fn lower(
         );
     }
     startup.insert_str(first, &manifest);
+    if let Some((_, to)) = reservation {
+        let offset = startup
+            .find("\n;@blue-score-shared-v1\n")
+            .ok_or_else(changed)?;
+        startup.insert_str(offset, &format!(" {to}"));
+    }
     Ok(startup)
 }
 
@@ -252,6 +310,10 @@ impl SharedOrchestraBank {
 
     /// The host separately validates ownership, timing and freshness.
     pub fn accepts_events(&self, score: &PreparedClipScore) -> bool {
+        self.accepts_with_alias(score, false)
+    }
+
+    fn accepts_with_alias(&self, score: &PreparedClipScore, moved: bool) -> bool {
         score
             .events
             .iter()
@@ -260,10 +322,20 @@ impl SharedOrchestraBank {
                 let Some(&p1) = event.pfields.first() else {
                     return false;
                 };
-                let Some(index) = self.index(p1.trunc() as u32) else {
+                let target = p1.trunc() as u32;
+                let (index, voice) = if let Some(index) = self.index(target) {
+                    (index, &self.0.voices[index])
+                } else if moved
+                    && let Some((owner, to)) = self.0.reservation
+                    && target == to
+                {
+                    let Some(index) = self.index(owner) else {
+                        return false;
+                    };
+                    (self.0.voices.len(), &self.0.voices[index])
+                } else {
                     return false;
                 };
-                let voice = &self.0.voices[index];
                 // StockOrchestraRevision::admitsP1 checks the least precise address.
                 let last = f64::from(address_of(index) + BANK_WIDTH - 1);
                 let fraction = p1.fract();

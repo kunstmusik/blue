@@ -36,8 +36,8 @@ impl SharedOrchestraOwnerChange {
 #[derive(Debug)]
 pub(super) struct RetainedOwners {
     arrangement: Arrangement,
-    rows: Vec<DetachedKeys>,
-    strips: Vec<(Channel, MixerChannelKeys)>,
+    pub(super) rows: Vec<DetachedKeys>,
+    pub(super) strips: Vec<(Channel, MixerChannelKeys)>,
 }
 
 impl RetainedOwners {
