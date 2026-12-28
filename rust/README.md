@@ -219,7 +219,7 @@ export BLUE_ZMQ_LIBRARY=/opt/homebrew/opt/zeromq/lib/libzmq.5.dylib
 native/blue-engine/build-darwin-arm64-debug/tests/cpp/test_automation_protocol
 native/blue-engine/build-darwin-arm64-debug/tests/cpp/test_csound_integration --qualified-start-only
 node rust/toolchain.mjs portable test --locked -p blue-host --lib engine:: -- --include-ignored
-node rust/toolchain.mjs portable test --locked -p blue-host --test realtime_automation -- --ignored --nocapture --test-threads=1
+node rust/toolchain.mjs portable test --locked -p blue-host --test playback realtime_automation:: -- --ignored --nocapture --test-threads=1
 ```
 
 The tests open a private IPC server with null output and a disposable

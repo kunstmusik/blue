@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-const FIXTURE: &str = include_str!("../../../fixtures/scheduled-parameter-mixer.blue");
+const FIXTURE: &str = include_str!("../../../../fixtures/scheduled-parameter-mixer.blue");
 const RATE: u32 = 48_000;
 const OLD_ONSET: f64 = 9.;
 const NEW_ONSET: f64 = 11.;

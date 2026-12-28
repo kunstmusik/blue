@@ -690,3 +690,22 @@ In the second export set `CARGO_INCREMENTAL=0` like CI. After the unchanged 47.2
 Adopt the second form. It avoids repeating test lint with the probe feature enabled and keeps the GPUI dependency features of the original lint graph on this host. No application feature or runtime command changes. Keep the separate unified-library suite because its feature combination differs from full portable verification, and the live SQLite peer requires its own executable lookup. Keep Chromium, the macOS MIDI checks, Windows named and full tests and every installer. Hosted time savings are unmeasured.
 
 The integrated macOS `pnpm rust:ui:verify` passed 2,892 tests with 272 ignored, both lint passes and the normal build. Workflow validation, 16 workflow tests and 26 governance tests passed. Independent review checked the actual probe graph, Windows and macOS checks, library selections and timed commands.
+
+## Phase 326 Host integration linking
+
+Mac and revision as in [324](#phase-324-verification-baseline), Rust 1.91.0, five build jobs, three test threads, offline with local registry. In separate clean exports run `cargo test --locked -p blue-host --features code-repository,local-control,unified-library` from `rust`. Compare the original 16 executables with a trial that linked seven suites together. Use `--no-run --message-format=json-render-diagnostics` to time build plus linking and select exactly the current executables. This is not a linker-only measurement. Then list all and ignored tests and run ordinary cases. Repeat warm no-run, append a comment in host lib.rs, rebuild with no-run, append a comment to the Blue Live suite, run that focused suite and then run all ordinary cases. The repeated rows use medians of three rounds.
+
+| Cost                                   |    Separate |     Grouped |
+| -------------------------------------- | ----------: | ----------: |
+| Empty target build (s)                 |      28.998 |      27.907 |
+| First ordinary run after discovery (s) |       7.428 |       7.290 |
+| Warm no-run (s)                        |       0.063 |       0.059 |
+| Host edit and build (s)                |       3.256 |       2.623 |
+| Focused Blue Live edit and run (s)     |       0.805 |       1.018 |
+| Ordinary after both edits (s)          |      10.853 |       9.563 |
+| Integration binaries (bytes)           | 382,203,912 | 253,734,400 |
+| Final target (KiB)                     |   1,783,780 |   1,634,628 |
+
+Adopt the reduction in aggregate linking and executable storage while accepting a slower focused Blue Live edit. The trial used an explicit Cargo target list. The final [playback crate](../../../rust/crates/blue-host/tests/playback/main.rs) uses automatic Cargo discovery with a guard for omitted suites. Map `--test <suite> <case>` to `--test playback <suite>::<case>` for its seven modules. The other nine executables remain separate, including process lifecycle tests, loopback transport and the live SQLite peer. [Library interoperability](../../../rust/parity/library-interop.mjs) still selects the current executable from Cargo JSON.
+
+The integrated layout preserved all 297 normalized integration names and ignored flags, plus the new module discovery guard. The playback target passed 10 tests without default features, including the new discovery guard. Live Electron and Rust SQLite interoperability and full `pnpm rust:verify` passed, including 1,033 XML, 652 CSD and 38 host generation comparisons on each target. Independent review checked fixture paths, filter updates and process isolation. Optional hardware and ignored engine cases were compared by discovery only. As with the earlier `blue-data` consolidation in `d5f138880`, shared edits improved while single-suite edits got slower. The host trial saves less because it groups only seven of sixteen executables.

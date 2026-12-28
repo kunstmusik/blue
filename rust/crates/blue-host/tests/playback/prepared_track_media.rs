@@ -15,8 +15,8 @@ use std::{
 };
 
 const RATE: u32 = 48_000;
-const EXCERPT: &str = include_str!("../../../fixtures/scheduled-track-excerpt.blue");
-const FIXTURE: &str = include_str!("../../../fixtures/scheduled-track-media.blue");
+const EXCERPT: &str = include_str!("../../../../fixtures/scheduled-track-excerpt.blue");
+const FIXTURE: &str = include_str!("../../../../fixtures/scheduled-track-media.blue");
 
 struct CaptureDirectory(PathBuf);
 
@@ -736,7 +736,7 @@ fn overlapping_original_readers_sum_under_small_tempo_steps_and_ramps() {
     }
 }
 
-const TWO_TRACKS: &str = include_str!("../../../fixtures/scheduled-two-track-stretch.blue");
+const TWO_TRACKS: &str = include_str!("../../../../fixtures/scheduled-two-track-stretch.blue");
 const FRAMES: usize = 76_800;
 
 fn two_track_disk(root: &CaptureDirectory, doc: &ProjectDocument, name: &str) -> Vec<[f64; 2]> {

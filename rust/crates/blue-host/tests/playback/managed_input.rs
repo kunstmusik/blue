@@ -20,7 +20,7 @@ const HIGH: f64 = 440.;
 const AUTHORED: f64 = 261.6255653005986;
 
 fn score() -> ScheduledScore {
-    let xml = include_str!("../../../fixtures/scheduled-piano-roll.blue").replace(
+    let xml = include_str!("../../../../fixtures/scheduled-piano-roll.blue").replace(
         "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4",
         "aTone poscil p5, p4",
     );

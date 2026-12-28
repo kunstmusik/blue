@@ -30,7 +30,7 @@ const MARKERS: &str = concat!(
 fn plans() -> (EnginePlan, StockScore) {
     let mut doc = ProjectDocument::default();
     let load = doc.load_xml(
-        include_str!("../../../fixtures/sine.blue"),
+        include_str!("../../../../fixtures/sine.blue"),
         "stock.blue",
         "stock",
     );

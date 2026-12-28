@@ -12,7 +12,7 @@ use std::{
 };
 
 const RATE: usize = 44100;
-const STUDY: &str = include_str!("../../../fixtures/automation-gain.blue");
+const STUDY: &str = include_str!("../../../../fixtures/automation-gain.blue");
 struct Run(PathBuf);
 impl Drop for Run {
     fn drop(&mut self) {
@@ -675,8 +675,8 @@ fn ordered_fader_and_master_gate_change_pcm_on_one_held_note() {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
 fn ordered_same_name_effects_and_bsb_instrument_change_independent_lanes() {
-    const INSERTS: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
-    const BSB: &str = include_str!("../../../fixtures/bsb-controls.blue");
+    const INSERTS: &str = include_str!("../../../../fixtures/mixer-insert-study.blue");
+    const BSB: &str = include_str!("../../../../fixtures/bsb-controls.blue");
 
     let run = Run::new();
     let effects = INSERTS
@@ -871,7 +871,7 @@ fn ordered_pan_send_and_solo_preserve_exact_audible_routes() {
 fn ordered_linked_audio_gates_follow_header_and_history_keep_event_flags() {
     use blue_data::project::{CsdOptions, LayerEdit, LayerMuteSoloAuthority};
 
-    const TRACK: &str = include_str!("../../../fixtures/mixer-track-audio.blue");
+    const TRACK: &str = include_str!("../../../../fixtures/mixer-track-audio.blue");
     let track = TRACK
         .replace(
             r#"name="Mono" uniqueId="mono-track""#,
@@ -980,7 +980,7 @@ fn write_short_loop<const CHANNELS: usize>(path: &std::path::Path, segments: [[i
 }
 
 fn looping_linked_tracks() -> String {
-    include_str!("../../../fixtures/mixer-track-audio.blue")
+    include_str!("../../../../fixtures/mixer-track-audio.blue")
         .replace("<looping>false</looping>", "<looping>true</looping>")
         .replace(
             r#"name="Mono" uniqueId="mono-track""#,
@@ -1214,7 +1214,7 @@ fn short_looped_track_audio_reconciles_header_mute_and_solo_on_one_pass() {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
 fn ordered_bsb_i_rate_consumption_preserves_old_voice_and_changes_next_voice() {
-    const BSB: &str = include_str!("../../../fixtures/bsb-controls.blue");
+    const BSB: &str = include_str!("../../../../fixtures/bsb-controls.blue");
     let bsb = BSB
         .replace(
             "aTone poscil 0.16 * &lt;gain&gt;, 440\nouts aTone, aTone",
@@ -1275,7 +1275,7 @@ fn live_automation_reconciles_single_and_grouped_edits_on_nonzero_tempo_run() {
     use blue_data::project::{AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform};
     use blue_host::engine::{AutomationUpdate, Curve, CurveKind, DeliveryError};
 
-    const INSERTS: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
+    const INSERTS: &str = include_str!("../../../../fixtures/mixer-insert-study.blue");
     let xml = INSERTS
         .replace(
             "; Master Pre gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2 * &lt;gain&gt;",

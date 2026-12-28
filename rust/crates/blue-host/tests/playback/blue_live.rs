@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FIXTURE: &str = include_str!("../../../fixtures/scheduled-piano-roll.blue");
+const FIXTURE: &str = include_str!("../../../../fixtures/scheduled-piano-roll.blue");
 
 fn document(codes: &[&str]) -> ProjectDocument {
     let bin: String = codes
