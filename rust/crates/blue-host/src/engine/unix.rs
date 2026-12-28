@@ -1690,8 +1690,8 @@ impl<'a> Peer<'a> {
                     }
                     continue;
                 }
-                Command::SharedOrchestraState(answer) => {
-                    match self.shared_orchestra_state(deadline) {
+                Command::SharedOrchestraStates(answer) => {
+                    match self.shared_orchestra_states(deadline) {
                         result @ (Ok(_) | Err(EngineError::UnsupportedCapability(_))) => {
                             let _ = answer.send(result);
                         }

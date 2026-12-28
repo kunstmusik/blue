@@ -264,3 +264,5 @@ fn startup_rejects_a_foreign_or_revised_voice_before_spawning() {
         ));
     }
 }
+
+mod bank;

@@ -474,6 +474,8 @@ Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-
 
 [Multiple shared voices](specs/csd-generation/evidence.md#phase-316d-prepare-multiple-shared-orchestra-voices) retain sparse public assignments and independent body edits even when strip order differs.
 
+[Two shared instruments](specs/host-execution/evidence.md#phase-316e-adopt-sparse-shared-voices-independently) were applied independently from one project revision and measured through reversed Mixer strips with a held voice.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

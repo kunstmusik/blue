@@ -585,7 +585,7 @@ enum Preparation {
     Clips {
         score: Box<blue_data::project::PreparedClipScore>,
         routing: Option<Box<unix::LiveRoutingPreparation>>,
-        orchestra: Option<Box<blue_data::project::SharedLiveOrchestraPlan>>,
+        orchestra: Option<Box<blue_data::project::SharedOrchestraBank>>,
         media: Option<Box<crate::PreparedTrackMedia>>,
         loop_range: Option<(f64, f64)>,
     },
@@ -595,7 +595,7 @@ enum Preparation {
 
 struct LauncherRouting<'a> {
     routing: &'a blue_data::project::LiveMixerRoutingStartup,
-    orchestra: Option<&'a blue_data::project::SharedLiveOrchestraPlan>,
+    orchestra: Option<&'a blue_data::project::SharedOrchestraBank>,
 }
 
 enum StockAction {
@@ -731,6 +731,7 @@ enum OrchestraEdit {
     Owner(Box<blue_data::project::LiveOrchestraOwnerChange>),
 }
 
+type OrchestraStates = Vec<(u32, OrchestraState)>;
 type OrchestraReply = SyncSender<Result<(OrchestraApplied, u64), DeliveryError>>;
 type Answer = Result<EngineState, EngineError>;
 type ClipPoll = (ClipSessionState, Option<DynamicMeters>);
@@ -777,7 +778,7 @@ enum Command {
         SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
     ),
     ReplaceOrchestra(OrchestraEdit, Arc<AtomicU32>, OrchestraReply),
-    SharedOrchestraState(SyncSender<Result<OrchestraState, EngineError>>),
+    SharedOrchestraStates(SyncSender<Result<OrchestraStates, EngineError>>),
     ReplaceSharedOrchestra(
         Box<blue_data::project::SharedLiveOrchestraPlan>,
         Arc<AtomicU32>,
@@ -1550,6 +1551,33 @@ impl EngineSession {
         {
             return Err(EngineError::InvalidInput(
                 "Stale shared Orchestra startup".into(),
+            ));
+        }
+        Self::prepare_clips_with_orchestra_bank(
+            config,
+            score,
+            plan,
+            routing,
+            &orchestra.bank(),
+            id,
+            loop_range,
+        )
+    }
+
+    /// Admit all sealed numeric targets on one launcher and routing image.
+    pub fn prepare_clips_with_orchestra_bank(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        plan: &blue_data::project::EnginePlan,
+        routing: &blue_data::project::LiveMixerRoutingStartup,
+        orchestra: &blue_data::project::SharedOrchestraBank,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<Self, EngineError> {
+        if !orchestra.matches_shared_plan(score, plan, routing) || !orchestra.accepts_events(score)
+        {
+            return Err(EngineError::InvalidInput(
+                "Stale shared Orchestra bank".into(),
             ));
         }
         Self::open_launcher(
@@ -2525,10 +2553,32 @@ impl EngineSession {
     /// Observe acknowledged body and initialization rollback independently
     /// of the launcher poll, without consuming its transport records.
     pub fn shared_orchestra_state(&mut self) -> Result<OrchestraState, EngineError> {
+        match self.shared_orchestra_states()?.as_slice() {
+            [(_, state)] => Ok(*state),
+            _ => Err(EngineError::UnsupportedCapability(
+                "Select a shared Orchestra target",
+            )),
+        }
+    }
+
+    /// Observe one public instrument number without changing the selected editor.
+    pub fn shared_orchestra_voice_state(
+        &mut self,
+        target: u32,
+    ) -> Result<OrchestraState, EngineError> {
+        self.shared_orchestra_states()?
+            .into_iter()
+            .find_map(|(number, state)| (target == number).then_some(state))
+            .ok_or_else(|| EngineError::InvalidInput("Unknown shared Orchestra target".into()))
+    }
+
+    /// One synchronized snapshot in ascending instrument order. Revision
+    /// belongs to the bank, while source and rollback belong to each target.
+    pub fn shared_orchestra_states(&mut self) -> Result<Vec<(u32, OrchestraState)>, EngineError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
-            .send(Command::SharedOrchestraState(send))
+            .send(Command::SharedOrchestraStates(send))
             .is_err()
         {
             return Err(self.join().err().unwrap_or(EngineError::Worker));

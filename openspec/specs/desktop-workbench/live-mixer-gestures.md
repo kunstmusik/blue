@@ -292,6 +292,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316d sparse instruments](../csd-generation/evidence.md#phase-316d-prepare-multiple-shared-orchestra-voices) test two reversed strips, per-target field and precision rules, ambiguous link rejection and Mixer-last order.
 
+[316e multiple voices](../host-execution/evidence.md#phase-316e-adopt-sparse-shared-voices-independently) measures both targets after both edits through reversed source strips and Master, including a second attack from the first edited target.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

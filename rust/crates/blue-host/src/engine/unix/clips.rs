@@ -29,7 +29,7 @@ pub(super) struct Session {
     revision: u32,
     pub(super) wire_revision: u64,
     pub(super) orchestra:
-        Option<super::orchestra::Session<blue_data::project::SharedLiveOrchestraPlan>>,
+        Option<super::orchestra::Session<blue_data::project::SharedOrchestraBank>>,
     next_wire_revision: u64,
     tracks: Vec<u32>,
     clips: HashMap<u64, u32>,
@@ -521,9 +521,12 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<u64, EngineError> {
         match &mut session.orchestra {
-            Some(live) => self
-                .observe_orchestra(live, session.owner, session.wire_revision, deadline)
-                .map(|state| state.revision),
+            Some(live) => self.observe_orchestra_revision(
+                live,
+                session.owner,
+                session.wire_revision,
+                deadline,
+            ),
             None => Ok(0),
         }
     }

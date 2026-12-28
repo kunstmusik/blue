@@ -10,17 +10,18 @@ use crate::engine::{
     },
 };
 use blue_data::project::{
-    HistoryState, LiveOrchestraPlan, ScheduledScore, SharedLiveOrchestraPlan,
+    HistoryState, LiveOrchestraPlan, ScheduledScore, SharedLiveOrchestraPlan, SharedOrchestraBank,
 };
 use std::{
+    collections::BTreeMap,
     sync::atomic::{AtomicU32, Ordering},
     thread,
     time::Instant,
 };
 
 enum Adoption<'a> {
-    Body(&'a str),
-    Owner(&'a blue_data::project::LiveOrchestraOwnerChange),
+    Body(u32, &'a str),
+    Owner(u32, &'a blue_data::project::LiveOrchestraOwnerChange),
 }
 
 struct Version {
@@ -104,21 +105,51 @@ impl OwnerFence {
     }
 }
 
+struct Voice {
+    sounding: Version,
+    previous: Option<Version>,
+    requested: RequestedBody,
+    last_rollback: Option<OrchestraRollback>,
+}
+
+impl Voice {
+    fn new(requested: RequestedBody) -> Self {
+        Self {
+            sounding: Version {
+                source: requested.source.clone(),
+                request: 0,
+            },
+            previous: None,
+            requested,
+            last_rollback: None,
+        }
+    }
+
+    fn adopt(&mut self, request: u64, source: &str) {
+        self.previous = Some(std::mem::replace(
+            &mut self.sounding,
+            Version {
+                source: source.into(),
+                request,
+            },
+        ));
+    }
+}
+
+// The performer owns one admission queue and one ordered failure log.
+// Source predecessors belong to individual public instrument numbers.
 pub(super) struct Session<P = LiveOrchestraPlan> {
     startup: P,
-    target: u32,
+    voices: BTreeMap<u32, Voice>,
     mixer: u64,
     // A structural operation changes dispatch, not the confirmed body.
     active: bool,
     owner_request: u64,
     owner_fence: Option<OwnerFence>,
-    sounding: Version,
-    previous: Option<Version>,
     last_request: u64,
-    requested: RequestedBody,
+    refused: Option<(u64, u32)>,
     revision: u64,
     failure_cursor: u64,
-    last_rollback: Option<OrchestraRollback>,
 }
 
 #[derive(Clone, Copy)]
@@ -155,32 +186,61 @@ impl Stage {
     }
 }
 
-impl Session<SharedLiveOrchestraPlan> {
+impl Session<SharedOrchestraBank> {
     pub(super) fn accepts_events(&self, score: &blue_data::project::PreparedClipScore) -> bool {
         self.startup.accepts_events(score)
     }
 }
 
 impl<P> Session<P> {
-    fn from_startup(plan: P, target: u32, mixer: u64, requested: RequestedBody) -> Self {
+    fn from_startup(plan: P, mixer: u64, voices: BTreeMap<u32, Voice>) -> Self {
         Self {
-            target,
+            voices,
             mixer,
             active: true,
             owner_request: 0,
             owner_fence: None,
-            sounding: Version {
-                source: requested.source.clone(),
-                request: 0,
-            },
-            requested,
             startup: plan,
-            previous: None,
             last_request: 0,
+            refused: None,
             revision: 0,
             failure_cursor: 0,
-            last_rollback: None,
         }
+    }
+
+    fn voice(&self, target: u32) -> Result<&Voice, DeliveryError> {
+        self.voices
+            .get(&target)
+            .ok_or_else(|| DeliveryError::InvalidInput("Unknown shared Orchestra target.".into()))
+    }
+
+    fn state(&self, voice: &Voice) -> OrchestraState {
+        OrchestraState {
+            revision: self.revision,
+            active: self.active,
+            owner_request: self.owner_request,
+            sounding_request: voice.sounding.request,
+            last_rollback: voice.last_rollback,
+        }
+    }
+
+    fn pin_shared(&mut self, target: u32, next: RequestedBody) -> Result<(), DeliveryError> {
+        // A second target may use the same committed snapshot, never an
+        // earlier edit or another branch at the same revision.
+        if self.voices.values().any(|voice| {
+            voice.requested.revision > next.revision
+                || (voice.requested.revision == next.revision
+                    && voice.requested.history != next.history)
+        }) {
+            return Err(DeliveryError::InvalidInput(
+                "The shared Orchestra edit is obsolete or belongs to another history.".into(),
+            ));
+        }
+        self.voices
+            .get_mut(&target)
+            .ok_or(DeliveryError::Unsupported)?
+            .requested
+            .pin_shared(next)
     }
 
     // Drain ordered initialization failures before comparing the final
@@ -197,22 +257,29 @@ impl<P> Session<P> {
             if status.applied != self.revision {
                 return Err(unexpected_map());
             }
+            self.refused = None;
             return Ok(Some(status.outcome));
         };
-        if failure.target != self.target || failure.request > self.last_request {
-            return Err(unexpected_map());
-        }
-        if failure.request == self.sounding.request {
-            self.sounding = self.previous.take().ok_or_else(unexpected_map)?;
-            self.revision = self.revision.checked_add(1).ok_or_else(unexpected_map)?;
-            self.last_rollback = Some(OrchestraRollback {
+        let voice = self
+            .voices
+            .get_mut(&failure.target)
+            .ok_or_else(unexpected_map)?;
+        if self.refused == Some((failure.request, failure.target)) {
+            // An initialization failure in the claim block never sounded.
+            self.refused = None;
+        } else {
+            if failure.request != voice.sounding.request || failure.request > self.last_request {
+                return Err(unexpected_map());
+            }
+            let revision = self.revision.checked_add(1).ok_or_else(unexpected_map)?;
+            voice.sounding = voice.previous.take().ok_or_else(unexpected_map)?;
+            self.revision = revision;
+            voice.last_rollback = Some(OrchestraRollback {
                 request: failure.request,
                 target: failure.target,
                 frame: failure.frame,
             });
         }
-        // Preparation refusals in their claim block are recorded too.
-        // Their token was never accepted as the sounding request.
         self.failure_cursor = failure.sequence;
         Ok(None)
     }
@@ -226,7 +293,7 @@ impl Session {
     fn new(plan: LiveOrchestraPlan) -> Self {
         let target = plan.target();
         let requested = RequestedBody::new(&plan);
-        Self::from_startup(plan, target, 0, requested)
+        Self::from_startup(plan, 0, BTreeMap::from([(target, Voice::new(requested))]))
     }
 
     pub(super) fn permits_note_move(&self, revision: u32) -> bool {
@@ -245,10 +312,14 @@ impl Session {
         score: &ScheduledScore,
     ) -> Result<bool, DeliveryError> {
         let revision = candidate.score().revision;
-        let unchanged = candidate.source() == self.sounding.source;
+        let voice = self
+            .voices
+            .get_mut(&self.startup.target())
+            .ok_or(DeliveryError::Unsupported)?;
+        let unchanged = candidate.source() == voice.sounding.source;
         // An independently published move shares its revision only with the
         // exact pending body it set aside. Startup is already pinned above.
-        if (revision == self.requested.revision && !self.requested.matches(candidate))
+        if (revision == voice.requested.revision && !voice.requested.matches(candidate))
             || (revision == score.revision
                 && revision != self.startup.score().revision
                 && !candidate.matches_note_move_body(score))
@@ -257,8 +328,8 @@ impl Session {
                 "This project revision already belongs to another edit.".into(),
             ));
         }
-        if revision != self.requested.revision {
-            self.requested = RequestedBody::new(candidate);
+        if revision != voice.requested.revision {
+            voice.requested = RequestedBody::new(candidate);
         }
         Ok(unchanged)
     }
@@ -278,7 +349,7 @@ impl Peer<'_> {
 
     pub(super) fn admit_shared_orchestra(
         &mut self,
-        plan: SharedLiveOrchestraPlan,
+        plan: SharedOrchestraBank,
         deadline: Instant,
     ) -> Result<(), EngineError> {
         let clips = self.clips.as_ref().ok_or_else(unexpected_map)?;
@@ -288,10 +359,20 @@ impl Peer<'_> {
             .ok_or_else(unexpected_map)?
             .ingress_epoch();
         self.require_initial_orchestra(clips.owner, clips.wire_revision, mixer, deadline)?;
-        let requested = RequestedBody::shared(&plan);
-        let target = plan.target();
+        let mut voices = BTreeMap::new();
+        for voice in plan.voices() {
+            if voices
+                .insert(voice.target(), Voice::new(RequestedBody::shared(&voice)))
+                .is_some()
+            {
+                return Err(unexpected_map());
+            }
+        }
+        if voices.is_empty() {
+            return Err(unexpected_map());
+        }
         self.clips.as_mut().ok_or_else(unexpected_map)?.orchestra =
-            Some(Session::from_startup(plan, target, mixer, requested));
+            Some(Session::from_startup(plan, mixer, voices));
         Ok(())
     }
 
@@ -352,29 +433,38 @@ impl Peer<'_> {
         }
     }
 
-    pub(super) fn observe_orchestra<P>(
+    pub(super) fn observe_orchestra_revision<P>(
         &mut self,
         live: &mut Session<P>,
         owner: Owner,
         score: u64,
         deadline: Instant,
-    ) -> Result<OrchestraState, EngineError> {
+    ) -> Result<u64, EngineError> {
         if live.last_request != 0 {
             self.sync_orchestra(live, owner, score, deadline)?;
         }
-        Ok(OrchestraState {
-            revision: live.revision,
-            active: live.active,
-            owner_request: live.owner_request,
-            sounding_request: live.sounding.request,
-            last_rollback: live.last_rollback,
-        })
+        Ok(live.revision)
     }
 
-    pub(super) fn shared_orchestra_state(
+    pub(super) fn observe_orchestra(
         &mut self,
+        live: &mut Session,
+        owner: Owner,
+        score: u64,
         deadline: Instant,
     ) -> Result<OrchestraState, EngineError> {
+        self.observe_orchestra_revision(live, owner, score, deadline)?;
+        let voice = live
+            .voices
+            .get(&live.startup.target())
+            .ok_or_else(unexpected_map)?;
+        Ok(live.state(voice))
+    }
+
+    pub(super) fn shared_orchestra_states(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<crate::engine::OrchestraStates, EngineError> {
         let unavailable =
             || EngineError::UnsupportedCapability("This launcher has no live Orchestra");
         let mut clips = self.clips.take().ok_or_else(unavailable)?;
@@ -383,7 +473,12 @@ impl Peer<'_> {
             .as_mut()
             .ok_or_else(unavailable)
             .and_then(|live| {
-                self.observe_orchestra(live, clips.owner, clips.wire_revision, deadline)
+                self.observe_orchestra_revision(live, clips.owner, clips.wire_revision, deadline)?;
+                Ok(live
+                    .voices
+                    .iter()
+                    .map(|(&number, voice)| (number, live.state(voice)))
+                    .collect())
             });
         self.clips = Some(clips);
         result
@@ -408,17 +503,22 @@ impl Peer<'_> {
             if !current() {
                 return Err(DeliveryError::Fenced);
             }
+            let target = candidate.target();
             live.startup
+                .voice(target)
+                .ok_or_else(|| {
+                    DeliveryError::InvalidInput("Unknown shared Orchestra target.".into())
+                })?
                 .check_replacement(candidate)
                 .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-            live.requested
-                .pin_shared(RequestedBody::shared(candidate))?;
+            live.pin_shared(target, RequestedBody::shared(candidate))?;
             let fence = self.orchestra_fence(live, clips.owner, clips.wire_revision, deadline)?;
             if !current() {
                 return Err(DeliveryError::Fenced);
             }
-            if candidate.source() == live.sounding.source {
-                return Ok((OrchestraApplied::Unchanged, live.sounding.request));
+            let voice = live.voice(target)?;
+            if candidate.source() == voice.sounding.source {
+                return Ok((OrchestraApplied::Unchanged, voice.sounding.request));
             }
             let prepare = fence
                 .prepare(candidate.target(), candidate.source())
@@ -427,7 +527,7 @@ impl Peer<'_> {
                 live,
                 fence,
                 prepare,
-                Adoption::Body(candidate.source()),
+                Adoption::Body(target, candidate.source()),
                 current,
                 deadline,
             )
@@ -487,6 +587,7 @@ impl Peer<'_> {
         desired: &AtomicU32,
         deadline: Instant,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        let target = live.startup.target();
         let owner = session.owner;
         let scheduled = &session.score;
         let revision = match &edit {
@@ -501,7 +602,7 @@ impl Peer<'_> {
             .owner_fence
             .as_ref()
             .is_some_and(|last| last.rejects(revision, &edit))
-            || revision < live.requested.revision
+            || revision < live.voice(target)?.requested.revision
         {
             return Err(DeliveryError::InvalidInput(
                 "The live Orchestra edit is obsolete.".into(),
@@ -520,7 +621,9 @@ impl Peer<'_> {
                 if !self.structural_orchestra {
                     return Err(DeliveryError::Unsupported);
                 }
-                if revision <= session.requested || revision <= live.requested.revision {
+                if revision <= session.requested
+                    || revision <= live.voice(target)?.requested.revision
+                {
                     return Err(DeliveryError::InvalidInput(
                         "A newer project revision is required for an owner change.".into(),
                     ));
@@ -534,7 +637,7 @@ impl Peer<'_> {
         if !current() {
             return Err(DeliveryError::Fenced);
         }
-        let base_request = live.sounding.request;
+        let base_request = live.voice(target)?.sounding.request;
         let prepare = match &edit {
             OrchestraEdit::Body(plan) => {
                 if live.confirm_unchanged(plan, scheduled)? {
@@ -554,14 +657,16 @@ impl Peer<'_> {
                 }
                 fence.change_owner(
                     live.startup.target(),
-                    change.active().then_some(live.sounding.source.as_str()),
+                    change
+                        .active()
+                        .then_some(live.voice(target)?.sounding.source.as_str()),
                 )
             }
         }
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         let adoption = match &edit {
-            OrchestraEdit::Body(plan) => Adoption::Body(plan.source()),
-            OrchestraEdit::Owner(change) => Adoption::Owner(change),
+            OrchestraEdit::Body(plan) => Adoption::Body(target, plan.source()),
+            OrchestraEdit::Owner(change) => Adoption::Owner(target, change),
         };
         self.publish_orchestra(live, fence, prepare, adoption, current, deadline)
     }
@@ -578,7 +683,10 @@ impl Peer<'_> {
         if !current() {
             return Err(DeliveryError::Fenced);
         }
-        let base_request = live.sounding.request;
+        let target = match adoption {
+            Adoption::Body(target, _) | Adoption::Owner(target, _) => target,
+        };
+        let base_request = live.voice(target)?.sounding.request;
         live.last_request = fence.request;
         let guard = fence.bytes();
         let mut status = self.orchestra_command(
@@ -612,26 +720,25 @@ impl Peer<'_> {
             }
         }
         if status.outcome != Outcome::Applied {
+            if status.outcome == Outcome::PreparationFailure && stage.published() {
+                live.refused = Some((fence.request, target));
+            }
             return Err(orchestra_refusal(status));
         }
         if !stage.published() {
             return Err(DeliveryError::Unresolved(unexpected_map()));
         }
         live.revision = status.applied;
+        let voice = live
+            .voices
+            .get_mut(&target)
+            .ok_or_else(|| DeliveryError::Unresolved(unexpected_map()))?;
         match adoption {
-            Adoption::Body(source) => {
-                live.previous = Some(std::mem::replace(
-                    &mut live.sounding,
-                    Version {
-                        source: source.into(),
-                        request: fence.request,
-                    },
-                ));
-            }
-            Adoption::Owner(change) => {
+            Adoption::Body(_, source) => voice.adopt(fence.request, source),
+            Adoption::Owner(_, change) => {
                 let revision = change.revision();
                 // Native structural adoption has no initialization predecessor.
-                live.previous = None;
+                voice.previous = None;
                 live.active = change.active();
                 live.owner_request = fence.request;
                 live.owner_fence = Some(OwnerFence {
@@ -644,7 +751,9 @@ impl Peer<'_> {
         // rollback. Check the map before reporting the confirmed edit.
         self.sync_orchestra(live, fence.owner, fence.score, deadline)
             .map_err(DeliveryError::Unresolved)?;
-        if matches!(adoption, Adoption::Body(_)) && live.sounding.request != fence.request {
+        if matches!(adoption, Adoption::Body(..))
+            && live.voice(target)?.sounding.request != fence.request
+        {
             return Err(DeliveryError::Rejected(
                 "A note failed initialization. The previous Orchestra body was restored.".into(),
             ));
@@ -765,16 +874,89 @@ mod tests {
         pinned.pin_shared(request(5, owner)).unwrap();
     }
 
+    fn sparse_bank() -> Session<()> {
+        let history = HistoryState::default();
+        Session::from_startup(
+            (),
+            1,
+            [1, 7]
+                .into_iter()
+                .map(|number| (number, Voice::new(request(4, history.clone()))))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn sparse_targets_share_one_history_fence_but_can_apply_the_same_snapshot() {
+        let mut live = sparse_bank();
+        let history = HistoryState::default();
+        live.pin_shared(7, request(6, history.clone())).unwrap();
+        assert!(
+            live.pin_shared(1, request(5, HistoryState::default()))
+                .is_err()
+        );
+        assert!(
+            live.pin_shared(1, request(6, HistoryState::default()))
+                .is_err()
+        );
+        assert!(live.pin_shared(2, request(6, history.clone())).is_err());
+        assert_eq!(live.voices[&1].requested.revision, 4);
+        let mut peer = request(6, history);
+        peer.source = "a = p6".into();
+        live.pin_shared(1, peer).unwrap();
+        assert_ne!(
+            live.voices[&1].requested.source,
+            live.voices[&7].requested.source
+        );
+    }
+
+    #[test]
+    fn delayed_failure_restores_only_its_own_target_and_advances_the_bank() {
+        let mut live = sparse_bank();
+        live.voices.get_mut(&7).unwrap().adopt(1, "b");
+        live.voices.get_mut(&7).unwrap().adopt(2, "c");
+        live.voices.get_mut(&1).unwrap().adopt(3, "d");
+        live.last_request = 3;
+        live.revision = 3;
+        let status = |target, request, sequence| Receipt {
+            applied: 4,
+            score: 8,
+            mixer: 1,
+            frame: 256,
+            order: 0,
+            outcome: Outcome::Ready,
+            detail: String::new(),
+            failure: Some(orchestra::Failure {
+                sequence,
+                target,
+                frame: 256,
+                request,
+            }),
+        };
+        for (target, request) in [(1, 2), (7, 3), (2, 2), (7, 4)] {
+            assert!(live.reconcile(status(target, request, 1), 8).is_err());
+            assert_eq!(live.failure_cursor, 0);
+        }
+        assert_eq!(live.reconcile(status(7, 2, 1), 8).unwrap(), None);
+        let restored = live.state(&live.voices[&7]);
+        let peer = live.state(&live.voices[&1]);
+        assert_eq!((restored.revision, peer.revision), (4, 4));
+        assert_eq!((restored.sounding_request, peer.sounding_request), (1, 3));
+        assert_eq!(live.voices[&7].sounding.source, "b");
+        assert_eq!(restored.last_rollback.unwrap().target, 7);
+        assert!(peer.last_rollback.is_none());
+        live.last_request = 4;
+        live.refused = Some((4, 1));
+        assert!(live.reconcile(status(7, 4, 2), 8).is_err());
+        assert_eq!(live.reconcile(status(1, 4, 2), 8).unwrap(), None);
+        assert_eq!(live.state(&live.voices[&1]), peer);
+        assert_eq!(live.state(&live.voices[&7]), restored);
+    }
+
     #[test]
     fn shared_rollback_requires_the_refreshed_wire_revision_and_ingress_epoch() {
-        let mut live = Session::from_startup((), 7, 1, request(4, HistoryState::default()));
-        live.previous = Some(std::mem::replace(
-            &mut live.sounding,
-            Version {
-                source: "a = p5".into(),
-                request: 2,
-            },
-        ));
+        let mut live = sparse_bank();
+        live.voices.get_mut(&7).unwrap().adopt(2, "a = p5");
         live.revision = 1;
         live.last_request = 2;
         let failure = orchestra::Failure {
@@ -798,7 +980,7 @@ mod tests {
                 live.reconcile(status(score, mixer, Some(failure)), 8)
                     .is_err()
             );
-            assert_eq!(live.sounding.request, 2);
+            assert_eq!(live.voices[&7].sounding.request, 2);
             assert_eq!(live.failure_cursor, 0);
         }
         assert!(live.reconcile(status(8, 1, None), 8).is_err());
@@ -811,8 +993,8 @@ mod tests {
             Some(Outcome::Ready)
         );
         assert_eq!(live.revision(), 2);
-        assert_eq!(live.sounding.request, 0);
-        assert_eq!(live.last_rollback.unwrap().request, 2);
+        assert_eq!(live.voices[&7].sounding.request, 0);
+        assert_eq!(live.voices[&7].last_rollback.unwrap().request, 2);
         assert_eq!(live.failure_cursor, 1);
     }
 
@@ -914,7 +1096,7 @@ mod tests {
         assert!(live.confirm_unchanged(&c, score).is_err());
         assert!(!live.confirm_unchanged(&b, score).unwrap());
         let startup = std::mem::replace(
-            &mut live.sounding,
+            &mut live.voices.get_mut(&plan.target()).unwrap().sounding,
             Version {
                 source: b.source().into(),
                 request: 2,
@@ -922,7 +1104,7 @@ mod tests {
         );
         assert!(live.confirm_unchanged(&b, score).unwrap());
         // A delayed initialization rollback cannot release the revision.
-        live.sounding = startup;
+        live.voices.get_mut(&plan.target()).unwrap().sounding = startup;
         assert!(live.confirm_unchanged(&comment, score).is_err());
         assert!(!live.confirm_unchanged(&b, score).unwrap());
     }
@@ -962,14 +1144,14 @@ mod tests {
         let a = edit(doc, ", p4  ");
         assert!(!live.confirm_unchanged(&b, plan.score()).unwrap());
         let startup = std::mem::replace(
-            &mut live.sounding,
+            &mut live.voices.get_mut(&plan.target()).unwrap().sounding,
             super::Version {
                 source: b.source().into(),
                 request: 1,
             },
         );
         assert!(live.confirm_unchanged(&b, plan.score()).unwrap());
-        live.sounding = startup;
+        live.voices.get_mut(&plan.target()).unwrap().sounding = startup;
         assert!(live.confirm_unchanged(&c, plan.score()).is_err());
         assert!(live.confirm_unchanged(&a, plan.score()).is_err());
         assert!(!live.confirm_unchanged(&b, plan.score()).unwrap());
