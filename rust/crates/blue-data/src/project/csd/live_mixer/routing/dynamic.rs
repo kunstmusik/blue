@@ -949,7 +949,11 @@ impl LiveMixerRoutingStartup {
                             if fx.enabled == self.strips.startup_rack.processors[0].enabled
                     )
             } else {
-                !super::super::shared_layout(mixer, self.required_sends.as_deref())
+                !super::super::shared_layout(
+                    mixer,
+                    self.required_sends.as_deref(),
+                    self.saved_level.as_ref().map(|c| c.parameter_id.as_str()),
+                )
             }
         {
             return false;

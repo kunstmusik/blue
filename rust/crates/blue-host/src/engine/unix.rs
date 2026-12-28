@@ -1208,6 +1208,13 @@ impl<'a> Peer<'a> {
             )
         );
         let clips = matches!(preparation, Some(Preparation::Clips { .. }));
+        if matches!(&preparation, Some(Preparation::Clips { score, .. }) if score.saved_subchannel_level().is_some())
+            && !has("runtime-score-shared-launcher-automation-v1")
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks Clip-driven Subchannel automation",
+            ));
+        }
         let stock = matches!(preparation, Some(Preparation::Stock(_)));
         let track_media = matches!(preparation, Some(Preparation::TrackMedia(_)));
         let live_mixer = matches!(preparation, Some(Preparation::LiveMixer(_)));

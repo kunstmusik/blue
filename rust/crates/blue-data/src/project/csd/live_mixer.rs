@@ -45,6 +45,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 #[derive(Clone, Debug)]
 pub(super) struct Layout {
     pub(super) requires_send_automation: bool,
+    saved_level: Option<Arc<crate::project::EngineControl>>,
     pub(super) launcher: Option<std::sync::Arc<()>>,
     pub(super) uses_score_duration: bool,
     output_channels: u32,
@@ -67,6 +68,7 @@ impl Layout {
         Self {
             launcher: None,
             requires_send_automation: false,
+            saved_level: None,
             uses_score_duration: false,
             output_channels,
             site_count,
@@ -801,7 +803,7 @@ pub(super) fn shared_delay_layout(mixer: &Mixer) -> bool {
 // Every manual Send has its own token in stored strip and Pre/Post
 // order, independent of the order in which its owning strip runs.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
-    shared_layout(mixer, None)
+    shared_layout(mixer, None, None)
 }
 
 fn shared_strip_capacity(mixer: &Mixer) -> bool {
@@ -809,15 +811,20 @@ fn shared_strip_capacity(mixer: &Mixer) -> bool {
     !mixer.sources.is_empty() && mixer.sources.len() + mixer.subs.len() < MAX_SITES / 2
 }
 
-fn shared_layout(mixer: &Mixer, attached: Option<&[String]>) -> bool {
+fn shared_layout(mixer: &Mixer, attached: Option<&[String]>, saved_level: Option<&str>) -> bool {
     if !shared_strip_capacity(mixer)
         || !mixer.enabled
         || mixer.panning
         || mixer.master.output != "Master"
         || mixer.master.chains.iter().any(|chain| !chain.is_empty())
-        || mixer
-            .channels()
-            .any(|(_, channel)| channel.automation.iter().any(|lane| lane.enabled))
+        || mixer.channels().any(|(slot, channel)| {
+            channel.automation.iter().enumerate().any(|(index, lane)| {
+                lane.enabled
+                    && !(slot == MixerChannelSlot::Submix(0)
+                        && index == crate::project::mixer::LEVEL_INDEX
+                        && saved_level == Some(channel.ids[index].as_str()))
+            })
+        })
     {
         return false;
     }

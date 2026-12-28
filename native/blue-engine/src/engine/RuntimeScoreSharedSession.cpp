@@ -2140,7 +2140,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   if (startOrchestra && !faulted_) beginOrchestraClock(now);
   // The previous cursors keep collected events alive across a wrap or One-shot end.
   state.tracks = std::move(tracks);
-  if (state.score && transport_.state() != State::Stopped) {
+  if (!active->launcherAutomation && state.score && transport_.state() != State::Stopped) {
     active->automation->processAtProjectBeat(transport_.positionBeat());
   }
   if (transport_.state() == State::Completed && state.playingAudition != kNoAudition) {
@@ -2165,6 +2165,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     }
     ++state.version;
   }
+  // Managed input can sound before launch and after Park. Evaluate the
+  // opted-in lane at the final Mixer beat of this boundary, just like Sends.
+  if (active && active->launcherAutomation)
+    active->automation->processAtProjectBeat(mixerAutomationBeat());
   return faulted_ ? Boundary::Failed : Boundary::Continue;
 }
 

@@ -1671,6 +1671,14 @@ impl EngineSession {
                 .collect(),
             &cancelled,
         )?;
+        if let Some(level) = prepared.score().saved_subchannel_level() {
+            // This binding belongs to the shared Score revision, not the
+            // independent host automation store. Exclude it from every
+            // ordinary write, install, and delete path for this session.
+            if !session.writable_controls.remove(&level.channel) {
+                return Err(EngineError::Protocol("Missing compiled Subchannel control"));
+            }
+        }
         session.automated_launch = Some(binding);
         Ok(session)
     }
@@ -2143,6 +2151,13 @@ impl EngineSession {
 
     /// Report whether this engine session negotiated `runtime-score-shared-audition-v1`.
     pub fn supports_shared_audition(&self) -> Result<bool, EngineError> {
+        if self
+            .automated_launch
+            .as_ref()
+            .is_some_and(|pass| pass.has_saved_level())
+        {
+            return Ok(false);
+        }
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self
             .commands
@@ -2159,6 +2174,15 @@ impl EngineSession {
         &mut self,
         score: &blue_data::project::ScheduledScore,
     ) -> Result<u64, EngineError> {
+        if self
+            .automated_launch
+            .as_ref()
+            .is_some_and(|pass| pass.has_saved_level())
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "Shared audition cannot take over an automated Subchannel level",
+            ));
+        }
         self.latest_clip_poll = None;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self

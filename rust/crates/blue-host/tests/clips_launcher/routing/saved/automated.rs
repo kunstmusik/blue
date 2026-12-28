@@ -318,6 +318,45 @@ fn a_sounding_loop_accepts_only_its_own_refresh_before_and_after_release() {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block() {
+    paired_clock(false);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn compiled_subchannel_and_two_sends_share_the_clock_through_refresh() {
+    paired_clock(true);
+}
+
+fn parked_note(session: &mut EngineSession) -> u64 {
+    use blue_host::engine::{ManagedInputDisposition, ManagedInputField::Number, ManagedInputNote};
+    let token = session
+        .submit_managed_input(
+            1,
+            vec![ManagedInputNote {
+                instrument: Number(1.06),
+                onset_seconds: 0.,
+                duration_seconds: 0.12,
+                pfields: vec![Number(220.), Number(0.12)],
+            }],
+        )
+        .unwrap()[0];
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut start = None;
+    loop {
+        for receipt in session.managed_input_receipts().unwrap() {
+            assert_eq!(receipt.token, token);
+            match receipt.disposition {
+                ManagedInputDisposition::Started => start = receipt.frame,
+                ManagedInputDisposition::Finished => return start.unwrap(),
+                other => panic!("unexpected parked note receipt: {other:?}"),
+            }
+        }
+        assert!(Instant::now() < deadline, "parked note did not finish");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn paired_clock(with_level: bool) {
     use blue_host::engine::Curve;
     let mut doc = automated_document();
     add_path(&mut doc, MixerTap::Pre);
@@ -337,6 +376,11 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
         .find(|l| !l.track)
         .unwrap()
         .id;
+    let sub = doc.mixer_snapshot().channels[1].id.clone();
+    let level_id = doc
+        .mixer_control_parameter_id(&sub, None)
+        .unwrap()
+        .to_owned();
     let mut edit = |change| {
         let patch = doc.automation_patch(layer.clone(), change);
         doc.submit(ProjectOperation::Automation(patch))
@@ -364,6 +408,29 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
             value,
         });
     }
+    if with_level {
+        edit(AutomationEdit::Assign {
+            owner: sub.clone(),
+            id: level_id.clone(),
+            enable: true,
+        });
+        edit(AutomationEdit::MovePoint {
+            owner: sub.clone(),
+            id: level_id.clone(),
+            index: 0,
+            time: 0.,
+            value: -3.,
+        });
+        for (index, time, value) in [(1, 1., -3.), (2, 2., -12.)] {
+            edit(AutomationEdit::InsertPoint {
+                owner: sub.clone(),
+                id: level_id.clone(),
+                index,
+                time,
+                value,
+            });
+        }
+    }
     let doc = reopen(&doc);
     let prepared = doc
         .prepare_automated_launcher(false, Default::default())
@@ -373,6 +440,19 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
     let mut session =
         EngineSession::prepare_automated_launcher(root.config(path), &prepared, 1, Some((0., 6.)))
             .unwrap();
+    let level = prepared.score().saved_subchannel_level();
+    assert_eq!(level.is_some(), with_level);
+    if let Some(c) = level {
+        assert_eq!(c.value, -6.);
+        assert_eq!(c.parameter_id, level_id);
+        assert!(
+            session
+                .write_controls(vec![(c.channel.clone(), 0.)])
+                .is_err()
+        );
+        assert!(session.delete_automation(c.channel.clone()).is_err());
+        assert!(!session.supports_shared_audition().unwrap());
+    }
     let controls = session.confirmed_dynamic_routes().unwrap();
     let [first, second] = &*controls else {
         panic!("expected two Send receipts")
@@ -402,10 +482,36 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
         assert_eq!(played.receipt.crossing.unwrap().beat, 0.);
         (frame(&played), played.receipt.run_token)
     };
+    let before_launch = with_level.then(|| parked_note(&mut session));
     let (start, run) = launch(&mut session);
-    state_after(&mut session, start + 4800);
+    // Both launches must cross beat two with no Score participant.
+    let solo_frames = if with_level { 30_000 } else { 4800 };
+    assert!(!state_after(&mut session, start + solo_frames).score_participating);
     let join = session.play_shared_score().unwrap();
     assert_eq!(applied(&mut session, join).receipt.run_token, run);
+    if with_level {
+        // Replacing an unused Clip must carry the same compiled writer.
+        let mut next = prepared.score().clone();
+        next.compiled_graph = None;
+        next.clips
+            .iter_mut()
+            .find(|clip| clip.clip_id == "high")
+            .unwrap()
+            .events[0]
+            .pfields[3] = 880.;
+        let other = doc
+            .prepare_automated_launcher(false, Default::default())
+            .unwrap();
+        let mut stale = next.clone();
+        stale.startup = other.score().startup.clone();
+        assert!(matches!(
+            session.publish_clips_revision(stale, Some((0., 6.))),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        session
+            .publish_clips_revision(next, Some((0., 6.)))
+            .unwrap();
+    }
     let seek = session.seek_shared_score(4.).unwrap();
     let sought = frame(&applied(&mut session, seek));
     let wrap = sought + 24_000;
@@ -435,9 +541,10 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
     let park = session.park_shared_score(run).unwrap();
     let quiet = frame(&applied(&mut session, park));
     state_after(&mut session, quiet + 4800);
+    let after_park = with_level.then(|| parked_note(&mut session));
     let (again, new_run) = launch(&mut session);
     assert_ne!(new_run, run);
-    state_after(&mut session, again + 4800);
+    assert!(!state_after(&mut session, again + solo_frames).score_participating);
     session.stop().unwrap();
 
     let bytes = fs::read(root.0.join(path)).unwrap();
@@ -446,7 +553,14 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
     assert!(tail.is_empty());
     let db = |value: f64| 10_f64.powf(value / 20.);
     let measure = |origin: u64, at: u64, pre: f64, post: f64| {
-        let level = 0.12 * db(-6.) * (db(-3.) + db(-6.) * (pre + db(-3.) * post));
+        let room = if !with_level {
+            -6.
+        } else if at == start || at == again || at == wrap + 2 * BLOCK {
+            -3.
+        } else {
+            -12.
+        };
+        let level = 0.12 * db(-6.) * (db(-3.) + db(room) * (pre + db(-3.) * post));
         for i in at..at + 2400 {
             let phase = std::f64::consts::TAU * 220. * (i - origin) as f64 / f64::from(RATE);
             for (lane, scale) in pcm[i as usize].as_chunks::<8>().0.iter().zip([1., 0.5]) {
@@ -459,6 +573,28 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
             }
         }
     };
+    if let (Some(first), Some(last)) = (before_launch, after_park) {
+        // Eleven periods of the isolated input voice. Input receipts locate
+        // the block but do not assert oscillator phase.
+        for (onset, room, pre, post) in [(first, -3., 0.5, 0.125), (last, -12., 0.25, 0.75)] {
+            let level = 0.12 * db(-6.) * (db(-3.) + db(room) * (pre + db(-3.) * post));
+            let from = (onset + 2 * BLOCK) as usize;
+            for (lane, scale) in [(0, 1.), (8, 0.5)] {
+                let energy = pcm[from..from + 2400]
+                    .iter()
+                    .map(|frame| {
+                        f64::from_le_bytes(frame[lane..lane + 8].try_into().unwrap()).powi(2)
+                    })
+                    .sum::<f64>();
+                let amplitude = (energy / 1200.).sqrt();
+                assert!(
+                    (amplitude - level * scale).abs() < 1e-5,
+                    "parked input at {onset}, lane {lane}: {amplitude} vs {}",
+                    level * scale
+                );
+            }
+        }
+    }
     measure(start, start, 0.5, 0.125);
     measure(start, sought + 2 * BLOCK, 0.25, 0.75);
     measure(start, wrap + 2 * BLOCK, 0.5, 0.125);
@@ -475,4 +611,8 @@ fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block
                 .all(|lane| f64::from_le_bytes(*lane).abs() < 1e-6))
     );
     measure(again, again, 0.5, 0.125);
+    if with_level {
+        measure(start, start + 26_000, 0.25, 0.75);
+        measure(again, again + 26_000, 0.25, 0.75);
+    }
 }

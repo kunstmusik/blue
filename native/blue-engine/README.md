@@ -634,6 +634,14 @@ Repeating that command cannot restart playback. A retry reuses the result or
 returns an expired identity. A rejected launch preserves the current voices.
 Other Tracks keep their current source and clock.
 
+The optional `runtime-score-shared-launcher-automation-v1` feature permits
+candidate-body flag `0x80` on a shared Project publication with positioned
+Clips, one enabled automation lane and no fixed writes. Repeat the flag on
+each eligible refresh. The lane follows the Mixer beat during Clips and Score
+playback and while parked, including managed input before launch. Park holds
+the current project beat. Unmarked publications retain Score-only
+automation. Stock Score and audition stages cannot request this clock.
+
 The optional `runtime-score-shared-pending-fence-v1` capability protects
 a change against a pending reservation crossing after observation. With
 RESERVE flag `0x04`, append one little-endian u64 per change after all

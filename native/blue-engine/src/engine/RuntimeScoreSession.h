@@ -188,6 +188,7 @@ private:
     // with a late claim after the existing transport and binding checks.
     mutable std::optional<SharedTransactionHeader> projectTransaction;
     mutable size_t projectTransactionSlot = 0;
+    bool launcherAutomation = false;
 
     long double nextLaunchFrame(uint64_t now) const noexcept;
     size_t clipIndex(uint64_t id) const noexcept;

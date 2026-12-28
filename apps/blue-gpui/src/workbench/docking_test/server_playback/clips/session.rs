@@ -193,6 +193,16 @@ impl<'a> Witness<'a> {
     }
 
     fn measure(&mut self, cx: &mut VisualTestContext, label: &str, expected: [f64; 6]) {
+        self.measure_with_notice(cx, label, expected, false);
+    }
+
+    fn measure_with_notice(
+        &mut self,
+        cx: &mut VisualTestContext,
+        label: &str,
+        expected: [f64; 6],
+        deferred: bool,
+    ) {
         // Wait for new PCM, allowing the worker to deliver queued controls
         // and the fader and gate ramps to settle before the measured window.
         let start = fs::metadata(self.path).map_or(0, |m| m.len());
@@ -220,9 +230,10 @@ impl<'a> Witness<'a> {
                     "{label}"
                 );
             }
-            assert!(
-                !player.messages().contains("next Play")
-                    && !player.messages().contains("turn Project Audio off"),
+            assert_eq!(
+                player.messages().contains("next Play")
+                    || player.messages().contains("turn Project Audio off"),
+                deferred,
                 "{label}: {}",
                 player.messages()
             );

@@ -61,6 +61,7 @@ struct SharedRoutes {
     startup_strips: usize,
     startup_sends: Arc<HashMap<String, u16>>,
     attached: Vec<DynamicMixerTarget>,
+    saved_level: Option<Arc<EngineControl>>,
 }
 
 #[derive(Clone, Debug)]
@@ -234,7 +235,13 @@ impl EngineLiveState {
     /// Only strip controls retain ordinary writers after routing admission.
     /// A startup Send's compiled amount no longer controls its routed token.
     pub(in crate::project) fn has_compiled_strip_lane(&self, owner: &str, id: &str) -> bool {
-        !self.automation.live_only
+        (!self.automation.live_only
+            || self.automation.shared_routes.as_ref().is_some_and(|clock| {
+                clock
+                    .saved_level
+                    .as_ref()
+                    .is_some_and(|c| c.owner == owner && c.parameter_id == id)
+            }))
             && self.parameters.iter().any(|p| {
                 p.owner == owner
                     && p.id == id
@@ -285,12 +292,18 @@ impl EngineLiveState {
         binding: Arc<()>,
         startup_strips: usize,
         startup_sends: Arc<HashMap<String, u16>>,
+        saved_level: Option<Arc<EngineControl>>,
     ) {
+        if let Some(control) = &saved_level {
+            self.writable
+                .remove(&(control.owner.clone(), control.parameter_id.clone()));
+        }
         self.automation.shared_routes = Some(SharedRoutes {
             binding,
             startup_strips,
             startup_sends,
             attached: Vec::new(),
+            saved_level,
         });
     }
 
@@ -512,7 +525,13 @@ impl EngineLiveState {
                 .automation
                 .shared_routes
                 .as_ref()
-                .is_some_and(|clock| clock.startup_sends.contains_key(&current.owner))
+                .is_some_and(|clock| {
+                    clock.startup_sends.contains_key(&current.owner)
+                        || clock
+                            .saved_level
+                            .as_ref()
+                            .is_some_and(|c| c.parameter_id == current.id)
+                })
             {
                 return Err(LiveControlError::UnqualifiedAutomation);
             }
@@ -582,7 +601,7 @@ impl EngineLiveState {
 }
 
 impl EngineAutomation {
-    pub(in crate::project::engine_plan) fn project_beats(
+    pub(in crate::project) fn project_beats(
         current: &AutomationParameter,
     ) -> Result<Self, LiveControlError> {
         // The native shared writer evaluates the project beat, even while

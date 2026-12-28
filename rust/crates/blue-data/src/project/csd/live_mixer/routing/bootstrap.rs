@@ -2,7 +2,8 @@
 //! curve at its confirmed site.
 use super::*;
 use crate::project::{
-    ClipHost, EngineAutomation, PreparedClipScore, RenderCsdResult, csd::clip_requirements,
+    ClipHost, EngineAutomation, EngineControl, PreparedClipScore, RenderCsdResult,
+    csd::clip_requirements,
 };
 
 #[derive(Clone, Debug)]
@@ -67,16 +68,34 @@ impl RenderCsdResult {
 
 /// Identity of a single prepared performer, independent of clip revisions.
 #[derive(Clone, Debug)]
-pub struct AutomatedLauncherBinding(Arc<()>);
+pub struct AutomatedLauncherBinding(Arc<()>, Option<Arc<EngineControl>>);
+
+impl AutomatedLauncherBinding {
+    pub fn has_saved_level(&self) -> bool {
+        self.1.is_some()
+    }
+}
 
 impl PartialEq for AutomatedLauncherBinding {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+            && match (&self.1, &other.1) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 impl Eq for AutomatedLauncherBinding {}
 
 impl PreparedClipScore {
+    /// Immutable project-beat writer. Every shared refresh carries the
+    /// same sealed definition, including after shedding the refresh graph.
+    pub fn saved_subchannel_level(&self) -> Option<&EngineControl> {
+        self.automated_launch()?;
+        self.startup.live_mixer.as_ref()?.saved_level.as_deref()
+    }
+
     /// Incremental updates may drop the refresh graph, but cannot exchange
     /// the startup or a retained graph with a different compilation.
     pub fn automated_launch(&self) -> Option<AutomatedLauncherBinding> {
@@ -93,7 +112,10 @@ impl PreparedClipScore {
         {
             return None;
         }
-        Some(AutomatedLauncherBinding(tag.clone()))
+        Some(AutomatedLauncherBinding(
+            tag.clone(),
+            layout.saved_level.clone(),
+        ))
     }
 
     pub fn requires_send_automation(&self) -> bool {
@@ -107,6 +129,11 @@ impl PreparedClipScore {
 }
 
 impl EnginePlan {
+    /// Independent of the manual seed catalog and dynamic Send handles.
+    pub fn saved_subchannel_level(&self) -> Option<&EngineControl> {
+        self.playback.live_mixer.as_ref()?.saved_level.as_deref()
+    }
+
     pub fn requires_send_automation(&self) -> bool {
         self.playback.requires_send_automation()
             || self
@@ -164,7 +191,12 @@ impl ProjectDocument {
             return Err(unsupported());
         }
         let snapshot = self.automation_snapshot();
-        if snapshot.parameters.iter().filter(|p| p.enabled).count() != sends.len() {
+        let sub = &project.mixer.subs[0];
+        let level = sub.automation[LEVEL_INDEX].enabled;
+        if (level && sends.len() != 2)
+            || snapshot.parameters.iter().filter(|p| p.enabled).count()
+                != sends.len() + usize::from(level)
+        {
             return Err(unsupported());
         }
         let mut lanes = HashMap::new();
@@ -195,6 +227,7 @@ impl ProjectDocument {
         // and the stored manual value. No project edits or serialized copies.
         let mut manual = self.clone();
         let data = manual.current.as_mut().ok_or_else(unsupported)?;
+        data.mixer.subs[0].automation[LEVEL_INDEX].enabled = false;
         for entry in data
             .mixer
             .sources
@@ -214,6 +247,66 @@ impl ProjectDocument {
             return Err(unsupported());
         }
         let mut routing = manual.prepare_shared_mixer_routing(&score, &plan)?;
+        if level {
+            // The routed Subchannel retains its stock compiled fader.
+            // Validate the sole assignment and bind only its exact channel.
+            let id = &sub.ids[LEVEL_INDEX];
+            let owner = self.mixer_channel_id(
+                self.identities
+                    .mixer_channel_key(MixerChannelSlot::Submix(0)),
+            );
+            let mut params = snapshot.parameters.iter().filter(|p| &p.id == id);
+            let lane = params.next().ok_or_else(unsupported)?;
+            let mut assignments = snapshot.layers.iter().flat_map(|layer| {
+                layer
+                    .ids
+                    .iter()
+                    .filter(|key| *key == id)
+                    .map(move |_| layer)
+            });
+            if id.is_empty()
+                || params.next().is_some()
+                || lane.owner != owner
+                || !lane.enabled
+                || !lane.live
+                || !lane.eligible
+                || lane.resolution != "-1"
+                || lane.manual != Some(sub.values[LEVEL_INDEX])
+                || (lane.min, lane.max) != (-96., 12.)
+                || lane.points.len() > 65536
+                || lane.points.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+                || project.other_automation_reference(id)
+                || !assignments.next().is_some_and(|layer| layer.accepts(lane))
+                || assignments.next().is_some()
+            {
+                return Err(unsupported());
+            }
+            let mut matches = plan.controls.iter().filter(|c| &c.parameter_id == id);
+            let mut control = matches.next().ok_or_else(unsupported)?.clone();
+            if matches.next().is_some()
+                || control.owner != owner
+                || control.resolution != lane.resolution
+                || (control.min, control.max) != (lane.min, lane.max)
+                || control.manual_locked
+                || control.value != sub.values[LEVEL_INDEX]
+                || control.automation.is_some()
+                || control.channel.is_empty()
+                || control.channel.len() > 63
+                || control.channel.contains('\0')
+                || plan
+                    .controls
+                    .iter()
+                    .filter(|c| c.channel == control.channel)
+                    .count()
+                    != 1
+            {
+                return Err(unsupported());
+            }
+            control.manual_locked = true;
+            control.automation =
+                Some(EngineAutomation::project_beats(lane).map_err(|_| unsupported())?);
+            routing.saved_level = Some(Arc::new(control));
+        }
         let catalog = plan
             .shared_mixer
             .as_mut()
@@ -228,11 +321,9 @@ impl ProjectDocument {
             .ok_or_else(unsupported)?
             .automated_launch = score.automated_launch.clone();
         for startup in [&mut score.startup, &mut plan.playback] {
-            startup
-                .live_mixer
-                .as_mut()
-                .ok_or_else(unsupported)?
-                .requires_send_automation = true;
+            let layout = startup.live_mixer.as_mut().ok_or_else(unsupported)?;
+            layout.requires_send_automation = true;
+            layout.saved_level = routing.saved_level.clone();
         }
         routing.required_sends = Some(sends.iter().map(|s| s.id.clone()).collect());
         if !routing.matches_shared_plan(&score, &plan)

@@ -243,8 +243,7 @@ fn nested_automation_cannot_borrow_the_source_launch_profile() {
     }
 }
 
-#[test]
-fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
+fn paired_document() -> ProjectDocument {
     let mut doc = reopened(MixerTap::Post);
     let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();
     mix(
@@ -272,6 +271,12 @@ fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
             },
         );
     }
+    doc
+}
+
+#[test]
+fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
+    let doc = paired_document();
     let saved = doc.project().unwrap().checked_save_xml().unwrap();
     let mut doc = load(&saved);
     let launch = doc
@@ -329,4 +334,96 @@ fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
         launch.score().automated_launch(),
         restored.score().automated_launch()
     );
+}
+
+#[test]
+fn compiled_subchannel_curve_is_sealed_separately_from_both_send_owners() {
+    let mut doc = paired_document();
+    let owner = doc.mixer_snapshot().channels[1].id.clone();
+    let id = doc
+        .mixer_control_parameter_id(&owner, None)
+        .unwrap()
+        .to_owned();
+    edit(
+        &mut doc,
+        AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    edit(
+        &mut doc,
+        AutomationEdit::MovePoint {
+            owner: owner.clone(),
+            id: id.clone(),
+            index: 0,
+            time: 0.,
+            value: -3.,
+        },
+    );
+    edit(
+        &mut doc,
+        AutomationEdit::InsertPoint {
+            owner,
+            id: id.clone(),
+            index: 1,
+            time: 4.,
+            value: -12.,
+        },
+    );
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    let mut doc = load(&saved);
+    let launch = doc
+        .prepare_automated_launcher(true, Default::default())
+        .unwrap();
+    assert!(launch.matches(&doc));
+    assert_eq!(saved, doc.project().unwrap().checked_save_xml().unwrap());
+    assert_eq!(launch.curves().len(), 2);
+    let c = launch.score().saved_subchannel_level().unwrap();
+    assert_eq!(Some(c), launch.plan().saved_subchannel_level());
+    assert_eq!(c.parameter_id, id);
+    assert!(c.manual_locked);
+    assert_eq!(
+        c.automation.as_ref().unwrap().points,
+        [(0., -3.), (4., -12.)]
+    );
+    let missing = saved.replace(&format!("<parameterId>{id}</parameterId>"), "");
+    assert_ne!(missing, saved);
+    assert!(
+        load(&missing)
+            .prepare_automated_launcher(false, Default::default())
+            .is_err()
+    );
+    let mut refresh = launch.score().clone();
+    refresh.compiled_graph = None;
+    assert_eq!(refresh.saved_subchannel_level(), Some(c));
+    let foreign = doc
+        .prepare_automated_launcher(true, Default::default())
+        .unwrap();
+    refresh.startup = foreign.score().startup.clone();
+    assert!(refresh.saved_subchannel_level().is_none());
+    assert!(refresh.automated_launch().is_none());
+    let release = edit(
+        &mut doc,
+        AutomationEdit::Remove {
+            owner: c.owner.clone(),
+            id: id.clone(),
+        },
+    );
+    let after = launch
+        .routing()
+        .installed_controls(launch.plan(), &doc)
+        .unwrap();
+    assert!(launch.state().automation_updates_to(&after).is_err());
+    assert!(after.manual_preview(&c.owner, &id, -4.).is_err());
+    let next = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    assert!(next.score().saved_subchannel_level().is_none());
+    doc.replay(&release.inverse).unwrap();
+    let restored = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    assert_eq!(restored.score().saved_subchannel_level(), Some(c));
 }

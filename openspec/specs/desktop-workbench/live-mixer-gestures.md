@@ -312,6 +312,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Pre and Post Send automation](../csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) follows the parked, sought and wrapped clock. A mixed manual and automated pair at startup remains outside this path.
 
+[One saved level with two Sends](../host-execution/evidence.md#phase-319b-bind-saved-subchannel-level-to-the-shared-clock) uses a negotiated clock for the compiled lane. The dynamic controls keep their separate bindings. Unsupported or unmarked clients keep their previous behavior.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

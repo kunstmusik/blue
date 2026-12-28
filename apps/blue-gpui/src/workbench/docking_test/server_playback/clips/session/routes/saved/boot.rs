@@ -377,9 +377,7 @@ fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestA
             )
         })
     };
-    // Both Sends share the same Subchannel. Only Post crosses the source fader.
-    let db = |level: f64| 10_f64.powf(level / 20.);
-    let gain = |pre: f64, post: f64| db(-6.) * (db(-3.) + db(-6.) * (pre + db(-3.) * post));
+    let gain = |pre, post| paired_gain(pre, post, -6.);
     let mix = |pre, post| {
         let level = 0.12 * gain(pre, post);
         [level, level, 0., 0., 0., 0.]
@@ -388,21 +386,7 @@ fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestA
     check_attack_block(&pcm, gain(0.25, 0.875));
     let mut cursor = 0;
     check_attacks(&pcm, &mut cursor, 2, gain(0.25, 0.875));
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while cx.update(|_, cx| {
-        player
-            .read(cx)
-            .clips_status()
-            .unwrap()
-            .state
-            .as_ref()
-            .unwrap()
-            .beat
-    }) < 12.
-    {
-        assert!(Instant::now() < deadline, "waiting for the Post curve");
-        drive(cx);
-    }
+    wait_for_post_plateau(cx, &player);
     witness.measure(cx, "Post changes while Pre holds", mix(0.25, 0.125));
     for (index, expected) in [(0, mix(0.625, 0.125)), (1, mix(0.25, 0.375))] {
         let (owner, id, manual) = &targets[index];
@@ -431,4 +415,182 @@ fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestA
     check_attacks(&pcm, &mut cursor, 0, gain(0.25, 0.125));
     click_transport(cx, "blue-audio");
     witness.await_retirement(cx, &lease);
+}
+
+fn wait_for_post_plateau(cx: &mut VisualTestContext, player: &Entity<Player>) {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .beat
+    }) < 12.
+    {
+        assert!(Instant::now() < deadline, "waiting for the Post curve");
+        drive(cx);
+    }
+}
+
+// Both Sends share the same Subchannel. Only Post crosses the source fader.
+fn paired_gain(pre: f64, post: f64, subchannel: f64) -> f64 {
+    let db = |level: f64| 10_f64.powf(level / 20.);
+    db(-6.) * (db(-3.) + db(subchannel) * (pre + db(-3.) * post))
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn paired_sends_keep_the_compiled_subchannel_level_until_project_audio_restarts(
+    cx: &mut TestAppContext,
+) {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&saved_curve(), "level.blue", "fixture").ok);
+    crate::test_support::add_automated_pre_send(&mut doc);
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap()
+        .id;
+    let owner = doc.mixer_snapshot().channels[1].id.clone();
+    let id = doc
+        .mixer_control_parameter_id(&owner, None)
+        .unwrap()
+        .to_owned();
+    for edit in [
+        AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+        AutomationEdit::MovePoint {
+            owner: owner.clone(),
+            id: id.clone(),
+            index: 0,
+            time: 0.,
+            value: -3.,
+        },
+        AutomationEdit::InsertPoint {
+            owner: owner.clone(),
+            id: id.clone(),
+            index: 1,
+            time: 8.,
+            value: -3.,
+        },
+        AutomationEdit::InsertPoint {
+            owner,
+            id,
+            index: 2,
+            time: 12.,
+            value: -12.,
+        },
+    ] {
+        doc.submit(ProjectOperation::Automation(
+            doc.automation_patch(layer.clone(), edit),
+        ))
+        .unwrap()
+        .unwrap();
+    }
+    let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
+    let (shell, cx) = open_input(cx, input);
+    let (project, layer, owner, id) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("editable")
+        };
+        let doc = project.read(cx).history().unwrap().document();
+        let owner = doc.mixer_snapshot().channels[1].id.clone();
+        let id = doc
+            .mixer_control_parameter_id(&owner, None)
+            .unwrap()
+            .to_owned();
+        let layer = doc
+            .automation_snapshot()
+            .layers
+            .into_iter()
+            .find(|l| l.ids.contains(&id))
+            .unwrap();
+        let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target: owner.clone(),
+            level: 0.,
+        });
+        assert!(matches!(
+            doc.clone().submit(ProjectOperation::Mixer(patch)),
+            Err(blue_data::project::EditError::AutomatedMixerChannelLevel)
+        ));
+        (project.clone(), layer.id, owner, id)
+    });
+    let expected = |post, sub| {
+        let level = 0.12 * paired_gain(0.25, post, sub);
+        [level, level, 0., 0., 0., 0.]
+    };
+    let mut previous = None;
+    for (pass, level) in [-12., 0.].into_iter().enumerate() {
+        let pcm = dir.path().join(format!("paired-level-{pass}.pcm"));
+        let player = capture(&shell, cx, &pcm);
+        power_and_launch(&shell, &player, cx);
+        let mut witness = Witness::new(cx, &pcm, &player, true);
+        assert_ne!(previous.replace(witness.run), Some(witness.run));
+        let lease = cx.update(|_, cx| {
+            let status = player.read(cx).clips_status().unwrap();
+            assert!(!status.supports_shared_audition);
+            status.input.lease().unwrap()
+        });
+        let check_locked = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let doc = project.read(cx).history().unwrap().document();
+                assert!(
+                    player
+                        .read(cx)
+                        .preview(
+                            doc.document_id(),
+                            doc.revision(),
+                            vec![(owner.clone(), id.clone(), -9.)]
+                        )
+                        .is_none()
+                );
+            });
+        };
+        check_locked(cx);
+        witness.measure(cx, "saved Subchannel at launch", expected(0.875, -3.));
+        check_attack_block(&pcm, paired_gain(0.25, 0.875, -3.));
+        let mut cursor = 0;
+        check_attacks(&pcm, &mut cursor, 2, paired_gain(0.25, 0.875, -3.));
+        wait_for_post_plateau(cx, &player);
+        witness.measure(
+            cx,
+            "Post and Subchannel reach the saved points",
+            expected(0.125, level),
+        );
+        if pass == 0 {
+            refresh_held_clip(&shell, &player, cx);
+            apply(&shell, cx, |doc| {
+                ProjectOperation::Automation(doc.automation_patch(
+                    layer.clone(),
+                    AutomationEdit::MovePoint {
+                        owner: owner.clone(),
+                        id: id.clone(),
+                        index: 2,
+                        time: 12.,
+                        value: 0.,
+                    },
+                ))
+                .into()
+            });
+            witness.measure_with_notice(
+                cx,
+                "curve edit waits for restart",
+                expected(0.125, level),
+                true,
+            );
+            check_locked(cx);
+            assert!(cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
+        }
+        check_attacks(&pcm, &mut cursor, 0, paired_gain(0.25, 0.125, level));
+        click_transport(cx, "blue-audio");
+        witness.await_retirement(cx, &lease);
+    }
 }

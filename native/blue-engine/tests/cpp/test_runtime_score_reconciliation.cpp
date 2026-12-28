@@ -2233,6 +2233,45 @@ SharedTransactionStage audition(SharedHarness &run, uint64_t command, uint64_t i
   return stage;
 }
 
+void testSharedLauncherAutomationOptIn() {
+  using Result = SharedHarness::Result;
+  for (bool opted : {false, true}) {
+    double gain = -99;
+    SharedHarness run(32, 2, 32, false,
+                      [&](const std::string &name) { return name == "gain" ? &gain : nullptr; },
+                      [] { return uint64_t{1}; });
+    RuntimeScoreClip clip{9, 4, true, {event(10, 0, 2, 9)}};
+    clip.trackKey = 8;
+    auto score = SharedHarness::candidate({event(1, 0, 5, 1)}, {7}, {clip});
+    score.score.automations.push_back({"gain", AutomationCurve::LINEAR, {{0, 2}, {1, 10}, {1.5, 10}, {2.5, 26}}, true, "0"});
+    score.score.launcherAutomation = opted;
+    require(run.session.publishShared(std::move(score)).code == Result::READY, "Stage automated project");
+    std::string diagnostic;
+    require(run.session.bindInitialChannels(diagnostic), "Bind automated project control");
+    run.step();
+    require(gain == (opted ? 2. : -99.), "Only opted-in automation writes before the first launch");
+    auto start = run.command(1, SharedHarness::Kind::RESERVE);
+    start.prepared = true;
+    start.changes = {{8, {SharedHarness::Source::CLIP, 9}}};
+    require(run.session.controlShared(start).code == Result::RESERVED, "Queue Clip before Score");
+    run.before(50);
+    require(gain == (opted ? 10. : -99.), "Only opted-in automation advances with Clips alone");
+    require(run.session.controlShared(run.command(2, SharedHarness::Kind::JOIN_SCORE)).code == Result::READY,
+            "Join Score to Clips");
+    run.step();
+    require(gain == 10., "Both automation modes follow Score");
+    require(run.session.controlShared(run.command(3, SharedHarness::Kind::STOP)).code == Result::READY,
+            "Park on the rising segment");
+    run.step();
+    const double parked = run.session.mixerAutomationBeat();
+    require(parked > 1.5 && parked < 2.5, "Park retains a distinct Mixer beat");
+    const double expected = opted ? 10. + (parked - 1.5) * 16. : 10.;
+    require(gain == expected, "Only opted-in automation follows the Park boundary");
+    run.step();
+    require(gain == expected, "Parked gain holds the captured Mixer beat");
+  }
+}
+
 void testSharedAuditionTakeoverAndProjectRestore() {
   using Outcome = SharedTransactionOutcome;
   using Mode = SharedTransactionMode;
@@ -4543,6 +4582,7 @@ void testSharedScoreReaderEntryUsesHalfOpenRenderedFrames() {
 
 int main() {
   try {
+    testSharedLauncherAutomationOptIn();
     testSharedAuditionTakeoverAndProjectRestore();
     testSharedAuditionCancelStopAndPark();
     testSharedAuditionCapacityAndReceiptExpiry();

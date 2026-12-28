@@ -44,6 +44,7 @@ pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
     shared: bool,
     required_sends: Option<Vec<String>>,
+    saved_level: Option<Arc<crate::project::EngineControl>>,
     startup_source: super::StartupSource,
     dynamic: Option<Arc<dynamic::Startup>>,
     pub graph: LiveMixerRoutingGraph,
@@ -701,6 +702,7 @@ impl LiveMixerRoutingStartup {
                     self.binding.0.clone(),
                     self.strips.strip_keys.len(),
                     self.send_tokens.clone(),
+                    self.saved_level.clone(),
                 );
             }
             let publishable = candidate.is_ok() || retain;
@@ -1656,6 +1658,7 @@ impl ProjectDocument {
         let startup = LiveMixerRoutingStartup {
             shared,
             required_sends: None,
+            saved_level: None,
             dynamic: profile.map(Arc::new),
             startup_source: super::startup_source(
                 project,

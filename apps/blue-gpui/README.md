@@ -1405,8 +1405,11 @@ assignment to restore the stored value.
 
 You can also power on with one or two saved Sends already automated.
 Enable every Send and assign each its own line. Route them to the same
-empty Subchannel, with no other active automation. Both the Score and
-Clips need playable notes. This shared setup uses no audio bins or
+empty Subchannel. With two automated Sends, the Subchannel level can
+also have a line on engines supporting shared launcher automation. Edits
+to that level line take effect when you restart Project Audio. Shared
+audition is unavailable in that configuration. Keep other automation
+off. Both the Score and Clips need playable notes. This shared setup uses no audio bins or
 scripts. Blue installs both curves at the parked beat before it lets a
 Clip sound. You can release one line during playback. If you save with
 one manual and one automated Send, use ordinary Score playback when

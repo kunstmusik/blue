@@ -506,9 +506,29 @@ fn encode_clips(
         )?;
         prior = event.start_beat;
     }
-    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No automation.
+    // Candidate automation is evaluated in project beats. Only a sealed
+    // compiled strip can contribute here. Send writers have separate ports.
+    let saved_level = score.saved_subchannel_level();
+    if let Some(level) = saved_level {
+        if tracks.is_empty() {
+            return Err(invalid());
+        }
+        use crate::engine::protocol;
+        let lane = level.automation.as_ref().ok_or_else(invalid)?;
+        let curve = crate::engine::Curve::projected(lane, &level.resolution);
+        protocol::validate_curve(&level.channel, &curve).map_err(EngineError::InvalidInput)?;
+        if curve.points.len() > protocol::MAX_POINTS
+            || curve.points.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        {
+            return Err(invalid());
+        }
+        bytes.extend(protocol::automations(&[(&level.channel, &curve)]));
+    } else {
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+    }
     let has_grid = !score.grid.is_empty();
     let flags = u8::from(loop_range.is_some())
+        | if saved_level.is_some() { 128 } else { 0 }
         | if tracks.is_empty() { 0 } else { 16 | 64 }
         | if has_grid { 32 } else { 0 };
     if flags != 0 {

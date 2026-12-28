@@ -103,6 +103,7 @@ struct RuntimeScoreCandidate {
     std::optional<std::vector<RuntimeScoreClip>> clips;
     std::vector<ClipLaunchGridPoint> clipLaunchGrid;
     ClipLaunchMode clipLaunchMode = ClipLaunchMode::FromStart;
+    bool launcherAutomation = false;
 };
 
 enum class RuntimeScoreCommandKind : uint8_t { PLAY = 1, PAUSE, RESUME, SEEK, SET_LOOP, STOP };
