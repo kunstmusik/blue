@@ -480,6 +480,8 @@ Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-
 
 [Shared host ownership](specs/host-execution/evidence.md#phase-316g-withdraw-and-restore-a-shared-orchestra-assignment) checks removal and disable separately from number reuse. Held notes release naturally and a withdrawn loop skips its next attack.
 
+[Clip refresh followed by Apply](specs/csd-generation/evidence.md#phase-316i-apply-an-instrument-after-compatible-clip-edits) keeps the held note intact and measures the combined change on the next Scene launch.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

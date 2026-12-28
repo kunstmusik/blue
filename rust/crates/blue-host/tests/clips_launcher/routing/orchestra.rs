@@ -94,14 +94,24 @@ fn explicit_apply_preserves_a_held_clip_and_changes_the_next_attack() {
         initial.applied_wire_revision
     );
 
-    let mut refreshed = score.clone();
-    refreshed
-        .clips
-        .iter_mut()
-        .find(|c| c.clip_id == "high")
+    use blue_data::project::{ClipsEdit, ClipsSlot};
+    let update = doc.clips_patch(ClipsEdit::SetClipText {
+        slot: ClipsSlot {
+            scene_id: "loop".into(),
+            group_id: "launcher".into(),
+            track_id: "second".into(),
+        },
+        clip_id: "high".into(),
+        text: "i1 0 3.9 460 0.12".into(),
+    });
+    doc.submit(ProjectOperation::Clips(update))
         .unwrap()
-        .events[0]
-        .pfields[3] += 20.;
+        .unwrap();
+    // The live launcher composes the new bins onto the original session
+    // base. Its wire revision is independent of document history.
+    let (edited, _) = doc.prepare_clips(false, Default::default()).unwrap();
+    let mut refreshed = score.clone();
+    refreshed.clips = edited.clips;
     let wire = session.publish_clips_revision(refreshed, None).unwrap();
     assert!(wire > initial.applied_wire_revision);
 

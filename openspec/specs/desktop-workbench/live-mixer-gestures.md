@@ -298,6 +298,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316g withdrawal](../host-execution/evidence.md#phase-316g-withdraw-and-restore-a-shared-orchestra-assignment) measures continuity, natural note-off, a skipped repeat, another sounding instrument and restored attacks after Undo.
 
+[316i compatible event edits](../csd-generation/evidence.md#phase-316i-apply-an-instrument-after-compatible-clip-edits) exercises typed Clip history, waits for the native refresh and applies the selected source before launching the changed loop.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

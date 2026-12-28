@@ -1064,3 +1064,13 @@ The focused native tests include saved and reopened assignments 1 and 7 using st
 The focused compiler filters passed 201 cases on macOS. No new wire surface, XML representation, asset, dependency or grant. This is compiler evidence. Engine adoption is verified separately.
 
 The combined compiler and host checkout passed `pnpm rust:verify` with 1,033 XML, 652 CSD, 636 standalone and 38 host comparisons per target. The new shared revision protocol tests are native-only.
+
+## Phase 316i Apply an instrument after compatible Clip edits
+
+Milestone review found that comparing every event with its startup value blocked later Apply even after the running session accepted a new pitch. A previous host study mutated the prepared graph directly. It missed this interaction because the underlying document was unchanged.
+
+The replacement check now distinguishes the admitted schedule structure from eligible event content. It still checks document and assignment identity, public target sets, event field count and fractional precision, bin order, identities, lengths, modes and Track keys, Score events and clock. Applying source cannot publish a new schedule. A separate native model regression exercises typed Clip text edits, preparation, rejection on a lost field or changed target and Undo.
+
+The guarded host study now commits the 440 to 460 Hz loop edit through project history, refreshes against the admitted base and checks the later 660 Hz attack after Apply. The GPUI study changes the idle loop from 2,250 to 3,000 Hz, waits for the corresponding document and native wire revisions, uses the Orchestra Apply button to add 750 Hz and launches the edited Scene. The stereo samples match 3,750 Hz with the uninterrupted 1,560 Hz sibling. The original active Clip stayed at 2,250 Hz until that Scene launch. The study uses a typed Clip operation and programmatic body entry. It exercises the real Apply and Scene controls. This extends the Phase 316c test without changing the header or its visual reference.
+
+The focused model suite passed 204 tests, the guarded host group passed four, and the four desktop captures passed with the updated test. All used the macOS development environment and silent sink where applicable. Independent review confirmed both the guard and the stronger desktop test. No additional services, dependencies or assets.

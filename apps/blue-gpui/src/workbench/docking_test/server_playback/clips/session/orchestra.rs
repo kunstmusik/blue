@@ -39,13 +39,14 @@ fn check_mix(cx: &mut VisualTestContext, witness: &Witness<'_>, first: f64) {
 #[gpui::test]
 #[ignore = "requires Blue Engine shared Orchestra and paced null PCM"]
 fn clip_first_apply_keeps_the_held_voice_and_changes_the_next_attack(cx: &mut TestAppContext) {
-    // The second scene attacks the same pitch on First, leaving Second held.
+    // Refresh the idle loop, then Apply a body. Both edits should be audible
+    // together on the next scene launch, leaving Second held.
     let xml = dry_score_and_clips()
         .replace("60 220 0.12", "60 2250 0.12")
         .replace("60 880 0.12", "60 1560 0.12")
         .replace(
             r#"trackId="second" mode="oneShot""#,
-            r#"trackId="first" mode="oneShot""#,
+            r#"trackId="first" mode="loop""#,
         )
         .replace(
             "<subjectiveDuration>1</subjectiveDuration>",
@@ -61,6 +62,53 @@ fn clip_first_apply_keeps_the_held_voice_and_changes_the_next_attack(cx: &mut Te
     click_transport(cx, "clips-launch-scene-0");
     settle(&player, cx, 2);
     let witness = Witness::new(cx, &pcm, &player, false);
+    check_mix(cx, &witness, 2250.);
+
+    use blue_data::project::{ClipsEdit, ClipsSlot};
+    let wire = cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .applied_wire_revision
+    });
+    apply(&shell, cx, |doc| {
+        ProjectOperation::Clips(doc.clips_patch(ClipsEdit::SetClipText {
+            slot: ClipsSlot {
+                scene_id: "hit".into(),
+                group_id: "launcher".into(),
+                track_id: "first".into(),
+            },
+            clip_id: "short".into(),
+            text: "i1 0 60 3000 0.12".into(),
+        }))
+        .into()
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        drive(cx);
+        if cx.update(|_, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("editable")
+            };
+            let revision = project.read(cx).history().unwrap().document().revision();
+            let p = player.read(cx);
+            let s = p.clips_status().unwrap();
+            assert!(
+                p.active() && !p.failed && !s.clips_waiting && Instant::now() < deadline,
+                "refresh {:?}: {}",
+                s.clip_notice,
+                p.messages()
+            );
+            s.clip_refresh_revision == revision
+                && s.state.as_ref().unwrap().applied_wire_revision > wire
+        }) {
+            break;
+        }
+    }
     check_mix(cx, &witness, 2250.);
 
     cx.dispatch_action(crate::ShowOrchestra);
@@ -144,7 +192,7 @@ fn clip_first_apply_keeps_the_held_voice_and_changes_the_next_attack(cx: &mut Te
             "waiting for the next Clip attack"
         );
     }
-    check_mix(cx, &witness, 3000.);
+    check_mix(cx, &witness, 3750.);
     stop(&shell, &player, cx);
 }
 

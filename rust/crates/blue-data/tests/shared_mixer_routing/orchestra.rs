@@ -600,3 +600,51 @@ fn a_promoted_legacy_link_must_still_identify_only_the_assignment() {
         assert!(voice.prepare_replacement(&doc).is_ok());
     }
 }
+
+#[test]
+fn applying_after_a_clip_edit_checks_the_new_notes_without_publishing_a_graph() {
+    use blue_data::project::{ClipsEdit, ClipsSlot};
+
+    let mut doc = load(&super::multi::reversed());
+    let (score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+    let bank = doc
+        .prepare_shared_orchestra_bank(&score, &engine, &routing)
+        .unwrap();
+    let high = bank.voice(7).unwrap();
+    let edit_clip = |doc: &mut ProjectDocument, text: &str| {
+        let patch = doc.clips_patch(ClipsEdit::SetClipText {
+            slot: ClipsSlot {
+                scene_id: "loop".into(),
+                group_id: "launcher".into(),
+                track_id: "second".into(),
+            },
+            clip_id: "high".into(),
+            text: text.into(),
+        });
+        doc.submit(ProjectOperation::Clips(patch)).unwrap().unwrap()
+    };
+    edit_clip(&mut doc, "i7 0 3.9 460 0.12");
+    edit_high(&mut doc, &high.authored_body().replace("p4", "p4 + 25"));
+    let candidate = high.prepare_replacement(&doc).unwrap();
+    high.check_replacement(&candidate).unwrap();
+    assert!(candidate.source().contains("p4 + 25"));
+    assert_eq!(candidate.startup_csd(), bank.startup_csd());
+    assert_eq!(candidate.history_state(), doc.history_state());
+    let (edited, fresh) = doc.prepare_clips(false, Default::default()).unwrap();
+    let graph = doc.prepare_shared_mixer_routing(&edited, &fresh).unwrap();
+    assert!(!bank.matches_shared_plan(&edited, &fresh, &graph));
+    assert!(bank.matches_shared_plan(&score, &engine, &routing));
+
+    // A refreshed bin cannot lose a required field or switch assignments.
+    for text in ["i7 0 3.9 460", "i1 0 3.9 460 0.12"] {
+        let edit = edit_clip(&mut doc, text);
+        assert!(high.prepare_replacement(&doc).is_err());
+        assert!(bank.voice(1).unwrap().prepare_replacement(&doc).is_err());
+        doc.replay(&edit.inverse).unwrap();
+        assert_eq!(
+            high.prepare_replacement(&doc).unwrap().source(),
+            candidate.source()
+        );
+    }
+}

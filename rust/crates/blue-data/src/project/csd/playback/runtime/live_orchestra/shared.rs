@@ -414,7 +414,8 @@ impl SharedLiveOrchestraPlan {
         let (next, _) = snapshot.prepare_clips(metering, Default::default())?;
         let text = &next.startup.csd_text;
         let block = voice_block(text, voice.target)?;
-        if !same_schedule(&admitted.score, &next)
+        if !same_schedule_shape(&admitted.score, &next)
+            || !self.bank.accepts_events(&next)
             || !equal_outside(
                 &admitted.score.startup.csd_text,
                 &voice.declaration,
@@ -510,11 +511,26 @@ fn qualify(assignment: &Assignment) -> Result<(u32, usize), CompileError> {
     Ok((target, fields))
 }
 
-fn same_schedule(a: &PreparedClipScore, b: &PreparedClipScore) -> bool {
+// Clip refresh owns its event publication. Apply only borrows a recompiled
+// projection to isolate the voice, so refreshed notes need not equal startup.
+// Keep the Score and the assignment, Track and bin contracts fixed.
+fn same_schedule_shape(a: &PreparedClipScore, b: &PreparedClipScore) -> bool {
+    let (Some(original), Some(next)) = (&a.compiled_graph, &b.compiled_graph) else {
+        return false;
+    };
     a.document == b.document
+        && original.tracks == next.tracks
+        && original.clip_used_targets == next.clip_used_targets
         && a.tempo == b.tempo
         && a.tracks == b.tracks
-        && a.clips == b.clips
+        && a.clips.len() == b.clips.len()
+        && a.clips.iter().zip(&b.clips).all(|(left, right)| {
+            left.clip_id == right.clip_id
+                && left.instance_id == right.instance_id
+                && left.track_key == right.track_key
+                && left.length_beats == right.length_beats
+                && left.looping == right.looping
+        })
         && a.events == b.events
         && a.score_track_keys == b.score_track_keys
         && a.start_beat == b.start_beat
