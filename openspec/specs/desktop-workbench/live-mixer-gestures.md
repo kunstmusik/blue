@@ -156,6 +156,8 @@ Phase 306h — [Saved owners with matching local IDs](../csd-generation/evidence
 
 Phase 307a — [Automation after a move](../desktop-workbench/evidence.md#phase-307a-verify-moved-gain-automation). A compiled stereo gain moves before curve assignment. Typed desktop playback checks two placement receipts and settled stereo sound across edits, handback and Undo. Coverage is an ordinary zero-start Score at 60 BPM.
 
+Phase 307b — [Original-clock projection](../csd-generation/evidence.md#phase-307b-project-inserted-gain-automation) covers a newly pasted single-knob gain on Master Post or source Pre. The portable proposal carries no host slot and grants no manual or playback authority.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

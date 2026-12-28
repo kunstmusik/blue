@@ -5,6 +5,7 @@ use crate::project::csd::live_mixer::{
     LiveMixerDelay, LiveMixerGain, LiveMixerPrivateGainOwner, LiveMixerProcessor,
     MAX_LIVE_MIXER_PROCESSORS, delay, private_gain, stereo_lanes,
 };
+use crate::project::{EnginePlan, LiveMixerGainAutomation};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Insert {
@@ -438,6 +439,86 @@ fn walk<'a>(
         return Err(refusal());
     }
     Ok((image, entries))
+}
+
+impl LiveMixerRoutingStartup {
+    /// Describe a single new automated gain on the unchanged ordinary Score
+    /// graph. This is a projection only. walk() still refuses to build a
+    /// publishable cold image or a manual binding for this authored entry.
+    pub fn project_inserted_gain_automation(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+    ) -> Option<LiveMixerGainAutomation> {
+        let profile = self.dynamic.as_ref()?;
+        let project = doc.compilable().ok()?;
+        let mixer = &project.mixer;
+        if self.shared
+            || !self.matches_pass(plan, true)
+            || self.strips.document != doc.document
+            || self.strips.document != plan.document
+            || plan.revision != profile.revision
+            || doc.revision <= profile.revision
+            || self.assignment_layout_changed(doc)
+            || !profile.cold.as_ref()?.0.is_empty()
+            || !self.strips.startup_rack.processors.is_empty()
+            || self.strips.delay_layout.is_none()
+            || !self.strips.private_gain_ports_clear
+            || !delay::private_gain_ports_clear(project)
+            || !delay::independent_sources(project)
+            || mixer.panning != profile.panning
+            || doc.dynamic_route_keys() != profile.route_keys
+        {
+            return None;
+        }
+
+        profile
+            .check_inputs(&self.strips, mixer, &Keys::new(doc, mixer))
+            .ok()?;
+
+        // Master Post normally admits unrelated manual processors. Count
+        // all effects here before passing the lone entry to the graph proof.
+        let mut found = None;
+        for (ordinal, (slot, channel)) in mixer.channels().enumerate() {
+            for tap in MixerTap::ALL {
+                for (before, entry) in channel.chains[tap.slot()].iter().enumerate() {
+                    let Entry::Effect(effect) = entry else {
+                        continue;
+                    };
+                    if found.is_some()
+                        || !matches!(
+                            (slot, tap),
+                            (MixerChannelSlot::Source(_), MixerTap::Pre)
+                                | (MixerChannelSlot::Master, MixerTap::Post)
+                        )
+                    {
+                        return None;
+                    }
+                    let key = *doc.identities.mixer_entry_keys(slot, tap).get(before)?;
+                    found = Some((ordinal, tap, before, key, entry, effect));
+                }
+            }
+        }
+        let (ordinal, tap, before, key, entry, effect) = found?;
+        if !effect.enabled
+            || project_graph(mixer, true, true, &[entry], &[], None).ok()? != profile.graph
+        {
+            return None;
+        }
+        let owner = doc.mixer_entry_id(key);
+        let binding = LiveMixerGain::template(effect)?;
+        let parameter = doc
+            .automation_parameters()
+            .into_iter()
+            .find(|p| p.owner == owner && p.id == binding.parameter_id())?;
+        Some(LiveMixerGainAutomation {
+            owner,
+            site: ordinal * 2 + tap.slot(),
+            before,
+            binding,
+            automation: plan.inserted_gain_curve(project, &parameter)?,
+        })
+    }
 }
 
 impl LiveMixerRoutingOwners {

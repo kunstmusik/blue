@@ -2,7 +2,7 @@ use blue_data::project::{
     ClipHost, MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
 };
 
-fn launcher(number: u32) -> String {
+pub(super) fn launcher(number: u32) -> String {
     let study = include_str!("../../../fixtures/automation-gain.blue");
     let mixer = study
         .split_once("<mixer>")

@@ -13,7 +13,7 @@ use crate::project::{
     xml::number,
 };
 pub use delay::LiveMixerDelay;
-pub use gain::LiveMixerGain;
+pub use gain::{LiveMixerGain, LiveMixerGainAutomation};
 pub(in crate::project) use routing::Strips;
 pub use routing::{
     AutomatedLauncherBinding, DynamicMixerKind, DynamicMixerTarget, LiveMixerRouteSend,

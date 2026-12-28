@@ -1,4 +1,5 @@
 //! A pasted control is a new owner. It must never claim a startup writer.
+mod automation;
 use super::*;
 use blue_data::project::{AutomationEdit, BsbEdit, EffectTransfer};
 

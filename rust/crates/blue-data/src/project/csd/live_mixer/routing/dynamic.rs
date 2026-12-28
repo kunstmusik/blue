@@ -137,6 +137,32 @@ impl Startup {
         })
     }
 
+    // The still-running instruments retain their compiled destinations even
+    // after the user edits or removes the corresponding authored writes.
+    fn check_inputs(
+        &self,
+        strips: &Strips,
+        mixer: &Mixer,
+        keys: &Keys,
+    ) -> Result<(), CompileError> {
+        let sources = mixer.sources.len();
+        if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
+            || keys.strips[..sources] != strips.strip_keys[..sources]
+            || keys.strips.last() != strips.strip_keys.last()
+            || self.pinned.iter().any(|(key, name)| {
+                !keys.strips[sources..]
+                    .iter()
+                    .zip(&mixer.subs)
+                    .any(|(id, ch)| id == key && ch.name == *name)
+            })
+        {
+            return Err(error(
+                "A compiled Mixer input changed. Replay to update its destination.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn matches(&self, startup: &LiveMixerRoutingStartup) -> bool {
         self.graph == startup.graph && startup.post_site == self.graph.strips.len() * 2 - 1
     }
@@ -411,27 +437,13 @@ impl Startup {
                 .and_then(SharedSources::track_slot),
         )?;
         let keys = Keys::new(doc, mixer);
-        let sources = mixer.sources.len();
         let bindings = bindings(doc, mixer, strips, &graph)?;
         if self.saved_delay()
             && (!automated_strips.is_empty() || !self.delay_paths(mixer, &keys, &bindings))
         {
             return Err(error("Replay to change the saved delay routing layout."));
         }
-        if self.graph.strips.iter().take_while(|s| s.role == 0).count() != sources
-            || keys.strips[..sources] != strips.strip_keys[..sources]
-            || keys.strips.last() != strips.strip_keys.last()
-            || self.pinned.iter().any(|(key, name)| {
-                !keys.strips[sources..]
-                    .iter()
-                    .zip(&mixer.subs)
-                    .any(|(id, ch)| id == key && ch.name == *name)
-            })
-        {
-            return Err(error(
-                "A compiled Mixer input changed. Replay to update its destination.",
-            ));
-        }
+        self.check_inputs(strips, mixer, &keys)?;
         let (effect, outside_post) = if let Some(image) = &cold {
             (image.rack(), Box::default())
         } else if let Some((_, Entry::Effect(fx))) = processor {

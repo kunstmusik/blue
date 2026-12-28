@@ -338,6 +338,8 @@ Phase 306f verifies [one installed effect with two controls](specs/host-executio
 
 [Phase 307a](specs/desktop-workbench/evidence.md#phase-307a-verify-moved-gain-automation) measures a moved compiled gain following the current beat during a multipoint edit and Undo. A new owner inserted mid-ramp, nonzero origins and first-block timing need separate proof.
 
+[Phase 307b](specs/csd-generation/evidence.md#phase-307b-project-inserted-gain-automation) compares a newly pasted gain’s projected curve with a fresh compiled control, including a nonzero start and a tempo step. Live insertion still needs host delivery and desktop evidence.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

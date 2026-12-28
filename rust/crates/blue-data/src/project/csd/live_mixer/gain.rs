@@ -29,6 +29,21 @@ struct Knob {
     resolution: String,
 }
 
+/// Proposal on the original Score clock. No native token, channel or
+/// permission to publish the effect or write its control.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveMixerGainAutomation {
+    pub owner: String,
+    /// Authored strip ordinal times two, plus zero for Pre or one for Post.
+    /// This is not an allocated engine site.
+    pub site: usize,
+    /// Number of preceding Sends, including bypassed Sends.
+    pub before: usize,
+    /// Includes the knob incarnation, independent of its serialized ID.
+    pub binding: LiveMixerGain,
+    pub automation: crate::project::EngineAutomation,
+}
+
 impl super::ProjectDocument {
     // Remember a conflict even if the offending code is later edited out
     // of the document: that code is still compiled in the running pass.
@@ -138,6 +153,12 @@ impl LiveMixerGain {
 
     pub(super) fn matches_template(&self, effect: &Effect) -> bool {
         // Automation can take over only the original manual template.
+        Self::template(effect).as_ref() == Some(self)
+    }
+
+    /// Prove the formula and widget independently of automation ownership.
+    /// Only this detached copy can pass the manual template check.
+    pub(super) fn template(effect: &Effect) -> Option<Self> {
         let mut manual;
         let effect = if matches!(effect.parameters.as_slice(), [p] if p.automation.enabled) {
             manual = effect.clone();
@@ -146,7 +167,7 @@ impl LiveMixerGain {
         } else {
             effect
         };
-        super::stereo_lanes(effect).is_some_and(|(_, gain)| gain.as_ref() == Some(self))
+        super::stereo_lanes(effect)?.1
     }
 
     pub(super) fn qualify(effect: &Effect) -> Option<Self> {

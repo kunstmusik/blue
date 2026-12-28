@@ -162,6 +162,60 @@ pub struct MachineChannelOwner {
 }
 
 impl EnginePlan {
+    fn same_score_clock(&self, project: &super::BlueData) -> bool {
+        self.clock_source.render_start == self.render_start
+            && project.render_start == self.render_start
+            && project.render_end == self.render_end
+            && project.global_sco == self.clock_source.global_score
+            && project.score.timing.active_tempos() == self.clock_source.project_tempos
+    }
+
+    /// A newly authored control has no compiled channel. Use the same
+    /// initial value and clock as a Score writer, without manufacturing one.
+    pub(super) fn inserted_gain_curve(
+        &self,
+        project: &super::BlueData,
+        parameter: &AutomationParameter,
+    ) -> Option<EngineAutomation> {
+        if self.live_only
+            || self.shared_mixer.is_some()
+            || !self.same_score_clock(project)
+            || parameter.id.is_empty()
+            || self
+                .playback
+                .parameters
+                .iter()
+                .any(|p| p.unique_id == parameter.id)
+            || self.controls.iter().any(|c| c.parameter_id == parameter.id)
+            || !parameter.eligible
+            || !parameter.live
+            || !parameter.enabled
+            || parameter.policy != "continuous"
+            || parameter.curve != "LINEAR"
+            || exact_resolution(&parameter.resolution)?.value > 0.0
+            || (parameter.min, parameter.max) != (0.0, 1.0)
+            || parameter.points.len() < 2
+            || parameter
+                .points
+                .windows(2)
+                .any(|pair| pair[0].0 >= pair[1].0)
+        {
+            return None;
+        }
+        let initial = parameter
+            .evaluation_curve()
+            .value_at(&parameter.points, self.render_start);
+        project_automation(
+            parameter.into(),
+            initial,
+            EngineCurve::Linear,
+            false,
+            &self.clock,
+            (self.render_start, self.render_end),
+        )
+        .ok()?
+    }
+
     /// A parked live-input catalog cannot own a scheduled Score.
     pub(super) fn is_score_writer(&self) -> bool {
         !self.live_only
@@ -414,6 +468,7 @@ impl EngineCurve {
 
 #[derive(Debug)]
 struct ClockSource {
+    render_start: f64,
     global_score: String,
     project_tempos: Vec<TempoPoint>,
 }
@@ -572,6 +627,7 @@ impl ProjectDocument {
             clock: Arc::new(clock),
             render_end: data.render_end,
             clock_source: Arc::new(ClockSource {
+                render_start: data.render_start,
                 global_score: data.global_sco.clone(),
                 project_tempos: data.score.timing.active_tempos().to_vec(),
             }),
@@ -704,6 +760,7 @@ impl ProjectDocument {
             clock: Arc::new(clock),
             render_end: data.render_end,
             clock_source: Arc::new(ClockSource {
+                render_start: data.render_start,
                 global_score: data.global_sco.clone(),
                 project_tempos: data.score.timing.active_tempos().to_vec(),
             }),

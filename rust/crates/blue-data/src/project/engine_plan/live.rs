@@ -286,13 +286,7 @@ impl EnginePlan {
             .ok_or(LiveControlError::StaleDocument)?;
         // A running pass keeps its own clock, so a changed range or tempo is
         // only heard at the next Play and never takes its controls away.
-        if !running
-            && !self.live_only
-            && (project.render_start != self.render_start
-                || project.render_end != self.render_end
-                || project.global_sco != self.clock_source.global_score
-                || project.score.timing.active_tempos() != self.clock_source.project_tempos)
-        {
+        if !running && !self.live_only && !self.same_score_clock(project) {
             return Err(LiveControlError::ClockChanged);
         }
         let mixer = &project.mixer;
