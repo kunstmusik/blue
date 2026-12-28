@@ -36,6 +36,8 @@ These release checks remain **open**. Compiler fixtures, synthetic captures and 
 
 ### Distribution and automated verification
 
+At `40dad0cc2` the [Windows desktop and cross-platform suites](../desktop-workbench/evidence.md#windows-project-opening-and-replacement) and [Windows host checks](../host-execution/evidence.md#windows-audio-picker-and-mixer-grants) passed. See [installer reuse](evidence.md#hosted-installer-reuse) for the separate packaging measurements and verification limits.
+
 - [Native test installers](../../../apps/blue-gpui/packaging/README.md) cover Apple silicon, Windows x64 and Linux x64. Distinguish build and extraction checks from installation, real audio, display, signing and release acceptance.
 
 - [Local packaging](../../../apps/blue-gpui/macos.sh) builds an unsigned Finder app with the local icon, engine, examples and notices. [Source isolation](../../../scripts/rust-source-check.mjs) requires macOS. [Installer CI](../../../.github/workflows/desktop-packages.yml) also targets Linux and Windows. Check clean installation, launch outside the checkout, dependency discovery, optional components, icons, notices, updates and rollback on each target.

@@ -6,7 +6,7 @@
 
 ## Delivery
 
-- [ ] 2.1 Checks — Run focused and full desktop and portable checks, workflow validation, `pnpm spec:check` and `git diff --check`. Check Windows CI results.
+- [x] 2.1 Checks — Run focused and full desktop and portable checks, workflow validation, `pnpm spec:check` and `git diff --check`. Check Windows CI results.
 - [x] 2.2 Licensing — Confirm unchanged provenance, dependencies, packaging and notices.
 - [x] 2.3 Review — Independently review ownership, path authority, failures, test coverage and unchanged Node requirements and helper responsibilities. Resolve findings and rerun affected checks.
-- [ ] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md` and `openspec/specs/host-execution/evidence.md` with results and limits. Record installer verification separately.
+- [x] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md` and `openspec/specs/host-execution/evidence.md` with results and limits. Record installer verification separately.

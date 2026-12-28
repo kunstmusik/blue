@@ -728,7 +728,20 @@ Keep the [release-optimized installer jobs](../../../.github/workflows/desktop-p
 
 On Linux a minimal SquashFS with an echo-only AppRun and the checksum-verified [pinned runtime](../../../apps/blue-gpui/packaging/appimage-tools.sh) left an extracted tree in the profile under `APPIMAGE_EXTRACT_AND_RUN=1`. Separating runtime scratch left the profile empty. The new launcher restores Blue's temp and runtime directories to the checked profile for verification. The local wrapper simulation exercises the actual launcher script, Python verifier and downloaded-image workflow including direct AppRun. Deliberate writes to HOME, TMPDIR, XDG_RUNTIME_DIR or XDG_STATE_HOME failed both paths.
 
-All 111 workflow checks, 18 workflow test groups, 26 governance tests, shell checks, `pnpm test` and `pnpm lint` passed. Independent review checked the release paths and artifact matrix. Hosted cold and warm cache results, new downloadable installers and real packaged launches remain unverified until the next runs.
+All 111 workflow checks, 18 workflow test groups, 26 governance tests, shell checks, `pnpm test` and `pnpm lint` passed. Independent review checked the release paths and artifact matrix.
+
+### Hosted installer reuse
+
+Compare the release builds on [e82e03bc9](https://github.com/kunstmusik/blue/actions/runs/52348455814/attempts/1) and [40dad0cc2](https://github.com/kunstmusik/blue/actions/runs/52352709834/attempts/1). Each second job restored both exact keys saved on the same runner image in the first job. Read engine and isolated client seconds from step timestamps, release time from Cargo, and count Cargo `Compiling` lines. These are single observations on hosted runners with source changes.
+
+| Target and installer logs                                                                                                                                                                       | Engine (s) | Client (s) | Cargo release | Compiling lines | Warm vcpkg packages, engine / client |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------: | ---------: | ------------: | --------------: | -----------------------------------: |
+| Ubuntu 22.04 [cold](https://github.com/kunstmusik/blue/actions/runs/52348455814/job/161909587305) → [warm](https://github.com/kunstmusik/blue/actions/runs/52352709834/job/161924210586)        |   140 → 52 |     58 → 1 |  12m21 → 3m48 |        553 → 10 |                               36 / 6 |
+| Windows Server 2022 [cold](https://github.com/kunstmusik/blue/actions/runs/52348455814/job/161909587192) → [warm](https://github.com/kunstmusik/blue/actions/runs/52352709834/job/161924210707) |  184 → 103 |     33 → 5 |  13m44 → 6m59 |         423 → 4 |                              40 / 10 |
+
+Linux and Windows both rebuilt the four Blue crates, engine, Java distribution and manual. Downloaded EXE, DEB and AppImage sizes and SHA-256 matched GitHub on both revisions. Checked the NSIS archives with 7-Zip. CI silently installed on Windows, checked the shortcut target and compared installed files. Compared Blue, blue-engine, libzmq and version bytes across the two Linux formats per revision. Both revisions passed packaged probes, including project round trip and incompatible engine, and the AppImage and extracted launcher checks on Debian, Fedora and Arch. This covers the installer workflows and isolated probes. Physical devices, interactive desktop use and release signing remain separate.
+
+On these revisions GitHub cancelled the Apple silicon installer jobs before assigning a runner, including the retries. [The second run](https://github.com/kunstmusik/blue/actions/runs/52352709834/attempts/2) also lacked a runner for the separate macOS MIDI job. The macOS desktop suite ran. These two revisions provide no DMG or macOS installer cache measurement.
 
 ## Phase 329 Deterministic desktop tests
 
