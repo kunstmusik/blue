@@ -314,6 +314,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [One saved level with two Sends](../host-execution/evidence.md#phase-319b-bind-saved-subchannel-level-to-the-shared-clock) uses a negotiated clock for the compiled lane. The dynamic controls keep their separate bindings. Unsupported or unmarked clients keep their previous behavior.
 
+[Queueing behind a route](../desktop-workbench/evidence.md#phase-320-coordinate-shared-routing-and-automation-edits) preserves the original automated Send and its lock. Duplicates start manual. The deterministic refusal and stale-finish cases simulate the host response.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

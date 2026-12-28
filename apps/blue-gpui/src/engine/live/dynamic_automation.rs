@@ -85,6 +85,9 @@ pub(super) struct Lanes {
     // Keep active automation authority independent of manual preview eligibility.
     topology: Arc<()>,
     pub(super) topology_pending: bool,
+    // A queued writer can name this topology, but cannot use it until
+    // the exact preceding shared route receives fresh control handles.
+    successor: Option<(u32, Arc<()>)>,
     handles: Option<Arc<[DynamicMixerControl]>>,
     known: Vec<DynamicMixerTarget>,
     restricted: bool,
@@ -97,6 +100,27 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
+    pub(super) fn begin_topology(&mut self, revision: u32, shared: bool) {
+        self.successor = (shared
+            && !self.topology_pending
+            && !self.restricted
+            && !self.awaiting_gate
+            && self.pending.is_empty()
+            && !self.active.is_empty())
+        .then(|| (revision, Arc::new(())));
+        self.topology_pending = true;
+    }
+
+    pub(super) fn finish_topology(&mut self, revision: u32, confirmed: bool) {
+        if let Some((expected, next)) = self.successor.take()
+            && confirmed
+            && expected == revision
+            && !self.restricted
+        {
+            self.topology = next;
+        }
+    }
+
     pub(super) fn has_writers(&self) -> bool {
         !self.pending.is_empty() || !self.active.is_empty()
     }
@@ -120,13 +144,21 @@ impl Lanes {
     pub(super) fn matches_required(
         &self,
         targets: &[DynamicMixerTarget],
+        revision: u32,
         epoch: u64,
         shared: bool,
     ) -> bool {
         self.active.len() == targets.len()
             && targets.iter().all(|t| {
                 !self.awaiting_gate
-                    && !self.pending.contains_key(&t.parameter_id)
+                    // A reservation *behind* this barrier does not supply
+                    // its proof. The active writer below must still match.
+                    && self.pending.get(&t.parameter_id).is_none_or(|p| {
+                        shared && p.revision > revision && &p.target == t
+                            && self.successor.as_ref().is_some_and(|(at,next)| {
+                                *at == revision && Arc::ptr_eq(next,&p.topology)
+                            })
+                    })
                     && self.known.contains(t)
                     && self
                         .active
@@ -282,7 +314,7 @@ impl Live {
         }
         let mut changes = Vec::new();
         for id in owners {
-            let Some(change) = self.dynamic_change(next, id, doc)? else {
+            let Some(change) = self.dynamic_change(next, id, doc, owners.len() == 1)? else {
                 return Ok(None);
             };
             changes.push(change);
@@ -295,12 +327,12 @@ impl Live {
         next: &EngineLiveState,
         id: &str,
         doc: &ProjectDocument,
+        single: bool,
     ) -> Result<Option<Change>, String> {
         let (target, topology, retained, needs_owner, before) = {
             let desired = self.queue.desired()?;
             let lanes = &desired.dynamic_lanes;
             if desired.epoch != self.epoch
-                || lanes.topology_pending
                 || desired.shared_routes.is_some() != self.live_input
                 || !matches!(desired.mixer, Mailbox::Active(_))
             {
@@ -313,10 +345,26 @@ impl Live {
             let id = &target.parameter_id;
             let active = lanes.active.get(id);
             let pending = lanes.pending.get(id);
+            let topology = if lanes.topology_pending {
+                let Some((at, future)) = &lanes.successor else {
+                    return Ok(None);
+                };
+                if !single
+                    || !self.live_input
+                    || *at >= doc.revision()
+                    || active.is_none()
+                    || lanes.restricted
+                    || lanes.awaiting_gate
+                {
+                    return Ok(None);
+                }
+                future
+            } else {
+                &lanes.topology
+            };
             if targets.next().is_some()
-                || pending.is_some_and(|p| {
-                    !Arc::ptr_eq(&p.topology, &lanes.topology) || &p.target != target
-                })
+                || pending
+                    .is_some_and(|p| !Arc::ptr_eq(&p.topology, topology) || &p.target != target)
                 || active.is_some_and(|old| &old.target != target)
             {
                 return Ok(None);
@@ -345,7 +393,7 @@ impl Live {
             };
             (
                 target.clone(),
-                lanes.topology.clone(),
+                topology.clone(),
                 retained.cloned(),
                 pending.map_or(active.is_some(), |p| p.assigning),
                 before,

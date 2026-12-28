@@ -1023,7 +1023,14 @@ impl super::Desired {
                 }
             }
             self.dynamic_pending = true;
-            self.dynamic_lanes.topology_pending |= !gates_only;
+            if !gates_only {
+                self.dynamic_lanes.begin_topology(
+                    document.revision(),
+                    self.shared_routes.is_some()
+                        && self.parallel_origin.is_some()
+                        && decision.is_some(),
+                );
+            }
         }
         // Dynamic barriers each own their fence through delivery. A queued
         // restoration can change inserts after an earlier move succeeds,
@@ -2076,6 +2083,11 @@ impl Queue {
                 state
                     .dynamic_lanes
                     .receipt(gates_only, fresh, confirmed_controls.clone());
+                if !gates_only {
+                    state
+                        .dynamic_lanes
+                        .finish_topology(revision, fresh && confirmed_controls.is_some());
+                }
                 state.dynamic_lanes.topology_pending = state.pending.iter().any(|p| {
                     matches!(p, Pending::Routing(r) if !r.decision.as_ref().is_some_and(|c| c.gates_only()))
                 });
@@ -2491,6 +2503,7 @@ impl Queue {
                         .map_or(&[][..], |(next, _)| next.required_automation());
                     if !state.dynamic_lanes.matches_required(
                         required,
+                        revision,
                         state.epoch,
                         state.shared_routes.is_some(),
                     ) || !required.is_empty()

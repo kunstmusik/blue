@@ -496,6 +496,8 @@ The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-aut
 
 [Mixed startup automation](specs/host-execution/evidence.md#phase-319b-bind-saved-subchannel-level-to-the-shared-clock) admits one compiled Subchannel level with two dynamic Sends on a compatible engine. The compiled owner remains locked during playback. Shared audition is unavailable in this mode.
 
+[Overlapping curve and route changes](specs/desktop-workbench/evidence.md#phase-320-coordinate-shared-routing-and-automation-edits) have queue and capture coverage for one independent addition. Structural reassignment of an active owner is still open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

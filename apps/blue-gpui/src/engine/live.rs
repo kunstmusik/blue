@@ -2199,8 +2199,8 @@ impl Delivery {
             Write::InsertedCurve(change) => change.replace(session),
             Write::Delete(channel) => session.delete_automation(channel),
             Write::DynamicAutomation(target, curve) => {
-                // Only a successful gate-only barrier may renew an endpoint
-                // between enqueue and delivery. Require the current host Arc.
+                // A gate or a confirmed route retaining this exact target can
+                // renew its endpoint. Use the current host handle.
                 let handles = session
                     .confirmed_dynamic_routes()
                     .ok_or(DeliveryError::Fenced)?;

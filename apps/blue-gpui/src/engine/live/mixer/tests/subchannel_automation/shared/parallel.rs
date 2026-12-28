@@ -465,3 +465,102 @@ fn a_queued_mute_cannot_authorize_an_extra_send_before_undo() {
     travel(&mut score, true);
     assert!(remaining_amount(&score, &extra).is_some());
 }
+
+#[test]
+fn queued_points_follow_only_the_confirmed_shared_route_and_original_send() {
+    for (refuse, stale, handback) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut score = launcher();
+        let queue = score.live.queue();
+        let send = score.target(Kind::Send);
+        score.automate(assign(&send));
+        assert_eq!(score.drain(None), [(Kind::Send, Some(send.amount))]);
+        compiled_edit(
+            &mut score,
+            MixerEdit::DuplicateSend {
+                target: send.owner.clone(),
+            },
+        );
+        let revision = score.history.document().revision();
+        let copy = &score.history.document().mixer_snapshot().channels[0].post[1];
+        let manual = copy.send.as_ref().unwrap();
+        assert_ne!(copy.id, send.owner);
+        assert_ne!(manual.parameter_id, send.parameter_id);
+        assert!(!manual.amount_automated);
+        score.automate(point(&send));
+        if handback {
+            score.automate(release(&send));
+            score.history.travel(false).unwrap().unwrap();
+            score.follow(true);
+        }
+        let latest = score.history.document().revision();
+        let Some(Pending::Routing(request)) = queue.lock().pending.pop_front() else {
+            panic!("missing duplicate route")
+        };
+        let mut published = false;
+        queue
+            .deliver_routing_with(request, &Log::default(), |candidate, _| {
+                assert_eq!(candidate.revision(), revision);
+                published = true;
+                if refuse {
+                    return Err(DeliveryError::Rejected("refused addition".into()));
+                }
+                gain_receipt(revision, u64::from(revision))
+            })
+            .unwrap();
+        assert!(published);
+        {
+            let mut state = queue.lock();
+            if refuse {
+                state.dynamic_lanes.receipt(false, false, None);
+            } else {
+                let controls = state.gate_owners.as_ref().unwrap().controls().to_vec();
+                state.dynamic_lanes.refresh(false, true, controls);
+            }
+            state
+                .dynamic_lanes
+                .finish_topology(revision + u32::from(stale), !refuse);
+            state.dynamic_lanes.topology_pending = false;
+            state.dynamic_pending = false;
+            assert!(state.dynamic_lanes.locked(&send.parameter_id));
+            assert!(!state.dynamic_lanes.locked(&manual.parameter_id));
+        }
+        score.worker.refresh_retained(&queue).unwrap();
+        let mut writes = Vec::new();
+        score
+            .worker
+            .drain(&score.live.plan, &queue, |write| {
+                let Write::DynamicAutomation(target, curve) = write else {
+                    panic!("unexpected write")
+                };
+                assert_eq!(target, send);
+                writes.push(curve.map(|c| c.points[0].1));
+                Ok(())
+            })
+            .unwrap();
+        if refuse || stale {
+            assert!(writes.is_empty());
+            assert!(queue.take_notice().is_some());
+        } else {
+            if handback {
+                assert_eq!(writes, [Some(0.375), None, Some(0.375)]);
+            } else {
+                assert_eq!(writes, [Some(0.375)]);
+            }
+            assert_eq!(
+                queue
+                    .lock()
+                    .dynamic_lanes
+                    .applied_revision(&send.parameter_id),
+                Some(latest)
+            );
+            assert_eq!(remaining_amount(&score, &copy.id), Some(manual.amount));
+            assert!(queue.take_notice().is_none());
+        }
+        assert!(queue.lock().dynamic_lanes.locked(&send.parameter_id));
+    }
+}

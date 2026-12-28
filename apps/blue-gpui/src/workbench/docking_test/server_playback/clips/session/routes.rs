@@ -294,6 +294,15 @@ fn exercise_shared_automation(cx: &mut TestAppContext, parallel_path: bool) {
         let both = mix(0.25, -6.);
         assign(cx, &mut witness, &send, 0.25, parallel, mix(0.25, 0.));
         assign(cx, &mut witness, &level, -6., mix(0.25, 0.), both);
+        // Assign selects the level. Select the Send again before changing
+        // topology so the following point move can directly follow AddSend.
+        automate(
+            cx,
+            AutomationEdit::Select {
+                owner: send.0.clone(),
+                id: send.1.clone(),
+            },
+        );
         apply(&shell, cx, |doc| {
             ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddSubchannel {})).into()
         });
@@ -311,7 +320,21 @@ fn exercise_shared_automation(cx: &mut TestAppContext, parallel_path: bool) {
         });
         let full = combined(0.25, -6., 1.);
         let reduced = combined(0.25, -6., 0.625);
-        witness.measure(cx, "second Send", full);
+        // No intervening wait for adoption. The deterministic queue test
+        // pins the overlap; this capture verifies the audible result.
+        automate(
+            cx,
+            AutomationEdit::MovePoint {
+                owner: send.0.clone(),
+                id: send.1.clone(),
+                index: 0,
+                time: 0.,
+                value: 0.375,
+            },
+        );
+        witness.measure(cx, "point behind the second Send", combined(0.375, -6., 1.));
+        apply(&shell, cx, |_| Command::Undo);
+        witness.measure(cx, "undo point while retaining the second Send", full);
         join(&shell, &player, cx);
         witness.begin_score(cx);
         witness.measure(cx, "Score joins both paths", full);
