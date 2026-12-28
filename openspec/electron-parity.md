@@ -314,6 +314,8 @@ The [Mixer Library drop targets](specs/desktop-workbench/evidence.md#phase-305g2
 
 A [detached removal view](specs/project-editing/evidence.md#phase-305f9-superseded-mixer-moves) preserves the survivor’s original Pre position when two pending moves precede a locally excluded Post paste. Worker receipts and replay during playback are separate.
 
+The [superseding Cut and Remove cases](specs/host-execution/evidence.md#phase-305f10-deliver-superseding-mixer-removal) isolate the first removal, then release the survivor on explicit resolution. This covers a locally excluded insertion and settled receipts. History replay during the pass and native rejection recovery remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

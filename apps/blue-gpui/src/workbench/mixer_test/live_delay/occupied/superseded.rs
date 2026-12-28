@@ -1,0 +1,297 @@
+//! Two typed moves before X followed by a real Cut or a typed removal.
+//! Only C disappears from playback while B still waits in its original slot.
+use super::super::insertion::command;
+use super::*;
+use blue_data::project::EffectEdit;
+
+#[gpui::test]
+fn superseded_score_cut_delete_history(cx: &mut TestAppContext) {
+    exercise(cx, false, Resolution::CutDelete);
+}
+
+#[gpui::test]
+fn superseded_score_remove_correct_history(cx: &mut TestAppContext) {
+    exercise(cx, false, Resolution::RemoveCorrect);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced file capture only"]
+fn superseded_score_cut_delete_playback(cx: &mut TestAppContext) {
+    exercise(cx, true, Resolution::CutDelete);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced file capture only"]
+fn superseded_score_remove_correct_playback(cx: &mut TestAppContext) {
+    exercise(cx, true, Resolution::RemoveCorrect);
+}
+
+enum Resolution {
+    CutDelete,
+    RemoveCorrect,
+}
+
+fn definition(name: &str, code: &str) -> Vec<EffectEdit> {
+    vec![EffectEdit::Definition {
+        name: name.into(),
+        inputs: 2,
+        outputs: 2,
+        modern: true,
+        code: code.into(),
+        comments: String::new(),
+    }]
+}
+
+fn initial_xml() -> String {
+    let mut doc = ProjectDocument::default();
+    assert!(
+        doc.load_xml(&study(MixerTap::Pre), "superseded.blue", "study")
+            .ok
+    );
+    let source = &doc.mixer_snapshot().channels[0];
+    let mut edit = |action| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(action)))
+            .unwrap()
+            .unwrap();
+    };
+    // Keep A and the Master delay. B's exchange does not commute with D.
+    edit(MixerEdit::RemoveEntry {
+        target: source.pre[1].id.clone(),
+    });
+    for (tap, name, code) in [
+        (
+            MixerTap::Pre,
+            "B",
+            "aout1 = ain2 * 0.75\naout2 = ain1 * 0.625",
+        ),
+        (
+            MixerTap::Pre,
+            "C",
+            "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5",
+        ),
+        (
+            MixerTap::Post,
+            "D",
+            "aout1 = ain1 * 0.875\naout2 = ain2 * 0.5",
+        ),
+        (
+            MixerTap::Post,
+            "E",
+            "aout1 = ain2 * 0.5\naout2 = ain1 * 0.875",
+        ),
+    ] {
+        edit(MixerEdit::AddEffect {
+            channel: source.id.clone(),
+            tap,
+            edits: definition(name, code),
+        });
+    }
+    doc.project().unwrap().checked_save_xml().unwrap()
+}
+
+fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &initial_xml(), MASTER_DELAY);
+    let initial = mixer(cx, &project);
+    let source = &initial.channels[0];
+    let [a, b, c] = source.pre.as_slice() else {
+        panic!("expected A B C")
+    };
+    let [d, e] = source.post.as_slice() else {
+        panic!("expected D E")
+    };
+    let (base, unavailable, copied) = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let mut scratch = doc.clone();
+        let blank = MixerEdit::AddEffect {
+            channel: source.id.clone(),
+            tap: MixerTap::Post,
+            edits: vec![],
+        };
+        scratch
+            .submit(ProjectOperation::Mixer(scratch.mixer_patch(blank)))
+            .unwrap()
+            .unwrap();
+        let unavailable = scratch
+            .copy_effect(&scratch.mixer_snapshot().channels[0].post[2].id)
+            .unwrap();
+        (
+            doc.revision(),
+            unavailable,
+            doc.copy_effect(&c.id).unwrap().xml(),
+        )
+    });
+    let path = dir.path().join("superseded.pcm");
+    let playing = play.then(|| Performance::start(&shell, &mut view, &path));
+    let receipts = playing
+        .as_ref()
+        .map(|pass| view.update(|_, cx| pass.player.read(cx).watch_mixer_adoptions()));
+    let check = |step: u32, cursor: usize, label: &str| {
+        assert_history(cx, &project, true, Some(label));
+        let position = cx.read(|cx| project.read(cx).history().unwrap().position());
+        assert_eq!(position.cursor, cursor);
+        assert_eq!(position.revision, base + step);
+        assert_eq!(position.len, step.min(5) as usize);
+    };
+    let submit = |view: &mut VisualTestContext, edit: MixerEdit| {
+        view.update(|window, cx| {
+            let patch = project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .mixer_patch(edit);
+            assert!(shell.update(cx, |shell, cx| shell.apply_project_command(
+                ProjectOperation::Mixer(patch).into(),
+                window,
+                cx
+            )));
+        });
+        view.run_until_parked();
+    };
+    let pending = |view: &mut VisualTestContext| {
+        if let Some(pass) = &playing {
+            pass.assert_unpublished(view);
+            assert_eq!(
+                receipts.as_ref().unwrap().try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            );
+        }
+    };
+    submit(
+        &mut view,
+        MixerEdit::PasteEffect {
+            channel: source.id.clone(),
+            tap: MixerTap::Post,
+            after: Some(e.id.clone()),
+            effect: unavailable,
+        },
+    );
+    let x = mixer(cx, &project).channels[0].post[2].clone();
+    let mut waiting = initial.clone();
+    waiting.channels[0].post.push(x.clone());
+    assert_eq!(mixer(cx, &project), waiting);
+    check(1, 1, PASTE);
+    pending(&mut view);
+    for (index, entry) in [(2, c), (3, b)] {
+        submit(
+            &mut view,
+            MixerEdit::MoveEntryTo {
+                target: entry.id.clone(),
+                channel: source.id.clone(),
+                tap: MixerTap::Post,
+                index,
+            },
+        );
+        assert_eq!(waiting.channels[0].pre.pop().as_ref(), Some(entry));
+        waiting.channels[0].post.insert(index, entry.clone());
+        assert_eq!(mixer(cx, &project), waiting);
+        check(index as u32, index, MOVE);
+        pending(&mut view);
+    }
+    let moved = waiting.clone();
+    let removal = match resolution {
+        Resolution::CutDelete => {
+            view.dispatch_action(crate::ShowMixer);
+            view.run_until_parked();
+            // The third row may be clipped by the scrollable Post list.
+            // Navigate from its first entry and check the actual hit target.
+            click(&mut view, "mixer-entry-0-post-0");
+            key(&mut view, "down");
+            key(&mut view, "down");
+            let row = view.debug_bounds("mixer-entry-0-post-2").unwrap();
+            let list = view.debug_bounds("mixer-chain-0-post").unwrap();
+            assert!(list.contains(&row.center()), "{row:?} outside {list:?}");
+            assert!(view.debug_bounds("mixer-entry-selected-0-post-2").is_some());
+            command(&mut view, "mixer-entry-0-post-2", "mixer-cut");
+            cx.read(|cx| assert_eq!(project.read(cx).effect_clipboard().unwrap().xml(), copied));
+            "Cut Project Effect"
+        }
+        Resolution::RemoveCorrect => {
+            submit(
+                &mut view,
+                MixerEdit::RemoveEntry {
+                    target: c.id.clone(),
+                },
+            );
+            "Remove Mixer Chain Entry"
+        }
+    };
+    assert_eq!(waiting.channels[0].post.remove(2), *c);
+    assert_eq!(waiting.channels[0].pre, std::slice::from_ref(a));
+    assert_eq!(
+        waiting.channels[0].post,
+        [d.clone(), e.clone(), b.clone(), x.clone()]
+    );
+    assert_eq!(mixer(cx, &project), waiting);
+    check(4, 4, removal);
+    let mut frames = vec![];
+    if let (Some(pass), Some(rx)) = (&playing, &receipts) {
+        frames.push(partial_frame(
+            pass,
+            &mut view,
+            rx,
+            base,
+            "Mixer effect removal applied. Other Mixer placements are still waiting.",
+        ));
+    }
+    let mut released = waiting.clone();
+    let corrected = matches!(resolution, Resolution::RemoveCorrect);
+    let (edit, label) = match resolution {
+        Resolution::CutDelete => {
+            assert_eq!(released.channels[0].post.pop(), Some(x.clone()));
+            (
+                MixerEdit::RemoveEntry {
+                    target: x.id.clone(),
+                },
+                "Remove Mixer Chain Entry",
+            )
+        }
+        Resolution::RemoveCorrect => {
+            released.channels[0].post[3].name = "X".into();
+            (
+                MixerEdit::EditEffect {
+                    target: x.id.clone(),
+                    edits: definition("X", "aout1 = ain2 * 0.375\naout2 = ain1 * 0.75"),
+                },
+                "Edit Project Effect",
+            )
+        }
+    };
+    submit(&mut view, edit);
+    check(5, 5, label);
+    assert_eq!(mixer(cx, &project), released);
+    if let (Some(pass), Some(rx)) = (&playing, &receipts) {
+        let complete = settled_frame(pass, &mut view, base + 5, if corrected { 3 } else { 2 });
+        if corrected {
+            let (revision, audible, frame) = rx.try_recv().unwrap();
+            assert_eq!((revision, audible), (base + 2, 2));
+            frames.push(usize::try_from(frame).unwrap());
+        }
+        let (revision, audible, frame) = rx.try_recv().unwrap();
+        assert_eq!((revision, audible), (base + 5, frames.len() as u64 + 1));
+        assert_eq!(usize::try_from(frame).unwrap(), complete);
+        frames.push(complete);
+    }
+    if let Some(pass) = playing {
+        pass.finish(&mut view, 10.1);
+        assert!(receipts.unwrap().try_recv().is_err(), "unexpected adoption");
+        reference::superseded::verify(&path, &frames);
+    }
+    // Replay after Stop. Restoring a partial projection on live Undo is separate.
+    for (step, key, cursor, title, expected) in [
+        (6, "z", 4, removal, &waiting),
+        (7, "z", 3, MOVE, &moved),
+        (8, "shift-z", 4, removal, &waiting),
+        (9, "shift-z", 5, label, &released),
+    ] {
+        project_key(&mut view, key);
+        check(step, cursor, title);
+        assert_eq!(&mixer(cx, &project), expected);
+    }
+    let (disk, restored) = save_reopen_disk(cx, &project, &mut view, dir.path(), label);
+    assert_eq!(restored.channels[0].pre[0].name, a.name);
+    assert_eq!(restored.channels[0].post[2].name, b.name);
+    if play {
+        reference::superseded::verify_disk(&disk, corrected);
+    }
+}

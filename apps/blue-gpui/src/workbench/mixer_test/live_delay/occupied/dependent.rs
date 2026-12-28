@@ -254,43 +254,13 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution, indepen
         waiting.channels[2].pre.push(copy);
         assert_eq!(mixer(cx, &project), waiting);
         if let (Some(pass), Some(rx)) = (&playing, &receipts) {
-            // Partial progress has a dedicated notice, not a revision label.
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut adoption = None;
-            loop {
-                drive(&mut view);
-                let settled = view.update(|_, cx| {
-                    let player = pass.player.read(cx);
-                    assert!(
-                        player.active()
-                            && player.runs_score(&pass.token)
-                            && Instant::now() < deadline,
-                        "{}",
-                        player.messages()
-                    );
-                    match rx.try_recv() {
-                        Ok((revision, audible, frame)) => {
-                            assert_eq!((revision, audible), (base + 1, 1));
-                            assert!(adoption.is_none());
-                            let frame = usize::try_from(frame).unwrap();
-                            let until = player.elapsed().unwrap().max(frame as f64 / 48_000.) + 0.15;
-                            adoption = Some((frame, until));
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                        Err(error) => panic!("lost Mixer observer: {error}"),
-                    }
-                    adoption.is_some_and(|(_, until)| {
-                        player.elapsed().is_some_and(|t| t >= until)
-                            && player.messages().contains(
-                                "Independent Mixer effect applied. Other Mixer placements are still waiting.",
-                            )
-                    })
-                });
-                if settled {
-                    break;
-                }
-            }
-            frames.push(adoption.unwrap().0);
+            frames.push(partial_frame(
+                pass,
+                &mut view,
+                rx,
+                base,
+                "Independent Mixer effect applied. Other Mixer placements are still waiting.",
+            ));
             check(4, 4, PASTE);
         }
     }

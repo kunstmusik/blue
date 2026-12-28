@@ -4,6 +4,7 @@ pub(super) mod dependent;
 pub(super) mod disk;
 pub(super) mod grouped;
 pub(in super::super) mod silent;
+pub(super) mod superseded;
 use std::collections::VecDeque;
 
 type Pair = [f64; 2];

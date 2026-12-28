@@ -3,6 +3,7 @@ mod creation;
 mod dependent;
 mod grouped;
 pub(super) mod reference;
+mod superseded;
 
 use super::*;
 use blue_data::project::{
@@ -96,6 +97,47 @@ pub(super) fn settled_frame(
         drive(view);
     }
     frame
+}
+
+fn partial_frame(
+    pass: &Performance,
+    view: &mut VisualTestContext,
+    rx: &std::sync::mpsc::Receiver<(u32, u64, u64)>,
+    base: u32,
+    notice: &str,
+) -> usize {
+    // Partial progress has a dedicated notice, not a revision label.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut adoption = None;
+    loop {
+        drive(view);
+        let settled = view.update(|_, cx| {
+            let player = pass.player.read(cx);
+            assert!(
+                player.active() && player.runs_score(&pass.token) && Instant::now() < deadline,
+                "{}",
+                player.messages()
+            );
+            match rx.try_recv() {
+                Ok((revision, audible, frame)) => {
+                    assert_eq!((revision, audible), (base + 1, 1));
+                    assert!(adoption.is_none());
+                    let frame = usize::try_from(frame).unwrap();
+                    let until = player.elapsed().unwrap().max(frame as f64 / 48_000.) + 0.15;
+                    adoption = Some((frame, until));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(error) => panic!("lost Mixer observer: {error}"),
+            }
+            adoption.is_some_and(|(_, until)| {
+                player.elapsed().is_some_and(|t| t >= until) && player.messages().contains(notice)
+            })
+        });
+        if settled {
+            break;
+        }
+    }
+    adoption.unwrap().0
 }
 
 #[gpui::test]

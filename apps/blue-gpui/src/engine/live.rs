@@ -586,7 +586,12 @@ impl Live {
                 .routing
                 .as_ref()
                 .is_some_and(|layout| layout.is_dynamic());
-        if !waits && earlier.as_deref() != Some(mixer::INSERTION_APPLIED) {
+        if !waits
+            && !matches!(
+                earlier.as_deref(),
+                Some(mixer::INSERTION_APPLIED | mixer::REMOVAL_APPLIED)
+            )
+        {
             desired.notice = earlier;
         }
         if desired.notice.is_some() {

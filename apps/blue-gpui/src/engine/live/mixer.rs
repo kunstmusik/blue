@@ -15,7 +15,7 @@ use std::sync::{
 };
 
 mod dependency;
-pub(super) use dependency::{Dependencies, INSERTION_APPLIED};
+pub(super) use dependency::{Dependencies, INSERTION_APPLIED, REMOVAL_APPLIED};
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {
@@ -1188,7 +1188,7 @@ impl Live {
             None
         };
         if handoff && release.is_none() {
-            return Err("The independent Mixer placement was not fully confirmed. Play again to hear the remaining effects.".into());
+            return Err("The preceding Mixer placement was not fully confirmed. Play again to hear the remaining effects.".into());
         }
         if correction && release.is_none() {
             return Err("The corrected Mixer placement could not be confirmed.".into());
@@ -1653,7 +1653,7 @@ impl Queue {
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), DeliveryError> {
-        let insertion = update
+        let handoff = update
             .dependency
             .as_ref()
             .filter(|stage| stage.is_independent())
@@ -1701,8 +1701,8 @@ impl Queue {
                     .any(|p| matches!(p, Pending::Routing(_)));
                 if !state.dynamic_pending {
                     state.parallel_origin = None;
-                    if let Some(insertion) = insertion {
-                        insertion.announce(&mut state);
+                    if let Some(handoff) = handoff {
+                        handoff.announce(&mut state);
                     }
                 }
             }

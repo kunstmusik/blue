@@ -1,13 +1,15 @@
 //! A local placement failure does not give a later edit authority to
 //! publish a snapshot. Keep only the consecutive gestures we can prove.
 use super::*;
-use blue_data::project::{LiveMixerRoutingOwners, PendingMixerDependency, Publication};
+use blue_data::project::{
+    LiveMixerRoutingOwners, PendingMixerDependency, Publication, SupersededMixerRelease,
+};
 
 pub(in crate::engine::live) struct Dependencies {
     last: Publication,
     topology_revision: u32,
     deliveries: [std::sync::Weak<AtomicU32>; 3],
-    independent: Option<Arc<Insertion>>,
+    independent: Option<Arc<Handoff>>,
     blocked: Option<(PendingMixerDependency, Arc<LiveMixerRoutingOwners>)>,
 }
 
@@ -32,10 +34,10 @@ impl Dependencies {
         // The worker may already have installed the independent owners but
         // still be settling the topology. Decide eligibility under the same
         // lock as cancellation. Settling midway through this edit is too late.
-        if pending && let Some(insertion) = &self.independent {
+        if pending && let Some(handoff) = &self.independent {
             // Retain the proof to recognize a correction and prevent it
             // from taking the ordinary compiled-edit path.
-            insertion.interrupted.store(true, Ordering::Release);
+            handoff.interrupted.store(true, Ordering::Release);
         }
         self.cancel_delivery()
     }
@@ -152,7 +154,8 @@ impl Live {
                 .paste
                 .as_deref()
                 .into_iter()
-                .chain([release.movement.as_ref(), group]),
+                .chain(release.movement.as_deref())
+                .chain([group]),
             release.independent.is_some(),
         )
     }
@@ -215,7 +218,8 @@ impl Live {
 
 // Only the worker can bind a delivery slot to the actual post-receipt
 // owners. An equal revision watermark or a predicted rack is insufficient.
-struct Insertion {
+struct Handoff {
+    superseded: bool,
     layout: Arc<LiveMixerRoutingStartup>,
     slot: u32,
     before: Arc<LiveMixerRoutingOwners>,
@@ -224,10 +228,10 @@ struct Insertion {
 }
 
 pub(super) struct Release {
-    independent: Option<Arc<Insertion>>,
+    independent: Option<Arc<Handoff>>,
     owners: Arc<LiveMixerRoutingOwners>,
     paste: Option<Box<ProjectDocument>>,
-    movement: Box<ProjectDocument>,
+    movement: Option<Box<ProjectDocument>>,
 }
 
 impl Dependencies {
@@ -240,7 +244,7 @@ impl Dependencies {
         authored: u32,
         image: Box<ProjectDocument>,
     ) {
-        let Some((_, base)) = &self.blocked else {
+        let Some((proof, base)) = &self.blocked else {
             return;
         };
         if let Some(layout) = state.routing.clone()
@@ -250,7 +254,8 @@ impl Dependencies {
             && state.blocked_cold_inserts == Some(authored)
             && state.bypasses_confirmed_at < image.revision()
         {
-            let insertion = Arc::new(Insertion {
+            let handoff = Arc::new(Handoff {
+                superseded: proof.superseded(),
                 layout: layout.clone(),
                 slot: image.revision(),
                 before: base.clone(),
@@ -258,8 +263,8 @@ impl Dependencies {
                 applied: Default::default(),
             });
             state.push_route(layout, image, false, true, false, None);
-            self.arm(state, None, Some(insertion.clone()));
-            self.independent = Some(insertion);
+            self.arm(state, None, Some(handoff.clone()));
+            self.independent = Some(handoff);
         } else {
             // Losing eligibility cannot resurrect the original release.
             self.blocked = None;
@@ -278,16 +283,27 @@ impl Dependencies {
 
     pub(super) fn release(&mut self, doc: &ProjectDocument, correction: bool) -> Option<Release> {
         let (proof, owners) = self.blocked.take()?;
-        let (paste, movement) = if correction {
-            let (paste, movement) = proof.release_correction(doc)?;
-            (Some(paste), movement)
-        } else {
-            (None, proof.release(doc)?)
-        };
         let independent = self.independent.take();
+        let (paste, movement) = if proof.superseded() {
+            // The earlier move was cancelled by removing its processor.
+            // Only the confirmed removal can release the surviving move.
+            if !independent.as_ref()?.superseded {
+                return None;
+            }
+            match proof.release_superseded(doc)? {
+                SupersededMixerRelease::Current if !correction => (None, None),
+                SupersededMixerRelease::Corrected(image) if correction => (Some(image), None),
+                _ => return None,
+            }
+        } else if correction {
+            let (paste, movement) = proof.release_correction(doc)?;
+            (Some(paste), Some(movement))
+        } else {
+            (None, Some(proof.release(doc)?))
+        };
         let owners = match &independent {
-            Some(insertion) if insertion.interrupted.load(Ordering::Acquire) => return None,
-            Some(insertion) => insertion.applied.get()?.clone(),
+            Some(handoff) if handoff.interrupted.load(Ordering::Acquire) => return None,
+            Some(handoff) => handoff.applied.get()?.clone(),
             None => owners,
         };
         Some(Release {
@@ -302,10 +318,13 @@ impl Dependencies {
 pub(in crate::engine::live) const INSERTION_APPLIED: &str =
     "Independent Mixer effect applied. Other Mixer placements are still waiting.";
 
+pub(in crate::engine::live) const REMOVAL_APPLIED: &str =
+    "Mixer effect removal applied. Other Mixer placements are still waiting.";
+
 #[derive(Clone)]
 pub(super) struct Stage {
     predecessor: Option<Arc<LiveMixerRoutingOwners>>,
-    insertion: Option<Arc<Insertion>>,
+    handoff: Option<Arc<Handoff>>,
     pub(super) shifted: Option<&'static str>,
     epoch: u64,
     after: Option<u32>,
@@ -313,39 +332,44 @@ pub(super) struct Stage {
 
 impl Stage {
     pub(super) fn is_independent(&self) -> bool {
-        self.insertion.is_some()
+        self.handoff.is_some()
     }
 
     // Publish through the UI mailbox only after the topology barrier is
     // settled. A receipt alone cannot authorize the next user gesture.
     pub(super) fn announce(&self, state: &mut super::super::Desired) {
-        if let Some(insertion) = &self.insertion
-            && !insertion.interrupted.load(Ordering::Acquire)
-            && let Some(applied) = insertion.applied.get()
+        if let Some(handoff) = &self.handoff
+            && !handoff.interrupted.load(Ordering::Acquire)
+            && let Some(applied) = handoff.applied.get()
             && state
                 .settled_owners(self.epoch)
                 .is_some_and(|owners| Arc::ptr_eq(owners, applied))
             && state
                 .routing
                 .as_ref()
-                .is_some_and(|r| Arc::ptr_eq(r, &insertion.layout))
-            && state.bypasses_confirmed_at == insertion.slot
+                .is_some_and(|r| Arc::ptr_eq(r, &handoff.layout))
+            && state.bypasses_confirmed_at == handoff.slot
             && state.blocked_cold_inserts == Some(state.waits)
-            && insertion.slot.checked_add(3) == Some(state.waits)
+            && handoff.slot.checked_add(3) == Some(state.waits)
             && state
                 .notice
                 .as_ref()
                 .is_none_or(|notice| notice.starts_with(super::super::DEFERRED))
         {
-            state.notice = Some(INSERTION_APPLIED.into());
+            let notice = if handoff.superseded {
+                REMOVAL_APPLIED
+            } else {
+                INSERTION_APPLIED
+            };
+            state.notice = Some(notice.into());
         }
     }
 
     pub(super) fn record(&self, revision: u32, owners: &Arc<LiveMixerRoutingOwners>) {
-        if let Some(insertion) = &self.insertion
-            && insertion.slot == revision
+        if let Some(handoff) = &self.handoff
+            && handoff.slot == revision
         {
-            let _ = insertion.applied.set(owners.clone());
+            let _ = handoff.applied.set(owners.clone());
         }
     }
 
@@ -401,7 +425,7 @@ impl Dependencies {
         {
             return Err("The Mixer changed while waiting to apply the dependent effects.".into());
         }
-        for image in release.paste.into_iter().chain([release.movement]) {
+        for image in release.paste.into_iter().chain(release.movement) {
             state.push_route(layout.clone(), image, false, true, false, None);
         }
         state.push_route(layout, group, false, true, false, decision);
@@ -414,15 +438,15 @@ impl Dependencies {
     fn arm(
         &mut self,
         state: &mut super::super::Desired,
-        prior: Option<Arc<Insertion>>,
-        insertion: Option<Arc<Insertion>>,
+        prior: Option<Arc<Handoff>>,
+        handoff: Option<Arc<Handoff>>,
     ) {
         let mut after = prior.as_ref().map(|i| i.slot);
         let mut predecessor = prior
             .as_ref()
             .and_then(|i| i.applied.get())
             .cloned()
-            .or_else(|| insertion.as_ref().map(|i| i.before.clone()));
+            .or_else(|| handoff.as_ref().map(|i| i.before.clone()));
         let last = state.pending.len() - 1;
         for (index, (entry, fence)) in state
             .pending
@@ -435,12 +459,16 @@ impl Dependencies {
                 update.dependency = Some(Stage {
                     epoch: state.epoch,
                     predecessor: predecessor.take(),
-                    insertion: insertion.clone(),
-                    shifted: if insertion.is_some() {
-                        Some("Independent Mixer effect")
+                    handoff: handoff.clone(),
+                    shifted: if let Some(current) = &handoff {
+                        Some(if current.superseded {
+                            "Mixer effect removal"
+                        } else {
+                            "Independent Mixer effect"
+                        })
                     } else if prior.is_none() || index == last {
                         None
-                    } else if index + 1 == last {
+                    } else if index + 1 == last && prior.as_ref().is_some_and(|p| !p.superseded) {
                         Some("Mixer move")
                     } else {
                         Some("Mixer correction")
