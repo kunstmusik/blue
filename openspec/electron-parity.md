@@ -336,6 +336,8 @@ Phase 306f verifies [one installed effect with two controls](specs/host-executio
 
 [Phase 306h](specs/csd-generation/evidence.md#phase-306h-check-saved-mixer-widget-ownership) covers equal local widget IDs on two reloaded gains. The portable control plan and Csound readers are checked independently. Runtime evidence from Duplicate uses fresh widget IDs.
 
+[Phase 307a](specs/desktop-workbench/evidence.md#phase-307a-verify-moved-gain-automation) measures a moved compiled gain following the current beat during a multipoint edit and Undo. A new owner inserted mid-ramp, nonzero origins and first-block timing need separate proof.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
