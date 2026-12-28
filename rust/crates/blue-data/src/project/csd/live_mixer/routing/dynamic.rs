@@ -940,6 +940,7 @@ impl LiveMixerRoutingStartup {
             || !profile.matches(self)
             || doc.document != self.strips.document
             || doc.revision < profile.revision
+            || mixer.panning != profile.panning
             || self.assignment_layout_changed(doc)
             || if profile.saved_delay() {
                 !super::super::shared_delay_layout(mixer)

@@ -176,7 +176,7 @@ pub struct BlueX7Binding {
     pub domain_epoch: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PannerBindings {
     pub signature: &'static str,
@@ -185,7 +185,7 @@ pub struct PannerBindings {
     pub channels: Vec<ChannelPannerBinding>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelPannerBinding {
     pub channel_identity: String,

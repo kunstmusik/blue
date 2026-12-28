@@ -316,6 +316,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Queueing behind a route](../desktop-workbench/evidence.md#phase-320-coordinate-shared-routing-and-automation-edits) preserves the original automated Send and its lock. Duplicates start manual. The deterministic refusal and stale-finish cases simulate the host response.
 
+[Shared stereo controls](../desktop-workbench/evidence.md#phase-321-keep-shared-panning-through-routing-changes) cover compiled width, swapped Dual Pan, different pan laws, boost, Pre and Post taps and one live Balance coordinate on a new Subchannel.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

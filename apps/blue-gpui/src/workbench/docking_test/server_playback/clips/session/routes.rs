@@ -3,6 +3,7 @@
 mod delay;
 mod duplicate;
 mod gestures;
+mod pan;
 mod saved;
 use super::*;
 use blue_data::project::MixerTap;

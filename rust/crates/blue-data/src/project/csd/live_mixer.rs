@@ -814,7 +814,9 @@ fn shared_strip_capacity(mixer: &Mixer) -> bool {
 fn shared_layout(mixer: &Mixer, attached: Option<&[String]>, saved_level: Option<&str>) -> bool {
     if !shared_strip_capacity(mixer)
         || !mixer.enabled
-        || mixer.panning
+        // The launcher retains its compiled stereo matrices. Only an empty
+        // rack can add native Balance strips after these fixed writers.
+        || (mixer.panning && !bare_panned_mixer(mixer))
         || mixer.master.output != "Master"
         || mixer.master.chains.iter().any(|chain| !chain.is_empty())
         || mixer.channels().any(|(slot, channel)| {

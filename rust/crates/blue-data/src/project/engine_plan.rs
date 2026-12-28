@@ -103,6 +103,8 @@ pub(super) struct SharedMixerCatalog {
     pub(super) render_start: f64,
     pub(super) controls: Vec<EngineControl>,
     pub(super) parameters: Vec<PlaybackParameter>,
+    // Compiled launcher layout only. This does not grant ordinary setting writes.
+    pub(super) panners: Option<super::csd::PannerBindings>,
     pub(super) gates: super::MixerGateBindings,
 }
 

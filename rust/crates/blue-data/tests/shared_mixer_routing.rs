@@ -1119,3 +1119,46 @@ fn held_compiled_strip_keeps_values_without_lending_a_writer_to_an_absent_owner(
     assert_eq!(delta.values[0].value, -18.);
     assert!(advanced.update_to(&restored).unwrap().values.is_empty());
 }
+
+#[test]
+fn shared_panning_requires_the_compiled_switch_and_empty_manual_rack() {
+    for enabled in [false, true] {
+        let mut doc = load(&launcher(1).replace(
+            r#"panningEnabled="false""#,
+            &format!(r#"panningEnabled="{enabled}""#),
+        ));
+        let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+        assert_eq!(plan.playback.panner_bindings.is_some(), enabled);
+        assert_eq!(plan.ordinary_pan_channels().count(), 0);
+        let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+        assert!(startup.matches_shared_startup_layout(&doc));
+        startup.live_state(&plan, &doc).unwrap();
+        if enabled {
+            let mut changed = plan.clone();
+            changed
+                .playback
+                .panner_bindings
+                .as_mut()
+                .unwrap()
+                .channels
+                .swap(0, 1);
+            assert!(startup.installed_controls(&changed, &doc).is_err());
+            changed.playback.panner_bindings = None;
+            assert!(startup.live_state(&changed, &doc).is_err());
+        }
+        let toggle = mix(&mut doc, MixerEdit::SetPanningEnabled { enabled: !enabled });
+        assert!(!startup.matches_shared_startup_layout(&doc));
+        assert!(startup.live_state(&plan, &doc).is_err());
+        doc.replay(&toggle.inverse).unwrap();
+        assert!(startup.matches_shared_startup_layout(&doc));
+        mix(&mut doc, MixerEdit::AddSubchannel {});
+        startup.live_state(&plan, &doc).unwrap();
+        // A new pass starting with a saved Subchannel cannot borrow the
+        // single native Balance writer allocated on the previous pass.
+        let (next, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert_eq!(
+            doc.prepare_shared_mixer_routing(&next, &plan).is_ok(),
+            !enabled
+        );
+    }
+}

@@ -268,7 +268,7 @@ impl EnginePlan {
                 && self.render_start == original.render_start
                 && self.controls == original.controls
                 && self.playback.parameters == original.parameters
-                && self.playback.panner_bindings.is_none()
+                && self.playback.panner_bindings == original.panners
                 && self
                     .playback
                     .live_mixer
@@ -1920,6 +1920,7 @@ impl ProjectDocument {
                 render_start: plan.render_start,
                 controls: plan.controls.clone(),
                 parameters: plan.playback.parameters.clone(),
+                panners: plan.playback.panner_bindings.clone(),
                 gates: gates.clone(),
             }));
         }
