@@ -804,7 +804,7 @@ For each slice record actual gestures versus typed setup, one history action, ca
 
 ### After Phase 323 — Build, test and installer performance
 
-Revisit the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-audit) against current sources. For each phase record comparable before/after measurements, retained coverage and the decision in Rust development evidence. Treat speed estimates as hypotheses. Keep timing opt-in and full applicable checks at integration boundaries. Resolve independent adversarial review findings before each phase commit.
+The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-audit) informed this round. Each entry links to the measurements, retained coverage and decision. Timings remain opt-in. Run full applicable checks at integration boundaries.
 
 - **324.** [Verification baseline](specs/rust-development/evidence.md#phase-324-verification-baseline) records two fresh desktop builds, repeated incremental and full checks, and the cost of comparable hosted jobs. Installer and platform failures remain recorded separately.
 - **325.** [Desktop verification scope](specs/rust-development/evidence.md#phase-325-desktop-verification-scope) retains full default lint and builds, with the second lint scoped to the zoom binary and its matching dependency features.
@@ -812,7 +812,7 @@ Revisit the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engin
 - **327.** [Optional desktop tests](specs/rust-development/evidence.md#phase-327-optional-desktop-tests) retains existing opt-in commands and test discovery. Measured edit savings did not justify another integration build and lint graph.
 - **328.** [Installer dependency reuse](specs/rust-development/evidence.md#phase-328-installer-dependency-reuse) keeps release-optimized, commit-specific macOS, Windows and Linux downloads on every covered push and PR. The client and Cargo reuse trials passed locally. Check new hosted installers and cache restores on subsequent runs.
 - **329.** [Deterministic desktop tests](specs/rust-development/evidence.md#phase-329-deterministic-desktop-tests) uses real lock contention and a smaller dialog fixture. The full project, audio, process and zoom workflows stay covered.
-- **330. Desktop libraries and dependencies.** Trial extracting desktop libraries and optimizing dependencies against the same incremental edits and test links as 324. Keep portable and desktop builds independent. Adopt only changes with a measured benefit that justifies their maintenance cost.
+- **330.** [Desktop library boundaries](specs/rust-development/evidence.md#phase-330-desktop-library-boundaries) keeps the current package after a render planner extraction trial. Isolated tests were faster but the full desktop still needed relinking.
 
 ### Parallel platform work
 

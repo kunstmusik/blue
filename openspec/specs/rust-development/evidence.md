@@ -746,3 +746,23 @@ In the first [Mac export](#phase-324-verification-baseline), run `node rust/tool
 Other verification ran concurrently. The change removes two fixed 200 ms waits and five unnecessary Workbench setups. The samples do not establish a full-suite speedup.
 
 The integrated macOS `pnpm rust:ui:verify` passed 2,892 tests with 272 ignored, including the 100-cycle test among the passes. Both Clippy scopes and the linked desktop build passed. Independent review confirmed the waiting threads contend on the same lock and that the larger dispatch tests still open the Workbench.
+
+## Phase 330 Desktop library boundaries
+
+Keep [offline command planning](../../../apps/blue-gpui/src/engine/offline/command.rs) in the desktop package for now. A disposable extraction made those 16 tests much faster in isolation. Relinking the application tests after the same change still took about 17 seconds, and the unrelated zoom edit showed no consistent advantage.
+
+In the second [Mac export](#phase-324-verification-baseline), first measure the current application. Next make the desktop a resolver 3 workspace with both the app and an unpublished `blue-render-plan` member selected by default. Move the command module and tests to that library, adjust the relative sample fixture, export the required functions and types and import it as `command` in the desktop. The trial depends on `blue-data`, Serde with derive and test-only serde_json. The library graph contained neither GPUI nor blue-host. No portable workspace changes. Compare `--list` and `--list --ignored` for the app and library combined, prefixing library cases with `engine::offline::command::`. All 3,164 names matched, including 272 ignored. A binary-only test job would miss the 16 moved cases.
+
+Use the pinned desktop toolchain and six Cargo jobs with default incremental compilation. Warm the linked app, test targets and each focused selection first. For the first round append a space to the relative override error message and for the second revert it. Run the 16 command tests (`--bin Blue -- engine::offline::command::tests::` or `-p blue-render-plan --lib`), then build the full test executable (`--bin Blue --no-run`) and normal app. Within each round also make or revert the Phase 324 zoom edit, run the one zoom test and rebuild Blue. Seconds per step, in order:
+
+| Step                      | App module    | Separate library |
+| ------------------------- | ------------- | ---------------- |
+| Edited planner, 16 tests  | 22.87 / 19.81 | 0.64 / 0.87      |
+| Subsequent app test build | 0.82 / 0.77   | 17.49 / 17.13    |
+| Subsequent linked app     | 6.71 / 6.77   | 7.40 / 7.30      |
+| Edited zoom test          | 20.10 / 16.43 | 18.15 / 16.12    |
+| Linked app after zoom     | 7.73 / 6.47   | 9.59 / 6.79      |
+
+The planner edit through focused tests, downstream build and link totaled 30.40 / 27.35 s in the app and 25.53 / 25.30 s after extraction. Zoom test and build totals were nearly identical (27.83 / 22.90 s and 27.74 / 22.91 s). Independent review checked the measured steps and all normalized test names.
+
+The first standalone planner test run also took 15.71 s to build its narrower dependency graph. These sequential observations on a shared machine support reconsidering a small library for sustained work inside the planner. Outside that loop, the extra API, separately selected test target and dependency builds outweigh the observed benefit. No new crate, feature selection or license obligation ships.
