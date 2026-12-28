@@ -758,6 +758,13 @@ impl Workbench {
                 }
             }));
             let project = project.clone();
+            subscriptions.push(crate::settings::observe_audio_mode(cx, |this, cx| {
+                this.sync_audio_hold(cx);
+                cx.notify();
+            }));
+            if let Some(live) = &blue_live {
+                subscriptions.push(cx.observe(live, |this, _, cx| this.sync_audio_hold(cx)));
+            }
             subscriptions.push(
                 cx.observe_global::<crate::script_permission::store::Revision>(move |_, cx| {
                     crate::script_permission::revoke_removed(&project, cx)
@@ -2079,6 +2086,8 @@ impl Workbench {
                                 let mut runtime = runtime;
                                 runtime.startup = player.startup_recovery().cloned();
                                 let launches = compiled.has_launch_items();
+                                // Score-only playback retains its scheduled note and Orchestra
+                                // publishers. A Clip session cannot adopt those live writers.
                                 if launches {
                                     player.start_score_with_clips(
                                         (compiled.clone(), plan, runtime),

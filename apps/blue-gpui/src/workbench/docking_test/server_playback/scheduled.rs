@@ -244,6 +244,17 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+#[ignore = "requires Blue Engine scheduled Orchestra and paced null PCM"]
+fn project_audio_mode_preserves_scheduled_orchestra_apply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        crate::settings::install_at(dir.path().join("settings.json"), cx);
+        crate::settings::save_audio_mode(crate::settings::AudioMode::AlwaysOn, cx).unwrap();
+    });
+    apply_and_travel(cx, FIXTURE, Voice::Direct);
+}
+
+#[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
 fn writable_builder_knob_and_apply_share_the_sounding_pass(cx: &mut TestAppContext) {
     // Let G4 sustain while the same knob changes both old and new voices.

@@ -631,7 +631,14 @@ fn processor_line_and_time_warp_fields_keep_order_and_reject_invalid_pairs(
 
 #[gpui::test]
 fn layer_and_group_buttons_edit_independent_chains(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    let probe = Probe::start();
     let (dir, _, project, mut view) = setup(cx, TARGETS);
+    probe.assert_label(
+        "N",
+        TextRole::Callout,
+        gpui::rgb(palette::LAYER_DETAIL).into(),
+    );
     let targets = |doc: &blue_data::project::ProjectDocument| {
         let groups = doc.keyed_score_timeline();
         let group = &groups[0];
@@ -657,6 +664,11 @@ fn layer_and_group_buttons_edit_independent_chains(cx: &mut TestAppContext) {
     );
     click_add(&mut view, NoteProcessorKind::Retrograde);
     click(&mut view, "processors-save");
+    probe.assert_label(
+        "N•",
+        TextRole::Callout,
+        gpui::rgb(palette::CONTROL_FOCUS).into(),
+    );
     let group_only = cx.read(state);
     assert_eq!(
         group_only,

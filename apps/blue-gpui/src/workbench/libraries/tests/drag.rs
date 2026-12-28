@@ -22,7 +22,7 @@ fn voices() -> (tempfile::TempDir, Profile, [Node; 2]) {
     (dir, profile, nodes)
 }
 
-fn source(
+pub(super) fn source(
     cx: &mut TestAppContext,
 ) -> (
     tempfile::TempDir,
@@ -65,7 +65,7 @@ fn drag(view: &mut VisualTestContext, panel: &Entity<Libraries>, node: &Node) ->
     })
 }
 
-fn gate_next(view: &mut VisualTestContext, panel: &Entity<Libraries>) -> ReplyGate {
+pub(super) fn gate_next(view: &mut VisualTestContext, panel: &Entity<Libraries>) -> ReplyGate {
     let gate = ReplyGate::default();
     view.update(|_, cx| {
         panel.update(cx, |this, _| {

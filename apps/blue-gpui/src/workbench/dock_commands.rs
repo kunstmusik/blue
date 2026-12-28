@@ -1,13 +1,16 @@
 //! Tab and title-bar menus capture a specific group. A callback for an old
 //! menu cannot operate on whichever tab happens to have focus later.
-use super::{Pane, Workbench, locations::locate};
+use super::{
+    Pane, Workbench,
+    locations::{locate, locate_tab},
+};
 use crate::{
     menus::bounded_popup,
-    style::{BlueTypography, TextRole, measured, unit},
+    style::{BlueTypography, TextRole, measured, palette, unit},
 };
 use gpui_kit::{
     component::{
-        IconName, Sizable,
+        Icon, IconName, Sizable,
         button::{Button, ButtonVariants},
         dock::*,
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
@@ -271,78 +274,97 @@ impl Pane {
 
     pub(super) fn tab_title(&self, cx: &Context<Self>) -> AnyElement {
         let title = self.title;
-        if !self.key.closable() {
-            return div()
-                .blue_text(TextRole::Body)
-                .child(measured(title))
-                .into_any_element();
-        }
         let pane = cx.weak_entity();
         let group = self.key.name();
         // Only resolve menu commands and sibling policies on click.
         let panel = cx.entity_id().into();
-        let close = self.owner.upgrade().and_then(|owner| {
+        let placement = self.owner.upgrade().and_then(|owner| {
             let shell = owner.read(cx);
             let host = shell.frames.host(panel);
             let area = host.as_ref().map_or(&shell.area, |(_, area)| area).read(cx);
-            let slot = locate(area, panel)?;
-            allows_close(area, slot.placement, host.is_some())
-                .then_some((slot, host.map(|(handle, _)| handle)))
+            let (slot, active) = locate_tab(area, panel)?;
+            // Kit paints both sides of the selected tab and the bottom rule
+            // behind inactive tabs. Fill only the remaining trailing edges.
+            let divider = slot.index != active && slot.index + 1 != active;
+            let close = (self.key.closable() && allows_close(area, slot.placement, host.is_some()))
+                .then_some((slot, host.map(|(handle, _)| handle)));
+            Some((divider, close))
         });
-        div()
+        let (divider, close) = placement.unwrap_or_default();
+        let tab = div()
             .id(("dock-tab", cx.entity_id()))
             .debug_selector(move || format!("blue-tab-{title}"))
-            .blue_text(TextRole::Body)
-            .child(measured(title))
-            .when_some(close, |tab, (slot, host)| {
-                let pane = pane.clone();
-                // Kit already pads each side by 0.75rem. Extend hover into
-                // that inset and reserve the same space around the label.
-                tab.group(group)
-                    .flex()
-                    .items_center()
-                    .mx(rems(-0.75))
-                    .px(unit(24.))
-                    .h_full()
+            .blue_text(TextRole::Callout)
+            .font_family(crate::fonts::TAB_FAMILY)
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            // Cancel Kit's 0.75rem inset so hover and the divider span the tab.
+            .flex()
+            .items_center()
+            .mx(rems(-0.75))
+            .px(unit(if close.is_some() { 19. } else { 12. }))
+            .h_full()
+            .child(
+                div()
+                    .debug_selector(move || format!("blue-tab-label-{title}"))
+                    .child(measured(title)),
+            )
+            .when(divider, |tab| {
+                tab.child(
+                    div()
+                        .debug_selector(move || format!("blue-tab-divider-{title}"))
+                        .absolute()
+                        .right_0()
+                        .h_full()
+                        .w(px(1.))
+                        .bg(rgb(palette::BORDER)),
+                )
+            });
+        if !self.key.closable() {
+            return tab.into_any_element();
+        }
+        tab.when_some(close, |tab, (slot, host)| {
+            let pane = pane.clone();
+            tab.group(group).child(
+                div()
+                    .absolute()
+                    .right(unit(1.))
+                    .invisible()
+                    .group_hover(group, |style| style.visible())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        div()
-                            .absolute()
-                            .right(unit(2.))
-                            .invisible()
-                            .group_hover(group, |style| style.visible())
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                Button::new(("close-panel", cx.entity_id()))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .tab_stop(false)
-                                    .accessibility_label(format!("Close {title}"))
-                                    .debug_selector(move || format!("blue-close-tab-{title}"))
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        if let Some(pane) = pane.upgrade()
-                                            && let Some(target) = pane.read(cx).target(panel, cx)
-                                            && target.host == host
-                                            && target.node == slot.node
-                                            && target.edge == slot.placement
-                                        {
-                                            target.close_tab(window, cx);
-                                        }
-                                    }),
-                            ),
-                    )
-            })
-            .context_menu(move |menu, window, cx| {
-                let Some(view) = pane.upgrade() else {
-                    return menu;
-                };
-                let Some(target) = view.read(cx).target(view.entity_id().into(), cx) else {
-                    return menu;
-                };
-                target.menu(menu, window, cx)
-            })
-            .into_any_element()
+                        Button::new(("close-panel", cx.entity_id()))
+                            .ghost()
+                            .xsmall()
+                            .w(unit(18.))
+                            .px_0()
+                            .child(Icon::new(IconName::Close).size(unit(10.)))
+                            .tab_stop(false)
+                            .accessibility_label(format!("Close {title}"))
+                            .debug_selector(move || format!("blue-close-tab-{title}"))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(pane) = pane.upgrade()
+                                    && let Some(target) = pane.read(cx).target(panel, cx)
+                                    && target.host == host
+                                    && target.node == slot.node
+                                    && target.edge == slot.placement
+                                {
+                                    target.close_tab(window, cx);
+                                }
+                            }),
+                    ),
+            )
+        })
+        .context_menu(move |menu, window, cx| {
+            let Some(view) = pane.upgrade() else {
+                return menu;
+            };
+            let Some(target) = view.read(cx).target(view.entity_id().into(), cx) else {
+                return menu;
+            };
+            target.menu(menu, window, cx)
+        })
+        .into_any_element()
     }
 
     // Kit supplies the pane context here. The title context menu receives a
@@ -407,16 +429,26 @@ mod tests {
     };
 
     #[gpui::test]
-    fn rendered_dock_titles_keep_body_for_fixed_and_closable_tabs(cx: &mut TestAppContext) {
+    fn rendered_dock_titles_use_semibold_callout_for_fixed_and_closable_tabs(
+        cx: &mut TestAppContext,
+    ) {
         use crate::style::{TextRole, palette, probe::Probe};
         let probe = Probe::start();
         let (_dir, _shell, _view) = open_score(cx, SINE, true);
         let active = gpui::rgb(palette::EMPHASIS).into();
-        probe.assert_label("Score", TextRole::Body, active);
-        probe.assert_label(
+        probe.assert_font(
+            "Score",
+            TextRole::Callout,
+            gpui::FontWeight::SEMIBOLD,
+            active,
+            crate::fonts::TAB_FAMILY.into(),
+        );
+        probe.assert_font(
             "Project Properties",
-            TextRole::Body,
+            TextRole::Callout,
+            gpui::FontWeight::SEMIBOLD,
             gpui::rgb(palette::FOREGROUND).into(),
+            crate::fonts::TAB_FAMILY.into(),
         );
         for (name, title) in [("notes.orc", "Source"), ("notes.csd", "CSD")] {
             let (_shell, _view) = crate::test_support::open(
@@ -427,7 +459,50 @@ mod tests {
                     directory: None,
                 },
             );
-            probe.assert_label(title, TextRole::Body, active);
+            probe.assert_font(
+                title,
+                TextRole::Callout,
+                gpui::FontWeight::SEMIBOLD,
+                active,
+                crate::fonts::TAB_FAMILY.into(),
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn only_edges_not_painted_by_the_active_tab_get_a_divider(cx: &mut TestAppContext) {
+        let (_dir, _shell, mut view) = open_score(cx, SINE, true);
+        crate::test_support::open_editor_and_output(&mut view);
+        view.dispatch_action(crate::ShowMixer);
+        view.run_until_parked();
+
+        let mut tabs = [
+            ("blue-tab-Output", "blue-tab-divider-Output"),
+            (
+                "blue-tab-Score Object Editor",
+                "blue-tab-divider-Score Object Editor",
+            ),
+            ("blue-tab-Mixer", "blue-tab-divider-Mixer"),
+        ];
+        tabs.sort_by_key(|(name, _)| view.debug_bounds(name).unwrap().left());
+        for (active, (name, _)) in tabs.iter().enumerate() {
+            let at = view.debug_bounds(name).unwrap().center();
+            view.simulate_click(at, Modifiers::default());
+            view.run_until_parked();
+            for (index, (tab, divider)) in tabs.iter().enumerate() {
+                let edge = view.debug_bounds(divider);
+                assert_eq!(
+                    edge.is_some(),
+                    index != active && index + 1 != active,
+                    "{tab}"
+                );
+                if let Some(edge) = edge {
+                    let bounds = view.debug_bounds(tab).unwrap();
+                    assert_eq!(edge.size.width, px(1.));
+                    assert_eq!(edge.size.height, bounds.size.height);
+                    assert_eq!(edge.right(), bounds.right());
+                }
+            }
         }
     }
 
@@ -438,6 +513,9 @@ mod tests {
         let mods = Modifiers::default();
         let output = view.debug_bounds("blue-tab-Output").unwrap();
         let editor = view.debug_bounds("blue-tab-Score Object Editor").unwrap();
+        let label = view.debug_bounds("blue-tab-label-Output").unwrap();
+        assert_eq!(label.left() - output.left(), px(19.));
+        assert_eq!(output.right() - label.right(), px(19.));
         let button = "blue-close-tab-Output";
         assert!(view.debug_bounds(button).is_none());
         // The first four pixels belong to the bottom dock resize handle.
@@ -446,6 +524,9 @@ mod tests {
         view.simulate_mouse_move(top, None, mods);
         view.run_until_parked();
         let close = view.debug_bounds(button).unwrap();
+        assert_eq!(close.size, size(px(18.), px(20.)));
+        assert!(close.left() >= label.right() && close.right() < output.right());
+        assert_eq!(view.debug_bounds("blue-tab-label-Output"), Some(label));
         assert!(output.contains(&close.center()));
         assert!(top.y < close.top());
         assert_eq!(view.debug_bounds("blue-tab-Output"), Some(output));

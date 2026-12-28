@@ -74,9 +74,30 @@ impl Audio {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AudioMode {
+    #[default]
+    RenderOnPlay,
+    AlwaysOn,
+}
+
+impl AudioMode {
+    pub(crate) const ALL: [Self; 2] = [Self::RenderOnPlay, Self::AlwaysOn];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::RenderOnPlay => "Render on Play",
+            Self::AlwaysOn => "Always On",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Defaults {
+    #[serde(default)]
+    pub project_audio_mode: AudioMode,
     pub author: String,
     pub mixer: bool,
     pub follow: bool,
@@ -178,6 +199,7 @@ impl Default for Defaults {
             mixer: true,
             follow: true,
             follow_on_start: follow_on_start_default(),
+            project_audio_mode: AudioMode::default(),
             realtime: Audio::default(),
             disk: Audio::default(),
             disk_output: DiskOutput::default(),
@@ -423,6 +445,39 @@ pub(crate) fn current(cx: &App) -> Defaults {
         .map(|s| s.defaults.clone())
         .unwrap_or_default()
 }
+pub(crate) fn audio_mode(cx: &App) -> AudioMode {
+    cx.try_global::<Store>()
+        .map(|store| store.defaults.project_audio_mode)
+        .unwrap_or_default()
+}
+
+pub(crate) fn observe_audio_mode<T: 'static>(
+    cx: &mut Context<T>,
+    mut changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    let mut previous = audio_mode(cx);
+    cx.observe_global::<Store>(move |this, cx| {
+        let next = audio_mode(cx);
+        if previous != next {
+            previous = next;
+            changed(this, cx);
+        }
+    })
+}
+
+pub(crate) fn save_audio_mode(mode: AudioMode, cx: &mut App) -> Result<(), String> {
+    if audio_mode(cx) == mode {
+        return Ok(());
+    }
+    save(
+        &Defaults {
+            project_audio_mode: mode,
+            ..current(cx)
+        },
+        cx,
+    )
+}
+
 pub(crate) fn follow_preferences(cx: &App) -> (bool, bool) {
     cx.try_global::<Store>()
         .map_or((true, follow_on_start_default()), |store| {

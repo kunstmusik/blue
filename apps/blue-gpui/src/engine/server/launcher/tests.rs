@@ -17,6 +17,7 @@ fn pending_play(recall: Arc<Recall>) -> (Handle, Job) {
     let (mut handle, jobs, request) = channel_with_recall(
         &document(),
         (LauncherCommand::PlayScore, Some(recall.clone())),
+        false,
     );
     handle.for_play = Some(PendingPlay {
         run: handle.latest.run,
@@ -163,6 +164,7 @@ fn a_session_without_a_clip_transport_answers_every_job() {
     let jobs = [launch(), LauncherCommand::PlayScore, LauncherCommand::Power];
     for (id, command) in (1..).zip(jobs) {
         let job = Job {
+            initial: false,
             targets: None,
             recall: None,
             id,
@@ -556,6 +558,99 @@ fn powered_fallback_requires_a_definite_capability_refusal() {
     assert!(powered_admission(Err(LauncherError::Failed("timeout".into())), &cancelled).is_err());
     cancelled.store(true, Ordering::Release);
     assert!(powered_admission(refusal(), &cancelled).is_err());
+}
+
+#[test]
+fn mode_stop_follows_the_first_score_or_scene_onto_its_confirmed_token() {
+    let doc = document();
+    for first in [LauncherCommand::PlayScore, launch()] {
+        let (mut handle, pending, id) = channel_with_recall(&doc, (first, None), true);
+        assert_eq!(pending.try_recv().unwrap().id, id);
+        let _worker = Performer::new(handle.latest.input.clone());
+        handle.latest.powered = true;
+        observe_run(&mut handle, 0);
+        *handle.published.lock().unwrap() = handle.latest.clone();
+        handle.refresh();
+        assert_eq!(handle.transport_request, Some(id));
+        handle.queue(&doc, LauncherCommand::Park).unwrap();
+        handle.refresh();
+        assert!(pending.try_recv().is_err());
+
+        observe_run(&mut handle, 1);
+        Arc::get_mut(handle.latest.state.as_mut().unwrap())
+            .unwrap()
+            .transport = ScheduledTransport::Playing;
+        handle.latest.results.push(Report::applied(id).result);
+        *handle.published.lock().unwrap() = handle.latest.clone();
+        handle.refresh();
+        let park = pending.try_recv().unwrap();
+        assert!(matches!(park.command, LauncherCommand::Park));
+        assert_eq!(park.observed_run, 1);
+    }
+
+    let (mut handle, _, _) = channel_with_recall(&doc, (LauncherCommand::PlayScore, None), true);
+    handle.published.lock().unwrap().ordinary = true;
+    handle.refresh();
+    assert!(handle.transport_request.is_none());
+}
+
+#[test]
+fn mode_stop_cancels_a_deferred_first_scene_without_fencing_replay_or_release() {
+    let doc = document();
+    for replay in [false, true] {
+        let (mut handle, pending, id) = channel_with_recall(&doc, (launch(), None), true);
+        let refresh = ClipRefreshChannel::new(Arc::default());
+        handle.refresher = Some(ClipRefresher::spawn(refresh.clone()).unwrap());
+        let worker = Performer::new(handle.latest.input.clone());
+        handle.latest.powered = true;
+        observe_run(&mut handle, 0);
+        let mut reports = VecDeque::new();
+        let mut launches = VecDeque::new();
+        let next = |launches: &mut VecDeque<DeferredLaunch>,
+                    reports: &mut VecDeque<Report>,
+                    status: &LauncherStatus| {
+            next_command(&pending, launches, reports, Some(&refresh), status).unwrap()
+        };
+        assert!(matches!(
+            next(&mut launches, &mut reports, &handle.latest),
+            Dispatch::Deferred
+        ));
+        assert!(launches[0].job.initial);
+        handle.queue(&doc, LauncherCommand::Park).unwrap();
+        assert!(matches!(
+            next(&mut launches, &mut reports, &handle.latest),
+            Dispatch::Deferred
+        ));
+        assert_eq!(reports[0].result.request, id);
+        assert_eq!(reports[0].result.code, ClipResultCode::Cancelled);
+        handle.latest.results.push(reports[0].result.clone());
+        *handle.published.lock().unwrap() = handle.latest.clone();
+        handle.refresh();
+        assert!(handle.transport_request.is_none() && !handle.park_after_request);
+        assert!(launches.is_empty());
+        if replay {
+            let retry = handle.queue(&doc, launch()).unwrap();
+            assert!(matches!(
+                next(&mut launches, &mut reports, &handle.latest),
+                Dispatch::Deferred
+            ));
+            assert!(matches!(next(&mut launches, &mut reports, &handle.latest),
+                Dispatch::Ready(job) if !job.initial && job.id == retry));
+        } else {
+            handle
+                .latest
+                .mode_hold
+                .as_ref()
+                .unwrap()
+                .store(false, Ordering::Release);
+            assert!(matches!(
+                next(&mut launches, &mut reports, &handle.latest),
+                Dispatch::Idle
+            ));
+            assert!(handle.latest.audition_fence().is_some());
+            assert!(worker.suspend_if_idle());
+        }
+    }
 }
 
 #[test]

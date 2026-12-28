@@ -1303,3 +1303,107 @@ fn check_audio_bin_replay(cx: &mut TestAppContext, looping: bool) {
         }
     }
 }
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_mode_keeps_a_clip_launch_until_released(cx: &mut TestAppContext) {
+    use crate::settings::{self, AudioMode::*};
+    let (dir, _, input) = editable(&study(0));
+    cx.update(|cx| {
+        settings::install_at(dir.path().join("settings.json"), cx);
+        settings::save_audio_mode(AlwaysOn, cx).unwrap();
+    });
+    let (shell, cx) = open_input(cx, input);
+    let player = capture(&shell, cx, &dir.path().join("mode-clips.pcm"));
+    start(&player, &shell, cx);
+    settle(&player, cx, 2);
+    let run = cx.update(|_, cx| player.read(cx).clips_status().unwrap().run);
+    click_transport(cx, "blue-stop");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cx.update(|_, cx| {
+        let p = player.read(cx);
+        assert!(
+            p.active() && !p.failed && Instant::now() < deadline,
+            "{}",
+            p.messages()
+        );
+        let s = p.clips_status().unwrap();
+        assert_eq!(s.run, run);
+        s.powered
+            && !p.transport_pending()
+            && s.state
+                .as_ref()
+                .is_some_and(|t| t.transport == ScheduledTransport::Parked)
+    }) {
+        drive(cx);
+    }
+    cx.update(|_, cx| settings::save_audio_mode(RenderOnPlay, cx).unwrap());
+    while cx.update(|_, cx| {
+        let p = player.read(cx);
+        assert!(!p.failed && Instant::now() < deadline, "{}", p.messages());
+        p.active()
+    }) {
+        drive(cx);
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared transport and paced null PCM"]
+fn project_audio_mode_parks_play_after_reopen_and_releases_after_stop(cx: &mut TestAppContext) {
+    use crate::settings::{self, AudioMode::*};
+    use blue_host::engine::ScheduledTransport::{Parked, Playing};
+    let (dir, _, input) = editable(&dry_score_and_clips());
+    cx.update(|cx| {
+        settings::install_at(dir.path().join("settings.json"), cx);
+        settings::save_audio_mode(AlwaysOn, cx).unwrap();
+    });
+    let (shell, cx) = open_input(cx, input);
+    let player = capture(&shell, cx, &dir.path().join("mode.pcm"));
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| player.read(cx).active()));
+    let wait = |cx: &mut VisualTestContext,
+                expected: Option<blue_host::engine::ScheduledTransport>| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            drive(cx);
+            if let Some(run) = cx.update(|_, cx| {
+                let p = player.read(cx);
+                assert!(
+                    !p.failed && Instant::now() < deadline,
+                    "wanted {expected:?}, {}",
+                    p.messages()
+                );
+                if !p.active() && expected.is_none() {
+                    return Some(0);
+                }
+                let s = p.clips_status()?;
+                let t = s.state.as_ref()?;
+                (s.powered
+                    && s.input.ready()
+                    && !p.transport_pending()
+                    && Some(t.transport) == expected)
+                    .then_some(s.run)
+            }) {
+                return run;
+            }
+        }
+    };
+    click_transport(cx, "blue-play");
+    let run = wait(cx, Some(Playing));
+    click_transport(cx, "blue-stop");
+    assert_eq!(wait(cx, Some(Parked)), run);
+    click_transport(cx, "blue-play");
+    assert_eq!(wait(cx, Some(Playing)), run);
+    cx.update(|_, cx| settings::save_audio_mode(RenderOnPlay, cx).unwrap());
+    assert_eq!(wait(cx, Some(Playing)), run);
+    click_transport(cx, "blue-stop");
+    wait(cx, None);
+    click_transport(cx, "blue-audio");
+    let manual = wait(cx, Some(Parked));
+    cx.update(|_, cx| settings::save_audio_mode(AlwaysOn, cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|_, cx| settings::save_audio_mode(RenderOnPlay, cx).unwrap());
+    assert_eq!(wait(cx, Some(Parked)), manual);
+    click_transport(cx, "blue-audio");
+    wait(cx, None);
+}

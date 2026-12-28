@@ -134,8 +134,8 @@ A failed save prints a diagnostic and keeps the selected zoom for this session.
 
 ## Fonts and project text
 
-Blue loads the original Java Blue Roboto family into GPUI before opening
-the first window. No system installation is required. Code and engine
+Blue loads the original Java Blue Roboto family and a separate Latin
+Roboto SemiBold face for tabs into GPUI before opening the first window. No system installation is required. Code and engine
 output keep the separate monospace font. Project-authored BSB fonts stay
 in the document. See the [font checks and remaining BSB work](../../openspec/specs/desktop-workbench/evidence.md).
 
@@ -1966,6 +1966,19 @@ To test the midir candidate on Apple Silicon, run `node rust/toolchain.mjs gpui 
 
 ## Play audio
 
+Right-click the **Project Audio** power button or use **Project Audio Mode**
+in Realtime Settings. The preference applies across projects.
+
+- **Render on Play** (default) releases the engine after playback stops.
+- **Always On** keeps the engine ready after Stop, starting with the next
+  compatible shared Score or Clips run with managed input. Score-only
+  scheduled playback keeps live note and Orchestra editing and ends at Stop.
+  Opening a project and choosing a mode never start audio on their own.
+
+Click the power button to hold Project Audio manually or turn it off.
+Switching to Render on Play releases an automatic hold once idle. A manual
+hold lasts until you turn it off.
+
 You can edit without audio. For project playback on macOS or Linux, install
 double-precision Csound 7 and libzmq 4.3.5, and build a current Blue Engine from
 the repository root.
@@ -2114,6 +2127,7 @@ into the user's example library); note that Gyre (CC BY-NC 3.0) and Triune
 The app uses the following components.
 
 - [Roboto 2.137](assets/fonts/NOTICE.txt), Copyright 2011 Google Inc., [Apache-2.0](../../LICENSES/Apache-2.0.txt). All 12 faces come unmodified from [Java Blue](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-plaf/src/main/resources/blue/plaf/fonts).
+- Roboto SemiBold 3.015, Copyright 2011 The Roboto Project Authors. Blue embeds the Latin upright 600 face from [@fontsource/roboto 5.3.0](https://registry.npmjs.org/@fontsource/roboto/-/roboto-5.3.0.tgz) as `assets/fonts/Roboto-SemiBold.ttf`. The [font notice](assets/fonts/NOTICE.txt) records the WOFF conversion and both SHA-256 digests. The converted font remains under [SIL OFL 1.1](assets/fonts/Roboto-SemiBold-OFL.txt). The upstream notice specifies no Reserved Font Names. Ship the copyright and full license with every copy.
 - [objc2 0.6.5](https://github.com/madsmtm/objc2/tree/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/crates/objc2), Mads Marquart and contributors, [MIT](assets/objc2-MIT.txt). The macOS delegate routes Dock Quit through the window guards. Keep the MIT notice in the bundle and recheck the delegate when updating GPUI.
 - [objc2-app-kit 0.3.2](https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/framework-crates/objc2-app-kit) and [objc2-foundation 0.3.2](https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/framework-crates/objc2-foundation), Mads Marquart and contributors. The macOS menu uses the same bindings as GPUI to update Follow and Loop checkmarks in place. Blue uses the [MIT option](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md) and bundles the [notice](assets/objc2-MIT.txt).
 - [gpui_platform_apple 0.3.0](https://crates.io/crates/gpui_platform_apple/0.3.0), Apache-2.0, Copyright 2022–2025 Zed Industries, Inc. The native macOS font test uses the same Apple text backend as the app.

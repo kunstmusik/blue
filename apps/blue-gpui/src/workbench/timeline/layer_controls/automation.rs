@@ -370,27 +370,16 @@ impl Timeline {
     ) -> Option<Div> {
         self.automation_row(layer)?;
         let width = if compact { 16. } else { 20. };
-        let trigger = header::header_button("automation", width - 2.)
-            .h(unit(14.))
+        let trigger = header::header_action("automation", width, "A", palette::LAYER_DETAIL, cx)
             .disabled(scope.is_none())
             .accessibility_label("Automation targets")
-            .tooltip("Automation targets")
-            .child(
-                div()
-                    .blue_text(TextRole::Callout)
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(palette::LAYER_DETAIL))
-                    .child(crate::style::measured("A")),
-            );
+            .tooltip("Automation targets");
         Some(
             div()
                 .debug_selector(move || position.selector("automation"))
                 .flex_none()
                 .w(unit(width))
                 .h(unit(16.))
-                .rounded(unit(3.))
-                .border_1()
-                .border_color(rgb(palette::BORDER).opacity(0.3))
                 .child(self.automation_popover(position, layer, scope, trigger, false, cx)),
         )
     }

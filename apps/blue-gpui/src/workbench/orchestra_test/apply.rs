@@ -468,6 +468,48 @@ fn literal_builder() -> String {
 }
 
 #[gpui::test]
+fn saved_preset_changes_do_not_mark_the_startup_body_modified(cx: &mut TestAppContext) {
+    let xml = direct_builder().replace(
+        "</instrument>",
+        r#"<presetGroup name="Presets" currentPresetUniqueId="lead" currentPresetModified="true">
+            <preset name="Square Lead" uniqueId="lead">
+                <setting name="gain">ver2:0.25</setting>
+            </preset>
+        </presetGroup></instrument>"#,
+    );
+    let (study, mut view) = schedule_with_writer(cx, &xml, true, true);
+    let preset_changed = |cx: &gpui::App| {
+        let project = study.project.read(cx);
+        project
+            .document()
+            .unwrap()
+            .bsb_interface(&project.instruments()[0].id)
+            .unwrap()
+            .preset_modified
+    };
+    assert!(cx.read(preset_changed));
+    assert!(!cx.read(|cx| study.project.read(cx).history().unwrap().dirty()));
+    let update = view.debug_bounds("bsb-preset-update").unwrap();
+    click(&mut view, "orchestra-tab-code");
+    badge(&mut view, None);
+    edit(&mut view, &study.project, BODY);
+    badge(&mut view, Some(MODIFIED));
+    click(&mut view, ACTION);
+    badge(&mut view, Some(APPLYING));
+    study.player.update(cx, |player, cx| {
+        player.finish_test_assignment(Ok(1));
+        cx.notify();
+    });
+    badge(&mut view, None);
+    assert!(cx.read(preset_changed));
+    click(&mut view, "orchestra-tab-interface");
+    click(&mut view, "bsb-preset-update");
+    assert!(!cx.read(preset_changed));
+    // No separate audio-like badge is inserted beside Update for a saved preset.
+    assert_eq!(view.debug_bounds("bsb-preset-update").unwrap(), update);
+}
+
+#[gpui::test]
 fn literal_builder_apply_belongs_to_code_and_a_changed_literal_requires_replay(
     cx: &mut TestAppContext,
 ) {

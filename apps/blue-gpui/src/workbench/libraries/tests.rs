@@ -1,4 +1,5 @@
 mod drag;
+mod search;
 
 use super::{
     Data, InputEvent, ItemPayload, Job, Libraries, LibraryType, Node, NodeKind, Outcome, Preview,

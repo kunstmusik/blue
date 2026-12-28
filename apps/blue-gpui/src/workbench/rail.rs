@@ -284,9 +284,10 @@ impl Workbench {
                     button.h(unit(27.)).min_w(unit(116.)).px(unit(10.)).child(
                         child
                             .truncate()
-                            .blue_text(TextRole::Body)
+                            .blue_text(TextRole::Callout)
+                            .font_family(crate::fonts::TAB_FAMILY)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
+                            .child(crate::style::measured(label)),
                     )
                 };
                 button.on_click(cx.listener(move |this, _, window, cx| {
@@ -814,6 +815,19 @@ mod tests {
         let editor = minimize(&shell, &mut view, PanelKey::ScoreEditor);
         let props = minimize(&shell, &mut view, PanelKey::Properties);
         assert_eq!(props, properties);
+        {
+            let probe = crate::style::probe::Probe::start();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            for name in ["Mixer", "Output"] {
+                probe.assert_font(
+                    name,
+                    super::TextRole::Callout,
+                    gpui::FontWeight::SEMIBOLD,
+                    gpui::rgb(super::palette::FOREGROUND).into(),
+                    crate::fonts::TAB_FAMILY.into(),
+                );
+            }
+        }
         cx.read(|cx| {
             let s = shell.read(cx);
             assert_eq!(s.rail_label(editor, cx), "Score Editor");

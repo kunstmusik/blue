@@ -137,6 +137,15 @@ impl<T> Page<T> {
     }
 }
 
+/// Display only. The live rows and preview receipts are invalidated on each
+/// query change, while the last complete page stays in place until replaced.
+struct RetainedRows {
+    rows: Vec<Row>,
+    tree: bool,
+    slow: bool,
+    _delay: Task<()>,
+}
+
 struct SearchInput {
     state: Entity<InputState>,
     host: AnyWindowHandle,
@@ -181,6 +190,7 @@ pub(super) struct Libraries {
     query: String,
     filter: Option<LibraryType>,
     results: Option<Page<Row>>,
+    retained: Option<RetainedRows>,
     rows: Vec<Row>,
     selected: Option<String>,
     selection_revision: u64,
@@ -228,6 +238,7 @@ impl Libraries {
             query: String::new(),
             filter: None,
             results: None,
+            retained: None,
             rows: Vec::new(),
             selected: None,
             selection_revision: 0,
@@ -330,6 +341,7 @@ impl Libraries {
         self.warning = None;
         self.retried = false;
         self.revision = None;
+        self.retained = None;
         self.roots.clear();
         self.folders.clear();
         self.reset_results();
@@ -439,7 +451,7 @@ impl Libraries {
 
     fn reset_results(&mut self) {
         self.generation += 1;
-        self.organization.invalidate_transfer();
+        self.organization.retire_query();
         self.results = None;
         self.more = None;
         self.cancel_preview();
@@ -465,22 +477,49 @@ impl Libraries {
         if self.query == query {
             return;
         }
-        self.query = query;
-        self.retried = false;
-        self.reset_results();
-        self.scroll = ScrollHandle::new();
-        self.schedule(cx);
-        cx.notify();
+        self.replace_search(query, self.filter, cx);
     }
 
     fn set_filter(&mut self, filter: Option<LibraryType>, cx: &mut Context<Self>) {
-        if self.filter == filter {
-            return;
+        if self.filter != filter {
+            self.replace_search(self.query.clone(), filter, cx);
         }
+    }
+
+    fn replace_search(
+        &mut self,
+        query: String,
+        filter: Option<LibraryType>,
+        cx: &mut Context<Self>,
+    ) {
+        if query.is_empty() {
+            self.retained = None;
+            self.scroll = ScrollHandle::new();
+        } else if self.retained.is_none() && !self.roots.is_empty() {
+            // One delay for a continuous wait, even when the worker is still
+            // draining an obsolete request. Dropping the page cancels its timer.
+            let delay = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(250));
+            self.retained = Some(RetainedRows {
+                rows: std::mem::take(&mut self.rows),
+                tree: self.query.is_empty(),
+                slow: false,
+                _delay: cx.spawn(async move |panel, cx| {
+                    delay.await;
+                    _ = panel.update(cx, |this, cx| {
+                        if let Some(previous) = &mut this.retained {
+                            previous.slow = true;
+                            cx.notify();
+                        }
+                    });
+                }),
+            });
+        }
+        self.query = query;
         self.filter = filter;
         self.retried = false;
         self.reset_results();
-        self.scroll = ScrollHandle::new();
         self.schedule(cx);
         cx.notify();
     }
@@ -600,6 +639,7 @@ impl Libraries {
             }
         }
         if self.failure.is_some() {
+            self.retained = None;
             self.organization.retire_transfers();
         }
         self.schedule(cx);
@@ -661,6 +701,9 @@ impl Libraries {
                 }
             }
         } else if let Some(page) = &self.results {
+            if self.retained.take().is_some() {
+                self.scroll = ScrollHandle::new();
+            }
             rows.extend(page.entries.iter().cloned());
             if page.has_more {
                 rows.push(Row::More {

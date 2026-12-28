@@ -345,19 +345,19 @@ impl Timeline {
             .document()
             .note_processor_count(&target)
             .ok()?;
-        let icon = if count == 0 { "N" } else { "N•" };
+        let (mark, color) = if count == 0 {
+            ("N", palette::LAYER_DETAIL)
+        } else {
+            ("N•", palette::CONTROL_FOCUS)
+        };
         let document = project.transport()?.patch.clone();
         let path = self.path.clone();
         let source = cx.weak_entity();
         Some(
-            view::button(SharedString::from(id.clone()), icon)
+            layer_controls::header_action(SharedString::from(id.clone()), 20., mark, color, cx)
                 .debug_selector(move || id.clone())
                 .accessibility_label("Edit Note Processors")
                 .tooltip("Edit Note Processors")
-                .min_w_0()
-                .w(unit(20.))
-                .h(unit(16.))
-                .p_0()
                 .disabled(!editable)
                 .on_click(move |_, window, cx| {
                     let Some(entity) = source.upgrade() else {

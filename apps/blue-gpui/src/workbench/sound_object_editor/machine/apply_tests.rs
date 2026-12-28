@@ -242,6 +242,10 @@ fn machine_apply_separates_a_new_draft_from_the_previous_request(cx: &mut TestAp
     assert!(editor.reply("RESULT 0").is_none());
     editor.click("machine-apply-audio");
     assert!(editor.shows("machine-audio-applying"));
+    editor.field_text(MachineTextField::InstrumentText, &original);
+    assert!(editor.shows("machine-audio-applying"));
+    assert!(!editor.shows("machine-audio-modified"));
+    editor.click("machine-apply-audio");
     let latest = original.replace("440", "880");
     editor.field_text(MachineTextField::InstrumentText, &latest);
     assert_eq!(editor.status(), Some(Status::PendingBusy));

@@ -6,11 +6,13 @@ pub(super) use readout::{FORMATS, Readout};
 pub(super) mod format;
 use super::{Command, Playback, ProjectEditor, Workbench};
 use crate::engine::{LauncherCommand, LauncherStatus};
+use crate::settings::{self, AudioMode};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{ProjectOperation, RenderRange, Transport};
 use blue_host::engine::ScheduledTransport;
 use format::PlayheadClock;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -219,6 +221,81 @@ impl Cue {
             return p.history().is_some();
         }
         p.can_set_range(cx)
+    }
+}
+
+#[derive(Clone)]
+struct AudioModeMenu {
+    owner: WeakEntity<Workbench>,
+    prompt: Option<u64>,
+    revision: Option<u32>,
+    playback: Option<u64>,
+    launcher: Option<(u64, Option<u64>)>,
+    mode_owned: bool,
+}
+
+impl AudioModeMenu {
+    fn build(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(root) = crate::window_content_id(window, cx) else {
+            return menu;
+        };
+        let selected = settings::audio_mode(cx);
+        let mut menu = crate::menus::bounded_popup(menu, window);
+        for mode in AudioMode::ALL {
+            let state = self.clone();
+            let id = match mode {
+                AudioMode::AlwaysOn => "audio-always-on",
+                AudioMode::RenderOnPlay => "audio-render-on-play",
+            };
+            menu = menu.item(
+                crate::style::popup::identified(mode.label(), id)
+                    .checked(mode == selected)
+                    .on_click(move |_, window, cx| {
+                        if selected == mode
+                            || settings::audio_mode(cx) != selected
+                            || crate::window_content_id(window, cx) != Some(root)
+                        {
+                            return;
+                        }
+                        let _ = state.owner.update(cx, |this, cx| {
+                            // A preference must not start an input-only session that
+                            // would block ordinary Play, or prompt for script grants.
+                            if state.current(this, window, cx)
+                                && let Err(error) = settings::save_audio_mode(mode, cx)
+                            {
+                                super::files::alert(&error, window, cx);
+                            }
+                        });
+                    }),
+            );
+        }
+        let hint = if self.mode_owned && selected == AudioMode::AlwaysOn {
+            "Render on Play releases idle audio"
+        } else {
+            "Always On starts with compatible playback"
+        };
+        menu.separator()
+            .item(crate::style::popup::item(hint).disabled(true))
+    }
+
+    fn current(&self, shell: &Workbench, window: &Window, cx: &Context<Workbench>) -> bool {
+        let Playback::Project(project) = &shell.playback else {
+            return false;
+        };
+        let editor = project.read(cx);
+        let player = shell.player.read(cx);
+        !shell.retired
+            && shell.owns_project_window(window, cx)
+            && !editor.prompt_active()
+            && editor.prompt_epoch() == self.prompt
+            && editor.history().map(|h| h.document().revision()) == self.revision
+            && player.transport_fence() == self.playback
+            && launcher_fence(player.clips_status()) == self.launcher
     }
 }
 
@@ -529,6 +606,24 @@ impl Workbench {
         }
     }
 
+    pub(super) fn sync_audio_hold(&self, cx: &App) {
+        if let Some(hold) = self
+            .player
+            .read(cx)
+            .clips_status()
+            .and_then(|s| s.mode_hold.as_ref())
+        {
+            // Repeat and a pending Blue Live trigger can be silent between
+            // notes, so the audio worker alone cannot establish idleness.
+            let keep = settings::audio_mode(cx) == AudioMode::AlwaysOn
+                || self.blue_live.as_ref().is_some_and(|view| {
+                    let live = view.read(cx);
+                    live.repeat_active() || live.preparing()
+                });
+            hold.store(keep, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     pub(super) fn power(
         &mut self,
         observed: Option<u64>,
@@ -696,11 +791,15 @@ impl Workbench {
             let run = status.map(|s| s.run);
             let ready = status.is_some_and(|s| s.input.ready());
             let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), ready, cx)
-                .tooltip(if run.is_some() {
-                    "Turn off Project Audio"
-                } else {
-                    "Prepare Project Audio for live input"
-                })
+                .tooltip(format!(
+                    "{} · {} · Right-click for playback lifetime",
+                    if run.is_some() {
+                        "Turn off Project Audio"
+                    } else {
+                        "Prepare Project Audio for live input"
+                    },
+                    settings::audio_mode(cx).label()
+                ))
                 .on_click(cx.listener(move |s, _, window, cx| {
                     if launcher_fence(s.player.read(cx).clips_status()) == launcher
                         && s.player.read(cx).transport_fence() == playback_fence
@@ -708,10 +807,24 @@ impl Workbench {
                         s.power(run, window, cx);
                     }
                 }));
-            control(
-                "blue-audio",
-                audio,
-                run.is_some() || (!active && project.is_some_and(|p| p.history().is_some())),
+            let available = project.is_some_and(|p| p.history().is_some());
+            let control = control("blue-audio", audio, run.is_some() || (!active && available));
+            // Keep secondary click available even when primary Power is disabled.
+            let Some(project) = project.filter(|_| available) else {
+                return control;
+            };
+            let menu = AudioModeMenu {
+                owner: cx.weak_entity(),
+                prompt: project.prompt_epoch(),
+                revision: project.history().map(|h| h.document().revision()),
+                playback: playback_fence,
+                launcher,
+                mode_owned: status.is_some_and(|s| s.mode_hold.is_some()),
+            };
+            div().flex().flex_none().child(
+                control
+                    .id("audio-mode-menu")
+                    .context_menu(move |popup, window, cx| menu.build(popup, window, cx)),
             )
         });
         control_row(

@@ -1408,3 +1408,68 @@ fn follow_keyboard(cx: &mut TestAppContext, x11: bool) {
     view.run_until_parked();
     check(true);
 }
+
+fn audio_modes(view: &mut VisualTestContext) {
+    let at = view.debug_bounds("blue-audio").unwrap().center();
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(at, None, mods);
+    view.simulate_mouse_down(at, gpui::MouseButton::Right, mods);
+    view.simulate_mouse_up(at, gpui::MouseButton::Right, mods);
+    view.run_until_parked();
+    assert!(view.debug_bounds("audio-render-on-play").is_some());
+    assert!(view.debug_bounds("audio-always-on").is_some());
+}
+
+#[gpui::test]
+fn project_audio_mode_secondary_click_is_independent_of_power(cx: &mut TestAppContext) {
+    use crate::settings::{self, AudioMode::*};
+    let (dir, shell, project, mut view) = setup(cx);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    assert_eq!(cx.read(settings::audio_mode), RenderOnPlay);
+    audio_modes(&mut view);
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!cx.read(|cx| player.read(cx).active()));
+    // The preference neither opens an idle input backend nor blocks Play.
+    audio_modes(&mut view);
+    click(&mut view, "audio-always-on");
+    assert_eq!(cx.read(settings::audio_mode), AlwaysOn);
+    assert!(!cx.read(|cx| player.read(cx).active()));
+    audio_modes(&mut view);
+    click(&mut view, "audio-render-on-play");
+    assert_eq!(cx.read(settings::audio_mode), RenderOnPlay);
+    // Primary Power is disabled during ordinary preparation.
+    let token = view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            cx.notify();
+            player.prepare()
+        })
+    });
+    view.run_until_parked();
+    audio_modes(&mut view);
+    click(&mut view, "audio-always-on");
+    assert_eq!(cx.read(settings::audio_mode), AlwaysOn);
+    assert!(!token.load(Ordering::Acquire));
+    cx.update(|cx| settings::install_at(dir.path().join("settings.json"), cx));
+    assert_eq!(cx.read(settings::audio_mode), AlwaysOn);
+    audio_modes(&mut view);
+    click(&mut view, "audio-render-on-play");
+    assert_eq!(cx.read(settings::audio_mode), RenderOnPlay);
+    assert!(!token.load(Ordering::Acquire));
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn project_audio_mode_failed_publish_never_starts_audio(cx: &mut TestAppContext) {
+    use crate::settings::{self, AudioMode::*};
+    let (dir, shell, _, mut view) = setup(cx);
+    std::fs::write(dir.path().join("settings.json"), b"another writer").unwrap();
+    audio_modes(&mut view);
+    click(&mut view, "audio-always-on");
+    assert_eq!(cx.read(settings::audio_mode), RenderOnPlay);
+    assert!(!cx.read(|cx| shell.read(cx).player.read(cx).active()));
+    assert_eq!(
+        std::fs::read(dir.path().join("settings.json")).unwrap(),
+        b"another writer"
+    );
+}

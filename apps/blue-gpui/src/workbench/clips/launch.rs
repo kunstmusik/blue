@@ -1234,6 +1234,7 @@ mod tests {
         LauncherStatus {
             input: Default::default(),
             powered: false,
+            mode_hold: None,
             document: "project".into(),
             revision: 1,
             run: 7,

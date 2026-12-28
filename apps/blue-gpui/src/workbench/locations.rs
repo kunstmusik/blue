@@ -22,31 +22,34 @@ pub(super) struct Slot {
 }
 
 pub(super) fn locate(area: &DockArea, panel: PanelId) -> Option<Slot> {
+    locate_tab(area, panel).map(|(slot, _)| slot)
+}
+
+/// Return the panel slot and the selected index in the same group.
+pub(super) fn locate_tab(area: &DockArea, panel: PanelId) -> Option<(Slot, usize)> {
     REGIONS.into_iter().find_map(|placement| {
         let tree = area.layout(placement)?;
         let node = tree.find_panel_node(panel)?;
-        let (panels, _) = tabs_at(tree, node)?;
+        let (panels, active) = tabs_at(tree, node)?;
         let index = panels.iter().position(|held| *held == panel)?;
-        Some(Slot {
-            placement,
-            node,
-            index,
-        })
+        Some((
+            Slot {
+                placement,
+                node,
+                index,
+            },
+            active,
+        ))
     })
 }
 
 /// Match Kit's active tracker. A collapsed dock deactivates its selected
 /// tab, but temporarily zooming a different group does not.
 pub(super) fn selected(area: &DockArea, panel: PanelId) -> bool {
-    let Some(slot) = locate(area, panel) else {
-        return false;
-    };
-    if slot.placement != DockPlacement::Center && !area.is_dock_open(slot.placement) {
-        return false;
-    }
-    area.layout(slot.placement)
-        .and_then(|tree| tabs_at(tree, slot.node))
-        .is_some_and(|(_, active)| active == slot.index)
+    locate_tab(area, panel).is_some_and(|(slot, active)| {
+        active == slot.index
+            && (slot.placement == DockPlacement::Center || area.is_dock_open(slot.placement))
+    })
 }
 
 fn tabs_at(tree: &PaneTree, node: NodeId) -> Option<(&[PanelId], usize)> {

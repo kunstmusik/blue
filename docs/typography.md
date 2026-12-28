@@ -53,11 +53,10 @@ for scalable dimensions, including the line box. At pixel-only drawing
 boundaries use the same resolved font, baseline and advances for layout,
 paint and input. Check fallback faces and actual weight selection.
 
-The rotated left and right dock tabs use Body 13/16 with bundled Roboto Bold
-outlines for fixed uppercase Latin panel names. No Semibold face ships for
-the outline renderer. Bold keeps narrow vertical strokes legible at 1×.
-Measure the tab with those same outlines. This weight exception applies only
-to those two rails.
+Dock tabs and minimized rails use Callout 12/15 Semibold. Use the bundled
+Roboto SemiBold Latin face for those labels, including the rotated outlines
+on the left and right rails. Measure and paint with the same face. Reserve
+the active edge for selection so changing tabs does not change text width.
 
 Use Body 13/16 Regular in a field, Headline 13/16 Bold for its group heading
 and Callout 12/15 Regular for a shortcut. A ruler label can use Subheadline

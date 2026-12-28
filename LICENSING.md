@@ -24,6 +24,8 @@ The package `license` fields describe the Blue-owned code or the packaged artifa
 
 ## Rust dependency and bundle review
 
+GPUI embeds [two Roboto distributions](apps/blue-gpui/assets/fonts/NOTICE.txt). Keep the Apache-2.0 license for the Java Blue faces and the separate [SIL OFL 1.1 copyright and license](apps/blue-gpui/assets/fonts/Roboto-SemiBold-OFL.txt) for the converted Latin SemiBold face. The latter stays under the OFL when bundled and may not be sold on its own.
+
 Read [the source provenance rules](openspec/constitution.md#vi-license-boundaries-and-source-provenance), the affected manifests, lockfiles and actual license texts before incorporating code or assets. Review each destination separately, including WASM, the native host and GPUI. Check the [Rust notices](rust/README.md#provenance) and [desktop notices](apps/blue-gpui/README.md#provenance). Keep the [npm inventory](docs/dependency-license-inventory.md) separate.
 
 1. Run `pnpm rust:licenses` from the root. Use `pnpm rust:licenses portable` or `pnpm rust:licenses gpui` for a single graph. Each uses `cargo metadata --locked --all-features --format-version 1` with its own manifest and lockfile. The first run may fetch additional platform dependencies. After caching, set `CARGO_NET_OFFLINE=true` for offline checks.

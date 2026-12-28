@@ -1,10 +1,10 @@
-//! Rotated Body labels for Blue's fixed Latin panel names.
+//! Rotated Callout labels for Blue's fixed Latin panel names.
 use crate::style::TextRole;
 use std::fmt::Write;
 use ttf_parser::{Face, OutlineBuilder};
 
-pub(super) const WIDTH: f32 = TextRole::Body.line_height();
-const SIZE: f32 = TextRole::Body.size();
+pub(super) const WIDTH: f32 = TextRole::Callout.line_height();
+const SIZE: f32 = TextRole::Callout.size();
 
 pub(super) struct Label {
     pub svg: String,
@@ -16,12 +16,10 @@ impl Label {
         (self.length + 22.).max(108.)
     }
 
-    // The SVG renderer cannot see GPUI's registered Roboto faces. Use the
-    // bundled weight above 600 (no Semibold file), with the same advances
-    // for layout and painting. GPUI scales and caches the monochrome mask.
+    // SVG cannot see GPUI's registered faces. Measure and draw the same
+    // Semibold outlines as the horizontal tabs, then let GPUI scale the mask.
     pub fn new(text: &str, left: bool) -> Self {
-        let font = Face::parse(include_bytes!("../../../assets/fonts/Roboto-Bold.ttf"), 0)
-            .expect("bundled Roboto Bold");
+        let font = Face::parse(crate::fonts::TAB_FACE, 0).expect("bundled Roboto SemiBold");
         let scale = SIZE / f32::from(font.units_per_em());
         let spacing = SIZE * 0.16;
         let mut advance = 0.;
@@ -83,6 +81,7 @@ mod tests {
 
     #[gpui::test]
     fn measured_advances_and_opposite_rotations(cx: &mut TestAppContext) {
+        assert_eq!((SIZE, WIDTH), (12., 15.));
         assert_eq!(Label::new("Output", true).height(), 108.);
         let long = Label::new("Project Properties", true);
         assert!(long.height() > 108. && long.height() >= long.length + 22.);

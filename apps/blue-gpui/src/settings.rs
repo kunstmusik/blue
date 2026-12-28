@@ -17,10 +17,10 @@ pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use project::SmpteFormatChoice;
 pub(crate) use store::folder;
 pub(crate) use store::{
-    Control, Defaults, SavedKey, current, default_udo_style, follow_preferences, install,
-    manual_url, midi_preferences, midi_startup_pending, observe_follow, observe_midi,
-    read_opcode_help_from_manual, runtime_preferences, save_control, save_follow,
-    take_midi_startup,
+    AudioMode, Control, Defaults, SavedKey, audio_mode, current, default_udo_style,
+    follow_preferences, install, manual_url, midi_preferences, midi_startup_pending,
+    observe_audio_mode, observe_follow, observe_midi, read_opcode_help_from_manual,
+    runtime_preferences, save_audio_mode, save_control, save_follow, take_midi_startup,
 };
 #[cfg(test)]
 pub(crate) use store::{install_at, install_disk_output};
@@ -228,6 +228,7 @@ struct Settings {
     project: project::ProjectDefaults,
     follow: bool,
     follow_on_start: bool,
+    project_audio_mode: AudioMode,
     realtime: AudioFields,
     disk: AudioFields,
     output: DiskFields,
@@ -336,6 +337,7 @@ impl Settings {
             project: saved.project.clone(),
             follow: saved.follow,
             follow_on_start: saved.follow_on_start,
+            project_audio_mode: saved.project_audio_mode,
             author,
             realtime,
             disk,
@@ -361,6 +363,7 @@ impl Settings {
             mixer: self.mixer,
             follow: self.follow,
             follow_on_start: self.follow_on_start,
+            project_audio_mode: self.project_audio_mode,
             realtime: self.realtime.value(cx),
             disk: self.disk.value(cx),
             disk_output: self.output.value(cx),
@@ -382,6 +385,10 @@ impl Settings {
     fn refresh_saved(&mut self, cx: &mut Context<Self>) {
         let now = current(cx);
         (self.saved.osc, self.saved.mcp) = (now.osc, now.mcp);
+        if self.project_audio_mode == self.saved.project_audio_mode {
+            self.project_audio_mode = now.project_audio_mode;
+        }
+        self.saved.project_audio_mode = now.project_audio_mode;
         self.refresh_follow(cx);
         cx.notify();
     }
@@ -441,6 +448,7 @@ impl Settings {
                 self.follow_on_start = defaults.follow_on_start;
             }
             Section::Realtime => {
+                self.project_audio_mode = defaults.project_audio_mode;
                 self.realtime.reset(&defaults.realtime, window, cx);
                 self.runtime.reset(&defaults.runtime, window, cx);
             }
@@ -467,6 +475,7 @@ impl Settings {
         self.project = self.saved.project.clone();
         self.follow = self.saved.follow;
         self.follow_on_start = self.saved.follow_on_start;
+        self.project_audio_mode = self.saved.project_audio_mode;
         self.realtime.reset(&self.saved.realtime, window, cx);
         self.disk.reset(&self.saved.disk, window, cx);
         self.output.reset(&self.saved.disk_output, window, cx);

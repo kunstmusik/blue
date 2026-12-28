@@ -218,7 +218,13 @@ fn custom_labels_selection_and_indicators() {
     for header in [panel, panel.blend(rgba(p::SELECTION))] {
         check("layer name", rgb(p::LAYER_TEXT), header, TEXT);
         for fill in [header, rgb(p::HOVER), rgb(p::BUTTON_ACTIVE)] {
-            check("inactive M/S label", rgb(p::LAYER_DETAIL), fill, TEXT);
+            check(
+                "inactive M/S, empty N and A",
+                rgb(p::LAYER_DETAIL),
+                fill,
+                TEXT,
+            );
+            check("populated N", rgb(p::CONTROL_FOCUS), fill, TEXT);
         }
         check("layer focus edge", rgb(p::FOCUS), header, INDICATOR);
         for (role, text, fill) in [

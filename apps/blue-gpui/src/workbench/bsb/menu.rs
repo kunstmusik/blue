@@ -359,6 +359,7 @@ impl BsbSurface {
                     .bg(rgb(palette::SIDEBAR))
                     .text_color(rgb(palette::BRIGHT))
                     .blue_label("Update")
+                    .tooltip("Update the selected preset with the current control values")
                     .disabled(read_only || update.is_none())
                     .when(read_only || update.is_none(), |button| button.opacity(0.5))
                     .on_click(move |_, window, cx| {
@@ -383,14 +384,6 @@ impl BsbSurface {
                         });
                     }),
             )
-            .when(modified, |row| {
-                row.child(
-                    div()
-                        .blue_text(TextRole::Callout)
-                        .text_color(rgb(palette::WARNING))
-                        .child("modified"),
-                )
-            })
             .child(self.edit_toggle(cx))
     }
 }

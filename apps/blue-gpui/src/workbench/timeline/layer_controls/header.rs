@@ -46,6 +46,33 @@ pub(super) fn header_button(id: impl Into<ElementId>, width: f32) -> Button {
         .rounded(px(0.))
 }
 
+/// Non-latching header actions use the same quiet outline and label as
+/// inactive M/S. A populated chain is marked in the label, not as focus.
+pub(in crate::workbench::timeline) fn header_action(
+    id: impl Into<ElementId>,
+    width: f32,
+    mark: &'static str,
+    color: u32,
+    cx: &App,
+) -> Button {
+    header_button(id, width)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .hover(rgb(palette::HOVER).into())
+                .active(rgb(palette::BUTTON_ACTIVE).into()),
+        )
+        .rounded(px(3.))
+        .border_1()
+        .border_color(rgb(palette::BORDER).opacity(0.3))
+        .child(
+            div()
+                .blue_text(TextRole::Callout)
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(color))
+                .child(crate::style::measured(mark)),
+        )
+}
+
 impl Timeline {
     pub(in crate::workbench::timeline) fn layer_header(
         &self,

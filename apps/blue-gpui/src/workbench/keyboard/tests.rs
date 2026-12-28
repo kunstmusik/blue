@@ -270,13 +270,27 @@ fn focused_keyboard_follows_explicit_orchestra_and_track_selection_without_guess
     }));
     assert!(!press(cx));
 
-    cx.update(|cx| {
-        project.update(cx, |project, cx| {
-            project.midi_routing.set_mode(Mode::Direct);
-            cx.notify();
-        });
-    });
-    view.run_until_parked();
+    let click = |view: &mut VisualTestContext, selector| {
+        let point = view.debug_bounds(selector).unwrap().center();
+        view.simulate_click(point, Modifiers::default());
+        view.run_until_parked();
+    };
+    click(&mut view, "virtual-keyboard-routing");
+    assert!(view.debug_bounds("keyboard-route-focused").is_some());
+    click(&mut view, "keyboard-route-direct");
+    assert!(
+        view.debug_bounds("virtual-keyboard-focused-target")
+            .is_none()
+    );
     assert!(view.debug_bounds("virtual-keyboard-channel").is_some());
     assert!(press(cx));
+
+    click(&mut view, "virtual-keyboard-routing");
+    click(&mut view, "keyboard-route-focused");
+    assert!(
+        view.debug_bounds("virtual-keyboard-focused-target")
+            .is_some()
+    );
+    assert!(view.debug_bounds("virtual-keyboard-channel").is_none());
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }

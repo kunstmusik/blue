@@ -4,8 +4,8 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
-        Disableable, Sizable, Size as ControlSize,
-        button::Button,
+        Disableable, Icon, IconName, Sizable, Size as ControlSize,
+        button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{InputEvent, InputState, NumberInput},
         menu::DropdownMenu,
@@ -198,7 +198,21 @@ impl Keyboard {
         label("Routing").child(
             Button::new("virtual-keyboard-routing")
                 .debug_selector(|| "virtual-keyboard-routing".into())
+                .ghost()
+                .rounded(px(4.))
+                .bg(rgb(palette::BACKGROUND))
+                .border_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .text_color(rgb(palette::FOREGROUND))
+                .px(unit(6.))
+                .py_0()
+                .gap(unit(6.))
                 .blue_label(selected.label())
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(unit(12.))
+                        .text_color(rgb(palette::MUTED)),
+                )
                 .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
                 .compact()
                 .h(unit(26.))
@@ -208,19 +222,25 @@ impl Keyboard {
                         .into_iter()
                         .fold(menu, |menu, mode| {
                             let editor = editor.clone();
-                            menu.item(crate::style::popup::item(mode.label()).on_click(
-                                move |_, window, cx| {
-                                    _ = editor.update(cx, |editor, cx| {
-                                        if editor.in_host(window) {
-                                            editor.project.update(cx, |project, cx| {
-                                                if project.midi_routing.set_mode(mode) {
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }
-                                    });
-                                },
-                            ))
+                            let id = match mode {
+                                Mode::Focused => "keyboard-route-focused",
+                                Mode::Direct => "keyboard-route-direct",
+                            };
+                            menu.item(
+                                crate::style::popup::identified(mode.label(), id)
+                                    .checked(mode == selected)
+                                    .on_click(move |_, window, cx| {
+                                        _ = editor.update(cx, |editor, cx| {
+                                            if editor.in_host(window) {
+                                                editor.project.update(cx, |project, cx| {
+                                                    if project.midi_routing.set_mode(mode) {
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    }),
+                            )
                         })
                 }),
         )

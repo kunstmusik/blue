@@ -105,6 +105,8 @@ test(
       [blueX7 + '/provenance.json', 'BlueX7-provenance.json'],
       [blueX7 + '/LICENSES/Apache-2.0.txt', 'LICENSES/Apache-2.0.txt'],
       [blueX7 + '/LICENSES/MIT.txt', 'Blue-data-MIT.txt'],
+      ['apps/blue-gpui/assets/fonts/NOTICE.txt', 'Roboto-NOTICE.txt'],
+      ['apps/blue-gpui/assets/fonts/Roboto-SemiBold-OFL.txt', 'Roboto-SemiBold-OFL.txt'],
       ['apps/blue-gpui/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
       ['apps/blue-gpui/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
       ['apps/blue-gpui/assets/csound-opcodes-NOTICE.txt', 'Csound-opcodes-NOTICE.txt'],
@@ -115,11 +117,13 @@ test(
         readFileSync(new URL('../' + source, import.meta.url)),
       );
     }
-    const notice = join(folder, 'Roboto-NOTICE.txt');
-    const original = readFileSync(notice);
-    writeFileSync(notice, 'corrupted');
-    assert.throws(() => run('check'), /Roboto-NOTICE/);
-    writeFileSync(notice, original);
+    for (const name of ['Roboto-NOTICE', 'Roboto-SemiBold-OFL']) {
+      const notice = join(folder, name + '.txt');
+      const original = readFileSync(notice);
+      writeFileSync(notice, 'corrupted');
+      assert.throws(() => run('check'), new RegExp(name));
+      writeFileSync(notice, original);
+    }
     rmSync(join(folder, 'LICENSE-LUCIDE'));
     assert.throws(() => run('check'), /LICENSE-LUCIDE/);
   },

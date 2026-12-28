@@ -228,11 +228,17 @@ impl Player {
                 false,
             );
         }
+        let sounding = state
+            .track
+            .sounding
+            .as_ref()
+            .map(|(_, s)| s.as_str())
+            .or_else(|| state.plan.as_ref().map(|p| p.authored_body()));
         // Observing a new committed revision cancels the old request and
         // receipt. The visible editor may have changed independently.
         if state.track.desired.is_some() {
             return (
-                if visible == committed {
+                if visible == committed || Some(visible) == sounding {
                     Status::Applying
                 } else {
                     Status::Pending
@@ -240,12 +246,6 @@ impl Player {
                 true,
             );
         }
-        let sounding = state
-            .track
-            .sounding
-            .as_ref()
-            .map(|(_, s)| s.as_str())
-            .or_else(|| state.plan.as_ref().map(|p| p.authored_body()));
         if visible == committed
             && let Some((revision, status)) = &state.track.receipt
             && *revision == doc.revision()

@@ -292,6 +292,38 @@ impl Settings {
         self.changed(cx);
     }
 
+    fn audio_mode_choice(&self, cx: &Context<Self>) -> Div {
+        let owner = cx.weak_entity();
+        let selected = self.project_audio_mode;
+        let button = Button::new("settings-project-audio-mode")
+            .with_size(Size::Small)
+            .outline()
+            .blue_label(selected.label())
+            .accessibility_label(format!("Project Audio Mode, {}", selected.label()))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, _| {
+                let menu = crate::menus::bounded_popup(menu, window);
+                super::AudioMode::ALL.into_iter().fold(menu, |menu, mode| {
+                    let owner = owner.clone();
+                    menu.item(
+                        crate::style::popup::item(mode.label())
+                            .checked(mode == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |settings, cx| {
+                                    if settings.project_audio_mode == selected && selected != mode {
+                                        settings.project_audio_mode = mode;
+                                        settings.changed(cx);
+                                    }
+                                });
+                            }),
+                    )
+                })
+            });
+        div().flex().flex_col().gap(unit(4.))
+            .child(hint("Project Audio Mode"))
+            .child(button)
+            .child(hint("Applies to all projects. Always On keeps audio ready after Stop from the next compatible Play or Clip launch. Power stays independent."))
+    }
+
     pub(super) fn runtime_engine_panel(&self, cx: &Context<Self>) -> Div {
         let busy = self.runtime.pending.is_some();
         let checking = self
@@ -301,6 +333,7 @@ impl Settings {
             .is_some_and(|p| p.request == RuntimeQuery::Check);
         div()
             .flex().flex_col().gap(unit(14.))
+            .child(self.audio_mode_choice(cx))
             .child(heading("Blue Engine"))
             .child(hint("Optional overrides for realtime playback. Blank fields use the installed runtime or environment."))
             .child(text_field("settings-engine-path", "External Engine Path", &self.runtime.engine, 400.))

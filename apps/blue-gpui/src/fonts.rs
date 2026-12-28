@@ -1,6 +1,11 @@
 use gpui_kit::{App, component::Theme};
 use std::borrow::Cow;
 
+// The separate Latin face keeps the tab weight independent of platform
+// fallback between the Java family's Medium and Bold.
+pub(crate) const TAB_FAMILY: &str = "Roboto SemiBold";
+pub(crate) const TAB_FACE: &[u8] = include_bytes!("../assets/fonts/Roboto-SemiBold.ttf");
+
 // Match Blue's Java font set. Keep the bytes in the app so a direct Cargo
 // launch and a Finder launch use the same font data.
 const FACES: &[&[u8]] = &[
@@ -16,6 +21,7 @@ const FACES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Roboto-ThinItalic.ttf"),
     include_bytes!("../assets/fonts/Roboto-Black.ttf"),
     include_bytes!("../assets/fonts/Roboto-BlackItalic.ttf"),
+    TAB_FACE,
 ];
 
 fn roboto() -> Vec<Cow<'static, [u8]>> {
@@ -32,6 +38,36 @@ pub fn install(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{self as gpui, TestAppContext, component::ActiveTheme};
+
+    #[test]
+    fn tab_font_is_the_named_semibold_face_with_latin_outlines() {
+        let face = ttf_parser::Face::parse(super::TAB_FACE, 0).unwrap();
+        assert_eq!(face.weight().to_number(), 600);
+        assert!(face.names().into_iter().any(|name| {
+            name.name_id == ttf_parser::name_id::FAMILY
+                && name.to_string().as_deref() == Some(super::TAB_FAMILY)
+        }));
+        for ch in '!'..='~' {
+            let glyph = face.glyph_index(ch).unwrap();
+            assert!(face.glyph_bounding_box(glyph).is_some(), "{ch}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_resolves_the_tab_face_separately_from_bold() {
+        use gpui::{FontWeight, PlatformTextSystem, TextSystem, font};
+        use std::sync::Arc;
+
+        let backend = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text = TextSystem::new(backend.clone());
+        text.add_fonts(super::roboto()).unwrap();
+        let mut tabs = font(super::TAB_FAMILY);
+        tabs.weight = FontWeight::SEMIBOLD;
+        let id = backend.font_id(&tabs).unwrap();
+        assert_eq!(text.resolve_font(&tabs), id);
+        assert_ne!(id, text.resolve_font(&font("Roboto").bold()));
+    }
 
     #[gpui::test]
     fn ui_font_keeps_monospace_and_layout_baselines(cx: &mut TestAppContext) {

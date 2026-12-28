@@ -839,3 +839,38 @@ fn user_python_library_is_saved_on_apply_and_captured_without_granting_java(
     first.withdraw(ScriptKind::Java);
     assert!(first.java_config().is_none());
 }
+
+#[gpui::test]
+fn project_audio_mode_tracks_toolbar_without_publishing_other_drafts(cx: &mut TestAppContext) {
+    use super::AudioMode::*;
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-playback");
+    click(&mut view, "settings-follow-on-start");
+    cx.update(|cx| super::save_audio_mode(AlwaysOn, cx).unwrap());
+    view.run_until_parked();
+    cx.read(|cx| {
+        let draft = settings.read(cx).draft(cx);
+        assert_eq!(draft.project_audio_mode, AlwaysOn);
+        assert!(!draft.follow_on_start);
+        assert!(current(cx).follow_on_start);
+    });
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path, cx));
+    assert_eq!(cx.read(super::audio_mode), AlwaysOn);
+    click(&mut view, "settings-realtime");
+    view.update(|window, cx| settings.update(cx, |settings, cx| settings.reset_panel(window, cx)));
+    assert_eq!(
+        cx.read(|cx| settings.read(cx).draft(cx).project_audio_mode),
+        RenderOnPlay
+    );
+    assert_eq!(cx.read(super::audio_mode), AlwaysOn);
+    view.update(|window, cx| settings.update(cx, |settings, cx| settings.cancel(window, cx)));
+    assert_eq!(
+        cx.read(|cx| settings.read(cx).draft(cx).project_audio_mode),
+        AlwaysOn
+    );
+}

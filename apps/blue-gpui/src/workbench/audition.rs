@@ -25,6 +25,7 @@ struct Audition {
     targets: Vec<String>,
     preview: Option<ClipPreview>,
     requires_clean_drafts: bool,
+    mode_owned: bool,
 }
 
 impl Audition {
@@ -265,6 +266,9 @@ impl Workbench {
             targets,
             preview,
             requires_clean_drafts: shared || is_clip,
+            mode_owned: shared_status
+                .as_ref()
+                .is_some_and(|s| s.mode_hold.is_some()),
         };
         if !shared {
             if self.permit_audition(&request, window, cx) {
@@ -580,7 +584,12 @@ impl Workbench {
             }
             taken
         });
-        if !restore || !request.project_current(self, window, cx) || self.offline.is_some() {
+        if !restore
+            || !request.project_current(self, window, cx)
+            || self.offline.is_some()
+            || (request.mode_owned
+                && crate::settings::audio_mode(cx) != crate::settings::AudioMode::AlwaysOn)
+        {
             return;
         }
         let Some(history) = request.project.read(cx).history() else {
@@ -593,15 +602,25 @@ impl Workbench {
         let directory = project.directory().map(std::path::Path::to_owned);
         let outcome = self.player.update(cx, |player, cx| {
             let diagnostic = player.failed.then(|| player.messages().to_string());
-            player.start_clips(
-                document,
-                // Where the project is now, which Save As may have changed.
-                directory.as_deref(),
-                host,
-                jar.as_deref(),
-                LauncherCommand::Power,
-                cx,
-            )?;
+            // Where the project is now, which Save As may have changed.
+            if request.mode_owned {
+                player.start_mode_audio(
+                    document,
+                    directory.as_deref(),
+                    host,
+                    jar.as_deref(),
+                    cx,
+                )?;
+            } else {
+                player.start_clips(
+                    document,
+                    directory.as_deref(),
+                    host,
+                    jar.as_deref(),
+                    LauncherCommand::Power,
+                    cx,
+                )?;
+            }
             if let Some(diagnostic) = diagnostic {
                 player.report_input(diagnostic, cx);
             }
@@ -649,6 +668,7 @@ mod selection_tests {
                 targets: targets_for(project.read(cx)),
                 preview: None,
                 requires_clean_drafts: false,
+                mode_owned: false,
                 project: project.clone(),
             };
             assert!(shell.update(cx, |s, cx| request.wanted(s, window, cx)));

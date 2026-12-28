@@ -151,10 +151,14 @@ impl Player {
             return Status::Unavailable;
         };
         match live.applies.0.get(target).map(|(_, phase)| phase) {
-            Some(Phase::Compiling(submitted)) if submitted.as_ref() != source => {
+            Some(Phase::Compiling(submitted))
+                if submitted.as_ref() != source && !source.matches(&live.plan) =>
+            {
                 return Status::PendingBusy;
             }
-            Some(Phase::Sending(plan) | Phase::Delayed(plan)) if !source.matches(plan) => {
+            Some(Phase::Sending(plan) | Phase::Delayed(plan))
+                if !source.matches(plan) && !source.matches(&live.plan) =>
+            {
                 return Status::PendingBusy;
             }
             Some(Phase::Compiling(_) | Phase::Sending(_)) => return Status::Applying,
@@ -603,7 +607,7 @@ mod tests {
         ProjectOperation, SoundObjectEdit,
     };
 
-    const BODY: &str = "kLevel = <level>\naTone poscil 0.3 * kLevel, 440\nouts aTone, aTone\n";
+    const BODY: &str = "kLevel = <level>\naTone poscil 0.3 * kLevel, 440\nouts aTone, aTone";
 
     struct Pass {
         player: Player,
@@ -733,6 +737,9 @@ mod tests {
         let mut pass = Pass::new();
         pass.code(&BODY.replace("440", "660"));
         let (ticket, _) = pass.begin().unwrap();
+        pass.code(BODY);
+        assert_eq!(pass.status(), Status::Applying);
+        assert!(pass.begin().is_none());
         pass.code(&BODY.replace("440", "880"));
         assert_eq!(pass.status(), Status::PendingBusy);
         assert!(pass.begin().is_none());

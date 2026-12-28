@@ -171,6 +171,8 @@ jobs:
           test -s assets/blue.icns
           test -s ../../LICENSES/Apache-2.0.txt
           test -s assets/fonts/NOTICE.txt
+          test -s assets/fonts/Roboto-SemiBold.ttf
+          test -s assets/fonts/Roboto-SemiBold-OFL.txt
       - name: Test the candidate MIDI path without opening hardware
         run: 'node ../../rust/toolchain.mjs gpui test --locked --features physical-midi,gpui-kit/test-support -- workbench::midi::'
       - name: Check the desktop app without an audio device

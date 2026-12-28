@@ -31,6 +31,7 @@ notice LICENSES/BSL-1.0.txt BSL-1.0.txt
 notice LICENSES/LGPL-2.1-or-later.txt LGPL-2.1-or-later.txt
 notice apps/blue-gpui/assets/objc2-MIT.txt objc2-MIT.txt
 notice apps/blue-gpui/assets/fonts/NOTICE.txt Roboto-NOTICE.txt
+notice apps/blue-gpui/assets/fonts/Roboto-SemiBold-OFL.txt Roboto-SemiBold-OFL.txt
 notice apps/blue-gpui/assets/LICENSE-LUCIDE LICENSE-LUCIDE
 notice apps/blue-gpui/assets/csound-opcodes-NOTICE.txt Csound-opcodes-NOTICE.txt
 notice apps/blue-gpui/assets/tree-sitter-MIT.txt tree-sitter-MIT.txt

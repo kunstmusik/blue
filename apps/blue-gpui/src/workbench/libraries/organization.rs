@@ -45,6 +45,13 @@ pub(super) enum TransferRead {
 }
 
 impl Organization {
+    pub(super) fn retire_query(&mut self) {
+        // An inline field belongs to the departing row generation. A
+        // submitted mutation still owns its reply until storage settles it.
+        self.rename = None;
+        self.invalidate_transfer();
+    }
+
     pub(super) fn has_transfers(&self) -> bool {
         self.prefetch.is_some()
             || self.cached.is_some()

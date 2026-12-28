@@ -103,6 +103,9 @@ impl LauncherBinding {
 pub(crate) struct LauncherStatus {
     pub(crate) input: Port,
     pub(crate) powered: bool,
+    /// Only a mode-owned host follows subsequent preference changes.
+    /// Explicit Power remains held until the user switches it off.
+    pub(crate) mode_hold: Option<Arc<AtomicBool>>,
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) run: u64,
@@ -246,6 +249,9 @@ struct PendingPlay {
 }
 
 struct Job {
+    // A deferred Scene can be cancelled before submission. Only the
+    // startup job may require startup confirmation, even after a retry.
+    initial: bool,
     targets: Option<Box<ClipTargets>>,
     recall: Option<Arc<Recall>>,
     observed_run: u64,
@@ -540,6 +546,7 @@ impl Handle {
             let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
             self.requests
                 .try_send(Job {
+                    initial: false,
                     targets: None,
                     recall: self.recall.take(),
                     id,
@@ -562,6 +569,7 @@ impl Handle {
             let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
             self.requests
                 .try_send(Job {
+                    initial: false,
                     targets: None,
                     recall: self.recall.take(),
                     id,
@@ -658,6 +666,7 @@ impl Handle {
         let id = next_run();
         self.requests
             .try_send(Job {
+                initial: false,
                 targets: ClipTargets::capture(&command, &self.latest),
                 recall: self.recall.take(),
                 id,
@@ -720,7 +729,11 @@ impl Handle {
             let revision = self.latest.revision;
             self.latest = status.clone();
             self.latest.revision = revision;
-            if let Some(id) = self.transport_request
+            if self.latest.ordinary {
+                // The prepared Score took over before any Clip submission.
+                self.transport_request = None;
+                self.park_after_request = false;
+            } else if let Some(id) = self.transport_request
                 && self
                     .latest
                     .results
@@ -786,6 +799,7 @@ impl Player {
         launcher
             .requests
             .try_send(Job {
+                initial: false,
                 targets: None,
                 recall: None,
                 observed_run: fence.1,
@@ -996,7 +1010,30 @@ impl Player {
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
         let owner = (cwd, host, launch_jar);
-        self.start_session(document, owner, (first, None), false, cx)
+        let keep = matches!(
+            first,
+            LauncherCommand::PlayScore | LauncherCommand::Scene { .. }
+        ) && !document.has_audio_bins()
+            && crate::settings::audio_mode(cx) == crate::settings::AudioMode::AlwaysOn;
+        self.start_session(document, owner, (first, None), false, keep, cx)
+    }
+
+    pub(crate) fn start_mode_audio(
+        &mut self,
+        document: ProjectDocument,
+        cwd: Option<&Path>,
+        host: blue_host::Options,
+        launch_jar: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
+        self.start_session(
+            document,
+            (cwd, host, launch_jar),
+            (LauncherCommand::Power, None),
+            false,
+            true,
+            cx,
+        )
     }
 
     fn start_session(
@@ -1005,6 +1042,7 @@ impl Player {
         (cwd, host, launch_jar): (Option<&Path>, blue_host::Options, Option<&Path>),
         first: (LauncherCommand, Option<Arc<Recall>>),
         for_play: bool,
+        keep: bool,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
         if self.active() {
@@ -1033,7 +1071,7 @@ impl Player {
         );
         let document = startup.document.clone();
         let (mut run, first_id) = startup
-            .start_with_recall(first, self.generation.clone())
+            .start_with_recall(first, self.generation.clone(), keep)
             .map_err(|error| error.to_string())?;
         if let Some(handle) = &mut run.launcher {
             handle.left_out = left_out;
@@ -1070,6 +1108,10 @@ impl Player {
             return Err("Stop the current performance before changing audio bin sessions.".into());
         }
         let powered = self.clips_status().is_some_and(|status| status.powered);
+        let mode_owned = self.clips_status().is_some_and(|s| s.mode_hold.is_some());
+        let keep =
+            mode_owned && crate::settings::audio_mode(cx) == crate::settings::AudioMode::AlwaysOn;
+        let powered = powered && (!mode_owned || keep);
         self.stop();
         // Only a joining Score can be unpowered here, and Power would power it.
         let first = if powered {
@@ -1086,7 +1128,7 @@ impl Player {
         };
         let first_recall = if powered { None } else { recall.clone() };
         let mut request =
-            self.start_session(document, owner, (first, first_recall), for_play, cx)?;
+            self.start_session(document, owner, (first, first_recall), for_play, keep, cx)?;
         let handle = (self.server.as_mut())
             .and_then(|run| run.launcher.as_mut())
             .ok_or("There is no Clip performance.")?;
@@ -1094,6 +1136,7 @@ impl Player {
             // The worker takes it as soon as the new session is up.
             request = next_run();
             let job = Job {
+                initial: false,
                 targets: None,
                 recall: recall.clone(),
                 id: request,
@@ -1309,7 +1352,12 @@ impl Player {
             cwd,
         );
         let transport = startup.document.clone();
-        match startup.start(LauncherCommand::PlayScore, self.generation.clone()) {
+        let keep = crate::settings::audio_mode(cx) == crate::settings::AudioMode::AlwaysOn;
+        match startup.start_with_recall(
+            (LauncherCommand::PlayScore, None),
+            self.generation.clone(),
+            keep,
+        ) {
             Ok((run, _)) => {
                 self.compiled = Some(compiled);
                 self.keep_transport(&transport);
@@ -1373,20 +1421,22 @@ impl Player {
 }
 
 impl Startup {
+    #[cfg(test)]
     fn start(
         self,
         first: LauncherCommand,
         generation: Arc<Mutex<()>>,
     ) -> std::io::Result<(Run, u64)> {
-        self.start_with_recall((first, None), generation)
+        self.start_with_recall((first, None), generation, false)
     }
 
     fn start_with_recall(
         self,
         first: (LauncherCommand, Option<Arc<Recall>>),
         generation: Arc<Mutex<()>>,
+        keep: bool,
     ) -> std::io::Result<(Run, u64)> {
-        let (mut handle, pending, first_id) = channel_with_recall(&self.document, first);
+        let (mut handle, pending, first_id) = channel_with_recall(&self.document, first, keep);
         handle.audio_revoked = self.host.audio_revoked.clone();
         let needs = crate::script_permission::restart_needs(&self.document);
         handle.runs = [
@@ -1755,6 +1805,11 @@ impl Startup {
                 if self.for_play {
                     refuse_score(&published, &unshared)?;
                 }
+                let hold = published
+                    .lock()
+                    .map_err(|_| "Input observation failed.")?
+                    .mode_hold
+                    .clone();
                 while !token.load(Ordering::Acquire) {
                     let mut state = session.state().map_err(|e| e.to_string())?;
                     if failed.observe(&state.output)
@@ -1799,6 +1854,15 @@ impl Startup {
                         }
                         // There is no Clip transport to take anything else.
                         Ok(job) => refuse_job(&published, &mut reports, job, &unshared)?,
+                        Err(TryRecvError::Empty)
+                            if hold.as_ref().is_some_and(|h| !h.load(Ordering::Acquire))
+                                && live_delivery
+                                    .as_ref()
+                                    .is_none_or(|(_, queue, _)| !queue.has_pending())
+                                && input.suspend_if_idle() =>
+                        {
+                            return Ok(());
+                        }
                         Err(_) => {}
                     }
                     thread::park_timeout(Duration::from_millis(8));
@@ -2086,16 +2150,18 @@ impl Drop for Pass {
 
 #[cfg(test)]
 fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Receiver<Job>, u64) {
-    channel_with_recall(document, (command, None))
+    channel_with_recall(document, (command, None), false)
 }
 
 fn channel_with_recall(
     document: &ProjectDocument,
     (command, recall): (LauncherCommand, Option<Arc<Recall>>),
+    keep: bool,
 ) -> (Handle, Receiver<Job>, u64) {
     let latest = LauncherStatus {
         input: Port::for_document(document),
         powered: matches!(command, LauncherCommand::Power),
+        mode_hold: keep.then(|| Arc::new(AtomicBool::new(true))),
         document: document.document_id().into(),
         revision: document.revision(),
         run: next_run(),
@@ -2122,7 +2188,11 @@ fn channel_with_recall(
     let (requests, worker) = sync_channel(REQUESTS);
     // A fresh queue always accepts its first command.
     let first_id = next_run();
+    // A powered worker reports Parked before dispatch and while awaiting
+    // confirmation. Stop must follow that first request onto its new token.
+    let transport_request = (keep && !latest.powered).then_some(first_id);
     let _ = requests.try_send(Job {
+        initial: true,
         targets: None,
         recall,
         id: first_id,
@@ -2141,7 +2211,7 @@ fn channel_with_recall(
             audio_revoked: Arc::default(),
             latest,
             started: document.revision(),
-            transport_request: None,
+            transport_request,
             park_after_request: false,
             for_play: None,
             left_out: None,
@@ -2542,6 +2612,9 @@ fn perform(
             .supports_managed_input()
             .map_err(|e| e.to_string())?
     {
+        // Retention is optional for Play and Launch. Negotiate input first,
+        // preserving ordinary playback on engines without that capability.
+        status.powered |= status.mode_hold.is_some();
         Some(performer(status.input.clone(), &score))
     } else if status.powered {
         return Err("Project Audio requires managed note input in Blue Engine.".into());
@@ -2570,7 +2643,6 @@ fn perform(
     };
     let mut failed = FailedEffects::default();
     let mut reports: VecDeque<Report> = VecDeque::new();
-    let mut first = true;
     let mut score_first = false;
     let mut confirmation = None;
     let mut graph_state = if let Some(channel) = &refresh_channel
@@ -2838,7 +2910,7 @@ fn perform(
                     push_report(&mut reports, report)?;
                     continue;
                 }
-                let initial = std::mem::take(&mut first);
+                let initial = job.initial;
                 if initial && matches!(job.command, LauncherCommand::Power) {
                     continue;
                 }
@@ -2898,6 +2970,21 @@ fn perform(
                     }
                 };
                 push_report(&mut reports, report)?;
+            }
+            // The startup job is queued before spawning the worker. An
+            // empty inbox and no deferred launches cover cancellation too.
+            Dispatch::Idle
+                if launches.is_empty()
+                    && status
+                        .mode_hold
+                        .as_ref()
+                        .is_some_and(|hold| !hold.load(Ordering::Acquire))
+                    && status.audition_fence().is_some()
+                    && status.state.as_ref().is_some_and(|s| !s.commands_in_flight)
+                    && !queue.has_pending()
+                    && input.as_ref().is_some_and(Performer::suspend_if_idle) =>
+            {
+                break;
             }
             Dispatch::Idle => thread::park_timeout(Duration::from_millis(16)),
             Dispatch::Deferred => continue,

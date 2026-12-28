@@ -118,6 +118,10 @@ fn track_apply_busy_and_refusal_belong_to_the_submitted_body(cx: &mut TestAppCon
     badge(&mut child, Some(APPLYING));
     let token = cx.read(|cx| player.read(cx).test_track_token());
     let submitted = xml(&study, cx);
+    type_body(&mut child, &initial);
+    badge(&mut child, Some(APPLYING));
+    shortcut(&mut child);
+    assert_eq!(xml(&study, cx), submitted);
     type_body(&mut child, "outs 1, 1");
     badge(&mut child, Some(MODIFIED));
     shortcut(&mut child);

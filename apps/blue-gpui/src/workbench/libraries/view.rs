@@ -34,9 +34,15 @@ fn filter_label(kind: Option<LibraryType>) -> &'static str {
 
 impl Render for Libraries {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = if self.running {
+        let (rows, show_tree) = self
+            .retained
+            .as_ref()
+            .map_or((&self.rows, self.query.is_empty()), |previous| {
+                (&previous.rows, previous.tree)
+            });
+        let empty = if self.running && self.retained.is_none() {
             "Loading libraries…"
-        } else if self.query.is_empty() {
+        } else if show_tree {
             "No user libraries"
         } else {
             "No items"
@@ -93,10 +99,18 @@ impl Render for Libraries {
                         .id("library-tree")
                         .debug_selector(|| "library-tree".into())
                         .role(Role::Tree)
-                        .aria_label(if self.query.is_empty() {
+                        .aria_label(if show_tree {
                             "User libraries"
                         } else {
                             "Library search results"
+                        })
+                        .when(self.retained.is_some(), |tree| {
+                            tree.aria_description(
+                                "Searching libraries. Previous items are unavailable.",
+                            )
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
                         })
                         .when(self.rows.is_empty(), |tree| {
                             tree.track_focus(&self.focus).tab_index(0)
@@ -110,7 +124,7 @@ impl Render for Libraries {
                         .track_scroll(&self.scroll)
                         .px(unit(2.))
                         .on_key_down(cx.listener(Self::navigate))
-                        .when(self.query.is_empty() && !self.roots.is_empty(), |tree| {
+                        .when(show_tree && !self.roots.is_empty(), |tree| {
                             tree.child(
                                 div()
                                     .flex()
@@ -123,12 +137,11 @@ impl Render for Libraries {
                             )
                         })
                         .children(
-                            self.rows
-                                .iter()
+                            rows.iter()
                                 .enumerate()
                                 .map(|(index, row)| self.row(row, index == tab_stop, cx)),
                         )
-                        .when(self.rows.is_empty() && self.failure.is_none(), |tree| {
+                        .when(rows.is_empty(), |tree| {
                             tree.child(
                                 div()
                                     .px(unit(12.))
@@ -186,6 +199,24 @@ impl Libraries {
                             .py_0()
                             .blue_text(TextRole::Body)
                             .aria_label("Search libraries"),
+                    )
+                    .when(
+                        self.retained.as_ref().is_some_and(|page| page.slow),
+                        |field| {
+                            field.child(
+                                div()
+                                    .id("library-search-busy")
+                                    .debug_selector(|| "library-search-busy".into())
+                                    .role(Role::Status)
+                                    .aria_label("Searching libraries")
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w_full()
+                                    .h(unit(2.))
+                                    .bg(rgb(palette::PRIMARY)),
+                            )
+                        },
                     ),
             )
             .child(
@@ -295,19 +326,23 @@ impl Libraries {
         };
         let selector = id.clone();
         let dim = matches!(entry, Row::More { .. });
+        let retained = self.retained.is_some();
         let inline = match entry {
-            Row::Node { node, .. } => self.organization_name(node, cx),
-            Row::More { .. } => None,
+            Row::Node { node, .. } if !retained => self.organization_name(node, cx),
+            _ => None,
         };
         let editing = inline.is_some();
         let row = div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || format!("library-row-{selector}"))
-            .role(Role::TreeItem)
-            .aria_label(label.clone())
-            .aria_selected(selected)
-            .when(tab_stop, |row| row.track_focus(&self.focus).tab_index(0))
-            .when(expandable, |row| row.aria_expanded(expanded))
+            .when(!retained, |row| {
+                row.role(Role::TreeItem)
+                    .aria_label(label.clone())
+                    .aria_selected(selected)
+                    .when(tab_stop, |row| row.track_focus(&self.focus).tab_index(0))
+                    .when(expandable, |row| row.aria_expanded(expanded))
+                    .cursor_pointer()
+            })
             .flex()
             .min_w_0()
             .h(unit(28.))
@@ -323,11 +358,10 @@ impl Libraries {
                 TREE_BACKGROUND
             }))
             .when(selected, |row| row.bg(rgb(SELECTED_ROW)))
-            .when(!selected, |row| {
+            .when(!selected && !retained, |row| {
                 row.hover(|row| row.bg(rgb(palette::SIDEBAR)))
             })
             .when(dim, |row| row.text_color(rgb(palette::MUTED)))
-            .cursor_pointer()
             .child(
                 div()
                     .size(unit(24.))
@@ -346,13 +380,16 @@ impl Libraries {
             .child(
                 inline
                     .unwrap_or_else(|| div().min_w_0().truncate().child(label).into_any_element()),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !editing {
-                    window.focus(&this.focus, cx);
-                    this.open_row(&id, cx);
-                }
-            }));
+            );
+        if retained {
+            return row.into_any_element();
+        }
+        let row = row.on_click(cx.listener(move |this, _, window, cx| {
+            if !editing {
+                window.focus(&this.focus, cx);
+                this.open_row(&id, cx);
+            }
+        }));
         match entry {
             Row::Node { node, .. } if !editing => {
                 self.organization_row(row, node, cx).into_any_element()

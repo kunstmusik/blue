@@ -71,14 +71,16 @@ impl Assignment {
         {
             return Status::NextPlay(reason.clone());
         }
+        let confirmed = self.sounding.as_ref().map_or(initial, |v| v.body.as_str());
         if let Some(request) = &self.pending {
-            return if request.body == body {
+            // Returning to the sounding text does not cancel the other request.
+            return if request.body == body || confirmed == body {
                 Status::Applying
             } else {
                 Status::Modified
             };
         }
-        if self.sounding.as_ref().map_or(initial, |v| v.body.as_str()) == body {
+        if confirmed == body {
             return Status::Loaded;
         }
         if let Some((failed, reason)) = &self.failed
@@ -897,7 +899,7 @@ mod tests {
         assert!(player.orchestra_apply_busy());
         assert_eq!(
             player.orchestra_apply_status(&doc, &id, &initial),
-            Status::Modified
+            Status::Applying
         );
         player.finish_test_assignment(Ok(1));
         assert!(!player.orchestra_apply_busy());
