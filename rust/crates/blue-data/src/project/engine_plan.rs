@@ -193,7 +193,6 @@ impl EnginePlan {
             || !parameter.enabled
             || parameter.policy != "continuous"
             || !matches!(curve, EngineCurve::Linear | EngineCurve::Step)
-            || exact_resolution(&parameter.resolution)?.value > 0.0
             || (parameter.min, parameter.max) != (0.0, 1.0)
             || parameter.points.len() < 2
             || parameter
@@ -203,18 +202,41 @@ impl EnginePlan {
         {
             return None;
         }
+        let resolution = exact_resolution(&parameter.resolution)?;
+        let quantized = resolution.value > 0.0;
+        if quantized {
+            // Descending segments add 0.99 of a step before flooring. Require
+            // unity on the exact grid (a partial last step can exceed it) and
+            // leave at least 1e-14 headroom for binary64 interpolation error.
+            const MIN_GAIN_STEP: f64 = 1e-12;
+            if resolution.value < MIN_GAIN_STEP || resolution.checked_quantize(1., true)? != 1. {
+                return None;
+            }
+        }
         let initial = parameter
             .evaluation_curve()
             .value_at(&parameter.points, self.render_start);
-        project_automation(
+        let automation = project_automation(
             parameter.into(),
             initial,
             curve,
-            false,
+            quantized,
             &self.clock,
             (self.render_start, self.render_end),
         )
-        .ok()?
+        .ok()??;
+        // Native interpolation divides by the elapsed duration. A subnormal
+        // or overflowing slope would invalidate the rounding bound. A cut
+        // can have two zero-time points but no slope between them.
+        if quantized && curve == EngineCurve::Linear {
+            for pair in automation.points.windows(2) {
+                let [(start, a), (end, b)] = [pair[0], pair[1]];
+                if start != end && a != b && !((b - a) / (end - start)).is_normal() {
+                    return None;
+                }
+            }
+        }
+        Some(automation)
     }
 
     /// A parked live-input catalog cannot own a scheduled Score.

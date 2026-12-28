@@ -182,8 +182,8 @@ impl Session {
         let lane = current.lane();
         let committed = lane.manual_value.ok_or(DeliveryError::Unsupported)?;
         let target = value.unwrap_or(committed);
-        // EnginePlan::inserted_gain_curve qualifies only continuous (resolution
-        // <= 0) unit knobs. installed rechecks that exact binding and both ports.
+        // The unit knob stays continuous after release. Its decimal grid
+        // belongs only to the retained Score line, never to a manual drag.
         if !(0.0..=1.0).contains(&target) {
             return Err(DeliveryError::InvalidInput(
                 "Expected an inserted gain from 0 to 1".into(),
@@ -371,9 +371,10 @@ fn fixed(value: f64) -> Curve {
 fn amount(channel: String, lane: &LiveMixerGainAutomation) -> AutomationUpdate {
     AutomationUpdate {
         channel,
-        curve: lane
-            .manual_value
-            .map_or_else(|| Curve::projected(&lane.automation, "-1"), fixed),
+        curve: lane.manual_value.map_or_else(
+            || Curve::projected(&lane.automation, lane.binding.resolution()),
+            fixed,
+        ),
     }
 }
 

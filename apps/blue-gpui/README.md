@@ -1537,7 +1537,10 @@ On an ordinary Score pass that starts with empty stereo chains, you can
 also paste one compatible gain with linear or STEP automation into
 **Master → Post** or **Source → Pre** while the original routing is unchanged.
 STEP holds each level until the next point. Both shapes follow the current
-playback time. Undo removes the inserted gain and Redo of
+playback time. The automated line can use decimal steps such as 0.10. The
+knob moves continuously after you remove automation. If a step could take
+the gain outside 0–1, Blue defers the insertion until replay.
+Undo removes the inserted gain and Redo of
 the latest eligible paste follows the curve at the later time. Its knob stays
 locked to automation. After the paste takes effect, assign the parameter to a
 Score layer and move a point. Point edits, Undo and Redo follow the current

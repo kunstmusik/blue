@@ -8,17 +8,19 @@ const CANCEL_FAILED: &str = "routing-gain-automated-preview-cancel-refused";
 const BAD_ACK: &str = "routing-gain-automated-preview-bad-ack";
 
 pub(super) fn reply(mode: &str, stage: &mut Stage, slot: u16, payload: &[u8]) -> (u8, Vec<u8>) {
-    // The paired release counts as update one. Every provisional amount and
-    // restore uses one constant definition, never the adjacent mode channel.
+    // The decimal case edits and undoes a point before releasing the pair.
+    // Other scripts release first. Each preview writes only the amount.
     let values: &[f64] = match mode {
         COMMIT => &[0.5, 0.75, 0.25, 0.5, 0.25, 0.5, 0.75, 0.5],
+        DECIMAL => &[0.375, 0.75],
         GATES => &[0.5, 0.75, 0.5],
         REFUSE | RESTORE => &[0.5, 0.25, 0.75],
         CANCEL_FAILED => &[0.5, 0.75],
         BAD_ACK => &[0.5],
         _ => unreachable!(),
     };
-    let value = values[stage.updates - 1];
+    let after_release = if mode == DECIMAL { 3 } else { 1 };
+    let value = values[stage.updates - after_release];
     let curve = Curve {
         kind: CurveKind::Linear,
         resolution: "-1".into(),

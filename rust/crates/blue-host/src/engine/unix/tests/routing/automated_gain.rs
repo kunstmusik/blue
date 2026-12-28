@@ -29,6 +29,7 @@ const UPDATE_MISSING: &str = "routing-gain-automated-update-missing";
 const UPDATE_LOST: &str = "routing-gain-automated-update-lost";
 const UPDATE_BAD_ACK: &str = "routing-gain-automated-update-bad-ack";
 const DRAIN: &str = "routing-gain-automated-drain";
+const DECIMAL: &str = "routing-gain-automated-preview-decimal";
 const ACCEPT: &str = "routing-gain-automated-adopt";
 const RETRY: &str = "routing-gain-automated-refuse";
 const BAD_ID: &str = "routing-gain-automated-truncated";
@@ -49,6 +50,7 @@ pub(super) fn refuse(mode: &str, request: u64) -> bool {
 #[derive(Default)]
 pub(super) struct Stage {
     next: u16,
+    initial: f64,
     installed: Option<u16>,
     updates: usize,
     gain_withdrawn: bool,
@@ -61,6 +63,19 @@ fn alias(slot: u16) -> String {
 
 fn mode_alias(slot: u16) -> String {
     format!("gk_blueRustMixerGain_{}", 1024 + slot)
+}
+
+fn authored_curve(mode: &str) -> Curve {
+    let (resolution, points) = if mode == DECIMAL {
+        ("0.10", vec![(0., 0.8), (4., 0.2)])
+    } else {
+        ("-1", vec![(0., 0.75), (4., 0.25)])
+    };
+    Curve {
+        kind: CurveKind::Linear,
+        resolution: resolution.into(),
+        points,
+    }
 }
 
 impl Script {
@@ -104,14 +119,14 @@ impl Script {
                 _ => stage.updates % 2 == 1,
             };
             let flat = |value| vec![(0., value), (1., value)];
-            let gain = Curve {
-                kind: CurveKind::Linear,
-                resolution: "-1".into(),
-                points: if restoring {
-                    vec![(0., 0.75), (4., 0.25)]
-                } else {
-                    flat(0.75)
-                },
+            let gain = if restoring {
+                authored_curve(mode)
+            } else {
+                Curve {
+                    kind: CurveKind::Linear,
+                    resolution: "-1".into(),
+                    points: flat(0.75),
+                }
             };
             let switch = Curve {
                 kind: CurveKind::Linear,
@@ -168,15 +183,11 @@ impl Script {
                     _ => (0, vec![]),
                 };
             }
-            let mut points = vec![(0., 0.75), (4., 0.25)];
+            let mut curve = authored_curve(mode);
             if mode == UPDATE_REFUSED || stage.updates.is_multiple_of(2) {
-                points.insert(1, (2., 0.125));
+                let value = if mode == DECIMAL { 0.5 } else { 0.125 };
+                curve.points.insert(1, (2., value));
             }
-            let curve = Curve {
-                kind: CurveKind::Linear,
-                resolution: "-1".into(),
-                points,
-            };
             assert_eq!(payload, protocol::automate(&alias(slot), &curve));
             stage.updates += 1;
             return match mode {
@@ -229,11 +240,8 @@ impl Script {
         let slot = stage.next;
         assert!(stage.installed.replace(slot).is_none());
         stage.next += 1;
-        let curve = Curve {
-            kind: CurveKind::Linear,
-            resolution: "-1".into(),
-            points: vec![(0., 0.75), (4., 0.25)],
-        };
+        let curve = authored_curve(mode);
+        stage.initial = curve.points[0].1;
         let automatic = Curve {
             kind: CurveKind::Linear,
             resolution: "-1".into(),
@@ -280,7 +288,7 @@ impl Stage {
             )));
         }
         let mut ports = vec![2, 0];
-        for (name, value) in [(gain, 0.75_f64), (mode, 1.)] {
+        for (name, value) in [(gain, self.initial), (mode, 1.)] {
             ports.extend_from_slice(&(name.len() as u16).to_le_bytes());
             ports.extend_from_slice(name.as_bytes());
             ports.extend_from_slice(&value.to_le_bytes());
@@ -300,6 +308,20 @@ fn insert(doc: &mut ProjectDocument) -> ProjectChange {
                </line></parameter>"#,
         )
     })
+}
+
+fn insert_decimal(doc: &mut ProjectDocument, resolution: &str, start: &str, end: &str) {
+    paste_study_gain(doc, |xml| {
+        xml.replace(
+            r#"bdresolution="-1"/>"#,
+            &format!(
+                r#"bdresolution="{resolution}" automationEnabled="true">
+                   <line version="2" min="0" max="1" bdresolution="{resolution}">
+                   <linePoint x="0" y="{start}"/><linePoint x="4" y="{end}"/>
+                   </line></parameter>"#,
+            ),
+        )
+    });
 }
 
 fn publish(
@@ -543,6 +565,15 @@ fn assign_then_edit(
     run: &EngineSession,
     remove: bool,
 ) -> (ProjectChange, ProjectChange) {
+    assign_then_edit_at(doc, run, remove, 0.125)
+}
+
+fn assign_then_edit_at(
+    doc: &mut ProjectDocument,
+    run: &EngineSession,
+    remove: bool,
+    value: f64,
+) -> (ProjectChange, ProjectChange) {
     use blue_data::project::{AutomationEdit, ProjectOperation};
     let lane = run.confirmed_inserted_gain().unwrap().lane();
     let id = lane.binding.parameter_id().to_owned();
@@ -567,7 +598,7 @@ fn assign_then_edit(
             id,
             index: 1,
             time: 2.,
-            value: 0.125,
+            value,
         }
     };
     (assigned, submit(edit))
@@ -575,6 +606,69 @@ fn assign_then_edit(
 
 fn edit_curve(doc: &mut ProjectDocument, run: &EngineSession) -> (ProjectChange, ProjectChange) {
     assign_then_edit(doc, run, false)
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn decimal_resolution_follows_the_automated_writer_only() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, DECIMAL);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    let mut unsafe_grid = doc.clone();
+    insert_decimal(&mut unsafe_grid, "0.30", "0.9", "0.3");
+    assert!(
+        unsafe_grid
+            .live_mixer_routing_with_inserted_gain(&startup, &plan)
+            .is_err()
+    );
+    assert!(run.confirmed_inserted_gain().is_none());
+    assert!(mutations(&trace).is_empty());
+
+    insert_decimal(&mut doc, "0.10", "0.8", "0.2");
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let original = run.confirmed_inserted_gain().unwrap().clone();
+    let (_, edit) = assign_then_edit_at(&mut doc, &run, false, 0.5);
+    let curve =
+        |doc: &ProjectDocument| doc.live_mixer_inserted_gain_curve(&startup, &plan).unwrap();
+    run.replace_inserted_gain_curve(&original, curve(&doc))
+        .unwrap();
+    let edited = run.confirmed_inserted_gain().unwrap().clone();
+    doc.replay(&edit.inverse).unwrap();
+    run.replace_inserted_gain_curve(&edited, curve(&doc))
+        .unwrap();
+    let automatic = run.confirmed_inserted_gain().unwrap().clone();
+
+    let lane = automatic.lane();
+    let patch = doc.automation_patch(
+        doc.automation_snapshot().layers[0].id.clone(),
+        blue_data::project::AutomationEdit::Remove {
+            owner: lane.owner.clone(),
+            id: lane.binding.parameter_id().to_owned(),
+        },
+    );
+    let removed = doc
+        .submit(blue_data::project::ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    let mode = |doc: &ProjectDocument| doc.live_mixer_inserted_gain_mode(&startup, &plan).unwrap();
+    run.replace_inserted_gain_mode(&automatic, mode(&doc))
+        .unwrap();
+    let fixed = run.confirmed_inserted_gain().unwrap().clone();
+    run.preview_inserted_gain_amount(&fixed, Some(0.375))
+        .unwrap();
+    run.preview_inserted_gain_amount(&fixed, None).unwrap();
+    doc.replay(&removed.inverse).unwrap();
+    run.replace_inserted_gain_mode(&fixed, mode(&doc)).unwrap();
+    assert_eq!(
+        run.confirmed_inserted_gain().unwrap().lane(),
+        original.lane()
+    );
+    run.stop().unwrap();
+    assert_reaped(&trace);
+    assert_eq!(
+        mutations(&trace),
+        [0x27, 0x48, 0x49, 0x21, 0x21, 0x28, 0x21, 0x21, 0x28]
+    );
 }
 
 #[test]

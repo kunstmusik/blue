@@ -286,8 +286,8 @@ mod occupied;
 mod private;
 
 #[test]
-fn an_installed_step_cannot_be_reinterpreted_as_a_linear_point_edit() {
-    use crate::project::mixer::Curve;
+fn an_installed_step_cannot_change_shape_or_grid_on_a_point_edit() {
+    use crate::project::mixer::{Curve, Resolution};
     const INSERT: &str =
         include_str!("../../../../../../../../../fixtures/mixer-insert-study.blue");
     let mut xml = INSERT.replace("<mixer>", r#"<mixer panningEnabled="false">"#);
@@ -344,19 +344,32 @@ fn an_installed_step_cannot_be_reinterpreted_as_a_linear_point_edit() {
         .with_inserted_gain_curve(candidate(&doc), 16, 16)
         .unwrap();
 
-    // Inject only a different curve kind on the same owner and revision.
-    // A real replacement would also change the widget identity.
-    let master = &mut doc.current.as_mut().unwrap().mixer.master;
-    let Entry::Effect(effect) = &mut master.chains[1][0] else {
-        panic!()
-    };
-    let line = &mut effect.parameters[0].automation;
-    let (kind, resolution) = line.stored_curve();
-    assert_eq!(kind, Curve::Step);
-    line.swap_line_metadata(&mut true, &mut Curve::Linear, &mut resolution.clone());
-    assert!(
-        active
-            .with_inserted_gain_curve(candidate(&doc), 16, 16)
-            .is_err()
-    );
+    // Inject only shape or grid on the same owner and revision. A real
+    // replacement would also change the widget identity. The quantized
+    // version even projects the same points, but needs a different writer.
+    let installed = active.inserted_gain_automation().unwrap();
+    assert_eq!(installed.binding.resolution(), "-1");
+    for (mut curve, mut resolution) in [
+        (Curve::Linear, Resolution::default()),
+        (Curve::Step, Resolution::decimal("0.25").unwrap()),
+    ] {
+        let mut doc = doc.clone();
+        let master = &mut doc.current.as_mut().unwrap().mixer.master;
+        let Entry::Effect(effect) = &mut master.chains[1][0] else {
+            panic!()
+        };
+        let line = &mut effect.parameters[0].automation;
+        line.swap_line_metadata(&mut true, &mut curve, &mut resolution);
+        let proposal = candidate(&doc);
+        let replacement = proposal.inserted_gain_automation().unwrap();
+        assert_eq!(replacement.owner, installed.owner);
+        assert_eq!(replacement.automation.points, installed.automation.points);
+        assert_eq!(
+            replacement.binding.parameter_id(),
+            installed.binding.parameter_id()
+        );
+        assert_eq!(curve, Curve::Step);
+        assert_eq!(resolution.text, "-1");
+        assert!(active.with_inserted_gain_curve(proposal, 16, 16).is_err());
+    }
 }

@@ -126,10 +126,19 @@ impl LiveMixerGain {
     /// for an element of manual_bindings(). Compare the entire owner before
     /// reuse: a replacement knob may have the same serialized parameter ID.
     pub fn parameter_id(&self) -> &str {
+        &self.primary_knob().id
+    }
+
+    /// Exact authored automation grid for the same parameter as parameter_id().
+    pub fn resolution(&self) -> &str {
+        &self.primary_knob().resolution
+    }
+
+    fn primary_knob(&self) -> &Knob {
         match &self.0 {
-            Binding::Shared(knob) => &knob.id,
-            Binding::Port(pair, lane) => &pair[*lane].id,
-            Binding::Independent(pair) => pair[0].parameter_id(),
+            Binding::Shared(knob) => knob,
+            Binding::Port(pair, lane) => &pair[*lane],
+            Binding::Independent(pair) => pair[0].primary_knob(),
         }
     }
 

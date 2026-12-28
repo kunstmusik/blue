@@ -1,6 +1,7 @@
 //! A pasted automated knob has no startup channel. Its proposed writer must
 //! use the same Score clock as one compiled with the effect already present.
 mod mode;
+mod quantized;
 use super::*;
 use blue_data::project::{EngineCurve, ScoreTimingEdit};
 
@@ -25,14 +26,28 @@ fn study() -> String {
 }
 
 fn automated(doc: &ProjectDocument, xml: &str) -> EffectTransfer {
+    automated_line(
+        doc,
+        xml,
+        "-1",
+        r#"<linePoint x="0" y="0.75"/><linePoint x="4" y="0.25"/>"#,
+    )
+}
+
+fn automated_line(
+    doc: &ProjectDocument,
+    xml: &str,
+    resolution: &str,
+    points: &str,
+) -> EffectTransfer {
     let start = xml.find("<effect>").unwrap();
     let end = xml.find("</effect>").unwrap() + "</effect>".len();
     let effect = xml[start..end].replace(
         r#"bdresolution="-1"/>"#,
-        r#"bdresolution="-1" automationEnabled="true">
-           <line version="2" min="0" max="1">
-           <linePoint x="0" y="0.75"/><linePoint x="4" y="0.25"/>
-           </line></parameter>"#,
+        &format!(
+            r#"bdresolution="{resolution}" automationEnabled="true">
+           <line version="2" min="0" max="1">{points}</line></parameter>"#
+        ),
     );
     doc.detached_effect_transfer(&effect).unwrap()
 }
@@ -188,8 +203,8 @@ fn pasted_step_holds_at_the_cut_and_matches_the_reopened_score_without_a_tempo_k
 }
 
 #[test]
-fn manual_exponential_quantized_or_non_gain_effects_have_no_inserted_curve() {
-    let (mut doc, plain) = empty(&manual_gain_study());
+fn manual_exponential_tempo_split_quantized_or_non_gain_effects_have_no_inserted_curve() {
+    let (mut doc, plain) = empty(&study());
     let plan = doc.to_realtime_engine_plan().unwrap();
     let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
     let xml = automated(&doc, &manual_gain_study()).xml();
@@ -210,8 +225,7 @@ fn manual_exponential_quantized_or_non_gain_effects_have_no_inserted_curve() {
     doc.replay(&manual.inverse).unwrap();
     for input in [
         xml.replace(r#"curve="LINEAR""#, r#"curve="EXPONENTIAL""#),
-        xml.replace(r#"curve="LINEAR""#, r#"curve="STEP""#)
-            .replace(r#"bdresolution="-1""#, r#"bdresolution="0.25""#),
+        // A quantized slope cannot gain an extra quantization at beat two.
         xml.replace(r#"bdresolution="-1""#, r#"bdresolution="0.25""#),
         xml.replace("ain2 *", "ain1 *"),
     ] {

@@ -254,8 +254,29 @@ fn inserted_stepped_gain_holds_edits_and_resumes_the_elapsed_plateau_after_previ
     check_released_gain(Release::SteppedPreview);
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_decimal_gain_follows_both_slopes_and_resumes_after_off_grid_preview() {
+    check_released_gain(Release::DecimalPreview);
+}
+
+// Independently count tenths in thousandths of a unit, scaled by the
+// segment length. Falling segments add 99 thousandths before flooring.
+// A 33075-frame leg puts every interior threshold between 64-frame blocks.
+fn decimal_gain(k: usize) -> f64 {
+    const LEG: usize = 3 * RATE / 4;
+    let offset = k % LEG;
+    let scaled = match k / LEG {
+        0 | 2 => 200 * LEG + 500 * offset,
+        1 | 3 => (700 + 99) * LEG - 500 * offset,
+        _ => 200 * LEG,
+    };
+    (scaled / (100 * LEG)) as f64 / 10.
+}
+
 #[derive(PartialEq)]
 enum Release {
+    DecimalPreview,
     SteppedPreview,
     ModeOnly,
     Commit,
@@ -273,8 +294,22 @@ fn check_released_gain(action: Release) {
     // scheduling headroom for the preview and history round trips.
     const LAST_STEP: usize = 16 * RATE / 5;
     let stepped = action == Release::SteppedPreview;
-    let preview = matches!(action, Release::Preview | Release::SteppedPreview);
-    let pasted = if stepped {
+    let decimal = action == Release::DecimalPreview;
+    let preview = matches!(
+        action,
+        Release::Preview | Release::SteppedPreview | Release::DecimalPreview
+    );
+    let pasted = if decimal {
+        paste_parameter(
+            &mut doc,
+            r#"bdresolution="0.10" automationEnabled="true" curve="LINEAR">
+               <line version="2" min="0" max="1" bdresolution="0.10">
+               <linePoint x="0" y="0.2"/><linePoint x="0.75" y="0.7"/>
+               <linePoint x="1.5" y="0.2"/><linePoint x="2.25" y="0.7"/>
+               <linePoint x="3" y="0.2"/>
+               </line></parameter>"#,
+        )
+    } else if stepped {
         paste_parameter(
             &mut doc,
             r#"bdresolution="-1" automationEnabled="true" curve="STEP">
@@ -328,6 +363,11 @@ fn check_released_gain(action: Release) {
     } else {
         None
     };
+    if decimal {
+        // Hear a complete reversal before handing the knob to manual control.
+        assert!(install + RATE / 100 < RATE / 2);
+        master_windows(&mut audio.run, RATE as u64);
+    }
     let removed = change(
         &mut doc,
         AutomationEdit::Remove {
@@ -438,8 +478,8 @@ fn check_released_gain(action: Release) {
         assert_eq!(state.pass_id, Some(audio.pass));
         master_windows(&mut audio.run, state.sample_frames);
     }
-    if stepped {
-        master_windows(&mut audio.run, (LAST_STEP) as u64);
+    if stepped || decimal {
+        master_windows(&mut audio.run, LAST_STEP as u64);
     }
     doc.replay(&assigned.inverse).unwrap();
     doc.replay(&pasted.inverse).unwrap();
@@ -450,7 +490,9 @@ fn check_released_gain(action: Release) {
         let ramp = RATE / 100;
         let authored = |frame: usize| {
             let k = frame - frame % block;
-            if !stepped {
+            if decimal {
+                decimal_gain(k)
+            } else if !stepped {
                 0.375 - 0.25 * k as f64 / (4 * RATE) as f64
             } else if k < RATE / 2 {
                 0.25
@@ -479,7 +521,10 @@ fn check_released_gain(action: Release) {
                 .unwrap_or_else(|| panic!("missing gain change near {before}..{after}"))
         };
         assert!(install + ramp < release_window.0);
-        assert!(restore_window.1 + block < retired && retired < if stepped { 4 } else { 3 } * RATE);
+        assert!(
+            restore_window.1 + block < retired
+                && retired < if stepped || decimal { 4 } else { 3 } * RATE
+        );
         // 0.5 s falls inside a block. The old plateau must last until
         // the first block at or beyond that point, with no interpolation.
         let edited_range = point_windows.map(|(edited, undone)| {
@@ -509,6 +554,9 @@ fn check_released_gain(action: Release) {
         }
         let restore = locate(restore_window, &|_| fixed);
         let release = transitions[0].0;
+        if decimal {
+            assert!(release > RATE && restore + block < 3 * RATE && retired > 3 * RATE);
+        }
         if stepped {
             assert!(restore + block < LAST_STEP && LAST_STEP + block < retired);
         }
