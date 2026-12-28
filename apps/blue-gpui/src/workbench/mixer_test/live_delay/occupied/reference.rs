@@ -1,4 +1,5 @@
 //! Independent stereo histories for the two live-delay.blue processors.
+pub(super) mod creation;
 pub(super) mod disk;
 pub(super) mod grouped;
 use std::collections::VecDeque;

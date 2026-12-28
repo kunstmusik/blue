@@ -288,6 +288,8 @@ Ordinary Score [Paste into an occupied chain](specs/desktop-workbench/evidence.m
 
 Phase 305c exercised [mixed Score paste](specs/host-execution/evidence.md#phase-305c-grouped-score-paste-publication) through project history on Pre and Post. A delay, Send and trim take effect together. Success and settled Undo and Redo have stereo file captures. Refused or contradictory deliveries have simulated coverage. The desktop clipboard still captures a single row.
 
+Phase 305d verifies [occupied Score authoring](specs/desktop-workbench/evidence.md#phase-305d-occupied-score-effect-authoring) with headless controls, a disposable SQLite library and measured stereo playback. New appends after the Send. Dropping on the trim inserts before the Send even with the Send selected. Before-row targets remain a separate check.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

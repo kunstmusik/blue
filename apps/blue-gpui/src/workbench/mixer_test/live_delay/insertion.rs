@@ -15,12 +15,12 @@ fn empty_study() -> String {
     xml
 }
 
-fn command(view: &mut VisualTestContext, row: &'static str, action: &'static str) {
+pub(super) fn command(view: &mut VisualTestContext, row: &'static str, action: &'static str) {
     menu(view, row);
     click(view, action);
 }
 
-fn replace(view: &mut VisualTestContext, field: &'static str, value: &str) {
+pub(super) fn replace(view: &mut VisualTestContext, field: &'static str, value: &str) {
     click(view, field);
     project_key(view, "a");
     view.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.into())));
@@ -161,24 +161,7 @@ fn cold_delay_library_drop_during_score_playback(cx: &mut TestAppContext) {
 fn exercise_library_drop(cx: &mut TestAppContext, play: bool) {
     let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &empty_study(), POST);
     let before = mixer(cx, &project);
-    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
-    let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
-    let root = client.get_root(LibraryType::Effect).unwrap();
-    let start = STUDY.find("<effect>").unwrap();
-    let end = STUDY.find("</effect>").unwrap() + "</effect>".len();
-    let node = client
-        .create_item(LibraryType::Effect, &root.id, "Delay", &STUDY[start..end])
-        .unwrap();
-    client.close().unwrap();
-    view.update(|_, cx| {
-        let panel = shell.read(cx).library_panels().unwrap().user.clone();
-        panel.update(cx, |panel, _| panel.use_disposable(profile));
-    });
-    key(&mut view, "shift-escape");
-    view.dispatch_action(crate::ShowLibraries);
-    view.run_until_parked();
-    click(&mut view, format!("library-row-{}", root.id).leak());
-    let row: &'static str = format!("library-row-{}", node.id).leak();
+    let (row, library_id) = open_delay_library(&dir, &shell, &mut view);
     let path = dir.path().join("library-drop.pcm");
     let base = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
     let playing = play.then(|| Performance::start(&shell, &mut view, &path));
@@ -216,13 +199,13 @@ fn exercise_library_drop(cx: &mut TestAppContext, play: bool) {
             observed.push((frame, wet));
         }
     };
-    drag_delay(&mut view, row);
+    drag_delay(&mut view, row, POST);
     check(&mut view, 1, true);
     assert_history(cx, &project, true, Some(PASTE));
     let after = mixer(cx, &project);
     assert_eq!(after.channels[1].post.len(), 1);
     let first = &after.channels[1].post[0];
-    assert_ne!(first.id, node.id);
+    assert_ne!(first.id, library_id);
     cx.read(|cx| {
         let rack = project
             .read(cx)
@@ -245,7 +228,7 @@ fn exercise_library_drop(cx: &mut TestAppContext, play: bool) {
     project_key(&mut view, "z");
     check(&mut view, 4, false);
     assert_eq!(mixer(cx, &project), before);
-    drag_delay(&mut view, row);
+    drag_delay(&mut view, row, POST);
     check(&mut view, 5, true);
     assert_history(cx, &project, true, Some(PASTE));
     let copied = mixer(cx, &project);
@@ -253,7 +236,7 @@ fn exercise_library_drop(cx: &mut TestAppContext, play: bool) {
     let copy = &copied.channels[1].post[0];
     assert_eq!(copy.name, first.name);
     assert_ne!(copy.id, first.id);
-    assert_ne!(copy.id, node.id);
+    assert_ne!(copy.id, library_id);
     if let Some(performance) = playing {
         performance.finish(&mut view, 6.1);
         check_library_echo(&std::fs::read(path).unwrap(), &observed);
@@ -265,11 +248,37 @@ fn exercise_library_drop(cx: &mut TestAppContext, play: bool) {
     dir.close().unwrap();
 }
 
-fn drag_delay(view: &mut VisualTestContext, row: &'static str) {
+pub(super) fn open_delay_library(
+    dir: &tempfile::TempDir,
+    shell: &Entity<Workbench>,
+    view: &mut VisualTestContext,
+) -> (&'static str, String) {
+    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
+    let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::Effect).unwrap();
+    let start = STUDY.find("<effect>").unwrap();
+    let end = STUDY.find("</effect>").unwrap() + "</effect>".len();
+    let node = client
+        .create_item(LibraryType::Effect, &root.id, "Delay", &STUDY[start..end])
+        .unwrap();
+    client.close().unwrap();
+    view.update(|_, cx| {
+        let panel = shell.read(cx).library_panels().unwrap().user.clone();
+        panel.update(cx, |panel, _| panel.use_disposable(profile));
+    });
+    key(view, "shift-escape");
+    view.dispatch_action(crate::ShowLibraries);
+    view.run_until_parked();
+    click(view, format!("library-row-{}", root.id).leak());
+    let row: &'static str = format!("library-row-{}", node.id).leak();
+    (row, node.id)
+}
+
+pub(super) fn drag_delay(view: &mut VisualTestContext, row: &'static str, target: &'static str) {
     // Restoring the dock to show Libraries can put Post below its clip.
     // Scroll the actual Mixer first, then locate both ends of the drag.
     let viewport = view.debug_bounds("mixer-main").unwrap();
-    if !viewport.contains(&view.debug_bounds(POST).unwrap().center()) {
+    if !viewport.contains(&view.debug_bounds(target).unwrap().center()) {
         let position = viewport.center();
         view.simulate_mouse_move(position, None, Modifiers::default());
         view.update(|window, cx| {
@@ -285,7 +294,7 @@ fn drag_delay(view: &mut VisualTestContext, row: &'static str) {
         view.run_until_parked();
     }
     let from = view.debug_bounds(row).unwrap().center();
-    let to = view.debug_bounds(POST).unwrap().center();
+    let to = view.debug_bounds(target).unwrap().center();
     assert!(viewport.contains(&to), "{to:?} outside {viewport:?}");
     let mods = Modifiers::default();
     view.simulate_mouse_move(from, None, mods);
