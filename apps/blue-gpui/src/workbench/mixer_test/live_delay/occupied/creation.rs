@@ -1,4 +1,4 @@
-//! New always appends. A library drop follows the hit row, regardless of selection.
+//! New always appends. A Library drop at or below the row midpoint follows that row regardless of selection.
 use super::super::insertion::{command, drag_delay, open_delay_library, replace};
 use super::*;
 
@@ -106,7 +106,7 @@ fn exercise(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
     project_key(&mut view, "z");
     check(&mut view, 0, None, &[gain, send]);
 
-    // Select the Send first. Dropping on the trim must still precede that Send.
+    // Select the Send first. Dropping at the trim midpoint must still precede that Send.
     click(&mut view, second);
     let (row, node) = open_delay_library(&dir, &shell, &mut view);
     assert!(view.debug_bounds(selected_second).is_some());

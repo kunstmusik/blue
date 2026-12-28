@@ -18,7 +18,46 @@ struct Armed {
     _activation: Subscription,
 }
 
+pub(super) fn drop_indicator(
+    style: StyleRefinement,
+    row: Option<usize>,
+    slot: usize,
+) -> StyleRefinement {
+    let style = if row == Some(slot) || (row.is_none() && slot == 0) {
+        style.border_b_0().border_t_2()
+    } else {
+        style.border_b_2()
+    };
+    style.border_color(rgb(crate::style::palette::PRIMARY))
+}
+
 impl MixerPanel {
+    // ScrollHandle stores child bounds before applying its own scroll offset.
+    // Use the same midpoint for hover paint and release even after scrolling.
+    pub(super) fn drop_slot(
+        &self,
+        chain: Chain,
+        row: Option<usize>,
+        window: &Window,
+    ) -> Option<usize> {
+        let entries = chain.entries(&self.state.as_ref()?.mixer);
+        let scroll = &self.chain_state(chain).scroll;
+        let y = window.mouse_position().y - scroll.offset().y;
+        let slot = if let Some(index) = row {
+            let bounds = scroll.bounds_for_item(index)?;
+            index + usize::from(y >= bounds.center().y)
+        } else {
+            // Parent and child hitboxes are both hovered on a row.
+            if let Some(last) = entries.len().checked_sub(1)
+                && y < scroll.bounds_for_item(last)?.bottom()
+            {
+                return None;
+            }
+            entries.len()
+        };
+        Some(slot)
+    }
+
     pub(super) fn move_issues(
         &self,
         entry: &MixerEntry,
@@ -119,8 +158,6 @@ impl RowMove {
             })
     }
 
-    // ScrollHandle stores child bounds before applying its own scroll offset.
-    // Use the same midpoint for hover paint and release even after scrolling.
     fn slot(
         &self,
         panel: &MixerPanel,
@@ -128,21 +165,8 @@ impl RowMove {
         row: Option<usize>,
         window: &Window,
     ) -> Option<usize> {
+        let slot = panel.drop_slot(chain, row, window)?;
         let entries = chain.entries(&panel.state.as_ref()?.mixer);
-        let scroll = &panel.chain_state(chain).scroll;
-        let y = window.mouse_position().y - scroll.offset().y;
-        let slot = if let Some(index) = row {
-            let bounds = scroll.bounds_for_item(index)?;
-            index + usize::from(y >= bounds.center().y)
-        } else {
-            // Parent and child hitboxes are both hovered on a row.
-            if let Some(last) = entries.len().checked_sub(1)
-                && y < scroll.bounds_for_item(last)?.bottom()
-            {
-                return None;
-            }
-            entries.len()
-        };
         (!unchanged(entries, slot, &self.target)).then_some(slot)
     }
 
@@ -172,12 +196,7 @@ impl RowMove {
         if self.issue(chain, &channel.id).is_some() {
             return style;
         }
-        let style = if row == Some(slot) || (row.is_none() && slot == 0) {
-            style.border_b_0().border_t_2()
-        } else {
-            style.border_b_2()
-        };
-        style.border_color(rgb(crate::style::palette::PRIMARY))
+        drop_indicator(style, row, slot)
     }
 
     pub(super) fn release(

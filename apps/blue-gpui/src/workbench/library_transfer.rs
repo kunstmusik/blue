@@ -181,6 +181,9 @@ pub(super) enum DragOrigin {
 pub(super) struct ProjectDrag {
     pub origin: DragOrigin,
     pub mixer_row: Option<super::mixer::RowMove>,
+    // Bind a Library drop to its first hovered Mixer presentation. A later
+    // revision cannot turn a removed row into a drop on the list background.
+    pub mixer_destination: OnceCell<super::mixer::Scope>,
     kind: LibraryType,
     name: String,
     source: Box<DragSource>,
@@ -218,6 +221,7 @@ impl ProjectDrag {
             name,
             origin,
             mixer_row: None,
+            mixer_destination: OnceCell::new(),
             source: Box::new(source),
             resolved: OnceCell::new(),
             escape: OnceCell::new(),
@@ -267,7 +271,7 @@ impl ProjectDrag {
                 Err(_) if moving => &self.name,
                 Err(reason) => reason,
             },
-            moving,
+            moving || self.kind == LibraryType::Effect,
             cx,
         )
     }
@@ -293,28 +297,29 @@ pub(super) fn drag_value<'a>(data: &'a dyn Any, cx: &App) -> Option<&'a Transfer
     transfer.valid(cx).then_some(transfer)
 }
 
-fn preview(name: &str, moving: bool, cx: &mut App) -> Entity<DragPreview> {
+fn preview(name: &str, offset: bool, cx: &mut App) -> Entity<DragPreview> {
     cx.new(|_| DragPreview {
         label: name.to_owned().into(),
-        moving,
+        offset,
     })
 }
 
 pub(super) struct DragPreview {
     label: SharedString,
-    moving: bool,
+    offset: bool,
 }
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chip = crate::style::drag_root(cx);
         // Keep the pointer and the insertion edge uncovered on short rows.
-        let chip = if self.moving {
+        let chip = if self.offset {
             chip.relative().top(-unit(36.))
         } else {
             chip
         };
-        chip.max_w(unit(240.))
+        chip.debug_selector(|| "library-drag-chip".into())
+            .max_w(unit(240.))
             .h(unit(26.))
             .flex()
             .items_center()

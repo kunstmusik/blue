@@ -128,6 +128,8 @@ An [audible native chain](../host-execution/evidence.md#phase-305f8-sound-during
 
 The [before-entry operation](../project-editing/evidence.md#phase-305g-before-row-mixer-insertion) uses one paste and one history action. Choosing the same interior gap from the other side retains its dependency semantics.
 
+For a [Library paste before or after an entry](../desktop-workbench/evidence.md#phase-305g2-mixer-library-drop-targets), the pointer row wins over selection. The marker shares the internal drag calculation. The ordinary occupied-chain recordings cover after-row insertion, with before-row placement checked in the model and simulated desktop.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

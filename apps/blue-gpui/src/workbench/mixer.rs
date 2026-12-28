@@ -26,7 +26,7 @@ use blue_data::project::{MixerEdit, MixerEntry, MixerSnapshot, MixerTap, Project
 use drafts::FinishDraft;
 use drafts::MixerDraft;
 use gpui_kit::{component::dock::PanelId, *};
-use inserts::Scope;
+pub(super) use inserts::Scope;
 use level::{Fader, LevelDrag};
 use pan::{PanDrag, Panner};
 use preview::GesturePreview;

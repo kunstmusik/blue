@@ -7156,7 +7156,7 @@ During eligible ordinary Score playback the Mixer SHALL preserve the distinct in
 
 #### Scenario: Drop on a row and duplicate
 
-- **WHEN** the composer drops a qualified library delay on the trim while the Send is selected and duplicates the dropped effect
+- **WHEN** the composer drops a qualified library delay at the midpoint or on the lower half of the trim while the Send is selected and duplicates the dropped effect
 - **THEN** the first delay follows the trim and the independent duplicate follows it before the Send
 - **AND** each starts with fresh memory while earlier effects and the downstream Master continue processing
 
@@ -7192,3 +7192,28 @@ During eligible ordinary Score playback the Mixer SHALL let the composer duplica
 
 - **WHEN** the composer uses Undo back to the saved state, Redo, Save and reopen
 - **THEN** history restores the original and duplicate identities in the open document, returning to the savepoint clears dirty state and reopening preserves the disabled original before the enabled copy, the manual Send destination and the generated disk content
+
+### Requirement: Address Library effect drops by Mixer row boundary
+
+The Mixer SHALL accept a Library effect before or after each entry, including the first, and append over empty chain space. The indicated boundary SHALL determine one independent typed paste regardless of selection. A focused chain SHALL provide keyboard access to before-placement and retain ordinary Paste behavior.
+
+#### Scenario: Drop before the first row
+
+- **WHEN** another entry is selected and a Library effect is dropped on the first row's upper target
+- **THEN** a fresh copy takes the first position, receives selection and keyboard focus, and Undo and Redo restore order and identities
+
+#### Scenario: Drop after the last row
+
+- **WHEN** a Library effect is dropped on the last row's lower target
+- **THEN** exactly one copy follows that row and prior entries retain their order
+
+#### Scenario: Invalid or competing target
+
+- **WHEN** an addressed transfer has a stale source, row, document, revision or frame
+- **THEN** publication fails without appending or consuming redo and an internal processor drag never becomes a paste
+
+#### Scenario: Paste from the row menu
+
+- **WHEN** a composer invokes Paste Library Effect Before from an effect or Send row
+- **THEN** the named command shows the platform shortcut and pastes the captured Library effect before that entry only while the same clipboard and selection remain current
+- **AND** a changed clipboard leaves the chain and any redo branch intact

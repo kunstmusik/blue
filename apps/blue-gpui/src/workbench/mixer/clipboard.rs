@@ -46,11 +46,24 @@ pub(super) enum Action {
     Paste,
 }
 
+enum Anchor {
+    Before(String),
+    After(String),
+}
+
+impl Anchor {
+    fn id(&self) -> &String {
+        match self {
+            Self::Before(id) | Self::After(id) => id,
+        }
+    }
+}
+
 struct Transfer {
     scope: Scope,
     action: Action,
     chain: Chain,
-    anchor: Option<String>,
+    anchor: Option<Anchor>,
     library: Option<LibraryPaste>,
 }
 
@@ -203,7 +216,7 @@ impl MixerPanel {
             scope: scope.clone(),
             action,
             chain,
-            anchor: selected.map(|e| e.id.clone()),
+            anchor: selected.map(|e| Anchor::After(e.id.clone())),
             library: None,
         });
     }
@@ -219,18 +232,39 @@ impl MixerPanel {
         self.paste_library(
             chain,
             scope,
-            self.selected_in(chain).map(|entry| entry.id.clone()),
+            self.selected_in(chain)
+                .map(|entry| Anchor::After(entry.id.clone())),
             LibraryPaste::Clipboard(value),
             window,
             cx,
         );
     }
 
+    pub(super) fn paste_library_before_selection(
+        &self,
+        chain: Chain,
+        scope: &Scope,
+        value: LibraryTransfer,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.selected_in(chain) {
+            self.paste_library(
+                chain,
+                scope,
+                Some(Anchor::Before(entry.id.clone())),
+                LibraryPaste::Clipboard(value),
+                window,
+                cx,
+            );
+        }
+    }
+
     fn paste_library(
         &self,
         chain: Chain,
         scope: &Scope,
-        anchor: Option<String>,
+        anchor: Option<Anchor>,
         library: LibraryPaste,
         window: &Window,
         cx: &mut Context<Self>,
@@ -318,6 +352,7 @@ impl MixerPanel {
         let view = cx.weak_entity();
         let destination = view.clone();
         let drop_scope = scope.clone();
+        let hover_scope = scope.clone();
         let validate = {
             let scope = scope.clone();
             move |value: &LibraryTransfer, window: &Window, cx: &App| {
@@ -331,19 +366,45 @@ impl MixerPanel {
                     })
             }
         };
+        let hover = {
+            let view = cx.weak_entity();
+            let validate = validate.clone();
+            move |style: StyleRefinement, value: &LibraryTransfer, window: &Window, cx: &App| {
+                if validate(value, window, cx)
+                    && let Some(panel) = view.upgrade()
+                    && let Some(slot) = panel.read(cx).drop_slot(chain, row, window)
+                {
+                    super::moves::drop_indicator(style, row, slot)
+                } else {
+                    style
+                }
+            }
+        };
+        let direct_hover = hover.clone();
+        let file_anchor = anchor.clone();
         let dispatch = {
             let scope = scope.clone();
             move |panel: &mut Self,
                   source: LibraryPaste,
                   window: &mut Window,
                   cx: &mut Context<Self>| {
-                panel.paste_library(chain, &scope, anchor.clone(), source, window, cx);
+                if !scope.current(panel, window, cx) {
+                    return;
+                }
+                let Some(slot) = panel.drop_slot(chain, row, window) else {
+                    return;
+                };
+                let anchor = anchor.clone().map(|id| {
+                    if row == Some(slot) {
+                        Anchor::Before(id)
+                    } else {
+                        Anchor::After(id)
+                    }
+                });
+                panel.paste_library(chain, &scope, anchor, source, window, cx);
             }
         };
-        let direct_hover = validate.clone();
-        let drag_hover = validate.clone();
         let drag_dispatch = dispatch.clone();
-        let file_dispatch = dispatch.clone();
         let file_scope = scope.clone();
         let element = file_drop::on_files(element, cx, move |panel, dragged, window, cx| {
             if !file_scope.current(panel, window, cx) {
@@ -351,7 +412,7 @@ impl MixerPanel {
                 return;
             }
             let scope = file_scope.clone();
-            let dispatch = file_dispatch.clone();
+            let anchor = file_anchor.clone().map(Anchor::After);
             file_drop::load(
                 dragged,
                 window,
@@ -372,7 +433,14 @@ impl MixerPanel {
                         }
                         Ok(xml) => {
                             let value = LibraryTransfer::detached(LibraryType::Effect, name, xml);
-                            dispatch(panel, LibraryPaste::LibraryDrop(value), window, cx);
+                            panel.paste_library(
+                                chain,
+                                &scope,
+                                anchor,
+                                LibraryPaste::LibraryDrop(value),
+                                window,
+                                cx,
+                            );
                         }
                         Err(error) => files::alert(&error, window, cx),
                     }
@@ -396,6 +464,14 @@ impl MixerPanel {
                 {
                     return source.current(&destination, &drop_scope, window, cx);
                 }
+                if let Some(drag) = data.downcast_ref::<ProjectDrag>()
+                    && drag
+                        .mixer_destination
+                        .get()
+                        .is_some_and(|scope| scope != &drop_scope)
+                {
+                    return false;
+                }
                 // A dropped file is read and checked after its release.
                 file_drop::paths(data).is_some()
                     || library_transfer::drag_value(data, cx)
@@ -408,24 +484,17 @@ impl MixerPanel {
                 effect_file_style(style, dropped.paths())
             })
             .drag_over::<LibraryTransfer>(move |style, value, window, cx| {
-                if direct_hover(value, window, cx) {
-                    style
-                        .border_b_2()
-                        .border_color(rgb(crate::style::palette::PRIMARY))
-                } else {
-                    style
-                }
+                direct_hover(style, value, window, cx)
             })
             .drag_over::<ProjectDrag>(move |style, drag, window, cx| {
                 if let Some(source) = &drag.mixer_row {
                     return source.indicator(style, chain, row, window, cx);
                 }
-                if library_transfer::drag_value(drag, cx)
-                    .is_some_and(|value| drag_hover(value, window, cx))
-                {
-                    style
-                        .border_b_2()
-                        .border_color(rgb(crate::style::palette::PRIMARY))
+                if let Some(value) = library_transfer::drag_value(drag, cx) {
+                    // can_drop runs on non-hovered rows too. Capture only
+                    // when GPUI actually paints this drag over the chain.
+                    drag.mixer_destination.get_or_init(|| hover_scope.clone());
+                    hover(style, value, window, cx)
                 } else {
                     style
                 }
@@ -545,7 +614,7 @@ impl Workbench {
                     request.library,
                     Some(LibraryPaste::LibraryDrop(_) | LibraryPaste::ProjectDrop(_))
                 ) || view.read(cx).selected_in(request.chain).map(|e| &e.id)
-                    == request.anchor.as_ref())
+                    == request.anchor.as_ref().map(Anchor::id))
                 && request
                     .library
                     .as_ref()
@@ -589,20 +658,26 @@ impl Workbench {
             return;
         };
         let entries = chain.entries(&state.mixer);
-        let index = request
-            .anchor
-            .as_ref()
-            .and_then(|target| entries.iter().position(|e| e.id == *target))
-            .map_or(entries.len(), |i| i + 1);
-        let selected = request
-            .anchor
-            .as_ref()
-            .and_then(|id| entries.iter().find(|entry| entry.id == *id));
+        let target = request.anchor.as_ref().map(Anchor::id);
+        let (index, selected) = if let Some(id) = target {
+            let Some((row, entry)) = entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.id == *id)
+            else {
+                // A missing anchor never becomes an append.
+                return;
+            };
+            let offset = usize::from(matches!(request.anchor, Some(Anchor::After(_))));
+            (row + offset, Some(entry))
+        } else {
+            (entries.len(), None)
+        };
         let is_send = selected.is_some_and(|entry| entry.kind == MixerEntryKind::Send);
         let name = selected.map(|entry| entry.name.clone());
         let op = match request.action {
             Action::Cut | Action::Copy => {
-                let Some(target) = &request.anchor else {
+                let Some(target) = target else {
                     return;
                 };
                 let Some(history) = project.read(cx).history() else {
@@ -666,7 +741,7 @@ impl Workbench {
                 return;
             }
             Action::Duplicate => {
-                let Some(target) = &request.anchor else {
+                let Some(target) = target else {
                     return;
                 };
                 if is_send {
@@ -681,24 +756,32 @@ impl Workbench {
             }
             Action::Paste => {
                 if let Some(effect) = library_effect {
-                    MixerEdit::PasteEffect {
-                        channel: channel.id.clone(),
-                        tap: chain.tap,
-                        after: request.anchor.clone(),
-                        effect,
+                    match &request.anchor {
+                        Some(Anchor::Before(before)) => MixerEdit::PasteEffectBefore {
+                            channel: channel.id.clone(),
+                            tap: chain.tap,
+                            before: before.clone(),
+                            effect,
+                        },
+                        _ => MixerEdit::PasteEffect {
+                            channel: channel.id.clone(),
+                            tap: chain.tap,
+                            after: target.cloned(),
+                            effect,
+                        },
                     }
                 } else {
                     match project.read(cx).mixer_clipboard() {
                         Some(MixerClipboard::Effect(effect)) => MixerEdit::PasteEffect {
                             channel: channel.id.clone(),
                             tap: chain.tap,
-                            after: request.anchor.clone(),
+                            after: target.cloned(),
                             effect: effect.clone(),
                         },
                         Some(MixerClipboard::Send(send)) => MixerEdit::PasteSend {
                             channel: channel.id.clone(),
                             tap: chain.tap,
-                            after: request.anchor.clone(),
+                            after: target.cloned(),
                             send: send.clone(),
                         },
                         None => return,

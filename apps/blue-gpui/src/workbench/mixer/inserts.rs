@@ -8,11 +8,12 @@ use blue_data::project::{
 };
 use gpui_kit::{
     component::menu::{ContextMenuExt, PopupMenuItem},
+    prelude::FluentBuilder,
     *,
 };
 
-#[derive(Clone)]
-pub(super) struct Scope {
+#[derive(Clone, PartialEq)]
+pub(in crate::workbench) struct Scope {
     stamp: super::Stamp,
     window: AnyWindowHandle,
     root: EntityId,
@@ -100,6 +101,7 @@ enum MenuCommand {
     Edit(MixerEdit),
     Transfer(Action),
     PasteLibrary(LibraryTransfer),
+    PasteLibraryBefore(LibraryTransfer),
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +210,7 @@ impl MixerPanel {
                 }
                 // Right-clicking list space retains the anchor in that list.
                 // A left click still clears selection, as in ChannelStrip.
+                let row_menu = id.is_some();
                 let id = id
                     .clone()
                     .or_else(|| panel.selected_in(chain).map(|entry| entry.id.clone()));
@@ -237,7 +240,21 @@ impl MixerPanel {
                     let text = label.to_owned();
                     let disabled = command.is_none();
                     PopupMenuItem::element(move |_, _| {
+                        use crate::style::{BlueTypography, TextRole, measured, unit};
                         let row = crate::style::popup::label(text.clone())
+                            .when(selector == "mixer-paste-before", |row| {
+                                let shortcut = if cfg!(target_os = "macos") {
+                                    "Cmd+Shift+V"
+                                } else {
+                                    "Ctrl+Shift+V"
+                                };
+                                row.gap(unit(12.)).child(
+                                    div()
+                                        .flex_none()
+                                        .blue_text(TextRole::Callout)
+                                        .child(measured(shortcut)),
+                                )
+                            })
                             .debug_selector(move || selector.into());
                         if disabled {
                             row.text_color(rgba(crate::style::palette::MENU_DISABLED))
@@ -279,6 +296,14 @@ impl MixerPanel {
                                 MenuCommand::Transfer(action) => {
                                     p.transfer_local(chain, &scope, *action, window, cx)
                                 }
+                                MenuCommand::PasteLibraryBefore(value) => p
+                                    .paste_library_before_selection(
+                                        chain,
+                                        &scope,
+                                        value.clone(),
+                                        window,
+                                        cx,
+                                    ),
                                 MenuCommand::PasteLibrary(value) => p.paste_library_clipboard(
                                     chain,
                                     &scope,
@@ -375,7 +400,14 @@ impl MixerPanel {
                         MenuCommand::PasteLibrary,
                     )
                 });
-                menu.separator()
+                let before = match &paste {
+                    Some(MenuCommand::PasteLibrary(value)) if entry.is_some() => {
+                        Some(MenuCommand::PasteLibraryBefore(value.clone()))
+                    }
+                    _ => None,
+                };
+                menu = menu
+                    .separator()
                     .item(item(
                         "mixer-duplicate",
                         "Duplicate",
@@ -384,8 +416,15 @@ impl MixerPanel {
                     .separator()
                     .item(item("mixer-cut", "Cut", transfer(Action::Cut)))
                     .item(item("mixer-copy", "Copy", transfer(Action::Copy)))
-                    .item(item("mixer-paste", "Paste", paste))
-                    .separator()
+                    .item(item("mixer-paste", "Paste", paste));
+                if row_menu {
+                    menu = menu.item(item(
+                        "mixer-paste-before",
+                        "Paste Library Effect Before",
+                        before,
+                    ));
+                }
+                menu.separator()
                     .item(item("mixer-remove", "Remove", edit(Choice::Remove)))
             })
         })
@@ -433,6 +472,19 @@ impl MixerPanel {
             return;
         }
         let modifiers = event.keystroke.modifiers;
+        if (modifiers.platform || modifiers.control)
+            && modifiers.shift
+            && !modifiers.alt
+            && event.keystroke.key == "v"
+        {
+            if !event.is_held
+                && let Some(value) = self.library_clipboard(cx)
+            {
+                self.paste_library_before_selection(chain, scope, value, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt {
             let action = match event.keystroke.key.as_str() {
                 "c" => Action::Copy,

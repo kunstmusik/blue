@@ -310,6 +310,8 @@ A [native Csound rejection check](specs/host-execution/evidence.md#phase-305f8-s
 
 The [portable before-row paste](specs/project-editing/evidence.md#phase-305g-before-row-mixer-insertion) addresses a specific effect or Send. Desktop gestures and audio adoption need separate evidence.
 
+The [Mixer Library drop targets](specs/desktop-workbench/evidence.md#phase-305g2-mixer-library-drop-targets) support either side of an effect or Send and keyboard placement before the selected row. Compared on macOS at two sizes. Native pointer and other platform comparisons remain open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
