@@ -187,7 +187,7 @@ fn scripted_peer() {
                 (0, pause_audition.reply("clips-audition-park", code, &bytes[5..n]))
             }
             9 if mode.starts_with("routing-") => (0, routing::capabilities(&mode)),
-            0x46..=0x4c if mode.starts_with("routing-") => {
+            0x45..=0x4c if mode.starts_with("routing-") => {
                 (0, routing.reply(&mode, code, &bytes[5..n]))
             }
             9 if mode.starts_with("mixer-") => (0, mixer::capabilities(mode != "mixer-old")),

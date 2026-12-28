@@ -3,6 +3,7 @@ mod capacity;
 mod indexed;
 mod ordered;
 mod paste;
+mod selector;
 
 use super::*;
 use crate::engine::{MixerApplied, MixerRouteControlKind, RoutedMixerEdit};
@@ -41,7 +42,8 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
         }
         features.push("ordered-mixer-preview-v1".into());
     }
-    if mode == "routing-gain-decline-manual"
+    if selector::active(mode)
+        || mode == "routing-gain-decline-manual"
         || (mode.starts_with("routing-gain-preview") && mode != "routing-gain-preview-legacy")
     {
         features.push("ordered-mixer-preview-v1".into());
@@ -246,6 +248,9 @@ impl Script {
                 capacity::status::check_move(mode, request, &fence[34..]);
             } else if mode == "routing-rack-capacity" {
                 capacity::check_request(request, &fence[34..]);
+            } else if selector::active(mode) {
+                selector::prepare(request, &fence[34..]);
+                self.gain_receipt = (request, revision);
             } else if mode.starts_with("routing-gain-automated-") {
                 if matches!(mode, automated_gain::GATES | automated_gain::MUTED_REFUSAL)
                     && matches!(request, 2 | 3)
@@ -328,6 +333,20 @@ impl Script {
             } else {
                 assert_eq!(&fence[34..], &[0; 1024]);
             }
+        } else if selector::active(mode) && matches!(kind, 0x45 | 0x46) {
+            assert_eq!(base, self.audible);
+            if self.audible == 2 {
+                assert_eq!(kind, 0x46);
+                assert_eq!(
+                    (request, revision),
+                    (self.gain_receipt.0 + 1, self.gain_receipt.1)
+                );
+                selector::check_write(kind, &fence[32..], 0.5);
+                return control_receipt(2, base, request, revision);
+            }
+            assert_eq!(base, 1);
+            assert_eq!((request, revision), self.gain_receipt);
+            selector::check_write(kind, &fence[32..], 0.75);
         } else if kind == 0x46 {
             assert_eq!((base, self.audible), (1, 1));
             let port = b"gk_blueRustMixerGain_0";
@@ -356,7 +375,18 @@ impl Script {
         } else {
             assert_eq!(fence.len(), 32);
         }
+        if selector::active(mode) && matches!(kind, 0x49 | 0x4a) {
+            assert_eq!(base, self.audible);
+            assert_eq!((request, revision), self.gain_receipt);
+        }
         let outcome = match kind {
+            0x45 if mode == selector::DECLINE && request == 2 => 6,
+            0x45 | 0x46 if selector::active(mode) => 1,
+            0x4a if mode == selector::DECLINE && request == 2 => 4,
+            0x49 if selector::active(mode) && request > 1 => {
+                self.audible += 1;
+                0 // Unknown publication. Require a snapshot of this exact pair.
+            }
             0x46 if mode == "routing-gain-echo" => 1,
             0x46 if mode.starts_with("routing-gain-decline") && request == 2 => 6,
             0x46 if mode.starts_with("routing-gain-decline") && request == 3 => 1,
@@ -497,7 +527,8 @@ impl Script {
             };
         }
         if (mode == automated_gain::LOST_NUMERIC && self.audible == 1)
-            || (mode == automated_gain::LOST_SCOPE && self.audible == 2)
+            || (matches!(mode, automated_gain::LOST_SCOPE | selector::LOST_SCOPE)
+                && self.audible == 2)
         {
             mixer[0] &= if self.audible == 1 { !16 } else { !128 };
         }
@@ -512,7 +543,7 @@ impl Script {
         let gain = self.audible != 0 && automated_gain::recover(mode);
         let frame = if automated_gain::shared(mode) {
             automated_gain::shared_frame(self.audible)
-        } else if gain {
+        } else if gain || selector::active(mode) {
             self.audible * 64
         } else if self.audible != 0 || mode == automated_gain::EQUAL {
             64
@@ -528,7 +559,9 @@ impl Script {
         mixer.extend_from_slice(&rate.to_le_bytes());
         // Only the newly installed gain occupies a cold position. The
         // missing-chain snapshot omits that owner as well as its row.
-        let cold = self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
+        let selector = self.audible != 0 && selector::active(mode);
+        let cold =
+            selector || (self.audible != 0 && self.effect && mode != "routing-snapshot-chain");
         let paste = mode.starts_with("routing-paste-");
         let reserved = gain
             && (mode == automated_gain::RESERVED
@@ -582,7 +615,7 @@ impl Script {
             } else {
                 2
             };
-            let (request, desired) = if gain {
+            let (request, desired) = if gain || selector {
                 self.gain_receipt
             } else {
                 (1, revision)
@@ -593,7 +626,9 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if gain && self.audible == 1 {
+        if selector {
+            mixer.extend(warm_rows(2));
+        } else if gain && self.audible == 1 {
             mixer.extend(warm_rows(3));
         } else if paste {
             mixer.extend(paste::snapshot_rows(mode, self.audible));

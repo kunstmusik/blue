@@ -412,6 +412,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 309c](specs/host-execution/evidence.md#phase-309c-keep-two-live-selector-copies-independent) proves two independent comparison processors on a running Score and verifies the final stereo mix after saving, reopening and rendering to disk. The labels remain inert. Physical interactions and file playback are unverified.
 
+[Selector receipt recovery](specs/host-execution/evidence.md#phase-309d-verify-live-selector-publication-recovery) verifies adoption, refusal and loss of control scope through the host transport. This adds no evidence for sample playback.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -230,6 +230,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Phase 309c](../host-execution/evidence.md#phase-309c-keep-two-live-selector-copies-independent) measures both sides of a Master Pre to Post move and its history across two independent processors. Source Pre is model coverage. Staging refusal, desktop reconciliation and conflicting snapshot checks use controlled tests. No host packet loss or sample-reading claim.
 
+[Unknown outcome after a selector change](../host-execution/evidence.md#phase-309d-verify-live-selector-publication-recovery) uses a scripted peer with the ordinary Rust session. A matching status admits a fresh preview once. Conflicting scope retires the session, while an explicit refusal permits correction through history.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
