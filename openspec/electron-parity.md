@@ -442,6 +442,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Reopened desktop Master Post rack](specs/desktop-workbench/evidence.md#phase-310h-reopen-and-edit-saved-four-channel-master-post-gains) starts with two saved independent four-channel gains in an ordinary Score. The GPUI test exercises bypass, an incompatible insertion, a matching insertion and Undo with a paced null engine.
 
+[Scheduled mono Track replay](specs/desktop-workbench/evidence.md#phase-310i-keep-the-scheduled-mono-track-writer-during-unsupported-edits) confirms pending feedback and unchanged pan through a deferred stereo insert, Undo and Redo. A second Play uses the ordinary panned writer with the effect. Live scheduled adoption remains open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

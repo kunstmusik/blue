@@ -677,6 +677,14 @@ impl Request {
                 };
                 match admission {
                     Ok(session) => {
+                        // Test the admitted writer, not just the requested profile.
+                        #[cfg(test)]
+                        if writer.is_some() && matches!(&shared, SharedRequest::TrackMedia(_)) {
+                            capture(
+                                "[test] Scheduled Track media writer admitted\n".as_bytes(),
+                                self.log.clone(),
+                            );
+                        }
                         // This worker now owns a published revision. Play,
                         // performance, or completion errors must retire it.
                         let result = match shared {
@@ -858,6 +866,13 @@ impl Request {
                     ));
                 }
             };
+            #[cfg(test)]
+            if null_capture && self.plan.ordinary_pan_channels().next().is_some() {
+                capture(
+                    "[test] Ordinary panned Score admitted\n".as_bytes(),
+                    self.log.clone(),
+                );
+            }
             good = base.clone();
             machines.started();
             if base.engine_helper().is_some() {

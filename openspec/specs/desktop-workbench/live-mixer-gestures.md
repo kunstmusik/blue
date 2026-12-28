@@ -260,6 +260,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 **310h.** [Reopened desktop rack](../desktop-workbench/evidence.md#phase-310h-reopen-and-edit-saved-four-channel-master-post-gains) — Two enabled four-channel gains stay attached to the same keys while the first is bypassed and restored. A rejected stereo edit leaves their sound intact. An eligible third gain uses a distinct key and Undo restores the original rack.
 
+**310i.** [Scheduled mono reader](../desktop-workbench/evidence.md#phase-310i-keep-the-scheduled-mono-track-writer-during-unsupported-edits) — GPUI Post gain Paste on a panned mono Track waits for replay. The confirmed dry image survives Paste, Undo and Redo. Replay admits ordinary playback and delivers the stereo effect. No shared launch or scheduled live handoff claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
