@@ -415,6 +415,7 @@ mod bound_gain;
 mod cold;
 mod controls;
 mod edges;
+mod private_filter;
 mod private_gain;
 
 mod meters;

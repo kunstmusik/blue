@@ -88,6 +88,21 @@ function addTwoTapCase(add) {
 
 export function mixerCases({ add }) {
   addTwoTapCase(add);
+  const filtered = readProjectXml(
+    readFileSync(new URL('../fixtures/live-private-filter.blue', import.meta.url), 'utf8'),
+    { kind: 'project', label: 'private filter' },
+  );
+  assert.ok(filtered.ok, JSON.stringify(filtered.diagnostics));
+  for (const [index, { channel }] of channelsOf(filtered.value.getMixer()).entries())
+    setChannelParameterIds(channel, 'filter-strip-' + index);
+  add('private filter on Master Post', filtered.value.saveToString(), {
+    csdIncludes: [
+      'opcode BlueLibraryFixtureFilter,a,ak',
+      'aWet butterlp aInput, kCutoff',
+      'aout1 BlueLibraryFixtureFilter ain1, 800',
+      'aout2 = ain2',
+    ],
+  });
   const delayed = readProjectXml(
     readFileSync(new URL('../fixtures/live-delay.blue', import.meta.url), 'utf8'),
     { kind: 'project', label: 'live delay' },

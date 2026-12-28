@@ -392,6 +392,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 The [shared seek capture](specs/host-execution/evidence.md#phase-307r-follow-an-inserted-gain-through-shared-score-seeks) verifies the inserted gain on the first block after forward and backward Score seeks. This is host-level evidence for a linear curve with an independent held Clip.
 
+The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-private-low-pass-on-master-post) works on Master Post during ordinary Score playback with ordered routing and no startup processors. The fixture also compares saved generation with Electron. Filter controls, file access, changed definitions and shared playback need separate qualification.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

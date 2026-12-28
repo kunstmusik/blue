@@ -8,8 +8,8 @@ pub use live_mixer::{
     LiveMixerDelay, LiveMixerGain, LiveMixerGainAutomation, LiveMixerInput, LiveMixerLane,
     LiveMixerPrivateGainOwner, LiveMixerProcessor, LiveMixerRouteSend, LiveMixerRouteStrip,
     LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
-    LiveMixerRoutingOwners, LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
-    PreparedAutomatedLauncher,
+    LiveMixerRoutingOwners, LiveMixerRoutingStartup, LiveMixerStartup, LiveMixerStateful,
+    MAX_LIVE_MIXER_PROCESSORS, PreparedAutomatedLauncher,
 };
 mod orchestra;
 mod playback;

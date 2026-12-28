@@ -3,7 +3,7 @@
 use super::*;
 use crate::project::csd::live_mixer::{
     LiveMixerDelay, LiveMixerGain, LiveMixerPrivateGainOwner, LiveMixerProcessor,
-    MAX_LIVE_MIXER_PROCESSORS, delay, private_gain, stereo_lanes,
+    LiveMixerStateful, MAX_LIVE_MIXER_PROCESSORS, delay, private_gain, stereo_lanes,
 };
 use crate::project::{EnginePlan, LiveMixerGainAutomation};
 
@@ -65,6 +65,16 @@ impl Image {
             [only] => only.private.as_ref(),
             _ => None,
         }
+    }
+
+    fn has_filter(&self) -> bool {
+        self.0.iter().any(|insert| {
+            insert
+                .processor
+                .stateful
+                .as_ref()
+                .is_some_and(LiveMixerStateful::is_filter)
+        })
     }
 
     // walk() rules out mixed banks and duplicate authored owners.
@@ -212,6 +222,18 @@ impl Image {
                 "Remove the installed processor before changing gain automation.",
             ));
         }
+        // A filter may bypass, but swapping its definition or substituting
+        // another key first needs a confirmed empty rack.
+        if !previous.0.is_empty()
+            && !self.0.is_empty()
+            && (previous.has_filter() || self.has_filter())
+            && !matches!((previous.0.as_slice(), self.0.as_slice()), ([old], [new])
+                if old.processor.matches_owner(&new.processor))
+        {
+            return Err(error(
+                "Remove the installed processor before changing the private filter.",
+            ));
+        }
         // Never infer identity from identical lowered lanes. A different
         // owner needs a confirmed removal before it can be installed.
         if !previous.0.is_empty()
@@ -328,7 +350,7 @@ fn walk<'a>(
     project: &'a BlueData,
     layout: Option<(u32, u32)>,
     private_ports_clear: bool,
-    allow_manual: bool,
+    empty_score_start: bool,
     direct_taps: DirectTaps,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
@@ -360,22 +382,39 @@ fn walk<'a>(
                 if image.0.iter().any(|insert| insert.processor.key == key) {
                     return Err(refusal());
                 }
-                let stateful = LiveMixerDelay::qualify(project, fx).or_else(|| match direct_taps {
-                    DirectTaps::Unavailable => None,
-                    DirectTaps::SharedStartup => LiveMixerDelay::qualify_shared(project, fx),
-                    DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
-                });
+                let mut stateful =
+                    LiveMixerDelay::qualify(project, fx).or_else(|| match direct_taps {
+                        DirectTaps::Unavailable => None,
+                        DirectTaps::SharedStartup => LiveMixerDelay::qualify_shared(project, fx),
+                        DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
+                    });
                 let mut private = None;
                 let mut manual_values = Vec::new();
                 let mut binding = None;
                 let lanes = if fx.opcodes.len() != 0 {
-                    let lanes = private_gain::lanes(project, fx).ok_or_else(refusal)?;
-                    private = Some(private_gain::entry_owner(doc, entry_id, fx)?);
-                    lanes
+                    if fx.opcodes.len() != 1 {
+                        return Err(refusal());
+                    }
+                    let owner = private_gain::entry_owner(doc, entry_id, fx)?;
+                    if let Some(lanes) = private_gain::lanes(project, fx) {
+                        private = Some(owner);
+                        lanes
+                    } else if empty_score_start
+                        && slot == MixerChannelSlot::Master
+                        && tap == MixerTap::Post
+                        && chain.len() == 1
+                    {
+                        stateful = Some(
+                            LiveMixerStateful::filter(project, fx, owner).ok_or_else(refusal)?,
+                        );
+                        LiveMixerGain::lanes()
+                    } else {
+                        return Err(refusal());
+                    }
                 } else if stateful.is_some() {
                     LiveMixerGain::lanes()
                 } else {
-                    let (lanes, gain) = if allow_manual && fx.parameters.len() == 2 {
+                    let (lanes, gain) = if empty_score_start && fx.parameters.len() == 2 {
                         (
                             LiveMixerGain::lanes(),
                             Some(LiveMixerGain::cold_pair(fx).ok_or_else(refusal)?),
@@ -384,7 +423,7 @@ fn walk<'a>(
                         stereo_lanes(fx).ok_or_else(refusal)?
                     };
                     if let Some(gain) = gain {
-                        if !allow_manual
+                        if !empty_score_start
                             || !matches!(
                                 (slot, tap),
                                 (MixerChannelSlot::Source(_), MixerTap::Pre)
@@ -454,10 +493,13 @@ fn walk<'a>(
     {
         return Err(refusal());
     }
-    // The private UDO has already proved independence with its own opcode.
-    if image.private_owner().is_none()
-        && !entries.is_empty()
-        && (!delay::independent_sources(project) || !image.rack().matches_delay_layout(layout))
+    // Both private UDO forms already proved independence with their
+    // own opcode. A filter must additionally match the running clock.
+    if !entries.is_empty()
+        && ((!image.has_filter()
+            && image.private_owner().is_none()
+            && !delay::independent_sources(project))
+            || !image.rack().matches_delay_layout(layout))
     {
         return Err(refusal());
     }

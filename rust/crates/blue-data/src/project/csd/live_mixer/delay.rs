@@ -1,5 +1,6 @@
-//! A delay starts in one local Opcode or enters later as a private Instr.
-//! Both own their delay memory until the engine retires that token.
+//! Startup delays own one local Opcode. New stateful processors enter
+//! as a private Instr and own their memory until token retirement.
+use super::private_gain;
 use super::{BIND, BlueData, Effect, EnginePlan, Entry, LiveMixerCandidate};
 use crate::project::instrument::GENERIC;
 use std::fmt::Write;
@@ -117,7 +118,7 @@ fn source_ports_clear(project: &BlueData, clear: impl Fn(&str) -> bool + Copy) -
             .all(|voice| clear(&voice.text) && clear(&voice.always_on))
 }
 
-/// A private local gain may carry one UDO. Its name must not occur in
+/// A private local processor may carry one UDO. Its name must not occur in
 /// any other owner, and it cannot coexist with a delay or other insert.
 pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &str)>) -> bool {
     let plain = |code: &str| {
@@ -164,15 +165,24 @@ pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &st
             })
 }
 
+/// Original name retained for callers that handled only stereo delays.
+pub type LiveMixerDelay = LiveMixerStateful;
+
+/// A closed program plus its clock. Equality also authenticates private
+/// UDO ownership even when two definitions emit exactly the same source.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LiveMixerDelay {
-    taps: DelayTaps,
+pub struct LiveMixerStateful {
+    program: Program,
     sample_rate: u32,
     block_size: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum DelayTaps {
+enum Program {
+    LowPass {
+        owner: private_gain::Owner,
+        cutoff: f64,
+    },
     // Equal numeric coefficients do not imply interchangeable processors.
     CrossFeedback([Tap; 2]),
     Independent([Tap; 2]),
@@ -199,17 +209,78 @@ pub(super) fn startup_layout(project: &BlueData, plan: &EnginePlan) -> Option<(u
     ))
 }
 
-impl LiveMixerDelay {
-    pub(super) fn independent_taps(&self) -> bool {
-        matches!(self.taps, DelayTaps::Independent(_))
+impl LiveMixerStateful {
+    pub(super) fn is_filter(&self) -> bool {
+        matches!(self.program, Program::LowPass { .. })
     }
 
-    /// Rebuild this closed form from numeric fields. Both feedback reads
-    /// consume the previous block before either return lane is overwritten.
-    pub(super) fn emit_cold(&self, out: &mut String) {
-        let [left, right] = match &self.taps {
-            DelayTaps::CrossFeedback(pair) => pair,
-            DelayTaps::Independent(pair) => {
+    pub(super) fn filter(
+        project: &BlueData,
+        fx: &Effect,
+        owner: private_gain::Owner,
+    ) -> Option<Self> {
+        let (sample_rate, block_size) = Self::clock(project)?;
+        let op = private_gain::definition(project, fx, "ak")?;
+        // startup_layout excluded original UDOs and macros. Never emit
+        // the authored name, even after an unrelated voice has changed.
+        if super::uses_reserved_names(&op.name)
+            || !private_gain::lines(&op.code).eq([
+                "aInput, kCutoff xin",
+                "aWet butterlp aInput, kCutoff",
+                "xout aWet",
+            ])
+        {
+            return None;
+        }
+        let mut lines = private_gain::lines(&fx.code);
+        let (call, literal) = lines.next()?.split_once(',')?;
+        if !call
+            .split_ascii_whitespace()
+            .eq(["aout1", op.name.as_str(), "ain1"])
+            || !lines
+                .next()?
+                .split_ascii_whitespace()
+                .eq(["aout2", "=", "ain2"])
+            || lines.next().is_some()
+        {
+            return None;
+        }
+        // No signs, macros, expressions, exponents or ambiguous leading zeros.
+        let literal = literal.trim_ascii();
+        let (whole, fraction) = literal
+            .split_once('.')
+            .map_or((literal, None), |(w, f)| (w, Some(f)));
+        if whole.is_empty()
+            || (whole.len() > 1 && whole.starts_with('0'))
+            || !whole.bytes().all(|b| b.is_ascii_digit())
+            || fraction.is_some_and(|f| {
+                f.is_empty() || f.len() > 12 || !f.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            return None;
+        }
+        let cutoff = literal.parse::<f64>().ok()?;
+        (cutoff > 0.0 && cutoff < f64::from(sample_rate) / 2.0).then_some(Self {
+            program: Program::LowPass { owner, cutoff },
+            sample_rate,
+            block_size,
+        })
+    }
+
+    pub(super) fn independent_taps(&self) -> bool {
+        matches!(self.program, Program::Independent(_))
+    }
+
+    /// Generate only the recognized operation from validated numeric fields.
+    /// Cross-feedback reads use the previous block before either lane is overwritten.
+    pub(super) fn emit_cold(&self, out: &mut String) -> &'static str {
+        let [left, right] = match &self.program {
+            Program::LowPass { cutoff, .. } => {
+                writeln!(out, "gaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2").unwrap();
+                return "blueRustMixerFilter";
+            }
+            Program::CrossFeedback(pair) => pair,
+            Program::Independent(pair) => {
                 for (lane, tap) in (1..=2).zip(pair) {
                     writeln!(
                         out,
@@ -218,7 +289,7 @@ impl LiveMixerDelay {
                     )
                     .unwrap();
                 }
-                return;
+                return "blueRustMixerDelay";
             }
         };
         writeln!(
@@ -234,6 +305,7 @@ impl LiveMixerDelay {
             left.gain, left.seconds, right.gain, right.seconds
         )
         .unwrap();
+        "blueRustMixerDelay"
     }
 
     fn stereo(project: &BlueData, fx: &Effect) -> Option<(u32, u32)> {
@@ -243,7 +315,14 @@ impl LiveMixerDelay {
             || !fx.parameters.is_empty()
             || fx.opcodes.len() != 0
             || fx.interface.requires_string_channels()
-            || !project.mixer.enabled
+        {
+            return None;
+        }
+        Self::clock(project)
+    }
+
+    fn clock(project: &BlueData) -> Option<(u32, u32)> {
+        if !project.mixer.enabled
             || project.mixer.panning
             || crate::project::properties::channel_count(&project.properties.channels) != Some(2)
         {
@@ -275,7 +354,7 @@ impl LiveMixerDelay {
             return None;
         }
         Some(Self {
-            taps: DelayTaps::Independent(taps),
+            program: Program::Independent(taps),
             sample_rate,
             block_size,
         })
@@ -315,7 +394,7 @@ impl LiveMixerDelay {
             return None;
         }
         Some(Self {
-            taps: DelayTaps::CrossFeedback(taps),
+            program: Program::CrossFeedback(taps),
             sample_rate,
             block_size,
         })

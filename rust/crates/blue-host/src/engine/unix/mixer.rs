@@ -271,8 +271,7 @@ impl EffectChain {
                 || !candidate.preserves_stateful_owners(&audible)
             {
                 return Err(DeliveryError::InvalidInput(
-                    "Live delay dependencies or a surviving processor changed. Replay to apply."
-                        .into(),
+                    "The Mixer layout or a running processor changed. Replay to apply.".into(),
                 ));
             }
         }

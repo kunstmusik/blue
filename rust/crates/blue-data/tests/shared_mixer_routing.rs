@@ -181,6 +181,44 @@ fn shared_projections_reject_another_layout_gate_history_or_writer_before_previe
 }
 
 #[test]
+fn the_private_score_filter_cannot_be_pasted_into_a_running_shared_launcher() {
+    let mut doc = load(&launcher(7));
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let shared = doc
+        .prepare_shared_cold_mixer_routing(&score, &plan)
+        .unwrap();
+    let study = load(include_str!("../../../fixtures/live-private-filter.blue"));
+    let post = study
+        .mixer_snapshot()
+        .channels
+        .pop()
+        .unwrap()
+        .post
+        .remove(0);
+    let copy = study.copy_effect(&post.id).unwrap();
+    let channel = doc.mixer_snapshot().channels.pop().unwrap().id;
+    let effect = doc.detached_effect_transfer(&copy.xml()).unwrap();
+    let pasted = mix(
+        &mut doc,
+        MixerEdit::PasteEffect {
+            channel,
+            tap: MixerTap::Post,
+            after: None,
+            effect,
+        },
+    );
+    assert!(doc.live_mixer_routing_update(&shared).is_err());
+    doc.replay(&pasted.inverse).unwrap();
+    assert!(
+        doc.live_mixer_routing_update(&shared)
+            .unwrap()
+            .effect()
+            .processors
+            .is_empty()
+    );
+}
+
+#[test]
 fn shared_insert_dispatch_uses_the_original_dry_launcher_and_its_exact_catalog() {
     let doc = load(&launcher(7));
     let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();

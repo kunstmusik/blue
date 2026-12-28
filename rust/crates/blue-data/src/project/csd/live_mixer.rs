@@ -12,7 +12,7 @@ use crate::project::{
     mixer::{Channel, Effect, Entry, Mixer, MixerChannelSlot},
     xml::number,
 };
-pub use delay::LiveMixerDelay;
+pub use delay::{LiveMixerDelay, LiveMixerStateful};
 pub use gain::{LiveMixerGain, LiveMixerGainAutomation};
 pub(in crate::project) use routing::Strips;
 pub use routing::{
@@ -344,8 +344,8 @@ pub struct LiveMixerProcessor {
     /// A compiled writer or a qualified, owner-local cold control.
     /// A bound processor cannot emit a generic cold lane definition.
     pub binding: Option<LiveMixerGain>,
-    /// A delay has private memory and must never fall through to identity lanes.
-    pub stateful: Option<LiveMixerDelay>,
+    /// A stateful program owns private memory and cannot use the identity lanes.
+    pub stateful: Option<LiveMixerStateful>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -426,12 +426,12 @@ impl LiveMixerProcessor {
             return None;
         }
         let mut source = String::from(";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n");
-        if let Some(delay) = &self.stateful {
+        if let Some(program) = &self.stateful {
             if self.lanes != LiveMixerGain::lanes() {
                 return None;
             }
-            delay.emit_cold(&mut source);
-            return Some(("blueRustMixerDelay".into(), source));
+            let name = program.emit_cold(&mut source);
+            return Some((name.into(), source));
         }
         self.emit(
             &mut source,

@@ -210,6 +210,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Shared seek](../host-execution/evidence.md#phase-307r-follow-an-inserted-gain-through-shared-score-seeks) checks the receipt beat, uninterrupted voice and both signed output channels across two jumps. Ordinary Score pass replacement and desktop seek interaction remain separate.
 
+[Private low-pass](../csd-generation/evidence.md#phase-308a-install-a-private-low-pass-on-master-post) verifies one pasted Classic a/ak opcode, no widgets, Master Post only. A changed body is refused while the confirmed sound continues. The saved version has XML and CSD evidence. No live editing claim for saved filters.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

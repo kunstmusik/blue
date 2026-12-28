@@ -715,4 +715,5 @@ fn restoring_panning_cannot_enable_a_copy_declined_before_its_first_token() {
 
 mod automated_gain;
 mod manual_gain;
+mod private_filter;
 mod private_gain;

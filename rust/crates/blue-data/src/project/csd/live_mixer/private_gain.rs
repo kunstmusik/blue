@@ -1,11 +1,11 @@
-//! Recognize one self-contained scalar operation. A replacement never
+//! Validate a private opcode and recognize a scalar gain. A replacement never
 //! redefines a named opcode or forwards the editor's text to the engine.
 use super::{BlueData, Effect, LiveMixerGain, LiveMixerLane, delay};
 use super::{CompileError, Entry, MixerChannelSlot, MixerTap, ProjectDocument, error};
 use crate::project::{ProjectOpcodeStyle, editing::identity::NodeId};
 
-// Called only after lane qualification, which fixes the signature to
-// CLASSIC a -> a and requires this to be the only insert in the project.
+// Scalar and stateful private definitions both retain these runtime keys.
+// Only the scalar path exposes the separate gain replacement witness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Owner {
     entry: NodeId,
@@ -42,9 +42,9 @@ pub(super) fn entry_owner(
         .opcodes
         .definitions()
         .next()
-        .ok_or_else(|| error("Missing private gain opcode."))?;
+        .ok_or_else(|| error("Missing private Mixer opcode."))?;
     let [opcode] = doc.identities.effect_opcodes(entry) else {
-        return Err(error("Missing private gain opcode identity."));
+        return Err(error("Missing private Mixer opcode identity."));
     };
     Ok(Owner {
         entry,
@@ -53,7 +53,11 @@ pub(super) fn entry_owner(
     })
 }
 
-pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2]> {
+pub(super) fn definition(
+    project: &BlueData,
+    fx: &Effect,
+    inputs: &str,
+) -> Option<crate::project::OpcodeDefinition> {
     if fx.modern
         || fx.inputs != 2
         || fx.outputs != 2
@@ -72,7 +76,7 @@ pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2
     let op = fx.opcodes.definitions().next()?;
     let name = op.name.as_str();
     if op.style != ProjectOpcodeStyle::Classic
-        || op.inputs != "a"
+        || op.inputs != inputs
         || op.out_types != "a"
         || !name.as_bytes().first()?.is_ascii_uppercase()
         || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -80,6 +84,12 @@ pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2
     {
         return None;
     }
+    Some(op)
+}
+
+pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2]> {
+    let op = definition(project, fx, "a")?;
+    let name = op.name.as_str();
     let mut calls = lines(&fx.code);
     for (out, input) in [("aout1", "ain1"), ("aout2", "ain2")] {
         if !calls
@@ -121,7 +131,7 @@ pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2
         .then(|| LiveMixerGain::lanes().map(|lane| LiveMixerLane { gain, ..lane }))
 }
 
-fn lines(code: &str) -> impl Iterator<Item = &str> {
+pub(super) fn lines(code: &str) -> impl Iterator<Item = &str> {
     code.lines()
         .map(str::trim_ascii)
         .filter(|line| !line.is_empty())
