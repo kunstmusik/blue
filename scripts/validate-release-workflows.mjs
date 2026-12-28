@@ -471,6 +471,63 @@ export function checkDesktopWorkflow(name, workflow) {
         ),
       'Set the macOS 15 deployment target before setup and separate release caches by runner image',
     );
+    const configure = commandIndex(
+      steps,
+      /^echo "VCPKG_BINARY_SOURCES=clear;default,readwrite" >> "\$GITHUB_ENV"$/m,
+    );
+    const caches = steps.filter((step) => step.uses?.startsWith('actions/cache@'));
+    const release = caches.find((step) => step.with?.key?.includes('-blue-test-release-'));
+    const native = caches.find((step) => step.with?.key?.includes('-blue-installer-vcpkg-'));
+    const cacheMatches = (step, inputs, paths) =>
+      required(step) &&
+      steps.indexOf(step) > configure &&
+      !step.with['restore-keys'] &&
+      step.with.key.startsWith('${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-') &&
+      step.with.key.includes('${{ env.BUILD_IMAGE }}-${{ hashFiles(') &&
+      inputs.every((input) => step.with.key.includes(`'${input}'`)) &&
+      isDeepStrictEqual(step.with.path?.trim().split('\n'), paths);
+    const target = 'apps/blue-gpui/target/release/';
+    check(
+      'DESKTOP_DEPENDENCY_CACHE',
+      configure > setup &&
+        steps[configure].env?.ARCHIVES === '${{ runner.temp }}/blue-installer-archives' &&
+        steps[configure].run.includes('VCPKG_DEFAULT_BINARY_CACHE=$ARCHIVES') &&
+        steps[configure].run.includes('ImageVersion') &&
+        caches.length === 2 &&
+        cacheMatches(
+          native,
+          [
+            '.github/actions/setup-blue-build/action.yml',
+            '.github/workflows/desktop-packages.yml',
+            'native/blue-engine/vcpkg.json',
+            'native/blue-engine/vcpkg-configuration.json',
+            'native/blue-engine/triplets/*',
+            'apps/blue-gpui/packaging/zmq.sh',
+          ],
+          ['${{ env.VCPKG_DEFAULT_BINARY_CACHE }}'],
+        ) &&
+        cacheMatches(
+          release,
+          [
+            '.github/workflows/desktop-packages.yml',
+            'apps/blue-gpui/rust-toolchain.toml',
+            'apps/blue-gpui/Cargo.toml',
+            'apps/blue-gpui/Cargo.lock',
+            'rust/Cargo.toml',
+            'rust/crates/blue-data/Cargo.toml',
+            'rust/crates/blue-host/Cargo.toml',
+            'rust/crates/blue-retained-derive/Cargo.toml',
+          ],
+          [
+            '~/.cargo/registry/index/',
+            '~/.cargo/registry/cache/',
+            '~/.cargo/git/db/',
+            target + 'build/*',
+            '!' + target + 'build/blue-*',
+          ],
+        ),
+      'Keep installer caches dependency-only, keyed by runner, toolchain and both triplets',
+    );
     const java = commandIndex(steps, /^mvn -q -f packages\/blue-java\/pom\.xml clean verify$/m);
     const manual = commandIndex(steps, /^quarto render docs\/manual --to html$/m);
     const appImage = commandIndex(
@@ -504,6 +561,7 @@ export function checkDesktopWorkflow(name, workflow) {
     check(
       'DESKTOP_BUILD',
       setup >= 0 &&
+        caches.every((step) => steps.indexOf(step) < Math.min(engineBuild, zmq, build)) &&
         engineBuild <= engine &&
         appImage > setup &&
         appImage < verify &&

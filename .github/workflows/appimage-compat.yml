@@ -43,13 +43,23 @@ jobs:
           isolated() (
             profile=$(mktemp -d "$work/profile.XXXXXX")
             cd "$profile"
+            # Only the image runtime gets separate extraction scratch.
+            # AppRun switches Blue back to the checked profile before exec.
+            scratch=$profile
+            if [[ $1 == --extract || $1 == *.AppImage ]]; then
+              scratch=$(mktemp -d "$work/runtime.XXXXXX")
+            fi
+            isolated_env=(env -i PATH="$PATH" HOME="$profile" TEMP="$profile" TMP="$profile"
+              XDG_CONFIG_HOME="$profile" XDG_DATA_HOME="$profile" XDG_STATE_HOME="$profile"
+              XDG_CACHE_HOME="$profile" XDG_RUNTIME_DIR="$scratch" TMPDIR="$scratch")
             if [[ $1 == --extract ]]; then
               cd "$work"
-              env -i PATH="$PATH" HOME="$profile" TMPDIR="$profile" \
-                timeout -k 5 60 "$2" --appimage-extract >/dev/null
+              "${isolated_env[@]}" timeout -k 5 60 "$2" --appimage-extract >/dev/null
             else
-              env -i PATH="$PATH" HOME="$profile" TMPDIR="$profile" APPIMAGE_EXTRACT_AND_RUN=1 \
-                timeout -k 5 60 "$1" "--blue-package-$2" >"$work/diagnostic.txt"
+              if [[ $1 == *.AppImage ]]; then
+                isolated_env+=(APPIMAGE_EXTRACT_AND_RUN=1 BLUE_CHECK_APPIMAGE=1)
+              fi
+              "${isolated_env[@]}" timeout -k 5 60 "$1" "--blue-package-$2" >"$work/diagnostic.txt"
               cat "$work/diagnostic.txt"
               [[ $(<"$work/diagnostic.txt") == "$3" && $(wc -c <"$work/diagnostic.txt") -eq ${#3}+1 ]] || exit 1
             fi

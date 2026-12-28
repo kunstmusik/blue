@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { checkDesktopWorkflow } from './validate-release-workflows.mjs';
 
@@ -305,6 +306,126 @@ test('retain the macOS deployment target and isolate caches when runner images c
     cache.with.key = cache.with.key.replace('${{ matrix.runs-on }}-', '');
   });
 });
+
+test('installer caches exclude project products and invalidate both native triplets and Cargo inputs', () => {
+  requireCommand(packages, 'DESKTOP_DEPENDENCY_CACHE', packageJob, 'VCPKG_BINARY_SOURCES');
+  for (const input of [
+    'apps/blue-gpui/packaging/zmq.sh',
+    'native/blue-engine/triplets/*',
+    'native/blue-engine/vcpkg.json',
+    'native/blue-engine/vcpkg-configuration.json',
+    'apps/blue-gpui/rust-toolchain.toml',
+    'apps/blue-gpui/Cargo.lock',
+    'rust/crates/blue-host/Cargo.toml',
+    'rust/crates/blue-data/Cargo.toml',
+  ]) {
+    rejected(packages, 'DESKTOP_DEPENDENCY_CACHE', (draft) => {
+      const options = packageJob(draft).steps.find((step) => step.with?.key?.includes(input)).with;
+      options.key = options.key.replace(input, 'unused');
+    });
+  }
+  for (const key of ['blue-test-release', 'blue-installer-vcpkg']) {
+    for (const change of [
+      (options) => {
+        options.path += '\ndist/payload';
+      },
+      (options) => {
+        options['restore-keys'] = 'Linux-';
+      },
+      (options) => {
+        options.key = options.key.replace('env.BUILD_IMAGE', 'runner.os');
+      },
+    ]) {
+      rejected(packages, 'DESKTOP_DEPENDENCY_CACHE', (draft) => {
+        change(packageJob(draft).steps.find((step) => step.with?.key?.includes(key)).with);
+      });
+    }
+  }
+  rejected(packages, 'DESKTOP_DEPENDENCY_CACHE', (draft) => {
+    const cache = packageJob(draft).steps.find((step) =>
+      step.with?.key?.includes('blue-test-release'),
+    );
+    cache.with.path = cache.with.path.replace('build/blue-', 'unused');
+  });
+});
+
+// Simulate the Type 2 wrapper without FUSE. Run the real AppRun script, the
+// package verifier and the downloaded-image workflow against the same fixture.
+test(
+  'AppImage scratch survives only outside the checked Blue profile',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'blue-image-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const packaging = new URL('../apps/blue-gpui/packaging/', import.meta.url);
+    const installer = readFileSync(new URL('installers.sh', packaging), 'utf8');
+    const launcher = installer.match(/"\$app\/AppRun" <<'RUN'\n([\s\S]+?)\nRUN\n/)[1];
+    const image = join(root, 'blue-linux-x64-1.2.3-0123456789ab.AppImage');
+    const app = join(root, 'payload', 'blue-test');
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, 'blue-version.txt'), '1.2.3\n');
+    const executable = (file, body) => writeFileSync(file, body, { mode: 0o755 });
+    executable(join(root, 'payload', 'AppRun'), launcher);
+    executable(
+      image,
+      `#!/bin/sh
+set -eu
+payload="$(dirname "$0")/payload"
+if [ "$1" = --appimage-extract ]; then cp -R "$payload" squashfs-root; exit 0; fi
+test "$APPIMAGE_EXTRACT_AND_RUN" = 1
+extracted="$TMPDIR/appimage_extracted_0123456789abcdef0123456789abcdef"
+cp -R "$payload" "$extracted"
+exec "$extracted/AppRun" "$@"
+`,
+    );
+    const env = {
+      PATH: process.env.PATH,
+      GITHUB_SHA: '0123456789abcdef',
+      GITHUB_EVENT_NAME: 'push',
+    };
+    if (process.platform === 'darwin') {
+      executable(join(root, 'timeout'), '#!/bin/sh\nshift 3\nexec "$@"\n');
+      env.PATH = root + ':' + env.PATH;
+    }
+    const verify = fileURLToPath(new URL('verify-installed.py', packaging));
+    const check = workflow('appimage-compat').jobs.test.steps.at(-1).run;
+    const run = (command, args) =>
+      spawnSync(command, args, { cwd: root, env, encoding: 'utf8', timeout: 15000 });
+    for (const leftover of ['', 'TMPDIR', 'XDG_RUNTIME_DIR', 'HOME', 'XDG_STATE_HOME']) {
+      executable(
+        join(app, 'Blue'),
+        `#!/bin/sh
+set -eu
+${leftover ? 'touch "$' + leftover + '/blue-write"' : ''}
+case "$1" in
+  --blue-package-probe) echo blue-package-probe-v1 ;;
+  --blue-package-verify-*) echo "blue-package-\${1#--blue-package-verify-}-v1 1.2.3" ;;
+  *) exit 1 ;;
+esac
+`,
+      );
+      const python = run('python3', [
+        '-c',
+        'import runpy,sys; sys.platform="linux"; sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name="__main__")',
+        verify,
+        image,
+        '1.2.3',
+      ]);
+      const compatibility = run('bash', ['-c', check]);
+      for (const result of [python, compatibility]) assert.ifError(result.error);
+      if (leftover) {
+        assert.equal(python.status, 1, python.stderr);
+        assert.match(python.stderr, /probe left files in the disposable profile/);
+        assert.notEqual(compatibility.status, 0);
+        assert.match(compatibility.stderr, /rmdir/);
+      } else {
+        assert.equal(python.status, 0, python.stderr);
+        assert.equal(compatibility.status, 0, compatibility.stderr);
+        assert.equal(compatibility.stdout.trim().split('\n').length, 8);
+      }
+    }
+  },
+);
 
 test('the target matrix, release payload and installer verification are required', () => {
   rejected(packages, 'DESKTOP_MATRIX', (draft) => {

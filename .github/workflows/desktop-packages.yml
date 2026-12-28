@@ -52,6 +52,16 @@ jobs:
             macOS) xcrun metal --version || xcodebuild -downloadComponent MetalToolchain ;;
           esac
           rustup toolchain install "$(node rust/toolchain.mjs gpui --version)" --profile minimal
+      # setup-blue-build only enables binary archives for full workspace
+      # builds. Keep the pair of installer triplets in their own cache.
+      - name: Configure native package archives
+        env:
+          ARCHIVES: ${{ runner.temp }}/blue-installer-archives
+        run: |
+          cmake -E make_directory "$ARCHIVES"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$ARCHIVES" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;default,readwrite" >> "$GITHUB_ENV"
+          echo "BUILD_IMAGE=${ImageOS:-$RUNNER_OS}-${ImageVersion:-$GITHUB_RUN_ID}" >> "$GITHUB_ENV"
       - name: Cache release build dependencies
         uses: actions/cache@v5
         with:
@@ -61,7 +71,12 @@ jobs:
             ~/.cargo/git/db/
             apps/blue-gpui/target/release/build/*
             !apps/blue-gpui/target/release/build/blue-*
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-test-release-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-test-release-${{ env.BUILD_IMAGE }}-${{ hashFiles('.github/workflows/desktop-packages.yml', 'apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-data/Cargo.toml', 'rust/crates/blue-host/Cargo.toml', 'rust/crates/blue-retained-derive/Cargo.toml') }}
+      - name: Cache native archives for the engine and isolated client
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-installer-vcpkg-${{ env.BUILD_IMAGE }}-${{ hashFiles('.github/actions/setup-blue-build/action.yml', '.github/workflows/desktop-packages.yml', 'native/blue-engine/vcpkg.json', 'native/blue-engine/vcpkg-configuration.json', 'native/blue-engine/triplets/*', 'apps/blue-gpui/packaging/zmq.sh') }}
       - name: Identify the Rust version and test revision
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

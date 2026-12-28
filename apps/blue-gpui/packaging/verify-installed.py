@@ -29,15 +29,19 @@ def verify(app, version):
     for check in ("probe", "metadata", "project", "mismatch"):
         flag = "--blue-package-probe" if check == "probe" else f"--blue-package-verify-{check}"
         expected = "blue-package-probe-v1" if check == "probe" else f"blue-package-{check}-v1 {version}"
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryDirectory() as scratch:
             env = {key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}
             env.update(dict.fromkeys((
                 "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
-                "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMPDIR", "TEMP", "TMP",
+                "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+                "TMPDIR", "TEMP", "TMP",
             ), profile))
             command = [app, flag]
             if app.suffix == ".AppImage":
-                env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+                # Only the outer runtime may leave extraction files. AppRun
+                # restores the empty profile for Blue's temporary files too.
+                env.update(APPIMAGE_EXTRACT_AND_RUN="1", BLUE_CHECK_APPIMAGE="1",
+                           TMPDIR=scratch, XDG_RUNTIME_DIR=scratch)
                 # The runtime forks AppRun. Bound its whole process group.
                 command = ["timeout", "-k", "5", "60", *command]
             run = subprocess.run(command, cwd=profile, env=env, timeout=70,

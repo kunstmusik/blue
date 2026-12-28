@@ -174,6 +174,16 @@ CONTROL
     cp "$deb/$icons/blue-test.png" "$app/"
     cat > "$app/AppRun" <<'RUN'
 #!/bin/sh
+# Keep runtime extraction separate from the installed application's
+# disposable profile. Never change normal launch settings.
+if [ "${BLUE_CHECK_APPIMAGE:-}" = 1 ]; then
+    case "${1:-}" in
+        --blue-package-probe|--blue-package-verify-metadata|--blue-package-verify-project|--blue-package-verify-mismatch)
+            export TMPDIR="$HOME" XDG_RUNTIME_DIR="$HOME"
+            unset BLUE_CHECK_APPIMAGE
+            ;;
+    esac
+fi
 exec "$(dirname "$0")/blue-test/Blue" "$@"
 RUN
     chmod 755 "$app/AppRun"

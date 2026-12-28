@@ -9,6 +9,22 @@ incompatible engine report. The AppImage compatibility job checks the
 downloaded image and extracted launcher. These checks use no audio or MIDI
 devices. They do not establish interactive playback or signing approval.
 
+With extraction enabled, the AppImage runtime can leave an extracted
+tree in its temporary directory. Both package checks give that runtime
+private scratch space. For verification only, AppRun restores Blue's
+temporary and runtime directories to the fresh profile. Files left there
+by Blue fail verification, including when running AppRun directly.
+
+Installer jobs reuse vcpkg binary archives for the engine and isolated
+client, Maven dependencies and Cargo release dependencies. Check the two
+installer cache steps for exact hits, vcpkg restore counts and Cargo compile
+logs before comparing run times. Changing the runner image or packaging
+workflow invalidates both installer caches. Triplet or client recipe changes
+invalidate the native archive key. Toolchain, lockfile or crate manifest
+changes invalidate the release key. Each job still builds and verifies the
+current engine, checks the client library, runs Maven clean verification,
+renders the manual and builds Blue in release mode before staging.
+
 These are unsigned or ad hoc signed test builds. They may trigger OS warnings. Use a test account, back up projects and the shared library database and keep your regular installation. Desktop builds can read the same user data as earlier Blue versions. Install Csound 7 with its plugins for audio and Java 17 for optional, explicitly authorized Java-backed scripts. No Node installation is needed to run Blue.
 
 | Platform              | File     | Test installation                                                                                                                                                                                             |
