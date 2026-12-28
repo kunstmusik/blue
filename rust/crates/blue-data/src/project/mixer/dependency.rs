@@ -6,14 +6,17 @@ use crate::project::{ProjectDocument, Publication, editing::identity::NodeId};
 
 #[derive(Retained, Clone, Copy, Debug)]
 pub(in crate::project) enum PlacementIntent {
-    PasteAfter(NodeId),
+    Paste(MixerEntryLocation),
     MoveBefore {
         mover: NodeId,
         origin: MixerEntryLocation,
         successor: NodeId,
     },
     ChangeCode(NodeId),
-    GroupBefore(NodeId),
+    GroupBefore {
+        successor: NodeId,
+        count: usize,
+    },
     Remove(NodeId),
 }
 
@@ -26,8 +29,28 @@ impl PlacementIntent {
         };
         match edit {
             MixerEdit::PasteEffect {
-                after: Some(id), ..
-            } => Some(Self::PasteAfter(doc.resolve_mixer_entry(id).ok()?.0)),
+                channel,
+                tap,
+                after,
+                ..
+            } => {
+                let (_, channel) = doc.resolve_mixer_channel(channel).ok()?;
+                let index = match after {
+                    Some(id) => {
+                        let (_, location) = doc.resolve_mixer_entry(id).ok()?;
+                        if location.channel != channel || location.tap != *tap {
+                            return None;
+                        }
+                        location.index.checked_add(1)?
+                    }
+                    None => doc.identities.mixer_entry_keys(channel, *tap).len(),
+                };
+                Some(Self::Paste(MixerEntryLocation {
+                    channel,
+                    tap: *tap,
+                    index,
+                }))
+            }
             MixerEdit::MoveEntryTo {
                 target,
                 channel,
@@ -57,7 +80,10 @@ impl PlacementIntent {
                     .all(|e| matches!(e, MixerEntryTransfer::Effect { .. })) =>
             {
                 let (anchor, _) = doc.resolve_mixer_entry(id).ok()?;
-                Some(Self::GroupBefore(successor(doc, anchor)?))
+                Some(Self::GroupBefore {
+                    successor: successor(doc, anchor)?,
+                    count: entries.len(),
+                })
             }
             MixerEdit::EditEffect { target, edits } => {
                 let [EffectEdit::Definition { code, .. }] = edits.as_slice() else {
@@ -99,7 +125,8 @@ fn observed(doc: &ProjectDocument, state: &Publication, revision: u32) -> Option
 enum Waiting {
     Move,
     Group(Movement),
-    Resolution(Movement),
+    Resolution { movement: Movement, count: usize },
+    Independent(Movement),
 }
 
 #[derive(Debug)]
@@ -121,7 +148,7 @@ fn projection(doc: &ProjectDocument, revision: u32) -> Box<ProjectDocument> {
 }
 
 /// A pass may retain one waiting move image. Drop it on refusal, pass change or
-/// any intervening publication. This proof cannot establish audible ownership.
+/// any unrecognized publication. This proof cannot establish audible ownership.
 #[derive(Debug)]
 pub struct PendingMixerDependency {
     document: String,
@@ -134,11 +161,14 @@ pub struct PendingMixerDependency {
 impl PendingMixerDependency {
     /// Call only for a locally unavailable middle paste after a confirmed image.
     pub fn start(doc: &ProjectDocument, before: &Publication, revision: u32) -> Option<Self> {
-        let PlacementIntent::PasteAfter(previous) = observed(doc, before, revision)? else {
+        let PlacementIntent::Paste(at) = observed(doc, before, revision)? else {
             return None;
         };
-        let anchor = successor(doc, previous)?;
-        successor(doc, anchor)?;
+        let chain = doc.identities.mixer_entry_keys(at.channel, at.tap);
+        if at.index == 0 || at.index + 1 >= chain.len() {
+            return None;
+        }
+        let anchor = chain[at.index];
         Some(Self {
             document: doc.document.clone(),
             revision: doc.revision,
@@ -174,11 +204,13 @@ impl PendingMixerDependency {
                     image: projection(doc, doc.revision),
                 }))
             }
-            (Some(Waiting::Group(movement)), Some(PlacementIntent::GroupBefore(key)))
-                if movement.mover == key =>
-            {
-                Some(Waiting::Resolution(movement))
-            }
+            (
+                Some(Waiting::Group(movement)),
+                Some(PlacementIntent::GroupBefore {
+                    successor: key,
+                    count,
+                }),
+            ) if movement.mover == key => Some(Waiting::Resolution { movement, count }),
             _ => return false,
         };
         self.state = doc.publication();
@@ -186,14 +218,115 @@ impl PendingMixerDependency {
         true
     }
 
+    /// The group was observed and a single independent paste is still eligible.
+    pub fn awaiting_resolution(&self) -> bool {
+        matches!(self.waiting, Some(Waiting::Resolution { .. }))
+    }
+
+    /// Observe exactly one disjoint effect paste after the group. The returned
+    /// view uses the first observed delivery slot. The pass must establish that
+    /// all waiting slots were unused and confirm this view before resolution.
+    /// Any other publication or failure consumes the proof.
+    pub fn advance_independent(&mut self, doc: &ProjectDocument) -> Option<Box<ProjectDocument>> {
+        let Waiting::Resolution {
+            mut movement,
+            count,
+        } = self.waiting.take()?
+        else {
+            return None;
+        };
+        let PlacementIntent::Paste(at) = self.next(doc)? else {
+            return None;
+        };
+        let destination = doc.identities.mixer_entry_location(self.anchor)?;
+        if [movement.origin, destination]
+            .iter()
+            .any(|site| site.channel == at.channel && site.tap == at.tap)
+            || !effect(doc, at)?.enabled
+        {
+            return None;
+        }
+        // A successful single paste inserts exactly one new key. Match both
+        // halves of its chain against the previous movement, even on append.
+        let original = movement
+            .image
+            .identities
+            .mixer_entry_keys(at.channel, at.tap);
+        let current = doc.identities.mixer_entry_keys(at.channel, at.tap);
+        let inserted = *current.get(at.index)?;
+        if movement
+            .image
+            .identities
+            .mixer_entry_location(inserted)
+            .is_some()
+            || current[..at.index] != *original.get(..at.index)?
+            || current[at.index + 1..] != *original.get(at.index..)?
+        {
+            return None;
+        }
+
+        // The only splice on the blocked chain since the movement was the
+        // observed group. Resolve its exact members between the two images.
+        let from = movement
+            .image
+            .identities
+            .mixer_entry_location(movement.mover)?;
+        let before = movement
+            .image
+            .identities
+            .mixer_entry_keys(from.channel, from.tap);
+        let after = doc.identities.mixer_entry_keys(from.channel, from.tap);
+        let end = from.index.checked_add(count)?;
+        if after.get(..from.index)? != &before[..from.index]
+            || after.get(end..)? != &before[from.index..]
+        {
+            return None;
+        }
+        let mut moved = projection(doc, self.revision);
+        for &key in after[from.index..end].iter().rev() {
+            if movement
+                .image
+                .identities
+                .mixer_entry_location(key)
+                .is_some()
+            {
+                return None;
+            }
+            moved.swap_mixer(&mut MixerAction::Detach { key }).ok()??;
+        }
+
+        // Shift the two detached stages into the next two observed slots.
+        let mut independent = projection(&moved, movement.paste_revision);
+        independent
+            .swap_mixer(&mut MixerAction::Move {
+                key: movement.mover,
+                location: movement.origin,
+            })
+            .ok()??;
+        independent
+            .swap_mixer(&mut MixerAction::Detach { key: self.anchor })
+            .ok()??;
+        movement.paste_revision = movement.image.revision;
+        movement.image = moved;
+        self.waiting = Some(Waiting::Independent(movement));
+        self.state = doc.publication();
+        self.revision = doc.revision;
+        Some(independent)
+    }
+
+    fn resolution(waiting: Waiting) -> Option<Movement> {
+        match waiting {
+            Waiting::Resolution { movement, .. } | Waiting::Independent(movement) => Some(movement),
+            _ => None,
+        }
+    }
+
     /// The caller must qualify this move and the final document independently.
     pub fn release(self, doc: &ProjectDocument) -> Option<Box<ProjectDocument>> {
         if !matches!(self.next(doc)?, PlacementIntent::Remove(key) if key == self.anchor) {
             return None;
         }
-        let Waiting::Resolution(mut movement) = self.waiting? else {
-            return None;
-        };
+        let mut movement = Self::resolution(self.waiting?)?;
         let target = movement.image.mixer_entry_id(self.anchor);
         let mut removal = MixerAction::Edit(MixerEdit::RemoveEntry { target });
         movement.image.swap_mixer(&mut removal).ok()??;
@@ -203,8 +336,10 @@ impl PendingMixerDependency {
     /// Only an explicit, committed code change to this waiting anchor qualifies.
     /// This does not decide whether the corrected definition can run.
     pub fn is_correction(&self, doc: &ProjectDocument) -> bool {
-        matches!(self.waiting, Some(Waiting::Resolution(_)))
-            && matches!(self.next(doc), Some(PlacementIntent::ChangeCode(key)) if key == self.anchor)
+        matches!(
+            self.waiting,
+            Some(Waiting::Resolution { .. } | Waiting::Independent(_))
+        ) && matches!(self.next(doc), Some(PlacementIntent::ChangeCode(key)) if key == self.anchor)
     }
 
     /// Corrected paste, then move. Only for a locally excluded anchor.
@@ -216,15 +351,12 @@ impl PendingMixerDependency {
         if !self.is_correction(doc) {
             return None;
         }
-        let Waiting::Resolution(Movement {
+        let Movement {
             mover,
             origin,
             paste_revision,
             mut image,
-        }) = self.waiting?
-        else {
-            return None;
-        };
+        } = Self::resolution(self.waiting?)?;
         let target = doc.mixer_entry_id(self.anchor);
         let corrected = effect(doc, doc.identities.mixer_entry_location(self.anchor)?)?;
         // Undo only the captured relocation on its own frozen image. A

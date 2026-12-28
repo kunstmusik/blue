@@ -118,6 +118,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305f4.** [Correct the blocked effect](../host-execution/evidence.md#phase-305f4-release-after-explicit-mixer-correction) in place. Real ordinary Score capture distinguishes the crossing effect from the asymmetric mover. Scripted replies cover each stage, interruptions and missing acknowledgements.
 
+**305f5.** [Project one independent paste](../project-editing/evidence.md#phase-305f5-independent-mixer-placement-proof) on a disjoint chain after the waiting group. Original project publications remain separate from the order in which the engine can adopt routing views.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

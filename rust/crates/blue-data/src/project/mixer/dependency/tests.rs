@@ -455,3 +455,160 @@ fn identical_corrections_cannot_bridge_a_fork_or_undo_and_redo() {
     doc.replay(&redo.inverse).unwrap();
     reject_correction(proof, &doc);
 }
+
+fn disjoint_study() -> ProjectDocument {
+    let mut doc = study();
+    let master = doc.mixer_snapshot().channels[2].id.clone();
+    for _ in 0..2 {
+        edit(
+            &mut doc,
+            MixerEdit::AddEffect {
+                channel: master.clone(),
+                tap: MixerTap::Pre,
+                edits: vec![definition(CORRECTED)],
+            },
+        );
+    }
+    doc
+}
+
+fn single(doc: &ProjectDocument, index: usize, tap: MixerTap, after: Option<String>) -> MixerEdit {
+    let snapshot = doc.mixer_snapshot();
+    MixerEdit::PasteEffect {
+        channel: snapshot.channels[index].id.clone(),
+        tap,
+        after,
+        effect: doc.copy_effect(&snapshot.channels[0].post[0].id).unwrap(),
+    }
+}
+
+#[test]
+fn independent_projection_preserves_the_pasted_key_and_disjoint_chain_through_both_resolutions() {
+    for correct in [false, true] {
+        for append in [false, true] {
+            let mut doc = disjoint_study();
+            let mut expected = doc.mixer_snapshot();
+            let first = doc.revision() + 1;
+            let (mut proof, target, _) = insert(&mut doc);
+            let mut pasted = doc.mixer_snapshot();
+            movement(&mut doc, 1);
+            assert!(proof.advance(&doc));
+            let mut moved = doc.mixer_snapshot();
+            group(&mut doc, 0, 2);
+            assert!(proof.advance(&doc));
+
+            let after = (!append).then(|| expected.channels[2].pre[0].id.clone());
+            let paste = single(&doc, 2, MixerTap::Pre, after);
+            let undo = edit(&mut doc, paste);
+            let authored = doc.mixer_snapshot();
+            let index = if append { 2 } else { 1 };
+            let inserted = authored.channels[2].pre[index].clone();
+            for image in [&mut expected, &mut pasted, &mut moved] {
+                assert!(
+                    image.channels[2]
+                        .pre
+                        .iter()
+                        .all(|entry| entry.id != inserted.id)
+                );
+                image.channels[2].pre.insert(index, inserted.clone());
+            }
+            let publication = doc.publication();
+            let state = doc.history_state();
+            let xml = doc.project().unwrap().checked_save_xml().unwrap();
+            let mut independent = proof.advance_independent(&doc).unwrap();
+            assert_eq!(independent.revision(), first);
+            assert_eq!(independent.mixer_snapshot(), expected);
+            assert_eq!(
+                independent.effect_snapshot(&inserted.id).unwrap(),
+                doc.effect_snapshot(&inserted.id).unwrap()
+            );
+            assert_eq!(
+                independent.replay(&undo).unwrap_err(),
+                EditError::HistoryStateMismatch
+            );
+            assert_eq!(doc.mixer_snapshot(), authored);
+            assert_eq!(doc.publication(), publication);
+            assert_eq!(doc.history_state(), state);
+            assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), xml);
+
+            let resolution = if correct {
+                MixerEdit::EditEffect {
+                    target,
+                    edits: vec![definition(CORRECTED)],
+                }
+            } else {
+                MixerEdit::RemoveEntry { target }
+            };
+            let undo_resolution = edit(&mut doc, resolution);
+            let resolved = doc.mixer_snapshot();
+            let resolved_state = doc.history_state();
+            let movement = if correct {
+                pasted.channels[0].post[1].name = "Trim".into();
+                moved.channels[0].post[2].name = "Trim".into();
+                let (corrected, movement) = proof.release_correction(&doc).unwrap();
+                assert_eq!(corrected.revision(), first + 1);
+                assert_eq!(corrected.mixer_snapshot(), pasted);
+                movement
+            } else {
+                moved.channels[0].post.remove(2);
+                proof.release(&doc).unwrap()
+            };
+            assert_eq!(movement.revision(), first + 2);
+            assert_eq!(movement.mixer_snapshot(), moved);
+            assert_eq!(
+                movement.effect_snapshot(&inserted.id).unwrap(),
+                doc.effect_snapshot(&inserted.id).unwrap()
+            );
+            assert_eq!(doc.revision(), first + 4);
+            assert_eq!(doc.mixer_snapshot(), resolved);
+            assert_eq!(resolved.channels[2], expected.channels[2]);
+            assert_eq!(
+                resolved.channels[0].post[1..3],
+                authored.channels[0].post[1..3]
+            );
+            let redo = doc.replay(&undo_resolution).unwrap();
+            assert_eq!(doc.history_state(), state);
+            assert_eq!(doc.mixer_snapshot(), authored);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(doc.history_state(), resolved_state);
+            assert_eq!(doc.mixer_snapshot(), resolved);
+        }
+    }
+}
+
+#[test]
+fn dependent_or_replayed_pastes_cannot_pose_as_an_independent_effect() {
+    for (channel, tap) in [(0, MixerTap::Post), (1, MixerTap::Pre)] {
+        let (mut doc, mut proof, _) = waiting_group();
+        let paste = single(&doc, channel, tap, None);
+        edit(&mut doc, paste);
+        assert!(proof.advance_independent(&doc).is_none());
+    }
+
+    let (mut doc, mut proof, target) = waiting_group();
+    let paste = single(&doc, 2, MixerTap::Pre, None);
+    let undo = edit(&mut doc, paste.clone());
+    let redo = doc.replay(&undo).unwrap();
+    doc.replay(&redo.inverse).unwrap();
+    assert!(proof.advance_independent(&doc).is_none());
+    edit(&mut doc, MixerEdit::RemoveEntry { target });
+    assert!(proof.release(&doc).is_none());
+
+    let (mut doc, mut proof, target) = waiting_group();
+    let paste = single(&doc, 2, MixerTap::Pre, None);
+    let undo = edit(&mut doc, paste);
+    assert!(proof.advance_independent(&doc).is_some());
+    let redo = doc.replay(&undo).unwrap();
+    doc.replay(&redo.inverse).unwrap();
+    edit(&mut doc, MixerEdit::RemoveEntry { target });
+    assert!(proof.release(&doc).is_none());
+
+    let (mut doc, mut proof, target) = waiting_group();
+    let paste = single(&doc, 2, MixerTap::Pre, None);
+    edit(&mut doc, paste.clone());
+    assert!(proof.advance_independent(&doc).is_some());
+    edit(&mut doc, paste);
+    assert!(proof.advance_independent(&doc).is_none());
+    edit(&mut doc, MixerEdit::RemoveEntry { target });
+    assert!(proof.release(&doc).is_none());
+}
