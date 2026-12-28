@@ -9,15 +9,32 @@ mod search;
 pub(crate) use search::Search;
 mod waveform;
 pub use prepared::{
-    PreparedClipMedia, PreparedTrackMedia, TrackMediaPreparationError, prepare_launcher,
-    prepare_track_media, prepare_track_media_for_plan, prepare_track_media_with_engine,
-    prepare_track_media_with_runtime,
+    PreparedClipMedia, PreparedMixerSample, PreparedTrackMedia, TrackMediaPreparationError,
+    prepare_launcher, prepare_mixer_sample, prepare_track_media, prepare_track_media_for_plan,
+    prepare_track_media_with_engine, prepare_track_media_with_runtime,
 };
 pub use preview::{AUDIO_PREVIEW_WAV, AudioPreview, prepare_audio_preview};
 pub use waveform::{
     AudioWaveform, TrackAudioFile, inspect_project_audio, read_track_waveform,
     read_track_waveform_detail, select_track_audio, select_track_audio_open,
 };
+
+/// The caller supplies whole samples aligned to the start of the WAV payload.
+fn finite_samples(samples: &[u8], format: &crate::WavHeader) -> bool {
+    match (format.format, format.bits) {
+        (3, 32) => samples
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| f32::from_le_bytes(*word).is_finite()),
+        (3, 64) => samples
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .all(|word| f64::from_le_bytes(*word).is_finite()),
+        _ => true,
+    }
+}
 
 /// No runtime or project code runs here. Pass the canonical directory
 /// selected on launch, including for subsequent probes.

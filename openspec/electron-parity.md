@@ -418,6 +418,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Native Mixer sample reading](specs/host-execution/evidence.md#phase-309f-verify-a-private-sample-reader-in-the-ordered-mixer) confirms per-frame stereo output and return to dry after retirement with controlled files. User project sample loading through a live edit remains open.
 
+[Host sample capture](specs/host-execution/evidence.md#phase-309g-capture-a-grant-bound-mixer-sample) checks access, content and source identity for a proposed mono recording. This service has no new file picker, playback or export integration.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

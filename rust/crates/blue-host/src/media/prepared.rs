@@ -1,5 +1,7 @@
 //! Prepare grant-bound Track recordings from immutable bytes. Each playback
 //! pass captures its own source set and verifies it again before publication.
+mod mixer;
+pub use mixer::{PreparedMixerSample, prepare_mixer_sample};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod render;
 #[cfg(test)]
@@ -456,13 +458,8 @@ fn observe_source(
     let source = match sources.entry(path) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let (reply, recording, identity) = capture_source(entry.key(), budget, check)?;
-            entry.insert(Source {
-                identity,
-                authored: BTreeSet::new(),
-                reply,
-                recording: Arc::new(recording),
-            })
+            let (source, _) = capture_source(entry.key(), budget, check)?;
+            entry.insert(source)
         }
     };
     source.authored.insert(authored);
@@ -473,7 +470,7 @@ fn capture_source(
     path: &Path,
     budget: &mut Budget,
     check: &mut impl FnMut() -> Result<(), EngineError>,
-) -> Result<(HostReply, Recording, SourceIdentity), EngineError> {
+) -> Result<(Source, File), EngineError> {
     let text = path
         .to_str()
         .ok_or_else(|| EngineError::InvalidInput("Non-Unicode Track recording path".into()))?;
@@ -488,16 +485,18 @@ fn capture_source(
     verify_open_source(path, &before, &file)?;
     let (channels, sample_rate, frames) =
         wav(&mut Cursor::new(&bytes), before.metadata.len()).map_err(media_read)?;
-    Ok((
-        HostReply::Audio {
+    let source = Source {
+        identity: before,
+        authored: BTreeSet::new(),
+        reply: HostReply::Audio {
             path: text.into(),
             channels,
             sample_rate,
             frames,
         },
-        Recording { bytes },
-        before,
-    ))
+        recording: Arc::new(Recording { bytes }),
+    };
+    Ok((source, file))
 }
 
 impl Source {

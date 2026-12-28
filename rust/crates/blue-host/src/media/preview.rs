@@ -71,20 +71,7 @@ pub fn prepare_audio_preview(
         source.read_exact(samples)?;
         // Validate every float sample, including those outside the bounded
         // waveform scan. Both the buffer and payload end on sample boundaries.
-        let finite = match (format.format, format.bits) {
-            (3, 32) => samples
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|word| f32::from_le_bytes(*word).is_finite()),
-            (3, 64) => samples
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .all(|word| f64::from_le_bytes(*word).is_finite()),
-            _ => true,
-        };
-        if !finite {
+        if !super::finite_samples(samples, &format) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Audio file contains non-finite WAV samples.",

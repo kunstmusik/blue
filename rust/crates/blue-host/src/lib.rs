@@ -41,12 +41,12 @@ pub use java::{
 #[cfg(feature = "javascript")]
 pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascript_score_object};
 pub use media::{
-    AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedClipMedia, PreparedTrackMedia,
-    TrackAudioFile, TrackMediaPreparationError, inspect_project_audio, observe_audio,
-    prepare_audio_preview, prepare_launcher, prepare_track_media, prepare_track_media_for_plan,
-    prepare_track_media_with_engine, prepare_track_media_with_runtime, read_track_waveform,
-    read_track_waveform_detail, select_track_audio, select_track_audio_open,
-    unresolved_audio_paths,
+    AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedClipMedia, PreparedMixerSample,
+    PreparedTrackMedia, TrackAudioFile, TrackMediaPreparationError, inspect_project_audio,
+    observe_audio, prepare_audio_preview, prepare_launcher, prepare_mixer_sample,
+    prepare_track_media, prepare_track_media_for_plan, prepare_track_media_with_engine,
+    prepare_track_media_with_runtime, read_track_waveform, read_track_waveform_detail,
+    select_track_audio, select_track_audio_open, unresolved_audio_paths,
 };
 pub use paths::conventional_path;
 use std::{

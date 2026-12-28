@@ -190,10 +190,9 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
     ));
     assert_eq!(first.bytes, initial);
 
-    let (reply, next, _) =
-        capture_source(&original, &mut Budget::default(), &mut || Ok(())).unwrap();
+    let (next, _) = capture_source(&original, &mut Budget::default(), &mut || Ok(())).unwrap();
     assert!(matches!(
-        reply,
+        next.reply,
         HostReply::Audio {
             frames: 1,
             sample_rate: 48_000,
@@ -201,7 +200,7 @@ fn aliases_share_capture_but_each_is_verified_and_later_play_reads_new_bytes() {
             ..
         }
     ));
-    assert_eq!(next.bytes, changed_wave);
+    assert_eq!(next.recording.bytes, changed_wave);
 }
 
 fn two_readers() -> (
