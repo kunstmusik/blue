@@ -101,12 +101,18 @@ impl super::super::Desired {
     // Refusals issued by the host are terminal for this attempt. A local
     // failure may be tracked only on an otherwise settled ordinary pass.
     fn settled_owners(&self, epoch: u64) -> Option<&Arc<LiveMixerRoutingOwners>> {
+        if !self.pending.is_empty() {
+            return None;
+        }
+        self.settled_graph(epoch)
+    }
+
+    pub(super) fn settled_graph(&self, epoch: u64) -> Option<&Arc<LiveMixerRoutingOwners>> {
         let owners = self.gate_owners.as_ref()?;
         (self.epoch == epoch
             && matches!(self.mixer, Mailbox::Active(None))
             && owners.supports_cold_placements()
             && self.shared_routes.is_none()
-            && self.pending.is_empty()
             && self.pending_switch.is_none()
             && !self.dynamic_pending
             && !self.dynamic_lanes.has_writers()

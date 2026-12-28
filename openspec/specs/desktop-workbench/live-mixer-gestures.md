@@ -168,6 +168,8 @@ Phase 307e — [Host staging and recovery](../host-execution/evidence.md#phase-3
 
 Phase 307g — [One private writer through curve edits](../host-execution/evidence.md#phase-307g-replace-the-confirmed-inserted-gain-curve). Acknowledged point changes and Undo update the existing definition without publishing a new processor graph. Two stereo measurements on macOS, including replacing a completed envelope. Editing with a changed gate or fader and handling a manual handback remain open.
 
+[307g2 desktop point edits](../desktop-workbench/evidence.md#phase-307g2-edit-the-sounding-inserted-gain-curve) — A single confirmed inserted writer follows a point edit and Undo/Redo on the original pass. An unsent edit can be superseded. Undo during delivery follows the acknowledged or refused curve. No arbitrary processor, manual takeover or shared playback claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

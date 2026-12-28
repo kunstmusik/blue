@@ -14,6 +14,7 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
+pub(super) mod curve;
 mod dependency;
 pub(super) use dependency::{
     Dependencies, INSERTION_APPLIED, REMOVAL_APPLIED, RESTORATION_APPLIED,

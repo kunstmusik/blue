@@ -670,6 +670,33 @@ impl LiveMixerRoutingOwners {
         Ok(next)
     }
 
+    /// Only for classifying an independent compiled edit. A pending or
+    /// refused point edit can differ from the sounding curve. Matching
+    /// placement here cannot prove a writer, authorize a gate or retire
+    /// an earlier refusal.
+    pub fn same_inserted_gain_except_points(&self, witness: &LiveMixerRoutingCandidate) -> bool {
+        if !witness.proves_inserted_gain_gate() || !witness.matches_binding(&self.binding) {
+            return false;
+        }
+        let Some(old) = self.inserted_gain_automation() else {
+            return false;
+        };
+        let Some(mut image) = witness.dynamic.as_ref().and_then(|p| p.cold.clone()) else {
+            return false;
+        };
+        let [only] = image.0.as_mut_slice() else {
+            return false;
+        };
+        let Some(lane) = &mut only.automation else {
+            return false;
+        };
+        Arc::make_mut(lane)
+            .automation
+            .points
+            .clone_from(&old.automation.points);
+        self.confirmed.cold.as_ref() == Some(&image)
+    }
+
     /// The installed Score writer, preserved when a gate alone is resolved.
     pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         self.confirmed.cold.as_ref()?.inserted_gain_automation()

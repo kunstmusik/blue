@@ -1531,14 +1531,16 @@ processors. Startup effects and new installations have separate limits.
 Startup playback has been tested with 48 effects. Sixteen reusable positions
 serve new processors across the Mixer. A bypassed or fading processor can
 still hold a position, and the engine also limits cumulative compilation. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
-as the two output expressions. Replay for arbitrary processors or changed automation.
+as the two output expressions. Replay for unsupported processor or automation changes.
 
 On an ordinary Score pass that starts with empty stereo chains, you can
 also paste one compatible gain with continuous linear automation into
 **Master → Post** or **Source → Pre** while the original routing is unchanged.
 The gain follows the current playback time. Undo removes it and Redo of
 the latest eligible paste follows the curve at the later time. Its knob stays
-locked to automation. If Blue defers an edit, play again to hear it.
+locked to automation. After the paste takes effect, assign the parameter to a
+Score layer and move a point. Point edits, Undo and Redo follow the current
+playback time. If Blue defers an edit, play again to hear it.
 
 On a supported stereo Score, start with an empty chain or with compatible
 stereo effects already in place. Add a two-channel trim before or after a Send. Moving it ahead

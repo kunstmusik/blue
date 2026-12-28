@@ -22,6 +22,7 @@ pub(crate) use mixer::MixerStartup;
 pub(crate) use observation::AutomatedSubscription;
 
 enum Pending {
+    InsertedCurve(Arc<mixer::curve::Curve>),
     DynamicAutomation(Vec<dynamic_automation::Change>),
     Controls(EngineLiveUpdate),
     Routing(mixer::RoutingUpdate),
@@ -998,7 +999,11 @@ impl Live {
         } else {
             None
         };
-        let automation = (!owners.is_empty() && lane.is_none()).then(|| {
+        let inserted = routing
+            .as_ref()
+            .filter(|_| dynamic && kind == LiveEdit::Automation && lane.is_none())
+            .and_then(|layout| self.inserted_curve(doc, layout, &owners));
+        let automation = (!owners.is_empty() && lane.is_none() && inserted.is_none()).then(|| {
             let proposal = self
                 .queue
                 .projection(self.state.automation_updates_to(&next))
@@ -1089,9 +1094,13 @@ impl Live {
                 .as_ref()
                 .and_then(|layout| self.gain_witness(layout, doc))
                 .is_some_and(|proof| {
-                    self.queue
-                        .desired()
-                        .is_ok_and(|state| state.gain_image_unchanged(&proof))
+                    self.queue.desired().is_ok_and(|state| {
+                        state.gain_image_unchanged(&proof)
+                            || state.shared_routes.is_none()
+                                && state.gate_owners.as_ref().is_some_and(|owners| {
+                                    owners.same_inserted_gain_except_points(&proof)
+                                })
+                    })
                 });
         let republish = structural && !unchanged_gain || dynamic_level && routes.is_some();
         let switches_changed =
@@ -1160,6 +1169,9 @@ impl Live {
                 // The preceding pass ended while the model projected this lane.
                 desired.notice = Some(DEFERRED.into());
             }
+        }
+        if let Some(curve) = inserted {
+            edits.push(curve.enqueue(&mut desired)?);
         }
         if let Some((owners, proposal)) = automation
             && !matches!(&proposal, Ok(values) if values.is_empty())
@@ -1887,7 +1899,9 @@ impl Player {
                     values.extend(update.values.into_iter().map(|v| (v.channel, v.value)));
                 }
                 Pending::Routing(_) => gates += 1,
-                Pending::Automation(..) | Pending::DynamicAutomation(_) => curves += 1,
+                Pending::Automation(..)
+                | Pending::DynamicAutomation(_)
+                | Pending::InsertedCurve(_) => curves += 1,
             }
         }
         (values, gates, curves)
@@ -1996,6 +2010,7 @@ pub(super) struct Delivery {
 }
 
 enum Write {
+    InsertedCurve(Arc<mixer::curve::Curve>),
     DynamicAutomation(
         blue_data::project::DynamicMixerTarget,
         Option<blue_host::engine::Curve>,
@@ -2030,6 +2045,7 @@ impl Delivery {
         log: &super::Log,
     ) -> Result<(), String> {
         self.drain(plan, queue, |request| match request {
+            Write::InsertedCurve(change) => change.replace(session),
             Write::Delete(channel) => session.delete_automation(channel),
             Write::DynamicAutomation(target, curve) => {
                 // Only a successful gate-only barrier may renew an endpoint
@@ -2106,6 +2122,7 @@ impl Delivery {
             Write::Delete(_)
             | Write::Automation(_)
             | Write::Create(_)
+            | Write::InsertedCurve(_)
             | Write::DynamicAutomation(..) => {
                 panic!("unexpected automation")
             }
@@ -2183,6 +2200,16 @@ impl Delivery {
                         self.sounding_routed = sends;
                         self.refused = None;
                     }
+                    continue;
+                }
+                Pending::InsertedCurve(change) => {
+                    self.pending_restore = !self
+                        .apply(plan, queue, self.committed.clone(), &mut send)?
+                        .is_empty();
+                    if self.pending_restore {
+                        queue.desired()?.changed = true;
+                    }
+                    self.deliver_inserted_curve(queue, change, &mut send)?;
                     continue;
                 }
                 Pending::DynamicAutomation(mut changes) => {
@@ -2753,6 +2780,9 @@ impl Delivery {
             return queue.check();
         }
         self.drain(plan, queue, |write| {
+            if matches!(write, Write::InsertedCurve(_)) {
+                return Err(DeliveryError::Fenced);
+            }
             // A route revision cannot be seeded into the next pass.
             if matches!(write, Write::Routing(_) | Write::DynamicAutomation(..)) {
                 queue.notify(DEFERRED);

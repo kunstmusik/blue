@@ -350,6 +350,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Confirmed inserted gain curve replacement](specs/host-execution/evidence.md#phase-307g-replace-the-confirmed-inserted-gain-curve) covers the Rust host and stereo null-rendered samples. Test setup uses typed point edits. Desktop queue integration and release to manual have separate acceptance.
 
+[Phase 307g2](specs/desktop-workbench/evidence.md#phase-307g2-edit-the-sounding-inserted-gain-curve) adds ordinary Score point edits and history for the one confirmed inserted automated gain. Desktop commands and keyboard history were exercised with captured stereo audio. Pointer editing and other transports remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

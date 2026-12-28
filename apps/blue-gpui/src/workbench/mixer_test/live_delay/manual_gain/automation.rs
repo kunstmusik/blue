@@ -18,17 +18,7 @@ fn paste_curve(cx: &mut TestAppContext, play: bool) {
     let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, POST);
     let dry = mixer(cx, &project);
     assert!(dry.channels[1].post.is_empty());
-    let donor = donor_gain(false);
-    let (before, rest) = donor.split_once("<parameterList>").unwrap();
-    let (_, after) = rest.split_once("</parameterList>").unwrap();
-    let gain = format!(
-        r#"{before}<parameterList>
-           <parameter name="gain" uniqueId="master-post-gain" min="0" max="1" value="0.75"
-            bdresolution="-1" automationEnabled="true">
-           <line version="2" min="0" max="1">
-           <linePoint x="0" y="0.75"/><linePoint x="4" y="0.25"/>
-           </line></parameter></parameterList>{after}"#,
-    );
+    let gain = automated_gain();
     let base = seed_gain(&mut view, &project, &gain);
     let path = dir.path().join("automated-gain.pcm");
     let playing = play.then(|| Performance::start(&shell, &mut view, &path));
@@ -90,11 +80,28 @@ fn paste_curve(cx: &mut TestAppContext, play: bool) {
     }
     if let Some(pass) = playing {
         pass.finish(&mut view, 6.1);
-        verify_curve(&path, &frames);
+        verify_curve(
+            &path,
+            frames.into_iter().zip([Some(0.75), None, Some(0.75)]),
+        );
     }
 }
 
-fn verify_curve(path: &Path, frames: &[usize; 3]) {
+fn automated_gain() -> String {
+    let donor = donor_gain(false);
+    let (before, rest) = donor.split_once("<parameterList>").unwrap();
+    let (_, after) = rest.split_once("</parameterList>").unwrap();
+    format!(
+        r#"{before}<parameterList>
+           <parameter name="gain" uniqueId="master-post-gain" min="0" max="1" value="0.75"
+            bdresolution="-1" automationEnabled="true">
+           <line version="2" min="0" max="1">
+           <linePoint x="0" y="0.75"/><linePoint x="4" y="0.25"/>
+           </line></parameter></parameterList>{after}"#,
+    )
+}
+
+fn verify_curve(path: &Path, frames: impl Iterator<Item = (usize, Option<f64>)>) {
     const RATE: usize = 48_000;
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
@@ -105,16 +112,18 @@ fn verify_curve(path: &Path, frames: &[usize; 3]) {
     assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
     let (pcm, rest) = bytes[16..].as_chunks::<16>();
     assert!(rest.is_empty());
-    assert!(frames.windows(2).all(|pair| pair[0] + RATE / 8 <= pair[1]));
-    for (&start, wet) in frames.iter().zip([true, false, true]) {
+    let mut previous = 0;
+    for (start, initial) in frames {
+        assert!(start >= previous);
+        previous = start + RATE / 8;
         // Skip the admission fade. Both active windows must follow absolute
         // Score blocks, even though Redo installs the curve much later.
         let end = start + RATE / 8;
         assert!(end < 4 * RATE && end <= pcm.len());
         for (n, frame) in pcm.iter().enumerate().take(end).skip(start + RATE / 40) {
             let block = n - n % 64;
-            let gain = if wet {
-                0.75 - 0.125 * block as f64 / RATE as f64
+            let gain = if let Some(initial) = initial {
+                initial + (0.25 - initial) * block as f64 / (4 * RATE) as f64
             } else {
                 1.
             };
@@ -135,4 +144,86 @@ fn verify_curve(path: &Path, frames: &[usize; 3]) {
             }
         }
     }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio and temporary capture only"]
+fn automated_gain_point_playback(cx: &mut TestAppContext) {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+    const POST: &str = "mixer-chain-1-post";
+    let xml = insertion::empty_study().replace("i1 0 4 0.5 0", "i1 0 4 1 0");
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, POST);
+    let base = seed_gain(&mut view, &project, &automated_gain());
+    let path = dir.path().join("gain-point.pcm");
+    let pass = Performance::start(&shell, &mut view, &path);
+    insertion::command(&mut view, POST, "mixer-paste");
+    let admitted = occupied::settled_frame(&pass, &mut view, base + 1, 1);
+    let mut samples = vec![(admitted, Some(0.75))];
+    let owner = mixer(cx, &project).channels[1].post[0].id.clone();
+    let (layer, id) = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let snapshot = doc.automation_snapshot();
+        let parameter = snapshot
+            .parameters
+            .iter()
+            .find(|p| p.owner == owner)
+            .unwrap();
+        (snapshot.layers[0].id.clone(), parameter.id.clone())
+    });
+    let command = |view: &mut VisualTestContext, edit| {
+        view.update(|window, cx| {
+            let doc = project.read(cx).history().unwrap().document();
+            let op = ProjectOperation::Automation(doc.automation_patch(layer.clone(), edit));
+            shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(op.into(), window, cx));
+            });
+        });
+        view.run_until_parked();
+    };
+    command(
+        &mut view,
+        AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    for (index, initial) in [0.75, 0.125, 0.75, 0.125].into_iter().enumerate() {
+        match index {
+            0 => {}
+            1 => command(
+                &mut view,
+                AutomationEdit::MovePoint {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                    index: 0,
+                    time: 0.,
+                    value: initial,
+                },
+            ),
+            2 => project_key(&mut view, "z"),
+            _ => project_key(&mut view, "shift-z"),
+        }
+        cx.read(|cx| {
+            let doc = project.read(cx).history().unwrap().document();
+            assert_eq!(doc.revision(), base + 2 + index as u32);
+            let plan = doc.to_realtime_engine_plan().unwrap();
+            let control = plan
+                .controls
+                .iter()
+                .find(|c| c.owner == owner && c.parameter_id == id)
+                .unwrap();
+            assert!(control.manual_locked);
+            assert_eq!(
+                control.automation.as_ref().unwrap().points,
+                [(0., initial), (4., 0.25)]
+            );
+        });
+        // Curve ACKs do not identify an adoption block. Measure a settled
+        // interval well after the edit, while the same voice still sounds.
+        let (_, end, _) = sample_window(&pass, &mut view, "point edit", [initial; 2]);
+        samples.push((end - 6000, Some(initial)));
+    }
+    pass.finish(&mut view, 6.1);
+    verify_curve(&path, samples.into_iter());
 }

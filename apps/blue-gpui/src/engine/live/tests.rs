@@ -517,6 +517,7 @@ fn opening_a_gate_cannot_overtake_a_committed_attenuation() {
         .drain(&plan, &queue, |request| {
             match request {
                 Write::Delete(_)
+                | Write::InsertedCurve(_)
                 | Write::DynamicAutomation(..)
                 | Write::Automation(_)
                 | Write::Create(_)

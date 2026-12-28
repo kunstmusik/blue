@@ -1505,7 +1505,9 @@ fn a_gain_write_never_passes_an_earlier_route_change() {
         .filter_map(|edit| match edit {
             Pending::Routing(update) => Some(update.document.revision()),
             Pending::Controls(_) => Some(0),
-            Pending::Automation(..) | Pending::DynamicAutomation(_) => None,
+            Pending::Automation(..) | Pending::DynamicAutomation(_) | Pending::InsertedCurve(_) => {
+                None
+            }
         })
         .collect();
     let write = order.iter().position(|&step| step == 0).unwrap();
@@ -2816,7 +2818,9 @@ impl Pass {
                     sent.rack = (!candidate.retain_effect()).then(|| candidate.effect().clone());
                     sent.gate = update.gate;
                 }
-                Pending::Automation(..) | Pending::DynamicAutomation(_) => {}
+                Pending::Automation(..)
+                | Pending::DynamicAutomation(_)
+                | Pending::InsertedCurve(_) => {}
             }
         }
         sent

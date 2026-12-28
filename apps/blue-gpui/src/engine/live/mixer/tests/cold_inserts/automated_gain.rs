@@ -652,3 +652,5 @@ fn compiled_render_time_and_undo_leave_a_confirmed_gain_unfenced() {
         assert_eq!(receive(&queue, false), None);
     }
 }
+
+mod points;
