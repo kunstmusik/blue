@@ -1,6 +1,6 @@
 //! Csound can address subchannels outside the typed routing graph. Inspect
 //! active code and widget substitutions without running external scripts.
-use super::{Effect, Entry, Mixer, MixerChannelSlot, bus_alias};
+use super::{Effect, Entry, EntryOrder, Mixer, MixerChannelSlot, bus_alias};
 use crate::project::{
     BlueData, EditError,
     csd::mixer_calls,
@@ -85,7 +85,7 @@ pub(super) fn guard_writer_order(
             if matches!(from.channel, MixerChannelSlot::Submix(_))
                 || matches!(to.channel, MixerChannelSlot::Submix(_)) =>
         {
-            let order = mixer.projected_sub_slots(Some((from, to)));
+            let order = mixer.projected_sub_slots(EntryOrder::Move(from, to));
             if order != mixer.render_sub_slots() {
                 let definitions = WriterDefinitions::collect(project)?;
                 for &slot in &order {
@@ -104,6 +104,37 @@ pub(super) fn guard_writer_order(
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// A pasted Send can reorder existing writers, and a newly exported
+/// opcode can make a previously unresolved call write to a Subchannel.
+pub(super) fn guard_pasted_writers(
+    project: &BlueData,
+    at: MixerEntryLocation,
+    entries: &[Entry],
+) -> Result<(), EditError> {
+    let mixer = &project.mixer;
+    let projection = EntryOrder::Paste(at, entries);
+    let order = mixer.projected_sub_slots(projection);
+    // Only new definitions or a changed Subchannel order can affect writers.
+    // A Send alone must not require inspection of unrelated include files.
+    if entries.iter().all(|entry| matches!(entry, Entry::Send(_)))
+        && order == mixer.render_sub_slots()
+    {
+        return Ok(());
+    }
+    let mut definitions = WriterDefinitions::collect(project)?;
+    definitions.add_effects(entries);
+    for (slot, _) in mixer.channels() {
+        for tap in super::MixerTap::ALL {
+            for (_, entry) in mixer.projected_chain(slot, tap, projection) {
+                if let Entry::Effect(effect) = entry {
+                    guard_writer_destination(mixer, &definitions, &order, slot, effect)?;
+                }
+            }
+        }
     }
     Ok(())
 }

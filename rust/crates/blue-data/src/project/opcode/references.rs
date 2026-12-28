@@ -12,7 +12,7 @@ use crate::project::{
     BlueData, EditError,
     editing::identity::MixerEntryLocation,
     instrument::{Assignment, GenericInstrument},
-    mixer::{Effect, Entry, MixerTap},
+    mixer::{Effect, Entry, EntryOrder, MixerTap},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -397,6 +397,15 @@ pub(in crate::project) fn guard_inserted_instrument_opcodes(
         Some(AssignmentCandidate::Insert(slot, opcodes)),
         None,
     );
+    guard_new_exports(project, &before, &after)?;
+    compare_bindings(project, before, after, None)
+}
+
+fn guard_new_exports(
+    project: &BlueData,
+    before: &AuthoredBindings,
+    after: &AuthoredBindings,
+) -> Result<(), EditError> {
     let mut names: HashSet<_> = before.exports.iter().map(|(name, _)| name.trim()).collect();
     for (name, _) in &after.exports {
         let name = name.trim();
@@ -405,7 +414,7 @@ pub(in crate::project) fn guard_inserted_instrument_opcodes(
             guard_project_insert(project, name)?;
         }
     }
-    compare_bindings(project, before, after, None)
+    Ok(())
 }
 
 pub(in crate::project) fn guard_removed_instrument_opcodes(
@@ -442,28 +451,29 @@ pub(in crate::project) fn guard_renumbered_opcodes(
     guard_reordered_opcodes(project, before, after)
 }
 
-/// A Send move can also change return order and therefore UDO precedence.
-pub(in crate::project) fn guard_moved_entry_opcodes(
+/// Send placement can also change Subchannel order and UDO precedence.
+pub(in crate::project) fn guard_entry_order_opcodes(
     project: &BlueData,
-    from: MixerEntryLocation,
-    to: MixerEntryLocation,
+    order: EntryOrder<'_>,
 ) -> Result<(), EditError> {
     if !project.mixer.enabled {
         return Ok(());
     }
     let mut has_closed = false;
     let mut count = 0;
-    for (_, channel) in project.mixer.channels() {
-        for entry in channel.chains.iter().flatten() {
-            if let Entry::Effect(effect) = entry
-                && !effect.code.is_empty()
-            {
-                has_closed |= !effect.enabled;
-                count += 1;
+    for (slot, _) in project.mixer.channels() {
+        for tap in MixerTap::ALL {
+            for (_, entry) in project.mixer.projected_chain(slot, tap, order) {
+                if let Entry::Effect(effect) = entry
+                    && !effect.code.is_empty()
+                {
+                    has_closed |= !effect.enabled;
+                    count += 1;
+                }
             }
         }
     }
-    if count < 2 {
+    if count == 0 || (count == 1 && matches!(order, EntryOrder::Move(..))) {
         return Ok(());
     }
     for playback in [false, true] {
@@ -478,15 +488,22 @@ pub(in crate::project) fn guard_moved_entry_opcodes(
                 Some(EffectCandidate::Order { movement, playback }),
             )
         };
-        let before = bindings(None);
-        let after = bindings(Some((from, to)));
+        let before = bindings(EntryOrder::Current);
+        let after = bindings(order);
         if before.wrappers == after.wrappers {
             continue;
         }
-        for (slot, (old, new)) in before.wrappers.iter().zip(&after.wrappers).enumerate() {
-            if old != new {
-                guard_projected_export(project, None, &format!("blueEffect{slot}"), None)?;
+        for (slot, new) in after.wrappers.iter().enumerate() {
+            match before.wrappers.get(slot) {
+                Some(old) if old == new => {}
+                Some(_) => {
+                    guard_projected_export(project, None, &format!("blueEffect{slot}"), None)?
+                }
+                None => guard_project_insert(project, &format!("blueEffect{slot}"))?,
             }
+        }
+        if matches!(order, EntryOrder::Paste(..)) {
+            guard_new_exports(project, &before, &after)?;
         }
         guard_reordered_opcodes(project, before, after)?;
     }
@@ -805,13 +822,19 @@ impl WriterDefinitions {
             definitions.globals(&instrument.expand_controls(&instrument.global_orc, 0))?;
         }
         for (_, channel) in project.mixer.channels() {
-            for entry in channel.chains.iter().flatten() {
-                if let Entry::Effect(effect) = entry {
-                    definitions.add(effect.opcodes.definitions());
-                }
+            for chain in &channel.chains {
+                definitions.add_effects(chain);
             }
         }
         Ok(definitions)
+    }
+
+    pub(in crate::project) fn add_effects(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            if let Entry::Effect(effect) = entry {
+                self.add(effect.opcodes.definitions());
+            }
+        }
     }
 
     fn globals(&mut self, source: &str) -> Result<(), EditError> {

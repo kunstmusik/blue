@@ -1,6 +1,7 @@
 //! Every Mixer edit has a live class, so none of them can end a running pass.
 use blue_data::project::{
-    LiveEdit, MixerEdit, MixerPanControl, MixerPanMode, MixerTap, ProjectDocument, ProjectOperation,
+    LiveEdit, MixerEdit, MixerEntryTransfer, MixerPanControl, MixerPanMode, MixerTap,
+    ProjectDocument, ProjectOperation,
 };
 use std::collections::BTreeSet;
 
@@ -38,9 +39,10 @@ fn variant(edit: &MixerEdit) -> usize {
         DuplicateSend { .. } => 27,
         PasteSend { .. } => 28,
         MoveEntryTo { .. } => 29,
+        PasteChainEntries { .. } => 30,
     }
 }
-const VARIANTS: usize = 30;
+const VARIANTS: usize = 31;
 
 const EFFECT: &str = "<effect><name>Insert</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts><code>aout1 = ain1\naout2 = ain2</code></effect>";
 
@@ -305,7 +307,21 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 channel: source.clone(),
                 tap,
                 after: None,
-                send: copied,
+                send: copied.clone(),
+            },
+            MixerStructure,
+        ),
+        (
+            MixerEdit::PasteChainEntries {
+                channel: source,
+                tap,
+                after: Some(effect.clone()),
+                entries: vec![
+                    MixerEntryTransfer::Effect {
+                        effect: document.copy_effect(&effect).unwrap(),
+                    },
+                    MixerEntryTransfer::Send { send: copied },
+                ],
             },
             MixerStructure,
         ),

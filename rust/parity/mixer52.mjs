@@ -37,6 +37,7 @@ const sendEditTypes = new Set([
   'moveEntryTo',
   'duplicateSend',
   'pasteSend',
+  'pasteChainEntries',
 ]);
 
 function addTwoTapCase(add) {
@@ -611,6 +612,21 @@ function addSendCase(add, canonical) {
   setChannelParameterIds(monitor, 'send-monitor');
   mixer.getSubChannels().push(monitor);
 
+  const entries = [
+    { type: 'effect', effect: 'pass' },
+    { type: 'send', send: 'send' },
+    { type: 'effect', effect: 'pass' },
+    { type: 'send', send: 'send' },
+  ];
+  const group = { type: 'pasteChainEntries', channel: 'channel:source', tap: 'pre', entries };
+  add('ordered mixed Mixer paste between existing entries', input.value.saveToString(), {
+    mixerSteps: [
+      { op: { ...group, channel: 'channel:bus' }, changed: false, rejected: true },
+      { op: { type: 'setEntryEnabled', target: 'send', enabled: true }, changed: true },
+      { op: { ...group, after: 'pass' }, changed: true },
+    ],
+  });
+
   const place = (target, channel, tap, index, changed = true, rejected = false) => ({
     op: { type: 'moveEntryTo', target, channel, tap, index },
     changed,
@@ -763,6 +779,22 @@ function editSend(mixer, op, channels, aliases, copied, bind, rejected) {
         aliases[op.target].channel = owner;
       }
       break;
+    case 'pasteChainEntries': {
+      const copies = op.entries.map((member) => {
+        if (member.type === 'effect')
+          return Effect.loadFromXML(aliases[member.effect].entry.saveAsXML()).deepCopy();
+        const original = Send.loadFromXML(aliases[member.send].entry.saveAsXML());
+        const send = original.deepCopy();
+        send.getLevelParameter().setAutomationEnabled(false);
+        send.setLevel(original.getLevel());
+        route(send, owner, send.getSendChannel());
+        return send;
+      });
+      const slot = op.after ? chain.indexOf(aliases[op.after].entry) + 1 : chain.length;
+      assert.ok(!op.after || slot > 0);
+      if (!rejected) chain.splice(slot, 0, ...copies);
+      break;
+    }
     case 'duplicateSend':
     case 'pasteSend': {
       const paste = op.type === 'pasteSend';
@@ -1065,6 +1097,7 @@ export function mixerReference(name, xml, edits, load) {
   const aliases = {
     first: { entry: master.getPreEffects()[0], channel: master },
     second: { entry: master.getPostEffects()[0], channel: master },
+    pass: { entry: source.getPreEffects()[0], channel: source },
     send: { entry: source.getPreEffects()[1], channel: source },
   };
   const channelAliases = {
@@ -1335,6 +1368,8 @@ export function mixerReference(name, xml, edits, load) {
       routingAware &&
       edits.map(({ op, changed }) => {
         if (op.type === 'addSubchannel') return 5;
+        if (op.type === 'pasteChainEntries')
+          return changed ? op.entries.filter(({ type }) => type === 'send').length : 0;
         if (['addSend', 'duplicateSend', 'pasteSend'].includes(op.type)) {
           return Number(changed);
         }

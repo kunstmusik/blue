@@ -6,8 +6,8 @@ pub(super) mod gates;
 pub(super) mod linked;
 pub(super) use editing::{CHANNEL_PREFIX, ENTRY_PREFIX, LEVEL_INDEX, MixerAction};
 pub use editing::{
-    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPanControl,
-    MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
+    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerEntryTransfer,
+    MixerPanControl, MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
 };
 pub use effect_editing::{EffectEdit, EffectSnapshot};
 pub use effect_transfer::EffectTransfer;
@@ -222,6 +222,14 @@ pub(super) struct Mixer {
     pub subs: Vec<Channel>,
     pub master: Channel,
 }
+/// A temporary view shared by routing, writer and opcode validation.
+#[derive(Clone, Copy)]
+pub(super) enum EntryOrder<'a> {
+    Current,
+    Move(MixerEntryLocation, MixerEntryLocation),
+    Paste(MixerEntryLocation, &'a [Entry]),
+}
+
 /// Positions within authored channel lists.
 #[derive(Retained, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) enum MixerChannelSlot {
@@ -1236,47 +1244,74 @@ impl Mixer {
 
     /// Project the proposed chain without touching entries or allocating new
     /// keys. UDO comparisons must identify owners by their original locations.
-    pub(super) fn projected_chain(
-        &self,
+    pub(super) fn projected_chain<'a>(
+        &'a self,
         channel: MixerChannelSlot,
         tap: MixerTap,
-        movement: Option<(MixerEntryLocation, MixerEntryLocation)>,
-    ) -> impl Iterator<Item = (MixerEntryLocation, &Entry)> {
+        order: EntryOrder<'a>,
+    ) -> impl Iterator<Item = (MixerEntryLocation, &'a Entry)> {
+        let chain = &self.channel(channel).chains[tap.slot()];
         let same_chain = |at: MixerEntryLocation| at.channel == channel && at.tap == tap;
-        let leaving = movement
-            .map(|(from, _)| from)
-            .filter(|&from| same_chain(from));
-        let arriving = movement.filter(|&(_, to)| same_chain(to));
-        let len = self.channel(channel).chains[tap.slot()].len() - usize::from(leaving.is_some())
-            + usize::from(arriving.is_some());
+        let leaving = match order {
+            EntryOrder::Move(from, _) if same_chain(from) => Some(from.index),
+            _ => None,
+        };
+        let (start, incoming, origin) = match order {
+            EntryOrder::Move(from, to) if same_chain(to) => {
+                let moved = &self.channel(from.channel).chains[from.tap.slot()][from.index];
+                (to.index, std::slice::from_ref(moved), from)
+            }
+            // Assign projected owners beyond the old chain. A new member
+            // must never look like the displaced owner of its numeric slot.
+            EntryOrder::Paste(to, entries) if same_chain(to) => (
+                to.index,
+                entries,
+                MixerEntryLocation {
+                    index: chain.len(),
+                    ..to
+                },
+            ),
+            _ => (
+                0,
+                &[][..],
+                MixerEntryLocation {
+                    channel,
+                    tap,
+                    index: 0,
+                },
+            ),
+        };
+        let len = chain.len() - usize::from(leaving.is_some()) + incoming.len();
         (0..len).map(move |mut index| {
-            let original = if let Some((from, to)) = arriving
-                && index == to.index
-            {
-                from
-            } else {
-                // Invert insertion first, then removal.
-                index -= usize::from(arriving.is_some_and(|(_, to)| index > to.index));
-                index += usize::from(leaving.is_some_and(|from| index >= from.index));
+            if index >= start {
+                if let Some(entry) = incoming.get(index - start) {
+                    return (
+                        MixerEntryLocation {
+                            index: origin.index + (index - start),
+                            ..origin
+                        },
+                        entry,
+                    );
+                }
+                index -= incoming.len();
+            }
+            index += usize::from(leaving.is_some_and(|from| index >= from));
+            (
                 MixerEntryLocation {
                     channel,
                     tap,
                     index,
-                }
-            };
-            let entry = &self.channel(original.channel).chains[original.tap.slot()][original.index];
-            (original, entry)
+                },
+                &chain[index],
+            )
         })
     }
 
     pub(super) fn render_sub_slots(&self) -> Vec<usize> {
-        self.projected_sub_slots(None)
+        self.projected_sub_slots(EntryOrder::Current)
     }
 
-    pub(super) fn projected_sub_slots(
-        &self,
-        movement: Option<(MixerEntryLocation, MixerEntryLocation)>,
-    ) -> Vec<usize> {
+    pub(super) fn projected_sub_slots(&self, order: EntryOrder<'_>) -> Vec<usize> {
         let indices = self
             .subs
             .iter()
@@ -1298,7 +1333,7 @@ impl Mixer {
                 let sends = MixerTap::ALL
                     .into_iter()
                     .flat_map(|tap| {
-                        self.projected_chain(MixerChannelSlot::Submix(slot), tap, movement)
+                        self.projected_chain(MixerChannelSlot::Submix(slot), tap, order)
                     })
                     .filter_map(|(_, entry)| {
                         let Entry::Send(send) = entry else {

@@ -5,7 +5,7 @@ use crate::project::{
     BlueData,
     editing::identity::MixerEntryLocation,
     instrument::GenericInstrument,
-    mixer::{Effect, Entry, MixerChannelSlot, MixerTap},
+    mixer::{Effect, Entry, EntryOrder, MixerChannelSlot, MixerTap},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -70,7 +70,7 @@ impl RemovedOwners<'_> {
 pub(super) enum EffectCandidate<'a> {
     Replace(MixerEntryLocation, &'a Effect),
     Order {
-        movement: Option<(MixerEntryLocation, MixerEntryLocation)>,
+        movement: EntryOrder<'a>,
         playback: bool,
     },
 }
@@ -152,7 +152,7 @@ pub(super) fn authored_bindings(
         };
         let (movement, playback) = match effect_candidate {
             Some(EffectCandidate::Order { movement, playback }) => (movement, playback),
-            _ => (None, false),
+            _ => (EntryOrder::Current, false),
         };
         let switches = playback.then(|| {
             let width = crate::project::properties::channel_count(&project.properties.channels)

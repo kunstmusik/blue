@@ -670,7 +670,7 @@ Compare complete graphs around removal and restoration. Retire only the owners o
 Use the [gesture matrix](specs/desktop-workbench/live-mixer-gestures.md) for each increment. Keep the Phase 294e–f checks for one saved delay separate from general insert support. Record a proposed test as open until it runs. Split each phase by processor, control and playback profile so one passing case cannot qualify a family.
 
 - **305.** [Copy and move a sounding effect](specs/desktop-workbench/evidence.md#phase-305-paste-into-occupied-score-chains) in occupied Score Pre and Post chains. Keep the saved Master delay running, preserve the copy across moves and reset its processing state on Redo of Paste.
-- **305b. Group history.** Add one validated, reversible typed operation for project effect and Send copies, including mixed groups and rejected anchors.
+- **305b.** [Paste ordered project entries](specs/project-editing/evidence.md#phase-305b-ordered-mixer-entry-paste) using one validated, reversible Rust, WASM or JavaScript edit. Validate projected writer order and opcode bindings before allocating an ID. Live delivery and desktop gestures are separate.
 - **305c. Grouped publication.** Prove mixed ordered paste, Undo and Redo on ordinary Score, including refusal without partial Send or processor delivery.
 - **305d. Occupied authoring.** Exercise New and Cancel, after-row library drop with a different selection, Duplicate and Cut through desktop actions and sounding history.
 - **305e. Initially silent chains.** Check a bypassed processor before wiring a Send, first input, enable, bypass and resumption while unrelated audio continues.

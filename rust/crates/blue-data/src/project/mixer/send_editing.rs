@@ -11,7 +11,7 @@ use crate::project::{
     xml::{Element, Writer},
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use std::mem;
+use std::{collections::HashSet, mem};
 
 /// Authored amount and route status for one send. The chain entry retains the
 /// authored destination label, including when the route cannot resolve.
@@ -353,6 +353,15 @@ impl ProjectDocument {
         location: MixerEntryLocation,
         transfer: &SendTransfer,
     ) -> Result<MixerAction, EditError> {
+        let send = self.prepare_send_copy(owner, transfer)?;
+        self.insert_send(location, send)
+    }
+
+    pub(super) fn prepare_send_copy(
+        &self,
+        owner: NodeId,
+        transfer: &SendTransfer,
+    ) -> Result<Send, EditError> {
         if self.document != transfer.document {
             return Err(EditError::WrongDocument);
         }
@@ -368,7 +377,7 @@ impl ProjectDocument {
         send.target = name;
         send.automation.enabled = false;
         send.automation.fixed = send.level;
-        self.insert_send(location, send)
+        Ok(send)
     }
 
     fn insert_send(
@@ -377,13 +386,17 @@ impl ProjectDocument {
         mut send: Send,
     ) -> Result<MixerAction, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let reserved = project_binding_ids(project);
-        let revision = self.revision();
-        send.id = (0..)
-            .map(|suffix| format!("mixer-send-{revision}-parameter-{suffix}"))
-            .find(|id| *id != send.id && !reserved.contains(id))
-            .expect("finite binding set");
+        send.rekey_parameter(self.revision(), &mut project_binding_ids(project));
         self.insert_mixer_entry(location, Entry::Send(Box::new(send)))
+    }
+}
+
+impl Send {
+    pub(super) fn rekey_parameter(&mut self, revision: u32, reserved: &mut HashSet<String>) {
+        self.id = (0..)
+            .map(|suffix| format!("mixer-send-{revision}-parameter-{suffix}"))
+            .find(|id| *id != self.id && reserved.insert(id.clone()))
+            .expect("finite binding set");
     }
 }
 

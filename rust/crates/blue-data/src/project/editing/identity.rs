@@ -168,7 +168,10 @@ fn allocate_from<T>(
     }
 }
 
-fn allocate_opcode_keys(next: &mut u64, count: usize) -> Result<Vec<NodeId>, EditError> {
+pub(in crate::project) fn allocate_opcode_keys(
+    next: &mut u64,
+    count: usize,
+) -> Result<Vec<NodeId>, EditError> {
     (0..count).map(|_| allocate_id(next)).collect()
 }
 
@@ -1114,6 +1117,38 @@ mod tests {
         );
         assert_eq!(index.next.load(Ordering::Relaxed), u64::MAX - 1);
         assert!(index.nodes.is_empty());
+    }
+
+    #[test]
+    fn later_mixer_opcode_exhaustion_consumes_no_entry_or_opcode_keys() {
+        use crate::project::{MixerEdit, MixerEntryTransfer, ProjectDocument, ProjectOperation};
+
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(
+            include_str!("../../../../../fixtures/mixer-insert-study.blue"),
+            "fixture",
+            "seed",
+        );
+        assert!(report.ok, "{report:?}");
+        let before = doc.mixer_snapshot();
+        let master = before.channels.last().unwrap();
+        let member = MixerEntryTransfer::Effect {
+            effect: doc.copy_effect(&master.pre[0].id).unwrap(),
+        };
+        let patch = doc.mixer_patch(MixerEdit::PasteChainEntries {
+            channel: master.id.clone(),
+            tap: MixerTap::Pre,
+            after: None,
+            entries: vec![member.clone(), member],
+        });
+        // Both entries fit, but the second private opcode does not.
+        doc.identities.next.store(u64::MAX - 3, Ordering::Relaxed);
+        assert!(matches!(
+            doc.submit(ProjectOperation::Mixer(patch)),
+            Err(EditError::NodeIdentityExhausted)
+        ));
+        assert_eq!(doc.identities.next.load(Ordering::Relaxed), u64::MAX - 3);
+        assert_eq!(doc.mixer_snapshot(), before);
     }
 
     #[test]

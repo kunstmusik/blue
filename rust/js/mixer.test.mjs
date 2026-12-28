@@ -899,3 +899,71 @@ test(
     assert.equal(doc.mixerSnapshot().outputChannels, 2);
   },
 );
+
+test(
+  'mixed Mixer paste commits once and rejects a bad later member before aborting compilation',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const report = doc.load(readFileSync(fixture, 'utf8'), 'mixer.blue', 'chain');
+    assert.ok(report.ok, JSON.stringify(report.diagnostics));
+    const [source, bus, master] = doc.mixerSnapshot().channels;
+    const { document } = doc.patch(null, {});
+    const apply = (op) => doc.applyMixer({ document, revision: doc.revision(), op });
+    apply({ type: 'addSend', channel: source.id, tap: 'pre', destination: bus.id });
+    const snapshot = doc.mixerSnapshot();
+    const original = snapshot.channels[0].pre[0];
+    const effect = { type: 'effect', effect: doc.copyEffect(master.pre[0].id) };
+    const send = { type: 'send', send: doc.copySend(original.id) };
+    const paste = {
+      type: 'pasteChainEntries',
+      channel: source.id,
+      tap: 'pre',
+      after: null,
+      entries: [effect, send, effect],
+    };
+    const revision = doc.revision();
+    const xml = doc.saveXml();
+    const pending = doc.compile();
+    for (const invalid of [
+      { ...paste, entries: [] },
+      { ...paste, after: master.pre[0].id },
+      { ...paste, entries: [effect, ['send', send.send]] },
+      { ...paste, entries: [effect, { ...send, target: original.id }] },
+      { ...paste, entries: [effect, { ...send, type: 'restore' }] },
+      { ...paste, entries: [effect, { type: 'send', send: Object.values(send.send) }] },
+      {
+        ...paste,
+        entries: [send, { type: 'effect', effect: { ...effect.effect, document: 'other' } }],
+      },
+    ])
+      assert.throws(() => apply(invalid));
+    assert.throws(() => apply({ ...paste, channel: bus.id }), /feedback/i);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), xml);
+    assert.deepEqual(doc.mixerSnapshot(), snapshot);
+    await pending;
+
+    const stale = doc.compile();
+    assert.equal(apply(paste), true);
+    await assert.rejects(stale, { name: 'AbortError' });
+    assert.equal(doc.revision(), revision + 1);
+    const chain = doc.mixerSnapshot().channels[0].pre;
+    assert.deepEqual(chain[0], original);
+    assert.deepEqual(
+      chain.map(({ kind }) => kind),
+      ['send', 'effect', 'send', 'effect'],
+    );
+    assert.equal(new Set(chain.map(({ id }) => id)).size, 4);
+    assert.equal(chain[2].send.destination, bus.id);
+    assert.notEqual(chain[2].send.parameterId, original.send.parameterId);
+    assert.notEqual(doc.copyEffect(chain[1].id).effectXml, doc.copyEffect(chain[3].id).effectXml);
+  },
+);

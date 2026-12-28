@@ -73,8 +73,9 @@ mod migration;
 mod mixer;
 pub use mixer::{
     EffectEdit, EffectSnapshot, EffectTransfer, MixerChannel, MixerChannelKind, MixerEdit,
-    MixerEntry, MixerEntryKind, MixerOutputChoice, MixerPanControl, MixerPanMode, MixerPatch,
-    MixerRoutingIssue, MixerSend, MixerSendMoveChoice, MixerSnapshot, MixerTap, SendTransfer,
+    MixerEntry, MixerEntryKind, MixerEntryTransfer, MixerOutputChoice, MixerPanControl,
+    MixerPanMode, MixerPatch, MixerRoutingIssue, MixerSend, MixerSendMoveChoice, MixerSnapshot,
+    MixerTap, SendTransfer,
 };
 mod opcode;
 pub use opcode::{

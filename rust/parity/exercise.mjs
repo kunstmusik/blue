@@ -1286,6 +1286,7 @@ function exerciseMixer(handle, edits) {
       'setSendAmount',
       'duplicateSend',
       'pasteSend',
+      'pasteChainEntries',
     ].includes(op.type),
   );
   const routingAware =
@@ -1470,6 +1471,7 @@ function exerciseMixer(handle, edits) {
   const targets = {
     first: master.pre[0].id,
     second: master.post[0].id,
+    pass: source.pre[0].id,
     send: source.pre[1].id,
     'channel:source': source.id,
     'channel:track': track?.id,
@@ -1603,6 +1605,13 @@ function exerciseMixer(handle, edits) {
         wire[field] = targets[wire[field]];
       }
     }
+    if (op.type === 'pasteChainEntries') {
+      wire.entries = op.entries.map(({ type, effect, send }) =>
+        type === 'effect'
+          ? { type, effect: JSON.parse(handle.copyEffect(targets[effect])) }
+          : { type, send: JSON.parse(handle.copySend(targets[send])) },
+      );
+    }
     if (typeof op.effect === 'string') {
       if (!copied.has(op.effect))
         copied.set(op.effect, JSON.parse(handle.copyEffect(targets[op.effect])));
@@ -1628,7 +1637,15 @@ function exerciseMixer(handle, edits) {
     const patch = { document, revision: rev, op: wire };
     if (rejected) {
       const error = expectError(() => apply(patch));
-      if (['setOutput', 'moveSend', 'moveEntryTo', 'setSendDestination'].includes(op.type)) {
+      if (
+        [
+          'setOutput',
+          'moveSend',
+          'moveEntryTo',
+          'setSendDestination',
+          'pasteChainEntries',
+        ].includes(op.type)
+      ) {
         if (!/feedback|cycle/i.test(error.message)) throw error;
       } else if (op.type === 'addSend') {
         if (error.message !== 'Master cannot route to another mixer strip') throw error;
@@ -1678,6 +1695,14 @@ function exerciseMixer(handle, edits) {
       expectedChannels.splice(slot, 0, id);
       seenIds.add(id);
       targets[bind] = id;
+    } else if (changed && op.type === 'pasteChainEntries') {
+      const fresh = liveIds.filter((id) => !remaining.includes(id));
+      if (fresh.length !== op.entries.length) throw new Error('Wrong Mixer paste size');
+      for (const id of fresh) {
+        if (!id || seenIds.has(id)) throw new Error('Reused Mixer paste identity');
+        seenIds.add(id);
+      }
+      remaining = [...remaining, ...fresh];
     } else if (bind) {
       const fresh = liveIds.filter((id) => !remaining.includes(id));
       if (!changed || Object.hasOwn(targets, bind) || fresh.length !== 1 || seenIds.has(fresh[0]))

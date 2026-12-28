@@ -163,6 +163,36 @@ impl EffectTransfer {
         project: &BlueData,
         channel: MixerChannelSlot,
     ) -> Result<Box<Effect>, EditError> {
+        self.prepare_reserved_copy(
+            document,
+            project,
+            channel,
+            &mut Self::widget_ids(project),
+            &mut project_binding_ids(project),
+        )
+    }
+
+    pub(super) fn widget_ids(project: &BlueData) -> HashSet<String> {
+        // A reload resets the revision while authored widget IDs survive.
+        let mut ids = HashSet::new();
+        for (_, channel) in project.mixer.channels() {
+            for entry in channel.chains.iter().flatten() {
+                if let Entry::Effect(owner) = entry {
+                    owner.interface.root.reserve_widget_ids(&mut ids);
+                }
+            }
+        }
+        ids
+    }
+
+    pub(super) fn prepare_reserved_copy(
+        &self,
+        document: &ProjectDocument,
+        project: &BlueData,
+        channel: MixerChannelSlot,
+        widget_ids: &mut HashSet<String>,
+        binding_ids: &mut HashSet<String>,
+    ) -> Result<Box<Effect>, EditError> {
         if self.document != document.document {
             return Err(EditError::WrongDocument);
         }
@@ -182,20 +212,11 @@ impl EffectTransfer {
         }
         let mut effect = self.effect.clone();
         let seed = format!("mixer-effect-{}", document.revision());
-        // A reload resets the revision while authored widget IDs survive.
-        let mut widget_ids = HashSet::new();
-        for (_, channel) in project.mixer.channels() {
-            for entry in channel.chains.iter().flatten() {
-                if let Entry::Effect(owner) = entry {
-                    owner.interface.root.reserve_widget_ids(&mut widget_ids);
-                }
-            }
-        }
         effect
             .interface
             .root
-            .rekey_detached_copy(&seed, &mut widget_ids)?;
-        effect.rekey_parameters(project, &seed);
+            .rekey_detached_copy(&seed, widget_ids)?;
+        effect.rekey_parameters(binding_ids, &seed);
         effect.validate_destination(project, channel)?;
         Ok(effect)
     }
@@ -317,11 +338,10 @@ impl Effect {
             .collect()
     }
 
-    fn rekey_parameters(&mut self, project: &BlueData, seed: &str) {
+    fn rekey_parameters(&mut self, used: &mut HashSet<String>, seed: &str) {
         if self.parameters.is_empty() {
             return;
         }
-        let mut used = project_binding_ids(project);
         used.extend(self.parameters.iter().map(|p| p.id.clone()));
         let mut fresh_ids = (0..).map(|i| format!("{seed}-parameter-{i}"));
         for parameter in &mut self.parameters {

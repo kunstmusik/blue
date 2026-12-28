@@ -28,6 +28,7 @@ import {
   type MidiInputPatch,
   type MidiInputSnapshot,
   type MixerEdit,
+  type MixerEntryTransfer,
   type MixerMeterProfile,
   type MixerOutputChoice,
   type MixerRoutingIssue,
@@ -686,6 +687,23 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     if (subchannel && sendEntry?.send) {
       const send: MixerSend = sendEntry.send;
       const transfer: SendTransfer = project.copySend(sendEntry.id);
+      const entries: readonly MixerEntryTransfer[] = [
+        { type: 'effect', effect },
+        { type: 'send', send: transfer },
+      ];
+      const paste = {
+        type: 'pasteChainEntries',
+        channel: channel.id,
+        tap: 'pre',
+        entries,
+      } as const;
+      edits.push(paste, { ...paste, after: null }, { ...paste, after: entry.id });
+      // @ts-expect-error The tag determines the required transfer.
+      edits.push({ ...paste, entries: [{ type: 'effect', send: transfer }] });
+      // @ts-expect-error Nested entries must be tagged objects.
+      edits.push({ ...paste, entries: [effect, transfer] });
+      // @ts-expect-error The anchor is an entry key.
+      edits.push({ ...paste, after: 0 });
       const moveChoices: MixerSendMoveChoice[] = project.mixerSendMoveChoices(sendEntry.id);
       const move = moveChoices.find(({ issue }) => issue === null);
       edits.push(

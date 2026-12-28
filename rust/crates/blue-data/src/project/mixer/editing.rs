@@ -1,4 +1,6 @@
 //! Read projections and reversible edits for the authored mixer.
+mod paste;
+
 use super::{
     DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, EffectTransfer, Entry,
     LEGACY_METER_PROFILE, LISTS, MASTER, METER_PROFILES, MixerChannelSlot, MixerSend, PAN_LAWS_DB,
@@ -18,7 +20,7 @@ use crate::project::{
         target_key,
     },
     opcode::{EFFECT_OPCODE_PREFIX, OpcodeOwner},
-    operation::{named, named_patch},
+    operation::{named, named_list, named_patch},
     properties::channel_count,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -217,6 +219,14 @@ pub struct MixerEntry {
     pub send: Option<MixerSend>,
 }
 
+/// One detached, document-scoped member of an ordered Mixer paste.
+#[derive(Retained, Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MixerEntryTransfer {
+    Effect { effect: EffectTransfer },
+    Send { send: SendTransfer },
+}
+
 #[derive(Retained, Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MixerEdit {
@@ -325,6 +335,15 @@ pub enum MixerEdit {
         after: Option<String>,
         effect: EffectTransfer,
     },
+    /// Paste in payload order after an existing row, or append without an anchor.
+    PasteChainEntries {
+        channel: String,
+        tap: MixerTap,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(deserialize_with = "named_list")]
+        entries: Vec<MixerEntryTransfer>,
+    },
     AddSend {
         channel: String,
         tap: MixerTap,
@@ -416,6 +435,7 @@ impl MixerEdit {
             Self::AddEffect { .. } => "Add Project Effect",
             Self::DuplicateEffect { .. } => "Duplicate Project Effect",
             Self::PasteEffect { .. } => "Paste Project Effect",
+            Self::PasteChainEntries { .. } => "Paste Mixer Entries",
             Self::AddSend { .. } => "Add Send",
             Self::MoveSend { .. } => "Move Send",
             Self::SetSendDestination { .. } => "Set Send Destination",
@@ -441,6 +461,7 @@ named_patch! { MixerPatch {
 #[derive(Retained, Clone, Debug)]
 pub(in crate::project) enum MixerAction {
     Edit(MixerEdit),
+    Paste(paste::PasteHistory),
     Routing(RoutingAction),
     Send(SendAction),
     RestoreEnabled(bool),
@@ -1350,6 +1371,22 @@ impl ProjectDocument {
                     Entry::Effect(effect),
                 )?
             }
+            MixerAction::Edit(MixerEdit::PasteChainEntries {
+                channel,
+                tap,
+                after,
+                entries,
+            }) => MixerAction::Paste(self.paste_chain_entries(
+                channel,
+                *tap,
+                after.as_deref(),
+                entries,
+            )?),
+            MixerAction::Paste(history) => {
+                history.swap(self)?;
+                self.identities.debug_validate(self.project().unwrap());
+                return Ok(Some(ChangeKind::Mixer));
+            }
             MixerAction::Edit(MixerEdit::PasteEffect {
                 channel,
                 tap,
@@ -1518,16 +1555,23 @@ impl ProjectDocument {
     }
 
     fn detach_mixer_entry(&mut self, key: NodeId, at: MixerEntryLocation) -> MixerAction {
-        let entry = self.mixer_chain_mut(at).remove(at.index);
-        let removed = self.identities.remove_mixer_entry(at);
-        debug_assert_eq!(removed, key);
-        let opcode_keys = self.identities.replace_effect_opcodes(key, Vec::new());
+        let (entry, opcode_keys) = self.take_mixer_entry(key, at);
         MixerAction::Restore {
             key,
             location: at,
             entry: Box::new(entry),
             opcode_keys,
         }
+    }
+
+    fn take_mixer_entry(&mut self, key: NodeId, at: MixerEntryLocation) -> (Entry, Vec<NodeId>) {
+        let entry = self.mixer_chain_mut(at).remove(at.index);
+        let removed = self.identities.remove_mixer_entry(at);
+        debug_assert_eq!(removed, key);
+        (
+            entry,
+            self.identities.replace_effect_opcodes(key, Vec::new()),
+        )
     }
 
     fn place_entry(
@@ -1577,7 +1621,10 @@ impl ProjectDocument {
     ) -> Result<MixerAction, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         super::routing_references::guard_writer_order(project, from, to)?;
-        crate::project::opcode::guard_moved_entry_opcodes(project, from, to)?;
+        crate::project::opcode::guard_entry_order_opcodes(
+            project,
+            super::EntryOrder::Move(from, to),
+        )?;
         Ok(self.relocate_mixer_entry(key, from, to))
     }
 

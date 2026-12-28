@@ -230,6 +230,7 @@ pub(super) fn exercise_mixer(
                     | "setSendAmount"
                     | "duplicateSend"
                     | "pasteSend"
+                    | "pasteChainEntries"
             )
         )
     });
@@ -349,6 +350,7 @@ pub(super) fn exercise_mixer(
     let mut targets = json!({
         "first": master["pre"][0]["id"],
         "second": master["post"][0]["id"],
+        "pass": source["pre"][0]["id"],
         "send": source["pre"][1]["id"],
         "channel:source": source["id"],
         "channel:track": track.map(|channel| &channel["id"]),
@@ -372,6 +374,18 @@ pub(super) fn exercise_mixer(
             if let Some(alias) = op[field].as_str() {
                 assert!(targets[alias].is_string(), "Unknown mixer alias: {alias}");
                 op[field] = targets[alias].clone();
+            }
+        }
+        if op["type"] == "pasteChainEntries" {
+            for member in op["entries"].as_array_mut().unwrap() {
+                if let Some(alias) = member["effect"].as_str() {
+                    member["effect"] =
+                        json!(doc.copy_effect(targets[alias].as_str().unwrap()).unwrap());
+                } else {
+                    let alias = member["send"].as_str().unwrap();
+                    member["send"] =
+                        json!(doc.copy_send(targets[alias].as_str().unwrap()).unwrap());
+                }
             }
         }
         if let Some(alias) = op["effect"].as_str() {
@@ -426,6 +440,7 @@ pub(super) fn exercise_mixer(
             Some("setSendAmount") => Some("Set Send Amount"),
             Some("duplicateSend") => Some("Duplicate Send"),
             Some("pasteSend") => Some("Paste Send"),
+            Some("pasteChainEntries") => Some("Paste Mixer Entries"),
             _ => None,
         };
         if let Some(label) = label {
@@ -462,6 +477,20 @@ pub(super) fn exercise_mixer(
                 .filter(|id| !(changed && op["type"] == "removeEntry" && op["target"] == *id))
                 .collect::<Vec<_>>();
             let mut live_entries = ids(&current);
+            if changed && op["type"] == "pasteChainEntries" {
+                let size = live_entries.len();
+                live_entries.retain(|id| {
+                    if expected_entries.contains(&id.as_str()) {
+                        return true;
+                    }
+                    assert!(seen_ids.insert(id.clone()), "Reused paste key: {op}");
+                    false
+                });
+                assert_eq!(
+                    size - live_entries.len(),
+                    op["entries"].as_array().unwrap().len()
+                );
+            }
             if send_aware {
                 expected_entries.sort_unstable();
                 live_entries.sort_unstable();
@@ -504,7 +533,7 @@ pub(super) fn exercise_mixer(
                 "duplicateEffect" => EditError::WrongMixerEntryKind,
                 "pasteEffect" => EditError::MixerEntryIndex,
                 "addSend" => EditError::MixerRouting(MixerRoutingIssue::MasterCannotRoute),
-                "moveSend" | "moveEntryTo" | "setSendDestination" => {
+                "moveSend" | "moveEntryTo" | "setSendDestination" | "pasteChainEntries" => {
                     EditError::MixerRouting(MixerRoutingIssue::Feedback)
                 }
                 "setSendAmount" if !(0.0..=1.0).contains(&op["amount"].as_f64().unwrap()) => {

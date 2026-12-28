@@ -341,21 +341,23 @@ xout kValue * {factor}</codeBody></udo></opcodeList>
     );
 }
 
-#[test]
-fn an_external_wrapper_call_blocks_renumbering_without_embedded_udos() {
+fn external_wrapper_call() -> String {
     let mut fixture = STUDY.to_owned();
     while let Some(start) = fixture.find("<opcodeList>") {
         let end = start + fixture[start..].find("</opcodeList>").unwrap() + "</opcodeList>".len();
         fixture.replace_range(start..end, "");
     }
+    fixture.replace("aTone poscil", "aL, aR blueEffect0 aIn, aIn\naTone poscil")
+}
+
+#[test]
+fn an_external_wrapper_call_blocks_renumbering_without_embedded_udos() {
     for enabled in ["true", "false"] {
-        let input = fixture
-            .replace("aTone poscil", "aL, aR blueEffect0 aIn, aIn\naTone poscil")
-            .replacen(
-                "<enabled>true</enabled>\n          <numIns>",
-                &format!("<enabled>{enabled}</enabled>\n          <numIns>"),
-                1,
-            );
+        let input = external_wrapper_call().replacen(
+            "<enabled>true</enabled>\n          <numIns>",
+            &format!("<enabled>{enabled}</enabled>\n          <numIns>"),
+            1,
+        );
         let mut doc = load(&input);
         let master = channel(&doc, "Master");
         assert_eq!(master.pre[0].enabled, enabled == "true");
@@ -373,20 +375,24 @@ fn an_external_wrapper_call_blocks_renumbering_without_embedded_udos() {
     }
 }
 
-#[test]
-fn a_writer_must_precede_its_bus_after_an_effect_or_send_move() {
+fn wet_writes_to_bus() -> String {
     let writer = r#"<effect><name>Writer</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts>
         <code>ga_bluesub_Bus_0 += ain1
 aout1 = ain1
 aout2 = ain2</code></effect>"#;
-    let fixture = with_source_send(&AUTOMATED.replace(">Bus<", ">Wet<")).replace(
+    with_source_send(&AUTOMATED.replace(">Bus<", ">Wet<")).replace(
         "</channelList>\n    <channel>",
         &format!(
             r#"<channel><name>Wet</name><outChannel>Master</outChannel>
                <effectsChain bin="pre">{writer}</effectsChain></channel></channelList>
     <channel>"#
         ),
-    );
+    )
+}
+
+#[test]
+fn a_writer_must_precede_its_bus_after_an_effect_or_send_move() {
+    let fixture = wet_writes_to_bus();
     let calls = fixture.replace("ga_bluesub_Bus_0 += ain1\naout1 = ain1", "aout1 ToBus ain1");
     let body = "aX xin\nga_bluesub_Bus_0 += aX\nxout aX";
     let exported = format!(
@@ -887,3 +893,5 @@ fn out_of_range_legacy_amount_cannot_be_relocated_or_copied_until_repaired() {
         assert_eq!(xml(&doc), before);
     }
 }
+
+mod ordered_paste;

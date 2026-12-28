@@ -216,6 +216,7 @@ impl UndoOperation {
                 | MixerEdit::MoveSend { .. }
                 | MixerEdit::DuplicateSend { .. }
                 | MixerEdit::PasteSend { .. }
+                | MixerEdit::PasteChainEntries { .. }
                 | MixerEdit::MoveEntry { .. }
                 | MixerEdit::MoveEntryTo { .. }
                 | MixerEdit::RemoveEntry { .. }

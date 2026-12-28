@@ -284,6 +284,8 @@ Ordinary Score [removal and Undo with two Pre processors](specs/host-execution/e
 
 Ordinary Score [Paste into an occupied chain](specs/desktop-workbench/evidence.md#phase-305-paste-into-occupied-score-chains) covers a saved Master feedback delay, selection between a trim and a Send, keyboard moves, Undo to clean, Redo and save/reopen on Pre and Post. A stale anchor is checked separately from intentional append. Mixed groups and library drag targets remain separate.
 
+[Typed mixed Mixer paste](specs/project-editing/evidence.md#phase-305b-ordered-mixer-entry-paste) gives native Rust, WASM and JavaScript a single reversible operation for ordered project effects and Sends. The comparison uses the TypeScript model. A group command in the renderer and live deployment are separate concerns.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

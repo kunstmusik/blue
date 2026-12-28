@@ -817,6 +817,10 @@ export interface SendTransfer {
   readonly sendXml: string;
 }
 
+export type MixerEntryTransfer =
+  | { readonly type: 'effect'; readonly effect: EffectTransfer }
+  | { readonly type: 'send'; readonly send: SendTransfer };
+
 export type EffectEdit =
   | ({ type: 'definition' } & EffectDefinition)
   | { type: 'widget'; edit: Exclude<BsbEdit, { type: 'presets' | 'recall' }> }
@@ -832,6 +836,13 @@ export type MixerEdit =
       tap: MixerTap;
       after?: string | null;
       effect: EffectTransfer;
+    }
+  | {
+      type: 'pasteChainEntries';
+      channel: string;
+      tap: MixerTap;
+      after?: string | null;
+      entries: readonly MixerEntryTransfer[];
     }
   | { type: 'setEnabled'; enabled: boolean }
   | { type: 'setMetersEnabled'; enabled: boolean }

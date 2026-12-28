@@ -102,6 +102,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305 · Selected Paste.** [Occupied Pre and Post](../desktop-workbench/evidence.md#phase-305-paste-into-occupied-score-chains) use the desktop context menu and keyboard to copy a saved Master delay and move the new processor through a trim and a Send. Reordering must preserve both independent feedback histories. The stale selection check uses a simulated player.
 
+**305b · Project operation.** [Grouped paste and replay](../project-editing/evidence.md#phase-305b-ordered-mixer-entry-paste) insert independent effect and Send copies as one action. Anchors are stable entry keys. This covers project editing, without assuming a desktop multi-selection gesture or a native audio receipt.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
