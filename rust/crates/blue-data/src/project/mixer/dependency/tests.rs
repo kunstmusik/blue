@@ -94,6 +94,27 @@ fn insert_middle(
     )
 }
 
+#[test]
+fn only_the_pasted_effect_can_claim_the_adjacent_publication() {
+    for before in [false, true] {
+        let mut doc = study();
+        let previous = doc.publication();
+        let revision = doc.revision();
+        let other = doc.mixer_snapshot().channels[0].post[0].id.clone();
+        let (_, owner, undo) = insert_middle(&mut doc, before);
+        assert!(doc.pasted_mixer_effect(&previous, revision, &owner));
+        assert!(!doc.pasted_mixer_effect(&previous, revision, &other));
+        assert!(!doc.pasted_mixer_effect(&previous, revision - 1, &owner));
+        assert!(!doc.pasted_mixer_effect(&study().publication(), revision, &owner));
+        let redo = doc.replay(&undo).unwrap().inverse;
+        let undone = doc.publication();
+        let prior = doc.revision();
+        doc.replay(&redo).unwrap();
+        assert!(!doc.pasted_mixer_effect(&undone, prior, &owner));
+        assert!(!doc.pasted_mixer_effect(&previous, revision, &owner));
+    }
+}
+
 fn movement(doc: &mut ProjectDocument, index: usize) -> UndoRecord {
     let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
     edit(

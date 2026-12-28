@@ -1533,6 +1533,13 @@ serve new processors across the Mixer. A bypassed or fading processor can
 still hold a position, and the engine also limits cumulative compilation. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
+On an ordinary Score pass that starts with empty stereo chains, you can
+also paste one compatible gain with continuous linear automation into
+**Master → Post** or **Source → Pre** while the original routing is unchanged.
+The gain follows the current playback time. Undo removes it and Redo of
+the latest eligible paste follows the curve at the later time. Its knob stays
+locked to automation. If Blue defers an edit, play again to hear it.
+
 On a supported stereo Score, start with an empty chain or with compatible
 stereo effects already in place. Add a two-channel trim before or after a Send. Moving it ahead
 of the Send changes what the Send hears. Duplicate the trim and move the

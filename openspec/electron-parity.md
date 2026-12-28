@@ -346,6 +346,8 @@ Phase 307d verifies [native automation recovery](specs/host-execution/evidence.m
 
 Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence.md#phase-307e-stage-an-automated-gain-on-the-running-score) covers the first block of Master Post insertion, Undo, Redo and a new opposing curve on one ordinary Score pass. Scripted tests cover unconfirmed replies and cleanup. Desktop commands, lane editing and shared playback remain separate.
 
+[Desktop automated gain paste](specs/desktop-workbench/evidence.md#phase-307f-deliver-an-automated-gain-from-the-desktop) covers the existing Master Post command, history shortcuts and settled stereo output at elapsed Score time. A seeded clipboard and synthetic gate receipts leave direct pointer, broader chain, clock and hardware coverage open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

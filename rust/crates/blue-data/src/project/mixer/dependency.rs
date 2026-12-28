@@ -146,6 +146,23 @@ fn observed(doc: &ProjectDocument, state: &Publication, revision: u32) -> Option
         .then_some(*intent)
 }
 
+impl ProjectDocument {
+    /// Prove an adjacent single-effect paste, without granting playback
+    /// authority. History replay and detached route images are not new pastes.
+    pub fn pasted_mixer_effect(&self, previous: &Publication, revision: u32, owner: &str) -> bool {
+        let Some(PlacementIntent::Paste(at)) = observed(self, previous, revision) else {
+            return false;
+        };
+        !self.routing_projection
+            && effect(self, at).is_some()
+            && self
+                .identities
+                .mixer_entry_keys(at.channel, at.tap)
+                .get(at.index)
+                .is_some_and(|&key| self.mixer_entry_id(key) == owner)
+    }
+}
+
 #[derive(Debug)]
 enum Waiting {
     Move,

@@ -2,11 +2,17 @@
 //! publish a snapshot. Keep only the consecutive gestures we can prove.
 use super::*;
 use blue_data::project::{
-    LiveMixerRoutingOwners, PendingMixerDependency, Publication, SupersededMixerRelease,
+    EnginePlan, HistoryState, LiveMixerRoutingOwners, PendingMixerDependency, Publication,
+    SupersededMixerRelease,
 };
 
 pub(in crate::engine::live) struct Dependencies {
     last: Publication,
+    last_history: HistoryState,
+    last_revision: u32,
+    // A replay supplies no placement intent. Only the exact history edge
+    // first observed as a paste on this pass may introduce its writer again.
+    gain_paste: Option<(HistoryState, HistoryState)>,
     topology_revision: u32,
     deliveries: [std::sync::Weak<AtomicU32>; 3],
     independent: Option<Arc<Handoff>>,
@@ -20,10 +26,13 @@ impl Drop for Dependencies {
 }
 
 impl Dependencies {
-    pub(in crate::engine::live) fn new(last: Publication, topology_revision: u32) -> Self {
+    pub(in crate::engine::live) fn new(plan: &EnginePlan) -> Self {
         Self {
-            last,
-            topology_revision,
+            last: plan.source_publication(),
+            last_history: plan.source_state().clone(),
+            last_revision: plan.revision,
+            gain_paste: None,
+            topology_revision: plan.revision,
             blocked: None,
             independent: None,
             deliveries: Default::default(),
@@ -67,6 +76,24 @@ impl Dependencies {
         self.blocked = None;
         self.independent = None;
         self.last = doc.publication();
+        self.last_history = doc.history_state();
+        self.last_revision = doc.revision();
+    }
+
+    pub(super) fn permits_gain_paste(&self, doc: &ProjectDocument, owner: &str) -> bool {
+        self.last_revision.checked_add(1) == Some(doc.revision())
+            && (doc.pasted_mixer_effect(&self.last, self.last_revision, owner)
+                || self.gain_paste.as_ref().is_some_and(|(empty, pasted)| {
+                    self.last_history == *empty && doc.history_state() == *pasted
+                }))
+    }
+
+    pub(super) fn has_gain_paste(&self) -> bool {
+        self.gain_paste.is_some()
+    }
+
+    pub(super) fn remember_gain_paste(&mut self, doc: &ProjectDocument) {
+        self.gain_paste = Some((self.last_history.clone(), doc.history_state()));
     }
 }
 

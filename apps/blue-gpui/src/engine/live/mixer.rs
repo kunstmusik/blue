@@ -44,6 +44,10 @@ pub(super) struct Routes {
 pub(super) type Rack = Result<LiveMixerCandidate, (String, Vec<(String, bool)>)>;
 
 impl Routes {
+    fn automated_gain(&self) -> Option<&blue_data::project::LiveMixerGainAutomation> {
+        self.return_decision.as_ref()?.inserted_gain_automation()
+    }
+
     pub(super) fn placed_inserts(&self) -> bool {
         self.transfer.is_some() || !self.cold.is_empty()
     }
@@ -176,6 +180,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         && a.cold == b.cold
         && a.private_gain == b.private_gain
         && a.manual_gain_values == b.manual_gain_values
+        && a.automated_gain() == b.automated_gain()
         && a.parked == b.parked
         && a.return_decision
             .as_ref()
@@ -584,13 +589,16 @@ impl ParallelOrigin {
 }
 
 pub(super) struct RoutingUpdate {
+    // A receipt-matching restoration can clear a refusal but can never
+    // install a writer that disappeared while this update was queued.
+    gain_paste: bool,
     gain_preview: Option<super::Drag<super::PreviewControl>>,
     dependency: Option<dependency::Stage>,
     // Freeze the refusal in force at this barrier. A later invalid toggle
     // cannot release an earlier edit still awaiting delivery.
     declined_bypasses: DeclinedBypasses,
     cold_refusal: Option<u32>,
-    decision: Option<Box<LiveMixerRoutingCandidate>>,
+    decision: Option<Arc<LiveMixerRoutingCandidate>>,
     confirmed_levels: Vec<super::EngineManualValue>,
     pub(super) block_open: bool,
     layout: Arc<LiveMixerRoutingStartup>,
@@ -664,6 +672,44 @@ impl super::Desired {
                 .gate_owners
                 .as_ref()
                 .is_some_and(|o| o.supports_cold_placements())
+    }
+
+    pub(super) fn gain_image_unchanged(&self, proof: &LiveMixerRoutingCandidate) -> bool {
+        self.shared_routes.is_none()
+            && (self
+                .gate_owners
+                .as_ref()
+                .is_some_and(|owners| owners.matches_cold_inserts(proof))
+                || self
+                    .pending_gain
+                    .upgrade()
+                    .is_some_and(|queued| proof.witnesses_queued_gain(&queued)))
+    }
+
+    // The gate witness has already proved the startup topology excluding
+    // compiled strip levels and gates. Resolving a clone must also leave the
+    // actual Solo and Mute switches unchanged, even under another Solo.
+    fn matches_gain_receipt(&self, proof: &LiveMixerRoutingCandidate) -> bool {
+        self.gate_owners.as_ref().is_some_and(|owners| {
+            proof.proves_inserted_gain_gate()
+                && owners.matches_cold_inserts(proof)
+                && proof
+                    .clone()
+                    .resolve_dynamic(owners, 256, 1024)
+                    .is_ok_and(|next| owners.same_switches(&next))
+        })
+    }
+
+    fn confirm_inserts(&mut self, revision: u32) {
+        self.bypasses_confirmed_at = self.bypasses_confirmed_at.max(revision);
+        if !self.declined_bypasses.is_empty() {
+            Arc::make_mut(&mut self.declined_bypasses).retain(|_, (at, _)| *at >= revision);
+        }
+        self.blocked_warm_switch = false;
+        if self.blocked_cold_inserts.is_some_and(|at| revision > at) {
+            self.blocked_cold_inserts = None;
+        }
+        self.cold_delivery_refusal = None;
     }
 
     fn unresolved_inserts(&self, doc: &ProjectDocument) -> bool {
@@ -835,12 +881,10 @@ impl super::Desired {
     ) -> Result<(), String> {
         // A later amount edit must use the result of the removal. Keep
         // both it and its immediate predecessor in audible order.
-        let protected = |proposal: &Option<Box<LiveMixerRoutingCandidate>>| {
-            proposal
-                .as_ref()
-                .is_some_and(|c| c.master_fallback() || c.protected_route_edit())
+        let protected = |proposal: Option<&LiveMixerRoutingCandidate>| {
+            proposal.is_some_and(|c| c.master_fallback() || c.protected_route_edit())
         };
-        let barrier = barrier || protected(&decision);
+        let barrier = barrier || protected(decision.as_deref());
         // An unconfirmed mute must never be superseded by a later insert
         // or overtaken by a gain increase. Bound the retained snapshots.
         let replace = !barrier
@@ -856,11 +900,11 @@ impl super::Desired {
         // change an owner lifetime or reorder a level across a control.
         if !layout.is_dynamic() && !replace && routes >= 4 {
             let count = self.pending.len();
-            let ordinary = |i| matches!(self.pending.get(i), Some(Pending::Routing(r)) if !protected(&r.decision));
+            let ordinary = |i| matches!(self.pending.get(i), Some(Pending::Routing(r)) if !protected(r.decision.as_deref()));
             let superseded = (0..count).find(|&i| {
                 ordinary(i)
                     && if i + 1 == count {
-                        !protected(&decision)
+                        !protected(decision.as_deref())
                     } else {
                         ordinary(i + 1)
                     }
@@ -933,11 +977,12 @@ impl super::Desired {
             self.pending_inserts = Arc::downgrade(&fence);
         }
         let update = Pending::Routing(RoutingUpdate {
+            gain_paste: false,
             gain_preview: None,
             dependency: None,
             declined_bypasses: self.declined_bypasses.clone(),
             cold_refusal: self.blocked_cold_inserts,
-            decision,
+            decision: decision.map(Arc::from),
             confirmed_levels: Vec::new(),
             block_open: false,
             layout,
@@ -1139,24 +1184,122 @@ impl Live {
         Some((state, project_routes(doc, candidate, true)))
     }
 
+    pub(super) fn gain_witness(
+        &self,
+        layout: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+    ) -> Option<LiveMixerRoutingCandidate> {
+        if self.live_input
+            || self.catching_up
+            || self.held_layout
+            || !self.dependencies.has_gain_paste()
+        {
+            return None;
+        }
+        self.queue
+            .compiled(doc.live_mixer_gates_with_inserted_gain(layout, &self.plan))
+            .ok()
+            .filter(|proof| proof.proves_inserted_gain_gate())
+    }
+
+    // Never let strict_routes (used for arbitrary control and structural
+    // updates) stage a new Score writer. Capture this exact proposal for the
+    // worker. Rebuilding from the document would lose its clock and binding.
+    fn automated_gain_routes(
+        &self,
+        layout: &LiveMixerRoutingStartup,
+        doc: &ProjectDocument,
+        original: LiveEdit,
+    ) -> Option<Routes> {
+        if self.live_input
+            || self.catching_up
+            || self.held_layout
+            || !layout.is_dynamic()
+            || !matches!(
+                original,
+                LiveEdit::MixerEffects | LiveEdit::MixerStructure | LiveEdit::Bypass
+            )
+        {
+            return None;
+        }
+        let proposal = self
+            .queue
+            .compiled(doc.live_mixer_routing_with_inserted_gain(layout, &self.plan))
+            .ok();
+        let paste = original != LiveEdit::Bypass
+            && proposal
+                .as_ref()
+                .and_then(|c| c.inserted_gain_automation())
+                .is_some_and(|lane| self.dependencies.permits_gain_paste(doc, &lane.owner));
+        // A mute or independently compiled fader can rule out the startup
+        // graph. An identity witness can still confirm the installed image.
+        let candidate = if paste {
+            proposal?
+        } else {
+            let proof = self.gain_witness(layout, doc)?;
+            let state = self.queue.desired().ok()?;
+            // A mute or fader can have its own history entry between
+            // paste and Undo. Match the exact queued image here. Only
+            // worker confirmation can prove it is actually installed.
+            if !state.gain_image_unchanged(&proof) {
+                return None;
+            }
+            // Keep the full, settled restoration when it qualifies. Pending
+            // owners and independently written controls are receipt-only.
+            proposal
+                .filter(|_| state.pending_inserts.upgrade().is_none())
+                .unwrap_or(proof)
+        };
+        {
+            let state = self.queue.desired().ok()?;
+            if state.shared_routes.is_some()
+                || state.dynamic_lanes.has_writers()
+                || state.dynamic_lanes.deferred_topology.is_some()
+                || state.dynamic_lanes.deferred_manual.is_some()
+                || !state.gate_owners.as_ref()?.supports_cold_placements()
+            {
+                return None;
+            }
+        }
+        Some(project_routes(doc, candidate, true))
+    }
+
     pub(super) fn commit_mixer(
         &mut self,
         doc: &ProjectDocument,
-        kind: LiveEdit,
+        original: LiveEdit,
         parallel: Option<(EngineLiveState, Routes)>,
         correction: bool,
     ) -> Result<(), String> {
-        let kind = if correction {
-            LiveEdit::MixerEffects
-        } else {
-            kind
+        let kind = match original {
+            _ if correction => LiveEdit::MixerEffects,
+            LiveEdit::MixerStructure => LiveEdit::MixerRouting,
+            kind => kind,
         };
         if doc.document_id() != self.plan.document || self.revision >= doc.revision() {
             return Err("Stale live mixer edit.".into());
         }
         let routing = self.queue.routing();
         self.queue.check()?;
-        let (next, parallel_routes) = if let Some((state, candidate)) = parallel {
+        let routes = routing
+            .as_deref()
+            .filter(|_| !self.held_layout && parallel.is_none())
+            .and_then(|layout| {
+                self.strict_routes(layout, doc).or_else(|| {
+                    if correction {
+                        return None;
+                    }
+                    self.automated_gain_routes(layout, doc, original)
+                })
+            });
+        let automated = routes
+            .as_ref()
+            .is_some_and(|r| r.automated_gain().is_some());
+        let confirmation = routes
+            .as_ref()
+            .and_then(|r| r.return_decision.as_deref())
+            .is_some_and(|proof| proof.proves_inserted_gain_gate());
+        let (next, routes) = if let Some((state, candidate)) = parallel {
             (Ok(state), Some(candidate))
         } else {
             let next = match (kind, &routing) {
@@ -1172,23 +1315,37 @@ impl Live {
                 (LiveEdit::MixerEffects, None) => self.plan.running_state(doc),
                 _ => return Err("This change requires a different mixer layout.".into()),
             };
-            (next, None)
+            (next, routes)
         };
         let next = self.queue.projection(next);
+        // Only this paste can claim the non-Master switch for publication.
+        // Keep installed_controls for comparing subsequent independent edits:
+        // a fader change or mute need not requalify the original paste graph.
+        let projected = if automated {
+            let layout = routing.as_ref().ok_or("Missing Score routing.")?;
+            Some(
+                self.queue
+                    .projection(layout.state_with_inserted_gain(&self.plan, doc))
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
         self.queue.check()?;
         // A switch of a channel the pass has no strip for only waits.
-        let waits = next
-            .as_ref()
-            .ok()
-            .and_then(|next| self.queue.projection(self.state.update_to(next)).ok())
-            .is_some_and(|change| change.deferred.is_some());
+        // A confirmation is a read barrier. The exact receipt (including
+        // the non-Master enable switch) is checked on the worker. The
+        // compiled controls alone cannot describe that private switch.
+        let waits = !confirmation
+            && projected
+                .as_ref()
+                .or(next.as_ref().ok())
+                .and_then(|next| self.queue.projection(self.state.update_to(next)).ok())
+                .is_some_and(|change| change.deferred.is_some());
+        if (automated || confirmation) && (next.is_err() || waits) {
+            return Err("This automated gain needs a different Mixer compilation.".into());
+        }
         let snapshot = Box::new(doc.clone());
-        let routes = parallel_routes.or_else(|| {
-            routing
-                .as_deref()
-                .filter(|_| !self.held_layout)
-                .and_then(|layout| self.strict_routes(layout, doc))
-        });
         // When a pending effect cannot compile, a manual Send may still be
         // silenced on the confirmed graph. Resolve again at delivery so a
         // queued edit cannot close a replacement owner.
@@ -1237,6 +1394,19 @@ impl Live {
         if correction && release.is_none() {
             return Err("The corrected Mixer placement could not be confirmed.".into());
         }
+        // This proof is never a rack decision. A pending insert can fail
+        // before its queued switch reaches the worker.
+        let switch_proof = routing
+            .as_ref()
+            .filter(|_| {
+                gate && !close_only && !self.live_input && self.dependencies.has_gain_paste()
+            })
+            .and_then(|layout| {
+                self.queue
+                    .compiled(doc.live_mixer_gates_with_inserted_gain(layout, &self.plan))
+                    .ok()
+            })
+            .filter(|proposal| proposal.gates_only() && proposal.proves_inserted_gain_gate());
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
@@ -1246,12 +1416,14 @@ impl Live {
             let decision = if close_only {
                 closure
             } else if gate && layout.is_dynamic() {
-                // The worker applies only the switches to the last accepted
-                // graph, even if other edits are waiting for playback.
-                Some(Box::new(
-                    doc.live_mixer_routing_gates(&layout)
-                        .map_err(|err| err.to_string())?,
-                ))
+                // An exact insert image may prove a switch safe to reopen,
+                // but only against the actual receipt at delivery. This is
+                // always a gate-only request, never a retry of the paste.
+                let switches = match switch_proof {
+                    Some(proof) if desired.shared_routes.is_none() => Ok(proof),
+                    _ => doc.live_mixer_routing_gates(&layout),
+                };
+                Some(Box::new(switches.map_err(|err| err.to_string())?))
             } else {
                 return_decision(&routes)
             };
@@ -1265,8 +1437,18 @@ impl Live {
                 )?;
             } else {
                 desired.queue_route(layout, snapshot, gate, barrier, decision)?;
+                if original != LiveEdit::Bypass
+                    && let Some(lane) = routes.as_ref().and_then(Routes::automated_gain)
+                    && self.dependencies.permits_gain_paste(doc, &lane.owner)
+                    && let Some(Pending::Routing(update)) = desired.pending.back_mut()
+                    && let Some(proposal) = &update.decision
+                {
+                    update.gain_paste = true;
+                    desired.pending_gain = Arc::downgrade(proposal);
+                    self.dependencies.remember_gain_paste(doc);
+                }
             }
-            if !close_only {
+            if !close_only && !confirmation {
                 desired.routed_queued = routes.or(desired.routed_queued.take());
             }
         } else {
@@ -1603,11 +1785,12 @@ impl Queue {
                     continue;
                 };
                 let update = RoutingUpdate {
+                    gain_paste: false,
                     gain_preview: None,
                     dependency: None,
                     declined_bypasses: state.declined_bypasses.clone(),
                     cold_refusal: state.blocked_cold_inserts,
-                    decision: Some(Box::new(switch)),
+                    decision: Some(Arc::new(switch)),
                     confirmed_levels: Vec::new(),
                     block_open: false,
                     layout: route.clone(),
@@ -1849,6 +2032,7 @@ impl Queue {
     ) -> Result<(), DeliveryError> {
         self.delivery_check()?;
         let RoutingUpdate {
+            gain_paste,
             dependency,
             declined_bypasses,
             cold_refusal,
@@ -1887,10 +2071,68 @@ impl Queue {
         let mut deferred_definition = false;
         // The final startup image may combine controls and gates. If
         // attenuation failed, keep only closures on the confirmed buses.
+        // Keep the immutable paste available to later receipt checks
+        // until the actual owner has been installed or refused.
+        let _pending_gain = gain_paste.then(|| decision.clone());
         let mut candidate = match decision {
-            Some(proposal) => Ok(*proposal),
+            Some(proposal) => Ok(Arc::unwrap_or_clone(proposal)),
             None => self.compiled(document.live_mixer_routing_update(&layout)),
         };
+        // A non-switch witness is a read barrier only. Compare the original
+        // binding, full insert image and even masked switches against the
+        // actual receipt in queue order. Never publish its placeholder graph.
+        if !gate
+            && let Ok(proof) = &candidate
+            && proof.proves_inserted_gain_gate()
+        {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.epoch != epoch
+                || !matches!(state.mixer, Mailbox::Active(_))
+                || !state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &layout))
+                || desired.load(Ordering::Acquire) != revision
+            {
+                return Ok(());
+            }
+            let exact =
+                !shared && state.pending_switch.is_none() && state.matches_gain_receipt(proof);
+            if exact {
+                state.confirm_inserts(revision);
+            }
+            drop(state);
+            let outcome = if exact {
+                Ok(None)
+            } else {
+                Err(DeliveryError::Rejected(
+                    "The automated gain was not confirmed by the running Score.".into(),
+                ))
+            };
+            return self.report_mixer(revision, outcome, log, None, false);
+        }
+        if let Ok(proof) = &candidate
+            && proof.proves_inserted_gain_gate()
+            && {
+                let state = self.desired().map_err(delivery_failure)?;
+                // A full confirmed restoration in front of this gate also
+                // supersedes the earlier refusals captured on enqueue.
+                let blocked = |at| revision > at && at >= state.bypasses_confirmed_at;
+                shared
+                    || [cold_refusal, state.cold_delivery_refusal]
+                        .into_iter()
+                        .flatten()
+                        .any(blocked)
+                    || declined_bypasses.values().any(|&(at, _)| blocked(at))
+                    || !owners
+                        .as_ref()
+                        .is_some_and(|old| old.matches_cold_inserts(proof))
+            }
+        {
+            // Keep a safety closure, but never borrow an unconfirmed owner
+            // for a reopening, including after a queued refusal.
+            candidate = self.compiled(document.live_mixer_routing_gates(&layout));
+        }
         if let Ok(proposal) = &mut candidate {
             proposal.confirm_compiled_faders(&document, &confirmed_levels);
         }
@@ -1995,6 +2237,12 @@ impl Queue {
             }
         }
         let gates_only = candidate.as_ref().is_ok_and(|c| c.gates_only());
+        let automated = candidate
+            .as_ref()
+            .is_ok_and(|c| c.inserted_gain_automation().is_some())
+            || owners
+                .as_ref()
+                .is_some_and(|o| o.inserted_gain_automation().is_some());
         let manual_gain_change = !gates_only
             && owners
                 .as_ref()
@@ -2059,6 +2307,23 @@ impl Queue {
                         state.return_transferred,
                     )
                 };
+                if automated
+                    && !gates_only
+                    && (resolved.is_none()
+                        || shared
+                        || candidate.inserted_gain_automation().is_some()
+                            && !gain_paste
+                            && !self
+                                .desired()
+                                .map_err(delivery_failure)?
+                                .gate_owners
+                                .as_ref()
+                                .is_some_and(|old| old.matches_cold_inserts(&candidate)))
+                {
+                    return Err(DeliveryError::Rejected(
+                        "The automated gain no longer matches the running Score.".into(),
+                    ));
+                }
                 if dependency.as_ref().is_some_and(|s| s.shifted.is_some())
                     && (gates_only || deferred_inserts || deferred_definition || resolved.is_none())
                 {
@@ -2354,16 +2619,7 @@ impl Queue {
                 if desired.load(Ordering::Acquire) == revision {
                     state.pending_switch = None;
                     if !gates_only && !deferred_definition {
-                        state.bypasses_confirmed_at = state.bypasses_confirmed_at.max(revision);
-                        if !state.declined_bypasses.is_empty() {
-                            Arc::make_mut(&mut state.declined_bypasses)
-                                .retain(|_, (at, _)| *at >= revision);
-                        }
-                        state.blocked_warm_switch = false;
-                        if state.blocked_cold_inserts.is_some_and(|at| revision > at) {
-                            state.blocked_cold_inserts = None;
-                        }
-                        state.cold_delivery_refusal = None;
+                        state.confirm_inserts(revision);
                     }
                 }
             }

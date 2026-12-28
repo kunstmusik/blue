@@ -1,5 +1,6 @@
 //! Insert a gain during ordinary Score playback, then control its private
 //! writer through the actual detached BSB interface and project history.
+mod automation;
 mod placement;
 
 use super::super::{Modifiers, MouseButton, STUDY as INSERTS, windows};

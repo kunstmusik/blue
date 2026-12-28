@@ -427,6 +427,7 @@ impl Strips {
 enum ControlPolicy {
     Strict,
     Installed,
+    InsertedGain,
     RetainAutomation,
     RetainSharedAutomation,
 }
@@ -530,6 +531,17 @@ impl LiveMixerRoutingStartup {
             .map(|(state, _)| state)
     }
 
+    /// Project controls alongside the exact inserted-gain route. The caller
+    /// must still prove paste intent and await the matching worker receipt.
+    pub fn state_with_inserted_gain(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        self.controls(plan, doc, ControlPolicy::InsertedGain)
+            .map(|(state, _)| state)
+    }
+
     /// Only use with route publication that verifies all required automation
     /// against the preceding receipt before installing the graph.
     pub fn state_with_automation(
@@ -558,9 +570,15 @@ impl LiveMixerRoutingStartup {
         doc: &ProjectDocument,
         policy: ControlPolicy,
     ) -> Result<(EngineLiveState, Option<LiveMixerRoutingCandidate>), LiveControlError> {
-        let strict = policy == ControlPolicy::Strict;
+        let strict = matches!(policy, ControlPolicy::Strict | ControlPolicy::InsertedGain);
         let retain = match policy {
             ControlPolicy::Strict | ControlPolicy::Installed => false,
+            ControlPolicy::InsertedGain => {
+                if self.dynamic.is_none() || self.shared || !plan.is_score_writer() {
+                    return Err(LiveControlError::Unsupported);
+                }
+                false
+            }
             ControlPolicy::RetainAutomation | ControlPolicy::RetainSharedAutomation => {
                 let shared = policy == ControlPolicy::RetainSharedAutomation;
                 if self.dynamic.is_none()
@@ -592,7 +610,11 @@ impl LiveMixerRoutingStartup {
             // This pass owns a separate receipt-driven allocation. Staging
             // the fixed projection here could park freshly created edges or
             // reject every control on a project without initial Subchannels.
-            let candidate = profile.candidate(self, doc, project);
+            let candidate = if policy == ControlPolicy::InsertedGain {
+                doc.live_mixer_routing_with_inserted_gain(self, plan)
+            } else {
+                profile.candidate(self, doc, project)
+            };
             if strict && candidate.is_err() {
                 return Err(LiveControlError::BindingChanged);
             }

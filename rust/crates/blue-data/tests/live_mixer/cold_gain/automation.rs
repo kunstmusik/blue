@@ -68,11 +68,19 @@ fn pasted_curve_matches_a_fresh_score_writer_through_the_cut_tempo_step_and_repl
         doc.live_mixer_routing_with_automation(&cold, &plan)
             .is_err()
     );
+    let projected = cold.state_with_inserted_gain(&plan, &doc).unwrap();
+    assert!(
+        projected
+            .manual_gain_preview(&lane.owner, id, 0.5)
+            .is_none()
+    );
+    assert!(projected.manual_preview(&lane.owner, id, 0.5).is_err());
     let controls = cold.installed_controls(&plan, &doc).unwrap();
     assert!(controls.manual_gain_preview(&lane.owner, id, 0.5).is_none());
     assert!(controls.manual_preview(&lane.owner, id, 0.5).is_err());
 
     let redo = doc.replay(&insert.inverse).unwrap();
+    assert!(cold.state_with_inserted_gain(&plan, &doc).is_err());
     assert!(cold.project_inserted_gain_automation(&plan, &doc).is_none());
     let undo = doc.replay(&redo.inverse).unwrap();
     let restored = cold.project_inserted_gain_automation(&plan, &doc).unwrap();
@@ -409,6 +417,59 @@ fn safety_mute_preserves_the_writer_and_a_partial_proposal_cannot_reopen_it() {
     let reopened = exact.resolve_dynamic(&muted, 16, 16).unwrap();
     assert_eq!(reopened.inserted_gain_automation(), Some(lane));
     assert_eq!(exact.graph().strips[0].gate, 1.);
+}
+
+#[test]
+fn exact_gate_witness_reopens_a_muted_startup_after_a_fader_change_without_installing() {
+    let (mut doc, _) = empty(&study());
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let muted = |value| MixerEdit::SetChannelGates {
+        target: source.clone(),
+        muted: Some(value),
+        solo: None,
+    };
+    edit(&mut doc, muted(true));
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let empty = cold.dynamic_owners().unwrap();
+    let gain = automated(&doc, &manual_gain_study());
+    paste(&mut doc, gain);
+    let mut install = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let active = install.resolve_dynamic(&empty, 16, 16).unwrap();
+    assert_eq!(install.graph().strips[0].gate, 0.);
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.clone(),
+            level: -3.,
+        },
+    );
+    edit(&mut doc, muted(false));
+    assert!(
+        doc.live_mixer_routing_with_inserted_gain(&cold, &plan)
+            .is_err()
+    );
+    let mut gates = doc
+        .live_mixer_gates_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert!(gates.proves_inserted_gain_gate());
+    assert!(gates.witnesses_queued_gain(&install));
+    assert!(!gates.witnesses_queued_gain(&gates));
+    assert!(!install.witnesses_queued_gain(&install));
+    assert!(gates.inserted_gain_automation().is_none());
+    assert!(gates.clone().resolve_dynamic(&empty, 16, 16).is_err());
+    let next = gates.resolve_dynamic(&active, 16, 16).unwrap();
+    assert_eq!(gates.graph().strips[0].gate, 1.);
+    assert_eq!(
+        gates.graph().strips[0].level_db,
+        install.graph().strips[0].level_db
+    );
+    assert_eq!(
+        next.inserted_gain_automation(),
+        active.inserted_gain_automation()
+    );
 }
 
 #[test]

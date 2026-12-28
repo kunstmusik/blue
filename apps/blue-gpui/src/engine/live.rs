@@ -226,6 +226,9 @@ struct Desired {
     compiled_subchannels: BTreeMap<String, Weak<std::sync::atomic::AtomicU32>>,
     // The last ordered barrier that may replace the confirmed inserts.
     pending_inserts: std::sync::Weak<std::sync::atomic::AtomicU32>,
+    // Retain no proposal after delivery. A deferred edit may discard
+    // routed_queued while this exact paste is still in flight.
+    pending_gain: std::sync::Weak<blue_data::project::LiveMixerRoutingCandidate>,
     /// Only a successful native adoption supersedes an active override.
     dynamic_adoption: Option<u64>,
     /// A deferred edit may refer to another tap even when the parameter
@@ -514,7 +517,7 @@ impl Live {
             held_layout: false,
             layout_ready: false,
             handover_graph: None,
-            dependencies: mixer::Dependencies::new(plan.source_publication(), plan.revision),
+            dependencies: mixer::Dependencies::new(&plan),
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -540,7 +543,7 @@ impl Live {
             held_layout: false,
             layout_ready: false,
             handover_graph: None,
-            dependencies: mixer::Dependencies::new(plan.source_publication(), plan.revision),
+            dependencies: mixer::Dependencies::new(&plan),
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -962,7 +965,7 @@ impl Live {
             && matches!(kind, LiveEdit::Compiled | LiveEdit::MixerEffects)
             && self.dependencies.is_waiting_correction(doc);
         if mixer_only || correction {
-            return self.commit_mixer(doc, kind, parallel, correction);
+            return self.commit_mixer(doc, original, parallel, correction);
         }
         // Unsupported routing engines use the ordinary compiled amount channel.
         let kind = if kind == LiveEdit::MixerSendAmount {
@@ -1075,7 +1078,22 @@ impl Live {
                     let topology_refused = self.queue.desired()?.dynamic_lanes.deferred_topology.is_some();
                     topology_refused && self.state.unprojected_dynamic_manual_to(doc)
                 });
-        let republish = structural || dynamic_level && routes.is_some();
+        // A compiled-only change (e.g. extra render time) cannot use the
+        // ordinary rack projection for a pasted Score writer. An unchanged
+        // image needs no route write or new insert refusal. This test can
+        // neither confirm a pending paste nor clear a prior refusal.
+        let unchanged_gain = kind == LiveEdit::Compiled
+            && routes.is_none()
+            && !self.state.mixer_switches_changed(&next)
+            && routing
+                .as_ref()
+                .and_then(|layout| self.gain_witness(layout, doc))
+                .is_some_and(|proof| {
+                    self.queue
+                        .desired()
+                        .is_ok_and(|state| state.gain_image_unchanged(&proof))
+                });
+        let republish = structural && !unchanged_gain || dynamic_level && routes.is_some();
         let switches_changed =
             dynamic && structural && routes.is_none() && self.state.mixer_switches_changed(&next);
         let rack = mixer::queued_rack(&self.queue, doc, routes.as_ref());

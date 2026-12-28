@@ -478,6 +478,42 @@ impl ProjectDocument {
             .ok_or_else(|| error("An inserted gain requires dynamic Score routing."))?;
         profile.project(startup, self, self.compilable()?, &[], &[], Some(plan))
     }
+
+    /// Carry an exact identity witness for a previously installed gain on
+    /// a switch-only proposal. This cannot install or retire any processor.
+    pub fn live_mixer_gates_with_inserted_gain(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        let mismatch = || error("The installed automated gain no longer matches the Score.");
+        let mut gates = self.live_mixer_routing_gates(startup)?;
+        let profile = startup.dynamic.as_ref().ok_or_else(mismatch)?;
+        let project = self.compilable()?;
+        let (image, entry) = startup
+            .inserted_gain(plan, self, project)
+            .ok_or_else(mismatch)?;
+        let mixer = &project.mixer;
+        if startup.assignment_layout_changed(self) || mixer.panning != profile.panning {
+            return Err(mismatch());
+        }
+        profile.check_inputs(&startup.strips, mixer, &Keys::new(self, mixer))?;
+        // Faders have independent compiled writers. Use the current gates
+        // only as inputs to with_gates, never to publish a changed route.
+        let mut graph = project_graph(mixer, true, true, &[entry], &[], None)?;
+        for (strip, prior) in graph.strips.iter_mut().zip(&profile.graph.strips) {
+            strip.gate = prior.gate;
+            strip.level_db = prior.level_db;
+        }
+        for (send, prior) in graph.sends.iter_mut().zip(&profile.graph.sends) {
+            send.gate = prior.gate;
+        }
+        if graph != profile.graph {
+            return Err(mismatch());
+        }
+        gates.dynamic.as_mut().ok_or_else(mismatch)?.cold = Some(image);
+        Ok(gates)
+    }
 }
 
 impl LiveMixerRoutingStartup {
@@ -649,6 +685,26 @@ impl LiveMixerRoutingOwners {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// Check the proposed witness against the actual receipt before reopening.
+    pub fn proves_inserted_gain_gate(&self) -> bool {
+        self.gates_only()
+            && self
+                .dynamic
+                .as_ref()
+                .and_then(|p| p.cold.as_ref())
+                .and_then(Image::inserted_gain_automation)
+                .is_some()
+    }
+
+    /// Compare the image behind an independent edit to an earlier queued
+    /// paste. Equality cannot establish that the engine adopted either one.
+    pub fn witnesses_queued_gain(&self, queued: &Self) -> bool {
+        self.proves_inserted_gain_gate()
+            && queued.inserted_gain_automation().is_some()
+            && self.matches_binding(&queued.binding)
+            && self.dynamic.as_ref().map(|p| &p.cold) == queued.dynamic.as_ref().map(|p| &p.cold)
+    }
+
     /// Only a complete explicit proposal carries a new Score writer.
     pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         if self.gates_only() || self.retain_effect() {
