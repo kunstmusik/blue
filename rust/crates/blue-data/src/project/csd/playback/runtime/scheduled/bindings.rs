@@ -142,7 +142,7 @@ pub(in super::super) fn qualify_dry_mixer_tracks<'a>(
     Ok(())
 }
 
-fn qualify_control<'a>(
+pub(in super::super) fn qualify_control<'a>(
     control: Control<'a>,
     ids: &mut HashSet<&'a str>,
     path: &'static str,

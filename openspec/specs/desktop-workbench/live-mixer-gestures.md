@@ -290,6 +290,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316c desktop Apply](../desktop-workbench/evidence.md#phase-316c-apply-a-genericinstrument-during-clip-playback) distinguishes pending text, the confirmed source and a powered restart. The input-only fallback shows Next Play.
 
+[316d sparse instruments](../csd-generation/evidence.md#phase-316d-prepare-multiple-shared-orchestra-voices) test two reversed strips, per-target field and precision rules, ambiguous link rejection and Mixer-last order.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -472,6 +472,8 @@ Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-
 
 [Clip-first explicit Apply](specs/desktop-workbench/evidence.md#phase-316c-apply-a-genericinstrument-during-clip-playback) preserves the held voice and updates the next attack. A powered Scene restart picks up a committed edit even when the composer never used Apply.
 
+[Multiple shared voices](specs/csd-generation/evidence.md#phase-316d-prepare-multiple-shared-orchestra-voices) retain sparse public assignments and independent body edits even when strip order differs.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

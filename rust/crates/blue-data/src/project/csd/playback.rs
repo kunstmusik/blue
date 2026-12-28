@@ -18,7 +18,7 @@ pub use runtime::{
     CompiledTrackInstrument, LiveOrchestraOwner, LiveOrchestraOwnerChange, LiveOrchestraPlan,
     PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent,
     PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
-    ScheduledScoreEvent, ScheduledTempoPoint, SharedLiveOrchestraPlan,
+    ScheduledScoreEvent, ScheduledTempoPoint, SharedLiveOrchestraPlan, SharedOrchestraBank,
 };
 
 /// How to take the code of effects that are off out of a pass that would

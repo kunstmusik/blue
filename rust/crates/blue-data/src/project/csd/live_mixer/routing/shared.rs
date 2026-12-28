@@ -194,3 +194,19 @@ pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
     (project.assignment.iter().len() + tracks.len() == numbers.len())
         .then_some(Layout { numbers, tracks })
 }
+
+impl super::LiveMixerRoutingStartup {
+    /// Public writer number in each compiled source strip, in Mixer order.
+    pub(in crate::project::csd) fn shared_writer_numbers(&self) -> Option<&[u32]> {
+        Some(&self.strips.shared_sources.as_ref()?.numbers)
+    }
+}
+
+impl BlueData {
+    /// Re-resolve live links before restoring startup seeds on a projection.
+    /// A name-only strip can become ambiguous when promoted to an explicit link.
+    pub(in crate::project::csd) fn shared_assignment_numbers(&self) -> Option<Vec<u32>> {
+        let layout = shared_source_owners(self)?;
+        layout.tracks.is_empty().then_some(layout.numbers)
+    }
+}

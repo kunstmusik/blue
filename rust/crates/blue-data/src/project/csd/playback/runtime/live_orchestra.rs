@@ -16,10 +16,12 @@ mod mixer;
 mod retire;
 mod shared;
 pub use retire::LiveOrchestraOwnerChange;
-pub use shared::SharedLiveOrchestraPlan;
+pub use shared::{SharedLiveOrchestraPlan, SharedOrchestraBank};
 
 const PATH: &str = "/blueData/arrangement";
-const LAST_PRIVATE_ADDRESS: u32 = 79;
+const FIRST_ADDRESS: u32 = 64;
+const BANK_WIDTH: u32 = 16;
+const LAST_PRIVATE_ADDRESS: u32 = FIRST_ADDRESS + BANK_WIDTH - 1;
 const MARKER: &str = ";@blue-live-orchestra-";
 const VOICE_START: &str = concat!(
     "iBlueSharedTarget = p1\niBlueSharedClock = p2\niBlueSharedDuration = p3\n",
@@ -311,6 +313,14 @@ impl ProjectDocument {
         {
             return Err(unavailable());
         }
+        self.assignment_voice(slot, assignment)
+    }
+
+    fn assignment_voice<'a>(
+        &self,
+        slot: usize,
+        assignment: &'a crate::project::instrument::Assignment,
+    ) -> Result<LiveVoice<'a>, CompileError> {
         let key = self
             .identities
             .assignments()
@@ -685,22 +695,40 @@ fn voice_source(declaration: &str) -> Result<String, CompileError> {
     // Private versions must keep the entire running project's RNG intact.
     if source.is_empty()
         || !source.is_ascii()
-        // StockOrchestraRevision reserves the host prefix, including
-        // variable-rate variants such as aBlueTone, in any case.
-        || source.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-            .any(|token| {
-                let lower = token.to_ascii_lowercase();
-                lower.starts_with("blue")
-                    || lower.strip_prefix(['a', 'i', 'k', 'b', 's', 'f', 'w'])
-                        .is_some_and(|rest| rest.starts_with("blue"))
-            })
-            || source.lines().any(|line| {
-                line.split_ascii_whitespace().next() == Some("seed") || line.contains('\0')
-            })
+        || source
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(reserved_name)
+        || source
+            .lines()
+            .any(|line| line.split_ascii_whitespace().next() == Some("seed") || line.contains('\0'))
     {
         return Err(unavailable());
     }
     Ok(source)
+}
+
+// StockOrchestraRevision::lexicalSource checks every identifier, including
+// signal names, case-insensitively. Only a-rate locals are authorable in
+// this oscillator profile. Keep their exact and prefix exclusions aligned
+// with native/blue-engine/src/csound/LiveOrchestraScope.h.
+fn reserved_name(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    lower.starts_with("blue")
+        || lower
+            .strip_prefix(['a', 'i', 'k', 'b', 's', 'f', 'w'])
+            .is_some_and(|rest| rest.starts_with("blue"))
+        || lower.starts_with("arduino")
+        || lower.starts_with("ats")
+        || matches!(
+            lower.as_str(),
+            "active"
+                | "alwayson"
+                | "assert"
+                | "assert_false"
+                | "assert_true"
+                | "assertfalse"
+                | "asserttrue"
+        )
 }
 
 fn lower_voice(

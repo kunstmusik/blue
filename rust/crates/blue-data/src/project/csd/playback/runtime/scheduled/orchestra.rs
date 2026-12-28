@@ -26,7 +26,7 @@ pub(super) fn unsupported_global(statement: &str) -> CompileError {
     }
 }
 
-pub(super) fn qualify(
+pub(in super::super) fn qualify(
     body: &str,
     channels: u32,
     mixer: bool,

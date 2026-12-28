@@ -354,3 +354,247 @@ fn shared_voice_accepts_only_labels_that_survive_the_private_bank() {
         }
     }
 }
+
+#[test]
+fn sparse_bank_maps_private_numbers_to_reversed_strips_and_keeps_the_mixer_last() {
+    let xml = load(&super::multi::reversed())
+        .project()
+        .unwrap()
+        .save_xml();
+    let doc = load(&xml);
+    let (score, engine) = doc.prepare_clips(true, Default::default()).unwrap();
+    for routing in [
+        doc.prepare_shared_mixer_routing(&score, &engine).unwrap(),
+        doc.prepare_shared_cold_mixer_routing(&score, &engine)
+            .unwrap(),
+    ] {
+        assert!(
+            doc.prepare_shared_live_orchestra(&score, &engine, &routing)
+                .is_err()
+        );
+        let bank = doc
+            .prepare_shared_orchestra_bank(&score, &engine, &routing)
+            .unwrap();
+        assert!(bank.matches_shared_plan(&score, &engine, &routing));
+        assert!(bank.accepts_events(&score));
+        assert_eq!(
+            bank.voices().map(|v| v.target()).collect::<Vec<_>>(),
+            [1, 7]
+        );
+        assert!(bank.voice(2).is_none() && bank.select("not an assignment").is_none());
+        let csd = bank.startup_csd();
+        assert_eq!(csd.matches(";@blue-live-orchestra-v1").count(), 1);
+        assert!(csd.contains(";@blue-clip-targets 1 7\n"));
+        for (target, first, last, slot) in [(1, 64, 79, 1), (7, 80, 95, 0)] {
+            let selected = bank.voice(target).unwrap();
+            assert!(!selected.matches_shared_plan(&score, &engine, &routing));
+            assert!(
+                selected
+                    .bank()
+                    .matches_shared_plan(&score, &engine, &routing)
+            );
+            assert!(csd.contains(&format!(
+                ";@blue-live-orchestra-source {target} {first} {} {last}\n",
+                first + 1
+            )));
+            assert!(csd.contains(&format!(
+                ";@blue-live-orchestra-route {target} ga_bluemix_{slot}_0 ga_bluemix_{slot}_1\n"
+            )));
+            let block = csd
+                .split_once(&format!("instr {first}\n"))
+                .unwrap()
+                .1
+                .split_once("endin")
+                .unwrap()
+                .0;
+            assert!(block.contains(selected.source()));
+            assert!(block.contains(&format!("ga_bluemix_{slot}_0 +=")));
+        }
+        assert!(csd.contains(";@blue-live-orchestra-mixer 96\n"));
+        assert!(csd.contains("instr 96\t;Blue Mixer Instrument"));
+        assert!(csd.contains("\ni96\t0.0\t-1\n"));
+        assert!(!csd.contains("\ni8\t0.0\t-1\n"));
+        assert!(routing.csd_text.contains("\ni8\t0.0\t-1\n"));
+        assert_eq!(doc.project().unwrap().save_xml(), xml);
+    }
+}
+
+fn edit_high(doc: &mut ProjectDocument, text: &str) -> ProjectChange {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let high = doc
+        .instrument_targets()
+        .into_iter()
+        .find(|v| v.arrangement_id == "7")
+        .unwrap();
+    let edit = InstrumentEdit {
+        target: high.id,
+        text: text.into(),
+        always_on: high.always_on,
+        global_orc: high.global_orc,
+        global_sco: high.global_sco,
+        ..Default::default()
+    };
+    doc.submit(ProjectOperation::Text(doc.patch(
+        None,
+        ProjectEdit {
+            instrument: Some(edit),
+            ..Default::default()
+        },
+    )))
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn applying_one_assignment_never_compiles_an_unfinished_peer_or_crosses_owners() {
+    let mut doc = load(&super::multi::reversed());
+    let (score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+    let bank = doc
+        .prepare_shared_orchestra_bank(&score, &engine, &routing)
+        .unwrap();
+    let low = bank.voice(1).unwrap();
+    let high = bank
+        .select(&bank.voice(7).unwrap().owner().to_opaque_id())
+        .unwrap();
+    edit_builder_body(&mut doc, |edit| {
+        edit.text = edit.text.replace("p4", "p4 + 55")
+    });
+    let pending = edit_high(&mut doc, "aHigh poscil");
+    let xml = doc.project().unwrap().save_xml();
+    let applied = low.prepare_replacement(&doc).unwrap();
+    assert!(applied.source().contains("p4 + 55"));
+    assert!(high.prepare_replacement(&doc).is_err());
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+    doc.replay(&pending.inverse).unwrap();
+    let edited = edit_high(&mut doc, &high.authored_body().replace("p4", "p4 + 99"));
+    let other = high.prepare_replacement(&doc).unwrap();
+    let same = low.prepare_replacement(&doc).unwrap();
+    assert_eq!(same.history_state(), other.history_state());
+    assert_eq!(same.source(), applied.source());
+    assert!(other.source().contains("p4 + 99"));
+    high.check_replacement(&other).unwrap();
+    assert!(low.check_replacement(&other).is_err());
+    assert_eq!(other.startup_csd(), bank.startup_csd());
+    let undo = doc.replay(&edited.inverse).unwrap();
+    assert_eq!(
+        other.prepare_replacement(&doc).unwrap().source(),
+        high.source()
+    );
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(
+        high.prepare_replacement(&doc).unwrap().source(),
+        other.source()
+    );
+    let patch = doc.arrangement_patch(ArrangementEdit::Renumber {
+        target: high.owner().to_opaque_id(),
+        id: "9".into(),
+    });
+    let changed = doc
+        .submit(ProjectOperation::Arrangement(patch))
+        .unwrap()
+        .unwrap();
+    assert!(!low.matches_assignment_dependencies(&doc));
+    assert!(low.prepare_replacement(&doc).is_err());
+    doc.replay(&changed.inverse).unwrap();
+    assert!(low.prepare_replacement(&doc).is_ok());
+}
+
+#[test]
+fn refreshed_notes_use_their_own_assignment_field_contract() {
+    let mut doc = load(&super::multi::reversed().replace("aHigh poscil p5", "aHigh poscil 0.12"));
+    let (mut score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+    let bank = doc
+        .prepare_shared_orchestra_bank(&score, &engine, &routing)
+        .unwrap();
+    let high = bank.voice(7).unwrap();
+    edit_high(&mut doc, &high.authored_body().replace("0.12", "p5"));
+    assert!(high.prepare_replacement(&doc).is_err());
+    score.events[0].pfields.truncate(4);
+    for (label, accepted) in [(7.125, true), (1., false), (7.1, false), (99., false)] {
+        score.events[0].pfields[0] = label;
+        assert_eq!(bank.accepts_events(&score), accepted);
+    }
+}
+
+#[test]
+fn native_scope_excludes_reserved_signal_names_on_startup_and_apply() {
+    let mut doc = reopened(1);
+    let (score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+    let voice = doc
+        .prepare_shared_live_orchestra(&score, &engine, &routing)
+        .unwrap();
+    for name in [
+        "aTSine",
+        "aRduinoInput",
+        "aCtive",
+        "aLwaysOn",
+        "aSSert",
+        "aSsert_False",
+        "aSsert_True",
+        "aSsertFalse",
+        "aSsertTrue",
+        "aBlueTone",
+        "aCtiveTone",
+        "aSsertive",
+    ] {
+        let accepted = matches!(name, "aCtiveTone" | "aSsertive");
+        let initial = load(&launcher(1).replace("aTone", name));
+        let (schedule, pass) = initial.prepare_clips(false, Default::default()).unwrap();
+        let layout = initial
+            .prepare_shared_mixer_routing(&schedule, &pass)
+            .unwrap();
+        assert_eq!(
+            initial
+                .prepare_shared_orchestra_bank(&schedule, &pass, &layout)
+                .is_ok(),
+            accepted,
+            "{name}"
+        );
+        let edit = edit_builder_body(&mut doc, |body| {
+            body.text = body.text.replace("aTone", name)
+        });
+        assert_eq!(voice.prepare_replacement(&doc).is_ok(), accepted, "{name}");
+        doc.replay(&edit.inverse).unwrap();
+    }
+}
+
+#[test]
+fn a_promoted_legacy_link_must_still_identify_only_the_assignment() {
+    for collision in [false, true] {
+        let xml = if collision {
+            launcher(1).replace("first", "1")
+        } else {
+            launcher(1)
+        };
+        let mut doc = load(&xml);
+        let (score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+        let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+        let voice = doc
+            .prepare_shared_live_orchestra(&score, &engine, &routing)
+            .unwrap();
+        let target = voice.owner().to_opaque_id();
+        let toggle = |doc: &mut ProjectDocument, enabled| {
+            let patch = doc.arrangement_patch(ArrangementEdit::SetEnabled {
+                target: target.clone(),
+                enabled,
+            });
+            doc.submit(ProjectOperation::Arrangement(patch))
+                .unwrap()
+                .unwrap()
+        };
+        let disabled = toggle(&mut doc, false);
+        let enabled = toggle(&mut doc, true);
+        assert!(voice.matches_assignment(&doc, &target));
+        assert_eq!(routing.matches_shared_startup_layout(&doc), !collision);
+        assert_eq!(voice.matches_assignment_dependencies(&doc), !collision);
+        assert_eq!(voice.prepare_replacement(&doc).is_ok(), !collision);
+        doc.replay(&enabled.inverse).unwrap();
+        assert!(!voice.matches_assignment_dependencies(&doc));
+        doc.replay(&disabled.inverse).unwrap();
+        assert!(voice.matches_assignment_dependencies(&doc));
+        assert!(voice.prepare_replacement(&doc).is_ok());
+    }
+}

@@ -95,27 +95,7 @@ impl ProjectDocument {
         track: bool,
     ) -> Result<ScheduledGraph, CompileError> {
         let data = self.compilable()?;
-        if !data.automation_ids().is_empty() {
-            return Err(CompileError::new(
-                SCORE,
-                "Scheduled Score does not admit project automation.",
-            ));
-        }
-        if let Some(statement) = orchestra::statements(&data.global_orc).next() {
-            return Err(orchestra::unsupported_global(statement));
-        }
-        if orchestra::statements(&data.tables).next().is_some() {
-            return Err(CompileError::new(
-                "/blueData/tableSet",
-                "Scheduled Score does not admit authored startup tables.",
-            ));
-        }
-        if !data.opcodes.render().trim().is_empty() {
-            return Err(CompileError::new(
-                ORCHESTRA,
-                "Scheduled Score does not admit custom opcodes.",
-            ));
-        }
+        qualify_environment(data)?;
         let mut arrangement = std::borrow::Cow::Borrowed(&data.assignment);
         if track {
             data.prepare_track_instruments(&mut arrangement)?;
@@ -130,8 +110,58 @@ impl ProjectDocument {
                     "Scheduled Score requires exactly one enabled numeric instrument.",
                 )
             })?;
-        let voice = &assignment.instrument;
-        let target = assignment
+        let (target, body) = qualify_assignment(assignment)?;
+        let (_, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
+        if outputs > 256 {
+            return Err(CompileError::new(
+                ORCHESTRA,
+                "Scheduled Score requires 1 to 256 outputs.",
+            ));
+        }
+        let instrument_controls = bindings::qualify(data, assignment, outputs, exact_seeds)?;
+        let required_fields =
+            orchestra::qualify(&body, outputs, data.mixer.enabled, &instrument_controls)?;
+        let (start_beat, bounded, tempo) = qualify_transport(data)?;
+        Ok(ScheduledGraph {
+            target,
+            required_fields,
+            start_beat,
+            bounded,
+            tempo,
+        })
+    }
+}
+
+pub(super) fn qualify_environment(data: &crate::project::BlueData) -> Result<(), CompileError> {
+    if !data.automation_ids().is_empty() {
+        return Err(CompileError::new(
+            SCORE,
+            "Scheduled Score does not admit project automation.",
+        ));
+    }
+    if let Some(statement) = orchestra::statements(&data.global_orc).next() {
+        return Err(orchestra::unsupported_global(statement));
+    }
+    if orchestra::statements(&data.tables).next().is_some() {
+        return Err(CompileError::new(
+            "/blueData/tableSet",
+            "Scheduled Score does not admit authored startup tables.",
+        ));
+    }
+    if !data.opcodes.render().trim().is_empty() {
+        return Err(CompileError::new(
+            ORCHESTRA,
+            "Scheduled Score does not admit custom opcodes.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn qualify_assignment(
+    assignment: &crate::project::instrument::Assignment,
+) -> Result<(u32, String), CompileError> {
+    let voice = &assignment.instrument;
+    let target = assignment
             .id
             .parse::<u32>()
             .ok()
@@ -143,58 +173,46 @@ impl ProjectDocument {
                     "Scheduled Score requires a canonical numeric GenericInstrument or BlueSynthBuilder.",
                 )
             })?;
-        let expand = |text| assignment.expand_target(&voice.expand_controls(text, 0));
-        if let Some(statement) = orchestra::statements(&expand(&voice.global_orc)).next() {
-            return Err(orchestra::unsupported_global(statement));
-        }
-        if orchestra::statements(&expand(&voice.global_sco))
-            .next()
-            .is_some()
-        {
-            return Err(CompileError::new(
-                ORCHESTRA,
-                "Scheduled Score does not admit instrument Global Score events.",
-            ));
-        }
-        if !voice.always_on.trim().is_empty() || !voice.opcodes.render().trim().is_empty() {
-            return Err(CompileError::new(
-                ORCHESTRA,
-                "Scheduled Score does not admit autonomous instruments or custom opcodes.",
-            ));
-        }
-        let (_, outputs) = super::audio_header(&data.properties, super::Profile::Realtime)?;
-        if outputs > 256 {
-            return Err(CompileError::new(
-                ORCHESTRA,
-                "Scheduled Score requires 1 to 256 outputs.",
-            ));
-        }
-        let instrument_controls = bindings::qualify(data, assignment, outputs, exact_seeds)?;
-        let body = expand(&voice.text);
-        let required_fields =
-            orchestra::qualify(&body, outputs, data.mixer.enabled, &instrument_controls)?;
-        let start_beat = data.render_start;
-        let bounded = data.render_end >= 0. && (start_beat != 0. || data.render_end != 0.);
-        if !start_beat.is_finite()
-            || start_beat < 0.
-            || !data.render_end.is_finite()
-            || (bounded && data.render_end <= start_beat)
-        {
-            return Err(CompileError::new(
-                SCORE,
-                "Scheduled Score requires a finite valid render range.",
-            ));
-        }
-        let global_score: Vec<_> = orchestra::statements(&data.global_sco).collect();
-        let tempo = qualify_tempo(&global_score, data.score.timing.active_tempos())?;
-        Ok(ScheduledGraph {
-            target,
-            required_fields,
-            start_beat,
-            bounded,
-            tempo,
-        })
+    let expand = |text| assignment.expand_target(&voice.expand_controls(text, 0));
+    if let Some(statement) = orchestra::statements(&expand(&voice.global_orc)).next() {
+        return Err(orchestra::unsupported_global(statement));
     }
+    if orchestra::statements(&expand(&voice.global_sco))
+        .next()
+        .is_some()
+    {
+        return Err(CompileError::new(
+            ORCHESTRA,
+            "Scheduled Score does not admit instrument Global Score events.",
+        ));
+    }
+    if !voice.always_on.trim().is_empty() || !voice.opcodes.render().trim().is_empty() {
+        return Err(CompileError::new(
+            ORCHESTRA,
+            "Scheduled Score does not admit autonomous instruments or custom opcodes.",
+        ));
+    }
+    Ok((target, expand(&voice.text)))
+}
+
+pub(super) fn qualify_transport(
+    data: &crate::project::BlueData,
+) -> Result<(f64, bool, Vec<ScheduledTempoPoint>), CompileError> {
+    let start_beat = data.render_start;
+    let bounded = data.render_end >= 0. && (start_beat != 0. || data.render_end != 0.);
+    if !start_beat.is_finite()
+        || start_beat < 0.
+        || !data.render_end.is_finite()
+        || (bounded && data.render_end <= start_beat)
+    {
+        return Err(CompileError::new(
+            SCORE,
+            "Scheduled Score requires a finite valid render range.",
+        ));
+    }
+    let global_score: Vec<_> = orchestra::statements(&data.global_sco).collect();
+    let tempo = qualify_tempo(&global_score, data.score.timing.active_tempos())?;
+    Ok((start_beat, bounded, tempo))
 }
 
 impl ProjectDocument {

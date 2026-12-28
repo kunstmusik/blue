@@ -449,3 +449,30 @@ fn expanded_subchannel_writer_cannot_advertise_a_shared_source_after_reload() {
             .is_err()
     );
 }
+
+#[test]
+fn fractional_labels_follow_the_last_address_of_each_private_bank() {
+    let mut xml = reversed();
+    for number in [2, 3, 4] {
+        xml = with_source(&xml, number);
+    }
+    let doc = load(&xml);
+    let (mut score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+    let bank = doc
+        .prepare_shared_orchestra_bank(&score, &engine, &routing)
+        .unwrap();
+    assert!(
+        bank.startup_csd()
+            .contains(";@blue-live-orchestra-source 7 128 129 143\n")
+    );
+    let step = 79_f64.next_up() - 79.;
+    for (label, accepted) in [
+        (1. + step, true),
+        (7. + step, false),
+        (7. + 2. * step, true),
+    ] {
+        score.events[0].pfields[0] = label;
+        assert_eq!(bank.accepts_events(&score), accepted);
+    }
+}

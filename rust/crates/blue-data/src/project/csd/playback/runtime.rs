@@ -11,6 +11,7 @@ mod launcher;
 mod live_orchestra;
 pub use live_orchestra::{
     LiveOrchestraOwner, LiveOrchestraOwnerChange, LiveOrchestraPlan, SharedLiveOrchestraPlan,
+    SharedOrchestraBank,
 };
 mod scheduled;
 pub(in crate::project) use launcher::clip_requirements;

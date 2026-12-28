@@ -25,7 +25,7 @@ pub use playback::{
     PreparedClipEvent, PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent,
     PreparedTrackScore, PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove,
     ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint, SharedLiveOrchestraPlan,
-    StringChannelBinding,
+    SharedOrchestraBank, StringChannelBinding,
 };
 pub(super) use playback::{authored_tempo, gates::GateHistory, running_gates};
 
