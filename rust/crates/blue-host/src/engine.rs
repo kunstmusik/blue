@@ -2111,7 +2111,7 @@ impl EngineSession {
             .routing_binding
             .as_ref()
             .ok_or(DeliveryError::Unsupported)?;
-        if candidate.inserted_gain_curve_only() {
+        if candidate.inserted_gain_control_only() {
             return Err(DeliveryError::InvalidInput(
                 "A curve replacement cannot publish Mixer routing.".into(),
             ));

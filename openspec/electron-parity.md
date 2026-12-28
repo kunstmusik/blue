@@ -358,6 +358,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307h2](specs/host-execution/evidence.md#phase-307h2-reserve-paired-automatic-gain-controls) verifies automatic operation of the paired host processor with ordinary Score playback. The second port is reserved for a later manual handback. No new desktop command.
 
+[Phase 307h3](specs/csd-generation/evidence.md#phase-307h3-project-inserted-gain-release-and-restoration) qualifies fixed-value handback and Undo against the same private Score processor, including XML reload and changes outside the playback cut. This is model evidence.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

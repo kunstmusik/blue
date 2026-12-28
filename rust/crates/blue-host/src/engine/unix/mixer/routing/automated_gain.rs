@@ -132,7 +132,7 @@ impl Session {
         // or supersede an undelivered edit. Fence the older revision even
         // when no native update is needed. Rejection retains the old writer.
         self.startup.revision = revision;
-        if current.lane() != next.lane() {
+        if current.lane().automation != next.lane().automation {
             let update = AutomationUpdate {
                 channel,
                 curve: Curve::projected(&next.lane().automation, "-1"),
@@ -193,6 +193,9 @@ pub(super) fn propose(
         return Ok((chain.propose_routed(None)?, Change::Keep));
     }
     let lane = new.ok_or(Unsupported)?;
+    if lane.manual_value.is_some() {
+        return Err(Unsupported);
+    }
     let [processor] = rack.ok_or(Unsupported)?.processors.as_slice() else {
         return Err(Unsupported);
     };

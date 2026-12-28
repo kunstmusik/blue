@@ -472,18 +472,7 @@ impl ProjectDocument {
         startup: &LiveMixerRoutingStartup,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
-        let profile = startup
-            .dynamic
-            .as_ref()
-            .ok_or_else(|| error("An inserted gain requires dynamic Score routing."))?;
-        profile.project(
-            startup,
-            self,
-            self.compilable()?,
-            &[],
-            &[],
-            Some((plan, GatePolicy::Routes)),
-        )
+        self.inserted_gain_proposal(startup, plan, GatePolicy::Routes)
     }
 
     /// Project points for an existing Score writer. This proposal has no
@@ -492,6 +481,25 @@ impl ProjectDocument {
         &self,
         startup: &LiveMixerRoutingStartup,
         plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        self.inserted_gain_proposal(startup, plan, GatePolicy::Curve)
+    }
+
+    /// A release or restoration needs an existing receipt. This projection
+    /// cannot authorize a new processor, a gate opening or a manual write.
+    pub fn live_mixer_inserted_gain_mode(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        self.inserted_gain_proposal(startup, plan, GatePolicy::Mode)
+    }
+
+    fn inserted_gain_proposal(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+        policy: GatePolicy,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         let profile = startup
             .dynamic
@@ -503,7 +511,7 @@ impl ProjectDocument {
             self.compilable()?,
             &[],
             &[],
-            Some((plan, GatePolicy::Curve)),
+            Some((plan, policy)),
         )
     }
 
@@ -519,7 +527,7 @@ impl ProjectDocument {
         let profile = startup.dynamic.as_ref().ok_or_else(mismatch)?;
         let project = self.compilable()?;
         let (image, entry) = startup
-            .inserted_gain(plan, self, project)
+            .inserted_gain(plan, self, project, GatePolicy::Only)
             .ok_or_else(mismatch)?;
         let mixer = &project.mixer;
         if startup.assignment_layout_changed(self) || mixer.panning != profile.panning {
@@ -571,6 +579,7 @@ impl LiveMixerRoutingStartup {
         plan: &EnginePlan,
         doc: &ProjectDocument,
         project: &'a BlueData,
+        policy: GatePolicy,
     ) -> Option<(Image, &'a Entry)> {
         let profile = self.dynamic.as_ref()?;
         let mixer = &project.mixer;
@@ -624,10 +633,23 @@ impl LiveMixerRoutingStartup {
         }
         let owner = doc.mixer_entry_id(key);
         let binding = LiveMixerGain::template(effect)?;
-        let parameter = doc
+        let mut parameter = doc
             .automation_parameters()
             .into_iter()
             .find(|p| p.owner == owner && p.id == binding.parameter_id())?;
+        let manual_value = if parameter.enabled {
+            None
+        } else {
+            if !matches!(policy, GatePolicy::Mode | GatePolicy::Only) {
+                return None;
+            }
+            let value = binding.cold_value(effect)?;
+            // Enable only this detached snapshot to validate and project
+            // every retained point on the original clock. The authored
+            // parameter remains disabled and outside the manual bank.
+            parameter.enabled = true;
+            Some(value)
+        };
         let processor = LiveMixerProcessor {
             key: owner.clone(),
             enabled: true,
@@ -641,6 +663,8 @@ impl LiveMixerRoutingStartup {
             before,
             binding,
             automation: plan.inserted_gain_curve(project, &parameter)?,
+            manual_value,
+            authored_points: parameter.points,
         };
         let insert = Insert {
             processor,
@@ -655,6 +679,13 @@ impl LiveMixerRoutingStartup {
     }
 }
 
+impl LiveMixerGainAutomation {
+    fn replace_points(&mut self, other: &Self) {
+        self.automation.points.clone_from(&other.automation.points);
+        self.authored_points.clone_from(&other.authored_points);
+    }
+}
+
 impl LiveMixerRoutingOwners {
     /// Prepare the receipt for a replacement on an already installed Score
     /// writer. Publish it only after the engine acknowledges the new curve.
@@ -662,20 +693,45 @@ impl LiveMixerRoutingOwners {
     /// location, not the identity of the audio writer.
     pub fn with_inserted_gain_curve(
         &self,
+        proposal: LiveMixerRoutingCandidate,
+        max_strips: usize,
+        max_sends: usize,
+    ) -> Result<Self, CompileError> {
+        if proposal.inserted_gain_mode_only() {
+            return Err(error("A mode proposal cannot replace a gain curve."));
+        }
+        self.with_inserted_gain_control(proposal, max_strips, max_sends)
+    }
+
+    /// A detached release or restoration receipt for the same private
+    /// writer. Only the host can confirm a change to the sounding mode.
+    pub fn with_inserted_gain_mode(
+        &self,
+        proposal: LiveMixerRoutingCandidate,
+        max_strips: usize,
+        max_sends: usize,
+    ) -> Result<Self, CompileError> {
+        if !proposal.inserted_gain_mode_only() {
+            return Err(error("Expected a dedicated inserted gain mode proposal."));
+        }
+        self.with_inserted_gain_control(proposal, max_strips, max_sends)
+    }
+
+    fn with_inserted_gain_control(
+        &self,
         mut proposal: LiveMixerRoutingCandidate,
         max_strips: usize,
         max_sends: usize,
     ) -> Result<Self, CompileError> {
-        let mismatch = || error("Expected a later curve for the confirmed inserted gain.");
+        let mismatch = || error("Expected a later control update for the confirmed inserted gain.");
         let lane = proposal.inserted_gain_automation().ok_or_else(mismatch)?;
-        self.inserted_gain_automation().ok_or_else(mismatch)?;
         if proposal.revision <= self.revision {
             return Err(mismatch());
         }
 
-        // Substitute just the projected points into a detached preimage.
-        // Ordinary resolution must still prove the entire insert (including
-        // knob incarnation and position), the pass and all physical owners.
+        // Substitute only the requested field on a detached preimage.
+        // Resolution still proves the complete insert, pass and physical
+        // owners. A mode change must preserve even points outside the cut.
         let mut next = self.clone();
         let image = Arc::make_mut(&mut next.confirmed)
             .cold
@@ -684,11 +740,22 @@ impl LiveMixerRoutingOwners {
         let [only] = image.0.as_mut_slice() else {
             return Err(mismatch());
         };
-        Arc::make_mut(only.automation.as_mut().ok_or_else(mismatch)?)
-            .automation
-            .points
-            .clone_from(&lane.automation.points);
-        if proposal.inserted_gain_curve_only() {
+        let old = Arc::make_mut(only.automation.as_mut().ok_or_else(mismatch)?);
+        if proposal.inserted_gain_mode_only() {
+            // Rapid Undo/Redo can return to the sounding mode before a
+            // queued transition is delivered. An exact newer receipt
+            // fences the older revision without changing the writer.
+            if old.manual_value.is_some() != lane.manual_value.is_some() {
+                old.manual_value = lane.manual_value;
+            } else if old != lane {
+                return Err(mismatch());
+            }
+        } else if old.manual_value.is_none() && lane.manual_value.is_none() {
+            old.replace_points(lane);
+        } else {
+            return Err(mismatch());
+        }
+        if proposal.inserted_gain_control_only() {
             // Resolve a private comparison copy only. Use the original
             // compiled levels for this comparison and leave every gate and
             // raw switch intact, including mutes masked by Solo.
@@ -739,10 +806,7 @@ impl LiveMixerRoutingOwners {
         let Some(lane) = &mut only.automation else {
             return false;
         };
-        Arc::make_mut(lane)
-            .automation
-            .points
-            .clone_from(&old.automation.points);
+        Arc::make_mut(lane).replace_points(old);
         self.confirmed.cold.as_ref() == Some(&image)
     }
 
@@ -795,6 +859,7 @@ impl LiveMixerRoutingOwners {
     /// including disabled inserts which have not claimed any native token.
     pub fn matches_cold_inserts(&self, candidate: &LiveMixerRoutingCandidate) -> bool {
         self.supports_cold_placements()
+            && !candidate.inserted_gain_mode_only()
             && candidate.matches_binding(&self.binding)
             && candidate
                 .dynamic
@@ -825,10 +890,24 @@ impl LiveMixerRoutingCandidate {
     /// paste. Equality cannot establish that the engine adopted either one.
     pub fn witnesses_queued_gain(&self, queued: &Self) -> bool {
         self.proves_inserted_gain_gate()
-            && !queued.inserted_gain_curve_only()
+            && !queued.inserted_gain_control_only()
             && queued.inserted_gain_automation().is_some()
             && self.matches_binding(&queued.binding)
             && self.dynamic.as_ref().map(|p| &p.cold) == queued.dynamic.as_ref().map(|p| &p.cold)
+    }
+
+    /// Neither kind of control proposal can publish a routing revision.
+    pub fn inserted_gain_control_only(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|p| p.gates.control_only())
+    }
+
+    /// Only the mode receipt path may consume this proposal.
+    pub fn inserted_gain_mode_only(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|p| p.gates == GatePolicy::Mode)
     }
 
     /// Only the curve receipt path may consume this proposal.
@@ -838,7 +917,7 @@ impl LiveMixerRoutingCandidate {
             .is_some_and(|p| p.gates == GatePolicy::Curve)
     }
 
-    /// The projected Score lane, for installation or point replacement.
+    /// The projected Score lane, for installation, point replacement or mode comparison.
     pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         if self.gates_only() || self.retain_effect() {
             return None;

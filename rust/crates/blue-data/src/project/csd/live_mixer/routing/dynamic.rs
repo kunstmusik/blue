@@ -417,9 +417,9 @@ impl Startup {
             ));
         }
         let processor = self.processor(startup, doc, project)?;
-        let (cold, mut qualified) = if let Some((plan, _)) = inserted_gain {
+        let (cold, mut qualified) = if let Some((plan, policy)) = inserted_gain {
             let (image, entry) = startup
-                .inserted_gain(plan, doc, project)
+                .inserted_gain(plan, doc, project, policy)
                 .ok_or_else(|| error("The inserted gain does not match the running Score."))?;
             (Some(image), vec![entry])
         } else if self.cold.is_some() {
@@ -446,7 +446,7 @@ impl Startup {
         let gates = inserted_gain.map_or(GatePolicy::Routes, |(_, policy)| policy);
         if inserted_gain.is_some()
             && graph != self.graph
-            && (gates != GatePolicy::Curve || !self.same_gain_routing(graph.clone()))
+            && (!gates.control_only() || !self.same_gain_routing(graph.clone()))
         {
             return Err(error(
                 "An inserted automated gain requires the unchanged Score routing.",
@@ -554,6 +554,7 @@ impl Keys {
 enum GatePolicy {
     Routes,
     Curve,
+    Mode,
     Only,
     NoOpenings,
     CloseSend {
@@ -561,6 +562,12 @@ enum GatePolicy {
         index: usize,
         key: NodeId,
     },
+}
+
+impl GatePolicy {
+    fn control_only(self) -> bool {
+        matches!(self, Self::Curve | Self::Mode)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1285,7 +1292,7 @@ impl LiveMixerRoutingCandidate {
     pub fn gates_only(&self) -> bool {
         self.dynamic
             .as_ref()
-            .is_some_and(|p| !matches!(p.gates, GatePolicy::Routes | GatePolicy::Curve))
+            .is_some_and(|p| p.gates != GatePolicy::Routes && !p.gates.control_only())
     }
 
     /// A failed level or routing barrier cannot be bypassed by an unmute.
@@ -1321,7 +1328,7 @@ impl LiveMixerRoutingCandidate {
             return Err(error("Expected a dynamic Mixer candidate."));
         };
         if projection.resolved
-            || projection.gates == GatePolicy::Curve
+            || projection.gates.control_only()
             || projection
                 .held_bypass
                 .as_ref()

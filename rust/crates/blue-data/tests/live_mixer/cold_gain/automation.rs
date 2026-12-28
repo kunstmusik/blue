@@ -1,5 +1,6 @@
 //! A pasted automated knob has no startup channel. Its proposed writer must
 //! use the same Score clock as one compiled with the effect already present.
+mod mode;
 use super::*;
 use blue_data::project::{EngineCurve, ScoreTimingEdit};
 

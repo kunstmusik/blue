@@ -176,6 +176,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307h2 host control pair](../host-execution/evidence.md#phase-307h2-reserve-paired-automatic-gain-controls) — One processor, an automatic curve and a constant mode definition. Measured automatic admission, replacement and retirement at elapsed Score time. Fault tests cover incomplete withdrawals. No live release claim.
 
+[307h3 mode projection](../csd-generation/evidence.md#phase-307h3-project-inserted-gain-release-and-restoration) — A disabled automation line retains its authored points and fixed amount. A mode proposal cannot install or retarget an effect. A newer exact match retires superseded work without requiring another mode change.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

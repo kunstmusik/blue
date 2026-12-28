@@ -42,6 +42,11 @@ pub struct LiveMixerGainAutomation {
     /// Includes the knob incarnation, independent of its serialized ID.
     pub binding: LiveMixerGain,
     pub automation: crate::project::EngineAutomation,
+    /// Some only after release to a checked fixed amount. The original
+    /// curve is retained for restoration by the same private writer.
+    pub manual_value: Option<f64>,
+    // A playback cut can hide changes before or after the projected curve.
+    pub(super) authored_points: Vec<(f64, f64)>,
 }
 
 impl super::ProjectDocument {
