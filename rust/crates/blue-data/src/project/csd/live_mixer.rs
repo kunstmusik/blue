@@ -554,7 +554,7 @@ impl ProjectDocument {
         }
         validate_send_profile(self, &project.mixer)?;
         let pre_owner = self.master_pre_owner(&project.mixer, plan)?;
-        let mut initial = self.startup_post_chain(project)?;
+        let mut initial = self.startup_post_chain(project, 2)?;
         initial.bind_fixed(Arc::new(()), self.revision, Box::default());
         let post_site = layout.site_count - 1;
         validate_stock(plan)?;
@@ -669,12 +669,20 @@ impl ProjectDocument {
         Ok(Some(owner))
     }
 
-    fn startup_post_chain(&self, project: &BlueData) -> Result<LiveMixerCandidate, CompileError> {
+    fn startup_post_chain(
+        &self,
+        project: &BlueData,
+        width: u32,
+    ) -> Result<LiveMixerCandidate, CompileError> {
         // Initially bypassed entries have no warm owner. Later bypasses
         // keep that owner alive and only change the native gate token.
-        let chain = self.master_post_chain(project)?;
+        let chain = self.post_chain_for_width(project, width)?;
         if chain.has_delay() && chain.processors.iter().any(|p| !p.enabled) {
-            return Err(error("Live delay chains need all startup effects enabled."));
+            return Err(error(if width == 4 {
+                "Four-channel routing requires all startup gains enabled."
+            } else {
+                "Live delay chains need all startup effects enabled."
+            }));
         }
         Ok(chain)
     }
@@ -845,16 +853,9 @@ fn bare_panned_mixer(mixer: &Mixer) -> bool {
 
 const FOUR_CHANNEL_GAIN_REQUIRED: &str = "Keep fixed four-channel routing and use only Master Post effects with 4 inputs and 4 outputs. Assign each aout1 through aout4 once from its matching input, optionally multiplied by a literal gain between -16 and 16. Replay for other layouts.";
 
-// Ordinary Score only. A pass must start dry. Only the running projection
-// may have Master Post entries, each independently checked before publication.
-pub(super) fn dry_route_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
-    if !mixer.master.chains[MixerTap::Post.slot()].is_empty() {
-        return None;
-    }
-    four_channel_sites(mixer, count)
-}
-
-fn four_channel_sites(mixer: &Mixer, count: u32) -> Option<usize> {
+// Ordinary Score only. Capture the stock spans without admitting processors.
+// Startup and subsequent edits qualify every Master Post entry separately.
+pub(super) fn four_channel_sites(mixer: &Mixer, count: u32) -> Option<usize> {
     let sites = 2 * (mixer.sources.len() + mixer.subs.len() + 1);
     (count == 4
         && sites <= MAX_SITES
@@ -868,6 +869,46 @@ fn four_channel_sites(mixer: &Mixer, count: u32) -> Option<usize> {
                 && channel.automation.iter().all(|lane| !lane.enabled)
         }))
     .then_some(sites)
+}
+
+// Verify definitions and ordinals against the compiler's own effect section
+// before it is combined with authored orchestra text. The gain parser also
+// rejects changed bodies during live edits, which skip stock compilation.
+pub(super) fn four_channel_definitions(mixer: &Mixer, definitions: &str) -> bool {
+    let mut lines = definitions.lines();
+    for (id, entry) in mixer.master.chains[MixerTap::Post.slot()]
+        .iter()
+        .enumerate()
+    {
+        let Entry::Effect(fx) = entry else {
+            return false;
+        };
+        let Some(header) = lines.next() else {
+            return false;
+        };
+        if header.split_once(" ; ").map_or(header, |(head, _)| head)
+            != format!("opcode blueEffect{id}(ain1, ain2, ain3, ain4):(a,a,a,a)")
+        {
+            return false;
+        }
+        for raw in fx.code.split('\n') {
+            let Some(line) = lines.next() else {
+                return false;
+            };
+            let raw = raw.strip_suffix('\r').unwrap_or(raw);
+            if raw.contains('\r') || line.trim_start() != raw.trim_start() {
+                return false;
+            }
+        }
+        if !lines
+            .by_ref()
+            .take(4)
+            .eq(["", "", "    xout\taout1,aout2,aout3,aout4", "endop"])
+        {
+            return false;
+        }
+    }
+    lines.next().is_none()
 }
 
 pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
@@ -1154,7 +1195,7 @@ fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate, width:
     .unwrap();
     out.push_str("kMixColdStatus = 0\n");
     let branch = if initial_owners(initial).next().is_some() {
-        startup::dispatch(out, "kMixEntry", "kMixMode", MASTER_BUS);
+        startup::dispatch(out, "kMixEntry", "kMixMode", MASTER_BUS, width);
         "elseif"
     } else {
         "if"

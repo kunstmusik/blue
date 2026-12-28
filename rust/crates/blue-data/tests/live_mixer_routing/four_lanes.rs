@@ -251,13 +251,15 @@ fn four_independent_gains_follow_master_post_order_bypass_and_undo() {
     let clock = startup.cold_delay_layout();
     assert_eq!(clock, Some((44100, 64)));
     let first = insert(&mut doc, MixerTap::Post, GAINS);
-    assert!(
-        doc.prepare_live_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
-            .is_err()
-    );
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    let fresh = doc
+        .prepare_live_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
+        .unwrap();
+    assert!(!fresh.matches_plan(&plan));
     startup.live_state(&plan, &doc).unwrap();
     startup.installed_controls(&plan, &doc).unwrap();
     let rack = doc.live_mixer_routing_effect_candidate(&startup).unwrap();
+    assert_eq!(&rack, fresh.initial());
     assert!(rack.matches_processor_layout(4, clock));
     assert!(!rack.matches_delay_layout(clock));
     assert!(!rack.matches_processor_layout(4, Some((44100, 128))));
@@ -360,4 +362,207 @@ fn only_complete_independent_post_assignments_can_enter_the_running_rack() {
         doc.live_mixer_routing_effect_candidate(&startup).unwrap(),
         rack
     );
+}
+
+#[test]
+fn reopened_master_post_binds_every_stock_owner_once_and_preserves_their_keys() {
+    let mut original = ordinary();
+    insert(&mut original, MixerTap::Post, GAINS);
+    insert(
+        &mut original,
+        MixerTap::Post,
+        &GAINS.replace("-0.25", "0.125"),
+    );
+    let xml = original.project().unwrap().checked_save_xml().unwrap();
+    let mut doc = load(&xml, "saved-four");
+    let plan = doc
+        .compile_playback_with_host(
+            false,
+            &HashMap::new(),
+            CsdOptions {
+                emit_metering: true,
+            },
+            &mut |_| panic!("no host calls"),
+        )
+        .unwrap();
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    assert!(doc.prepare_dynamic_mixer_routing(&plan).is_err());
+    assert!(doc.prepare_cold_mixer_routing(&plan).is_err());
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    assert!(startup.matches_plan(&plan));
+    assert!(!startup.is_dynamic());
+    assert!(original.live_mixer_routing_update(&startup).is_err());
+    let base = startup.initial();
+    let [first, second] = base.processors.as_slice() else {
+        panic!()
+    };
+    assert_ne!(first.key, second.key);
+    assert_ne!(first.stateful, second.stateful);
+    assert!(base.matches_processor_layout(4, Some((44100, 64))));
+    assert!(!base.matches_processor_layout(2, Some((44100, 64))));
+    let csd = &startup.csd_text;
+    assert!(csd.contains(";@blue-live-mixer-site 0 1\n"));
+    assert_eq!(csd.matches("blueWarm:Opcode[] init 2\n").count(), 1);
+    let wet = "aMixWet1, aMixWet2, aMixWet3, aMixWet4";
+    let bus = "ga_bluesub_Master_0, ga_bluesub_Master_1, ga_bluesub_Master_2, ga_bluesub_Master_3";
+    for id in 0..2 {
+        let create = format!("blueWarm[{id}] create opcoderef(\"blueEffect{id}\")");
+        let init = format!(
+            "{wet} init blueWarm[{id}], aBlueWarmZero, aBlueWarmZero, aBlueWarmZero, aBlueWarmZero"
+        );
+        assert_eq!(csd.matches(&create).count(), 1);
+        assert_eq!(csd.matches(&init).count(), 1);
+        let call = format!(" = blueEffect{id}({bus})");
+        assert!(plan.playback.csd_text.contains(&call));
+        assert!(!csd.contains(&call));
+    }
+    assert_eq!(
+        csd.matches(&format!("{wet} perf blueWarm[kMixEntry], {bus}"))
+            .count(),
+        1
+    );
+    assert!(!csd.contains("blueMixerWarmStage"));
+    assert!(!plan.playback.csd_text.contains("blueWarm"));
+    let check = |doc: &ProjectDocument| {
+        assert_eq!(
+            doc.live_mixer_routing_update(&startup).unwrap().effect(),
+            base
+        );
+        startup.live_state(&plan, doc).unwrap();
+    };
+    check(&doc);
+    let added = insert(&mut doc, MixerTap::Post, GAINS);
+    let extended = doc.live_mixer_routing_effect_candidate(&startup).unwrap();
+    assert_eq!(&extended.processors[..2], base.processors.as_slice());
+    assert_ne!(extended.processors[2].key, first.key);
+    startup.installed_controls(&plan, &doc).unwrap();
+    doc.replay(&added.inverse).unwrap();
+    check(&doc);
+
+    let bypass = mix(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: first.key.clone(),
+            enabled: false,
+        },
+    );
+    let gated = doc.live_mixer_routing_effect_candidate(&startup).unwrap();
+    assert!(!gated.processors[0].enabled);
+    assert!(gated.processors[0].matches_owner(first));
+    assert_eq!(&gated.processors[1], second);
+    assert!(
+        doc.prepare_live_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
+            .is_err()
+    );
+    doc.replay(&bypass.inverse).unwrap();
+    check(&doc);
+    let removed = mix(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: first.key.clone(),
+        },
+    );
+    assert_eq!(
+        doc.live_mixer_routing_effect_candidate(&startup)
+            .unwrap()
+            .processors,
+        base.processors[1..]
+    );
+    doc.replay(&removed.inverse).unwrap();
+    check(&doc);
+    let changed = mix(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: first.key.clone(),
+            edits: vec![definition(&GAINS.replace("0.75", "0.5"))],
+        },
+    );
+    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    assert!(startup.installed_controls(&plan, &doc).is_err());
+    doc.replay(&changed.inverse).unwrap();
+    check(&doc);
+    assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), xml);
+}
+
+#[test]
+fn swapped_stock_calls_or_startup_slots_do_not_identify_the_compiled_owners() {
+    let mut source = ordinary();
+    insert(&mut source, MixerTap::Post, GAINS);
+    insert(
+        &mut source,
+        MixerTap::Post,
+        &GAINS.replace("-0.25", "0.125"),
+    );
+    let plan = source.to_realtime_engine_plan().unwrap();
+    let mut forged = source.prepare_live_mixer_routing(&plan).unwrap();
+    forged.csd_text = forged
+        .csd_text
+        .replace("opcoderef(\"blueEffect1\")", "opcoderef(\"blueEffect0\")");
+    assert!(!forged.matches_plan(&plan));
+    assert!(forged.live_state(&plan, &source).is_err());
+    for (from, to) in [
+        ("ain4 * -0.25", "ain4 * -0.75"),
+        ("aBlueWet1_3 = blueEffect1", "aBlueWet1_3 = blueEffect0"),
+    ] {
+        let mut stale = plan.clone();
+        stale.playback.csd_text = stale.playback.csd_text.replace(from, to);
+        assert_ne!(stale.playback.csd_text, plan.playback.csd_text);
+        assert!(source.prepare_live_mixer_routing(&stale).is_err());
+    }
+}
+
+#[test]
+fn an_unqualified_second_saved_program_never_leaves_a_partial_startup() {
+    for code in [
+        GAINS.replace("ain3", "ain2"),
+        format!("{GAINS}\naExtra = 0"),
+        format!("{GAINS} ; ignored\raExtra = 0"),
+    ] {
+        let mut doc = ordinary();
+        insert(&mut doc, MixerTap::Post, GAINS);
+        insert(&mut doc, MixerTap::Post, &code);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+        assert!(plan.running_state(&doc).is_ok());
+    }
+}
+
+fn reject_changed_body(suffix: &str) {
+    let mut original = ordinary();
+    insert(&mut original, MixerTap::Post, GAINS);
+    let xml = original.project().unwrap().checked_save_xml().unwrap().replacen(
+        "</bsbObject>",
+        r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBTextField" uniqueId="extra"><objectName>extra</objectName><value>extra&#10;aout1 = 0</value></bsbObject></bsbObject>"#,
+        1,
+    );
+    let mut doc = load(&xml, "gain-with-text");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let changed = mix(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: startup.initial().processors[0].key.clone(),
+            edits: vec![definition(&format!("{GAINS} ; {suffix}"))],
+        },
+    );
+    let fresh = doc.to_realtime_engine_plan().unwrap();
+    assert!(fresh.playback.csd_text.contains("aout1 = 0"));
+    assert!(doc.prepare_live_mixer_routing(&fresh).is_err());
+    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    assert!(startup.installed_controls(&plan, &doc).is_err());
+    doc.replay(&changed.inverse).unwrap();
+    assert_eq!(
+        doc.live_mixer_routing_update(&startup).unwrap().effect(),
+        startup.initial()
+    );
+}
+
+#[test]
+fn a_widget_cannot_change_the_compiled_gain_through_a_comment() {
+    reject_changed_body("<extra>");
+}
+
+#[test]
+fn a_bare_carriage_return_cannot_hide_an_assignment_in_a_comment() {
+    reject_changed_body("ignored\raout1 = 0");
 }

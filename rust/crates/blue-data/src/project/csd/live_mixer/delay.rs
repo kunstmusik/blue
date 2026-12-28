@@ -324,9 +324,18 @@ impl LiveMixerStateful {
         {
             return None;
         }
+        // Compare the same parameter-free widget expansion used by effect_udo.
+        // Even a token in a comment can introduce another line of Csound.
+        if fx.code.contains('<') && fx.interface.expand_bound(&fx.code, |_| None) != fx.code {
+            return None;
+        }
         let (sample_rate, block_size) = Self::clock_for_width(project, 4)?;
         let mut gains = [None; 4];
         for line in fx.code.lines() {
+            // lines() consumes CRLF. A bare CR can end a Csound comment.
+            if line.contains('\r') {
+                return None;
+            }
             let line = line.split(';').next()?.trim();
             if line.is_empty() {
                 continue;
@@ -887,11 +896,15 @@ impl LiveMixerCandidate {
         first: usize,
     ) -> Option<()> {
         let calls = plan.playback.csd_text.get(start..end)?;
+        let width = plan.playback.live_mixer.as_ref()?.output_channels;
         for (slot, processor) in self.processors.iter().enumerate() {
             if processor.stateful.is_none() {
                 continue;
             }
-            super::startup::verify_delay(calls, bus, first + slot)?;
+            if processor.output_channels() != width {
+                return None;
+            }
+            super::startup::verify_call(calls, bus, first + slot, width)?;
         }
         super::startup::storage(out, self, first);
         Some(())

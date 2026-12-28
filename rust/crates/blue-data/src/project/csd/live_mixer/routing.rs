@@ -1501,7 +1501,7 @@ impl ProjectDocument {
         validate_send_profile(self, mixer)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
-            error("Live routing requires a compatible stereo Mixer or a dry four-channel Score with existing Subchannels and panning off.")
+            error("Live routing requires a compatible stereo Mixer or a fixed four-channel Score with existing Subchannels and panning off.")
         })?;
         let width = layout.output_channels;
         if !meter_width_matches(plan, width) {
@@ -1513,11 +1513,11 @@ impl ProjectDocument {
             && (dynamic
                 || shared
                 || cold
-                || super::dry_route_site_count(mixer, width).is_none()
+                || super::four_channel_sites(mixer, width).is_none()
                 || project.properties.channels.trim().parse() != Ok(width))
         {
             return Err(error(
-                "Four-channel Score routing requires fixed strips without processors, Sends or panning.",
+                "Four-channel Score routing requires fixed strips with effects only on Master Post, no Sends and no panning.",
             ));
         }
         let delay_layout = super::delay::startup_layout(project, plan);
@@ -1548,7 +1548,13 @@ impl ProjectDocument {
                     "This Mixer layout needs ordered processor placement.",
                 ));
             }
-            (self.startup_post_chain(project)?, None, Vec::new())
+            let rack = self.startup_post_chain(project, width)?;
+            if width == 4 && !rack.matches_processor_layout(width, delay_layout) {
+                return Err(error(
+                    "Four-channel gains require the original playback clock.",
+                ));
+            }
+            (rack, None, Vec::new())
         };
         let graph = project_graph(
             mixer,
@@ -2085,7 +2091,7 @@ fn emit_route_tap(
         processors,
         TapProcessors::Warm | TapProcessors::IndexedAndCold
     ) {
-        super::startup::dispatch(output, "kBlueToken", "kBlueMode", bus);
+        super::startup::dispatch(output, "kBlueToken", "kBlueMode", bus, 2);
         output.push_str("if kMixColdStatus != 0 then\nkMixColdOk = 0\nelse\n");
         writeln!(
             output,

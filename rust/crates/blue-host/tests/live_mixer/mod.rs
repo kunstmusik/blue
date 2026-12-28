@@ -26,13 +26,17 @@ pub fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
 }
 
 pub fn master_windows(run: &mut EngineSession, frame: u64) -> usize {
-    let target = frame + RATE as u64 / 8;
+    master_windows_at_rate(run, frame, RATE)
+}
+
+pub fn master_windows_at_rate(run: &mut EngineSession, frame: u64, rate: usize) -> usize {
+    let target = frame + rate as u64 / 8;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let state = run.state().unwrap();
         assert!(state.running && Instant::now() < deadline, "{state:?}");
         if state.sample_frames >= target {
-            return target as usize - RATE / 20;
+            return target as usize - rate / 20;
         }
         thread::sleep(Duration::from_millis(5));
     }

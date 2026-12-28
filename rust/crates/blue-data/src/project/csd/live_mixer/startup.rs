@@ -99,7 +99,7 @@ pub(super) fn ordered_bind(
                 }
                 let processor = &initial.processors[slot];
                 if processor.enabled && processor.stateful.is_some() {
-                    verify_delay(calls, bus, id)?;
+                    verify_call(calls, bus, id, 2)?;
                 }
                 id += 1;
             }
@@ -114,8 +114,21 @@ pub(super) fn ordered_bind(
     Some(())
 }
 
-pub(super) fn verify_delay(calls: &str, bus: &str, id: usize) -> Option<()> {
-    let call = format!("aBlueWet{id}_0, aBlueWet{id}_1 = blueEffect{id}({bus}_0, {bus}_1)");
+fn signals(width: u32, name: impl Fn(u32) -> String) -> String {
+    (0..width).map(name).collect::<Vec<_>>().join(", ")
+}
+
+fn wet(width: u32) -> String {
+    signals(width, |lane| format!("aMixWet{}", lane + 1))
+}
+
+fn inputs(width: u32, bus: &str) -> String {
+    signals(width, |lane| format!("{bus}_{lane}"))
+}
+
+pub(super) fn verify_call(calls: &str, bus: &str, id: usize, width: u32) -> Option<()> {
+    let outputs = signals(width, |lane| format!("aBlueWet{id}_{lane}"));
+    let call = format!("{outputs} = blueEffect{id}({})", inputs(width, bus));
     (calls.lines().filter(|line| *line == call).count() == 1).then_some(())
 }
 
@@ -145,10 +158,13 @@ fn storage_with_ids(
         } else {
             format!("blueMixerWarmStage{slot}")
         };
+        let width = p.output_channels();
+        let outputs = wet(width);
+        let zeros = signals(width, |_| "aBlueWarmZero".into());
         writeln!(
             out,
             "blueWarm[{slot}] create opcoderef(\"{name}\")\n\
-            aMixWet1, aMixWet2 init blueWarm[{slot}], aBlueWarmZero, aBlueWarmZero"
+            {outputs} init blueWarm[{slot}], {zeros}"
         )
         .unwrap();
     }
@@ -164,12 +180,14 @@ fn storage_with_ids(
 // Check bounds before evaluating any subscript. A stamp shared by all
 // sites rejects a second use in this block without clearing a token bank.
 // Callers latch failure in kMixColdOk until the next control block.
-pub(super) fn dispatch(out: &mut String, token: &str, mode: &str, bus: &str) {
+pub(super) fn dispatch(out: &mut String, token: &str, mode: &str, bus: &str, width: u32) {
+    let outputs = wet(width);
+    let inputs = inputs(width, bus);
     writeln!(out, "if {token} >= 0 && {token} < iBlueWarmSize then\n\
         kMixColdStatus = -1\n\
         if kBlueWarmOwned[{token}] == 1 && kBlueWarmSeen[{token}] != kBlueWarmCycle && ({mode} == 0 || {mode} == 1 || {mode} == 2) then\n\
         kBlueWarmSeen[{token}] = kBlueWarmCycle\n\
-        aMixWet1, aMixWet2 perf blueWarm[{token}], {bus}_0, {bus}_1\n\
+        {outputs} perf blueWarm[{token}], {inputs}\n\
         kMixColdStatus = 0\n\
         endif").unwrap();
 }

@@ -241,15 +241,14 @@ impl Startup {
             || startup.initial().processors.len() > super::MAX_LIVE_MIXER_PROCESSORS
             || !startup
                 .initial()
-                .matches_delay_layout(startup.cold_delay_layout())
+                .matches_processor_layout(startup.output_channels(), startup.cold_delay_layout())
             || startup.strip_mutes().len() != graph.strips.len()
             || startup.is_dynamic() != owners.is_some()
-            // The wider fixed rack starts empty. Its width comes from the
-            // original compilation, never from a later processor request.
-            || !matches!(startup.output_channels(), 2 | 4)
+            // The wider startup bank binds every ordinal to a verified
+            // enabled program. It has no dynamic placements or Sends.
             || (startup.output_channels() == 4
                 && (owners.is_some()
-                    || !startup.initial().processors.is_empty()
+                    || startup.initial().processors.iter().any(|p| !p.enabled)
                     || !graph.sends.is_empty()))
             || !valid
             || startup.post_site != graph.strips.len() * 2 - 1
@@ -399,7 +398,10 @@ impl Peer<'_> {
                 effect.delay_layout = startup
                     .delay_layout
                     .filter(|&clock| clock == (snapshot.rate, state.ksmps));
-                if !startup.initial.matches_delay_layout(effect.delay_layout) {
+                if !startup
+                    .initial
+                    .matches_processor_layout(effect.output_channels, effect.delay_layout)
+                {
                     return Err(malformed());
                 }
                 // The engine reports the start of its last completed block.

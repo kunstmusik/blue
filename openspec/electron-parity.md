@@ -438,6 +438,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Desktop Master Post gains](specs/desktop-workbench/evidence.md#phase-310f-apply-four-channel-master-post-gains-from-the-desktop) have rendered input, same-pass PCM and saved four-output WAV evidence. Reopening used the editor API and Disk playback used the silent harness. No saved live rack or hardware claim.
 
+[Four-channel saved startup](specs/csd-generation/evidence.md#phase-310g-restore-saved-four-channel-master-post-owners) is verified for two independent enabled Master Post gains on a fixed ordinary Score. Four-lane PCM covers startup and edits in one host pass. No broader shared writer, hardware or platform claim.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

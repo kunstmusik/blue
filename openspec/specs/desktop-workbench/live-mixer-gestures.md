@@ -256,6 +256,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 **310f.** [Master Post editor and history](../desktop-workbench/evidence.md#phase-310f-apply-four-channel-master-post-gains-from-the-desktop) use four inputs and outputs after Undo of a stereo mismatch. The same pass retains its signals and meters. A fresh saved Disk render matches the final insert on all lanes.
 
+**310g.** [Reopen and extend a four-channel rack](../csd-generation/evidence.md#phase-310g-restore-saved-four-channel-master-post-owners) — Two enabled saved gains, first bypass, Undo, third insertion and Undo. Independent host capture includes the first frame and all four ramps. Unverified definitions stay off the live path.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
