@@ -180,6 +180,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307h4 paired release and restore](../host-execution/evidence.md#phase-307h4-publish-the-inserted-gain-mode-and-value-together) — The real host changed both private values in one request. The capture follows a 441-sample ramp to 0.75 at 44.1 kHz and restoration at elapsed Score time. Refusals and stale requests were tested separately.
 
+[Remove automation, Undo and Redo](../desktop-workbench/evidence.md#phase-307h5-deliver-score-gain-release-and-restoration) — On an acknowledged private Score gain, restore the authored amount and return to the elapsed line. Both sites have queue coverage. The desktop stereo capture uses Master Post. Generic knob previews remain unavailable.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

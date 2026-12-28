@@ -72,12 +72,32 @@ fn muted_curve_and_undo_preserve_the_independent_fader_and_switch() {
 
 #[test]
 fn queued_reopening_requires_the_workers_confirmed_curve() {
+    check_reopening(point);
+}
+
+#[test]
+fn queued_reopening_requires_the_confirmed_gain_mode() {
+    check_reopening(|doc, live, lane| {
+        submit(
+            doc,
+            live,
+            AutomationEdit::Remove {
+                owner: lane.owner.clone(),
+                id: lane.binding.parameter_id().into(),
+            },
+        )
+    });
+}
+
+fn check_reopening(
+    change: fn(&mut ProjectDocument, &mut Live, &LiveMixerGainAutomation) -> ProjectChange,
+) {
     for reject in [false, true] {
         let (mut doc, mut live, original) = setup(MixerTap::Pre);
         let queue = live.queue();
         let source = doc.mixer_snapshot().channels[0].id.clone();
         mute_and_confirm(&mut doc, &mut live, &source, &original);
-        point(&mut doc, &mut live, &original);
+        change(&mut doc, &mut live, &original);
         mute(&mut doc, &mut live, &source, false);
 
         let mut requests = Vec::new();

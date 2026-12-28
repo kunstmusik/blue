@@ -1,4 +1,4 @@
-//! A point edit can replace an acknowledged private writer. Neither an
+//! A point edit or handback needs an acknowledged private writer. Neither an
 //! authored parameter nor a paste still in flight is a writer receipt.
 use super::*;
 use crate::engine::live::{Delivery, Desired, Write, automation::Group};
@@ -9,6 +9,9 @@ pub(in crate::engine::live) struct Curve {
     startup: Arc<LiveMixerRoutingStartup>,
     before: Arc<LiveMixerRoutingOwners>,
     proposal: LiveMixerRoutingCandidate,
+    // An automatic target may require a restoration or a point change,
+    // depending on what the preceding request actually accomplished.
+    restoration: Option<Box<LiveMixerRoutingCandidate>>,
 }
 
 impl Live {
@@ -27,7 +30,7 @@ impl Live {
         {
             return None;
         }
-        let before = {
+        let (before, preceding) = {
             let desired = self.queue.desired().ok()?;
             let owners = desired.settled_graph(self.epoch)?;
             let old = owners.inserted_gain_automation()?;
@@ -39,31 +42,72 @@ impl Live {
             {
                 return None;
             }
-            owners.clone()
+            (
+                owners.clone(),
+                !desired.pending.is_empty() || desired.delivering_gain.upgrade().is_some(),
+            )
         };
-        let proposal = self
-            .queue
-            .compiled(doc.live_mixer_inserted_gain_curve(startup, &self.plan))
-            .ok()?;
+        let old = before.inserted_gain_automation()?;
+        let mode = || {
+            self.queue
+                .compiled(doc.live_mixer_inserted_gain_mode(startup, &self.plan))
+                .ok()
+        };
+        let proposal = if !preceding && old.manual_value.is_some() {
+            mode()?
+        } else {
+            self.queue
+                .compiled(doc.live_mixer_inserted_gain_curve(startup, &self.plan))
+                .ok()
+                .or_else(mode)?
+        };
         let lane = proposal.inserted_gain_automation()?;
         if !ids.contains(lane.binding.parameter_id()) {
             return None;
         }
-        // Undo after refusal can match the sounding curve. The host
-        // confirms that later revision without issuing a native write.
-        before
-            .with_inserted_gain_curve(proposal.clone(), 256, 1024)
-            .ok()?;
-        Some(Curve {
+        let restoration = if preceding && proposal.inserted_gain_curve_only() {
+            Some(Box::new(mode()?))
+        } else {
+            None
+        };
+        let change = Curve {
             epoch: self.epoch,
             startup: startup.clone(),
             before,
             proposal,
-        })
+            restoration,
+        };
+        if !preceding {
+            change.next_after(&change.before)?;
+        }
+        Some(change)
     }
 }
 
 impl Curve {
+    // An unstarted Undo can supersede the release. An in-flight release
+    // can succeed or fail. Choose only after observing its actual receipt.
+    fn proof(&self, owners: &LiveMixerRoutingOwners) -> &LiveMixerRoutingCandidate {
+        if let Some(mode) = &self.restoration
+            && owners
+                .inserted_gain_automation()
+                .is_some_and(|old| old.manual_value.is_some())
+        {
+            return mode;
+        }
+        &self.proposal
+    }
+
+    fn next_after(&self, owners: &LiveMixerRoutingOwners) -> Option<LiveMixerRoutingOwners> {
+        let proof = self.proof(owners);
+        if proof.inserted_gain_mode_only() {
+            owners.with_inserted_gain_mode(proof.clone(), 256, 1024)
+        } else {
+            owners.with_inserted_gain_curve(proof.clone(), 256, 1024)
+        }
+        .ok()
+    }
+
     fn current(&self, desired: &Desired) -> bool {
         desired.epoch == self.epoch
             && desired.shared_routes.is_none()
@@ -84,33 +128,63 @@ impl Curve {
     ) -> Result<Pending, String> {
         let unavailable = "The inserted gain is not settled.";
         let owners = desired.settled_graph(self.epoch).ok_or(unavailable)?;
-        // The previous point request may have landed during projection.
+        // The previous gain request may have landed during projection.
         // Revalidate against its receipt, never against its intended value.
-        if !Arc::ptr_eq(owners, &self.before) {
-            owners
-                .with_inserted_gain_curve(self.proposal.clone(), 256, 1024)
-                .map_err(|_| unavailable)?;
-            self.before = owners.clone();
-        }
+        self.before = owners.clone();
         if !self.current(desired)
             || desired.pending_inserts.upgrade().is_some()
             || desired.blocked_cold_inserts.is_some()
         {
             return Err(unavailable.into());
         }
-        // Only an adjacent, unsent request for this exact receipt may be
-        // superseded. A command already popped is ordered by the worker.
-        if !desired.pending.is_empty() {
-            if desired.pending.len() != 1
-                || !matches!(desired.pending.front(),
-                Some(Pending::InsertedCurve(old)) if old.current(desired)
-                    && old.proposal.revision() < self.proposal.revision())
-            {
-                return Err(unavailable.into());
-            }
-            desired.pending.pop_front();
+        // Keep an ordered prerequisite (point → release or restore →
+        // point) if the new target cannot stand alone. A popped request
+        // might already be applying, so test supersession after it too.
+        // Nothing projected here is a receipt or survives publication.
+        let older = |old: &Curve| {
+            old.current(desired) && old.proposal.revision() < self.proposal.revision()
+        };
+        if !desired
+            .pending
+            .iter()
+            .all(|p| matches!(p, Pending::InsertedCurve(old) if older(old)))
+        {
+            return Err(unavailable.into());
         }
+        let active = desired.delivering_gain.upgrade();
+        if active.as_deref().is_some_and(|old| !older(old)) {
+            return Err(unavailable.into());
+        }
+        let projected = active.as_deref().and_then(|old| old.next_after(owners));
+        let keep = self
+            .required_prefix(desired, projected.as_ref().unwrap_or(owners))
+            // A refusal can also leave the original receipt intact.
+            .or_else(|| {
+                projected
+                    .as_ref()
+                    .and_then(|_| self.required_prefix(desired, owners))
+            })
+            .ok_or(unavailable)?;
+        desired.pending.truncate(keep);
         Ok(Pending::InsertedCurve(Arc::new(self)))
+    }
+
+    fn required_prefix(&self, desired: &Desired, start: &LiveMixerRoutingOwners) -> Option<usize> {
+        if self.next_after(start).is_some() {
+            return Some(0);
+        }
+        let mut projected = None;
+        for (index, pending) in desired.pending.iter().enumerate() {
+            let Pending::InsertedCurve(old) = pending else {
+                return None;
+            };
+            let after = old.next_after(projected.as_ref().unwrap_or(start))?;
+            if self.next_after(&after).is_some() {
+                return Some(index + 1);
+            }
+            projected = Some(after);
+        }
+        None
     }
 
     pub(in crate::engine::live) fn replace(
@@ -123,7 +197,12 @@ impl Curve {
         if Some(handle.lane()) != self.before.inserted_gain_automation() {
             return Err(lost());
         }
-        session.replace_inserted_gain_curve(&handle, self.proposal.clone())?;
+        let proof = self.proof(&self.before);
+        if proof.inserted_gain_mode_only() {
+            session.replace_inserted_gain_mode(&handle, proof.clone())?;
+        } else {
+            session.replace_inserted_gain_curve(&handle, proof.clone())?;
+        }
         if session.confirmed_inserted_gain().map(|h| h.lane())
             != self.proposal.inserted_gain_automation()
         {
@@ -147,13 +226,14 @@ impl Delivery {
             .before
             .inserted_gain_automation()
             .ok_or_else(|| queue.fail())?;
-        let next = change
-            .before
-            .with_inserted_gain_curve(change.proposal.clone(), 256, 1024)
-            .map_err(|_| queue.fail())?;
+        // A newer point may have been prepared against the old curve
+        // while a release was in flight. A compound replacement must wait
+        // for Play, without retiring the healthy pass or opening a gate.
+        let next = change.next_after(&change.before);
         let result = if !change.current(&*queue.desired()?) {
             return Err(queue.fail());
-        } else if self.blocks_opening()
+        } else if next.is_none()
+            || self.blocks_opening()
             || !self.declined.is_empty()
             || self
                 .deferred
@@ -168,18 +248,22 @@ impl Delivery {
             return Err(error.to_string());
         }
         let mut state = queue.desired()?;
-        if !change.current(&state) {
+        if !change.current(&state) || !state.delivering_gain.ptr_eq(&Arc::downgrade(&change)) {
             return Err(queue.fail());
         }
+        state.delivering_gain = Default::default();
         match result {
             Ok(()) => {
-                let next = Arc::new(next);
-                // The composer may have undone the edit during the host
-                // call. Only its immediate successor on this same receipt
-                // can follow the ACK. A refusal leaves its preimage intact.
-                if let Some(Pending::InsertedCurve(successor)) = state.pending.front_mut()
-                    && Arc::ptr_eq(&successor.before, &change.before)
-                {
+                let next = Arc::new(next.ok_or_else(|| queue.fail())?);
+                // Rebase only the contiguous queue on this exact receipt.
+                // Every step must prove itself again before its own write.
+                for pending in &mut state.pending {
+                    let Pending::InsertedCurve(successor) = pending else {
+                        break;
+                    };
+                    if !Arc::ptr_eq(&successor.before, &change.before) {
+                        return Err(queue.fail());
+                    }
                     Arc::get_mut(successor).ok_or_else(|| queue.fail())?.before = next.clone();
                 }
                 state.gate_owners = Some(next);

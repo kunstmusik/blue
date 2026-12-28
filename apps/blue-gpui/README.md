@@ -1540,7 +1540,9 @@ The gain follows the current playback time. Undo removes it and Redo of
 the latest eligible paste follows the curve at the later time. Its knob stays
 locked to automation. After the paste takes effect, assign the parameter to a
 Score layer and move a point. Point edits, Undo and Redo follow the current
-playback time. If Blue defers an edit, play again to hear it.
+playback time. Remove Automation returns the gain to its saved knob value
+over ten milliseconds. Undo resumes the line at the current playback time.
+Play again to hear subsequent knob changes or any edit Blue defers.
 
 On a supported stereo Score, start with an empty chain or with compatible
 stereo effects already in place. Add a two-channel trim before or after a Send. Moving it ahead

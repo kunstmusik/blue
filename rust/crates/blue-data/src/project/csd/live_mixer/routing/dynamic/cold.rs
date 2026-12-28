@@ -791,6 +791,20 @@ impl LiveMixerRoutingOwners {
     /// placement here cannot prove a writer, authorize a gate or retire
     /// an earlier refusal.
     pub fn same_inserted_gain_except_points(&self, witness: &LiveMixerRoutingCandidate) -> bool {
+        self.same_inserted_gain_image(witness, false)
+    }
+
+    /// Classify only unrelated compiled edits across a pending or refused
+    /// control transition. This comparison cannot grant control authority.
+    pub fn same_inserted_gain_except_control(&self, witness: &LiveMixerRoutingCandidate) -> bool {
+        self.same_inserted_gain_image(witness, true)
+    }
+
+    fn same_inserted_gain_image(
+        &self,
+        witness: &LiveMixerRoutingCandidate,
+        allow_mode: bool,
+    ) -> bool {
         if !witness.proves_inserted_gain_gate() || !witness.matches_binding(&self.binding) {
             return false;
         }
@@ -806,7 +820,11 @@ impl LiveMixerRoutingOwners {
         let Some(lane) = &mut only.automation else {
             return false;
         };
-        Arc::make_mut(lane).replace_points(old);
+        let lane = Arc::make_mut(lane);
+        if allow_mode {
+            lane.manual_value = old.manual_value;
+        }
+        lane.replace_points(old);
         self.confirmed.cold.as_ref() == Some(&image)
     }
 

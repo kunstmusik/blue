@@ -230,6 +230,9 @@ struct Desired {
     // Retain no proposal after delivery. A deferred edit may discard
     // routed_queued while this exact paste is still in flight.
     pending_gain: std::sync::Weak<blue_data::project::LiveMixerRoutingCandidate>,
+    // The preceding gain change can be between dequeue and acknowledgement.
+    // Its proposal can justify waiting, never authority to write.
+    delivering_gain: Weak<mixer::curve::Curve>,
     /// Only a successful native adoption supersedes an active override.
     dynamic_adoption: Option<u64>,
     /// A deferred edit may refer to another tap even when the parameter
@@ -1098,7 +1101,7 @@ impl Live {
                         state.gain_image_unchanged(&proof)
                             || state.shared_routes.is_none()
                                 && state.gate_owners.as_ref().is_some_and(|owners| {
-                                    owners.same_inserted_gain_except_points(&proof)
+                                    owners.same_inserted_gain_except_control(&proof)
                                 })
                     })
                 });
@@ -1170,6 +1173,20 @@ impl Live {
                 desired.notice = Some(DEFERRED.into());
             }
         }
+        // The installed-control projection can classify a restored line
+        // as an uncompiled insert, or a released knob as a normal manual
+        // target. Neither describes this pass's paired private control.
+        let private_update = inserted.is_some();
+        let private_knob = kind == LiveEdit::Manual
+            && desired
+                .gate_owners
+                .as_ref()
+                .and_then(|o| o.inserted_gain_automation())
+                .is_some_and(|lane| {
+                    let id = lane.binding.parameter_id();
+                    self.state.manual_gain_preview(&lane.owner, id, 0.)
+                        != next.manual_gain_preview(&lane.owner, id, 0.)
+                });
         if let Some(curve) = inserted {
             edits.push(curve.enqueue(&mut desired)?);
         }
@@ -1237,7 +1254,8 @@ impl Live {
             && ((needs_replay(kind) && !transfers_return)
                 // A grouped restore may include unrelated compiled edits.
                 || restoring && matches!(original, LiveEdit::Mixed { structural: true, .. })
-                || change.deferred.is_some()))
+                || private_knob
+                || change.deferred.is_some() && !private_update))
             || kind == LiveEdit::Clips && self.live_input
             || left_out
         {
@@ -2162,8 +2180,15 @@ impl Delivery {
             )
         };
         for _ in 0..count {
-            let Some(edit) = queue.desired()?.pending.pop_front() else {
-                break;
+            let edit = {
+                let mut desired = queue.desired()?;
+                let Some(edit) = desired.pending.pop_front() else {
+                    break;
+                };
+                if let Pending::InsertedCurve(change) = &edit {
+                    desired.delivering_gain = Arc::downgrade(change);
+                }
+                edit
             };
             if !matches!(&edit, Pending::Routing(_)) {
                 dynamic_preview::restore(&mut self.dynamic, &mut |c, v| {

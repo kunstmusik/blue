@@ -3,6 +3,8 @@ use super::*;
 use blue_data::project::{AutomationEdit, MixerEdit, ProjectOperation};
 use std::ops::Range;
 
+mod handback;
+
 const POST: &str = "mixer-chain-1-post";
 const RATE: usize = 48_000;
 

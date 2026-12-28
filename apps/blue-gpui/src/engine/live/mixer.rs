@@ -1087,6 +1087,20 @@ impl Live {
             .ok()?;
         let origin = {
             let desired = self.queue.desired().ok()?;
+            // Once released, the authored knob qualifies as an ordinary
+            // manual insert on paper. This pass still owns the private pair.
+            // Don't republish it on a fader, knob or unrelated compiled edit.
+            if let Some(lane) = desired
+                .gate_owners
+                .as_ref()
+                .and_then(|o| o.inserted_gain_automation())
+                && candidate
+                    .cold_manual_gains()
+                    .iter()
+                    .any(|(key, _, _)| *key == lane.owner)
+            {
+                return None;
+            }
             if desired.dynamic_lanes.deferred_topology.is_some() {
                 Some(ParallelOrigin::capture(&desired, None)?)
             } else {
