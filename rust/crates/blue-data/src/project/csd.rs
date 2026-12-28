@@ -356,14 +356,18 @@ impl BlueData {
         // merge local opcodes in the same order as the rendered orchestra.
         let (arrangement, opcodes) = self.compile_opcodes(arrangement, Some(session))?;
         let mono_tracks = if self.mixer.enabled && self.mixer.panning && count == 2 {
-            // Only fill gaps for authored clips outside this render. One
-            // fresh observation can supersede a seed, never another reader.
-            for (path, &count) in layout {
-                if !session.track_channels.contains_key(path) {
-                    session.track_channels.insert(path.clone(), count);
+            // Layout hints for clips outside this render can guide stock pan
+            // generation. They must never become Track observations, even
+            // when a different SoundObject resolves the same path.
+            if layout.is_empty() {
+                self.mono_track_associations(&session.track_channels)
+            } else {
+                let mut channels = session.track_channels.clone();
+                for (path, count) in layout {
+                    channels.entry(path.clone()).or_insert(*count);
                 }
+                self.mono_track_associations(&channels)
             }
-            self.mono_track_associations(&session.track_channels)
         } else {
             Default::default()
         };

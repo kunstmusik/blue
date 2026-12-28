@@ -330,13 +330,18 @@ pub(super) fn generate(
         if i == last {
             master_post = [post_start, post_end];
         }
+        let mut mono_pan = None;
         if m.panning && count == 2 {
-            let mono = i < m.sources.len() && mono_tracks.contains(&c.association);
-            if mono {
+            let params = || std::array::from_fn(|j| processing.names[&c.ids[j + 1]].clone());
+            if i < m.sources.len() && mono_tracks.contains(&c.association) {
                 pan::mono(&mut body, m, &buses[i], &processing.names[&c.ids[1]], disk);
+                if routing_layout.is_some() {
+                    let mut stereo = String::new();
+                    pan::channel(&mut stereo, m, i, c, &buses[i], params(), false);
+                    mono_pan = Some((body.len() - post_end, stereo));
+                }
             } else {
-                let params = std::array::from_fn(|j| processing.names[&c.ids[j + 1]].clone());
-                pan::channel(&mut body, m, i, c, &buses[i], params, disk);
+                pan::channel(&mut body, m, i, c, &buses[i], params(), disk);
             }
         }
         let gate = processing.output_gate();
@@ -363,6 +368,7 @@ pub(super) fn generate(
             positions.strips.push(StripPositions {
                 slot: stored_slot,
                 gate,
+                mono_pan,
                 dsp: [
                     start,
                     pre_end,

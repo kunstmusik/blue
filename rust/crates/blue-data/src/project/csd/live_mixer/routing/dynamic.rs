@@ -57,6 +57,8 @@ pub(super) struct Startup {
     gain_channel: Option<String>,
     delay_code: Option<String>,
     pub(super) panning: bool,
+    // Only the panned cold profile has switchable, verified mono sources.
+    mono_tracks: HashMap<NodeId, String>,
     warm: Option<warm::Placement>,
     graph: LiveMixerRoutingGraph,
     switches: Vec<(bool, bool)>,
@@ -87,6 +89,43 @@ impl Startup {
             return Err(error(
                 "Dynamic routing requires independently verified Mixer input writers.",
             ));
+        }
+        let mut mono_tracks = HashMap::new();
+        if cold.is_some() && mixer.panning {
+            // A layout hint can classify an out-of-window file for stock
+            // panning. Only actual reader observations qualify an insert.
+            let observed = plan
+                .track_recordings
+                .iter()
+                .filter_map(|(file, reply)| match reply {
+                    crate::project::HostReply::Audio { channels, .. } => {
+                        Some((file.clone(), *channels))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let verified = project.mono_track_associations(&observed);
+            if plan.is_score_writer()
+                && let Some(positions) = plan
+                    .playback
+                    .live_mixer
+                    .as_ref()
+                    .and_then(|layout| layout.routing.as_ref())
+            {
+                for position in &positions.strips {
+                    if position.mono_pan.is_some() {
+                        let id = &mixer.sources[position.slot].association;
+                        if verified.contains(id) {
+                            mono_tracks.insert(strips.strip_keys[position.slot], id.clone());
+                        }
+                    }
+                }
+            }
+            if mono_tracks.is_empty() {
+                return Err(error(
+                    "Panned cold insertion needs a verified mono Track on an ordinary Score.",
+                ));
+            }
         }
         let targets = compiled_writer_targets(project)
             .map_err(|_| error("The compiled Mixer input destination is ambiguous."))?;
@@ -119,6 +158,7 @@ impl Startup {
             },
             gain_channel: plan.guarded_gain.as_ref().map(|gain| gain.channel.clone()),
             panning: mixer.panning,
+            mono_tracks,
             warm: if cold.is_some() {
                 None
             } else if delay {
@@ -223,7 +263,13 @@ impl Startup {
                 delay_absent,
                 // Unknown or pending processors may close, never open,
                 // gates on the acknowledged graph.
-                cold: if self.cold.is_some() {
+                cold: if !self.mono_tracks.is_empty() {
+                    // An unchanged gain alone cannot prove the layout. A
+                    // deferred Send or panning edit must not open a gate.
+                    self.candidate(startup, doc, project)
+                        .ok()
+                        .and_then(|candidate| candidate.dynamic?.cold)
+                } else if self.cold.is_some() {
                     cold::project(doc, project, startup)
                         .ok()
                         .map(|(image, _)| image)
@@ -431,6 +477,31 @@ impl Startup {
                 processor.into_iter().map(|(_, entry)| entry).collect(),
             )
         };
+        if !self.mono_tracks.is_empty()
+            && (!mixer.subs.is_empty()
+                || mixer.channels().any(|(_, ch)| {
+                    ch.automation.iter().any(|lane| lane.enabled)
+                        || ch
+                            .chains
+                            .iter()
+                            .flatten()
+                            .any(|entry| matches!(entry, Entry::Send(_)))
+                })
+                || !cold
+                    .as_ref()
+                    .is_some_and(|image| image.mono_track_gain(&self.mono_tracks))
+                || mixer.sources.iter().enumerate().any(|(i, ch)| {
+                    strips
+                        .strip_keys
+                        .get(i)
+                        .and_then(|key| self.mono_tracks.get(key))
+                        .is_some_and(|id| id != &ch.association)
+                }))
+        {
+            return Err(error(
+                "Live mono Track panning supports one independent stereo gain on the original Track and no Sends or Subchannels.",
+            ));
+        }
         qualified.extend_from_slice(automated_sends);
         let graph = project_graph(
             mixer,

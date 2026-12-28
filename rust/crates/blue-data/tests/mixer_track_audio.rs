@@ -248,6 +248,48 @@ fn unrendered_observations_seed_layout_without_granting_media_access() {
         .unwrap();
     assert_eq!(requests, ["mono.wav", "stereo.wav"]);
     assert!(csd.contains("ga_bluemix_0_0 *= 1.4142135623730951"));
+    let hinted = doc
+        .compile_playback_with_host(false, &seed, CsdOptions::default(), &mut |request| {
+            let HostRequest::Audio { path } = request else {
+                panic!("{request:?}")
+            };
+            let channels = if path == "mono.wav" { 1 } else { 2 };
+            Ok(audio(path, channels))
+        })
+        .unwrap();
+    assert!(
+        hinted
+            .playback
+            .csd_text
+            .contains("ga_bluemix_0_0 *= 1.4142135623730951")
+    );
+    assert!(doc.prepare_cold_mixer_routing(&hinted).is_err());
+    // Resolving the same file for an AudioFile cannot turn an inactive
+    // Track clip's mono hint into a real Track observation.
+    let overlap = load(&xml.replace(
+        "</score>",
+        r#"
+        <soundObject type="blue.soundObject.PolyObject"><soundLayer>
+          <soundObject type="blue.soundObject.AudioFile">
+            <soundFileName>later.wav</soundFileName><subjectiveDuration>1</subjectiveDuration>
+          </soundObject>
+        </soundLayer></soundObject></score>"#,
+    ));
+    let mut resolved_other = false;
+    let cross = overlap
+        .compile_playback_with_host(false, &seed, CsdOptions::default(), &mut |request| {
+            let HostRequest::Audio { path } = request else {
+                panic!("{request:?}")
+            };
+            resolved_other |= path == "later.wav";
+            let channels = if path == "mono.wav" { 1 } else { 2 };
+            Ok(audio(path, channels))
+        })
+        .unwrap();
+    assert!(resolved_other);
+    assert!(!cross.matches_track_observation("later.wav", &audio("later.wav".into(), 1)));
+    assert!(!cross.matches_track_observation("later.wav", &audio("later.wav".into(), 2)));
+    assert!(overlap.prepare_cold_mixer_routing(&cross).is_err());
     let error = doc
         .compile_with_host_audio_layout(true, false, &seed, &mut |_| Err("denied".into()))
         .unwrap_err();
@@ -613,7 +655,7 @@ fn historical_mixer_enabled_refuses_invalid_or_competing_values_atomically() {
 }
 
 #[test]
-fn cold_inserts_cannot_reuse_a_verified_mono_pan_law() {
+fn a_verified_mono_track_switches_pan_law_only_in_the_ordered_score() {
     use blue_data::project::{EffectEdit, MixerPanControl, MixerTap};
 
     let mut doc = load(XML);
@@ -635,7 +677,9 @@ fn cold_inserts_cannot_reuse_a_verified_mono_pan_law() {
         .compile_playback_with_host(
             false,
             &HashMap::new(),
-            CsdOptions::default(),
+            CsdOptions {
+                emit_metering: true,
+            },
             &mut |request| {
                 let HostRequest::Audio { path } = request else {
                     panic!("{request:?}")
@@ -647,32 +691,71 @@ fn cold_inserts_cannot_reuse_a_verified_mono_pan_law() {
         .unwrap();
     let marker = "ga_bluemix_0_0 *= 1.4142135623730951";
     assert!(plan.playback.csd_text.contains(marker));
-    assert!(
-        doc.prepare_cold_mixer_routing(&plan)
-            .unwrap_err()
-            .message
-            .contains("panning off")
-    );
     let routing = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
-    for tap in [MixerTap::Pre, MixerTap::Post] {
+    let fixed = doc.prepare_dynamic_mixer_fallback(&plan).unwrap();
+    for text in [&plan.playback.csd_text, &fixed.csd_text, &routing.csd_text] {
+        assert!(text.contains(marker));
+        assert!(!text.contains("blueMixerStereo"));
+    }
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    cold.live_state(&plan, &doc).unwrap();
+    let text = &cold.csd_text;
+    assert_eq!(text.matches("blueMixerStereo").count(), 1);
+    let mut tail = text.as_str();
+    for expected in [
+        "kBlueSite = kBlueRouteSlot * 2 + 0",
+        "kBlueSite = kBlueRouteSlot * 2 + 1",
+        "blueMixerStereo 0, 1",
+        "kBlueSmoothTopology = 1",
+        marker,
+        "if gk_blue_pan_mode_0 < 0.5",
+        "ga_bluemix_0_0 = ga_bluemix_0_0 * kMixGateState_0",
+        "kMeter_power_0 downsamp ga_bluemix_0_0",
+        "if gk_blue_pan_mode_1 < 0.5",
+        "if gk_blue_pan_mode_2 < 0.5",
+        "if kBlueSmoothTopology == 1 then",
+    ] {
+        tail = tail
+            .split_once(expected)
+            .unwrap_or_else(|| panic!("missing {expected}"))
+            .1;
+    }
+
+    for (tap, right) in [(MixerTap::Pre, "ain2"), (MixerTap::Post, "ain2 * 0.5")] {
         let mut changed = doc.clone();
-        apply(
-            &mut changed,
-            MixerEdit::AddEffect {
-                channel: strip.clone(),
-                tap,
-                edits: vec![EffectEdit::Definition {
-                    name: "Stereo gain".into(),
-                    inputs: 2,
-                    outputs: 2,
-                    modern: true,
-                    code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.5".into(),
-                    comments: String::new(),
-                }],
-            },
-        );
+        let patch = changed.mixer_patch(MixerEdit::AddEffect {
+            channel: strip.clone(),
+            tap,
+            edits: vec![EffectEdit::Definition {
+                name: "Stereo gain".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: format!("aout1 = ain1 * 0.5\naout2 = {right}"),
+                comments: String::new(),
+            }],
+        });
+        let change = changed
+            .submit(ProjectOperation::Mixer(patch))
+            .unwrap()
+            .unwrap();
         assert!(!render(&changed, false).contains(marker));
         assert!(changed.live_mixer_routing_update(&routing).is_err());
+        let mut insert = changed.live_mixer_routing_update(&cold).unwrap();
+        let installed = insert
+            .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+            .unwrap();
+        let sites = installed.cold_placements();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].1, usize::from(tap == MixerTap::Post));
+        let undo = changed.replay(&change.inverse).unwrap();
+        let mut dry = changed.live_mixer_routing_update(&cold).unwrap();
+        let removed = dry.resolve_dynamic(&installed, 16, 16).unwrap();
+        assert!(removed.cold_placements().is_empty());
+        changed.replay(&undo.inverse).unwrap();
+        let mut restored = changed.live_mixer_routing_update(&cold).unwrap();
+        let owners = restored.resolve_dynamic(&removed, 16, 16).unwrap();
+        assert_eq!(owners.cold_placements(), sites);
         let channel = &changed.mixer_snapshot().channels[0];
         let entry = channel
             .pre
@@ -691,5 +774,100 @@ fn cold_inserts_cannot_reuse_a_verified_mono_pan_law() {
         );
         assert!(render(&changed, false).contains(marker));
         assert!(changed.live_mixer_routing_update(&routing).is_err());
+        let bypass = changed.live_mixer_routing_update(&cold).unwrap();
+        assert!(!bypass.effect().processors[0].enabled);
     }
+}
+
+#[test]
+fn mono_track_admission_excludes_unobserved_tracks_and_other_routes_even_for_unmute() {
+    use blue_data::project::{EffectEdit, MixerTap};
+    let compile = |doc: &ProjectDocument, mono: bool| {
+        doc.compile_playback_with_host(
+            false,
+            &HashMap::new(),
+            CsdOptions::default(),
+            &mut |request| {
+                let HostRequest::Audio { path } = request else {
+                    panic!("{request:?}")
+                };
+                let width = if mono && path == "mono.wav" { 1 } else { 2 };
+                Ok(audio(path, width))
+            },
+        )
+        .unwrap()
+    };
+    let stereo = load(&XML.replace("<numChannels>1", "<numChannels>2"));
+    assert!(
+        stereo
+            .prepare_cold_mixer_routing(&compile(&stereo, false))
+            .is_err()
+    );
+
+    let mut doc = load(XML);
+    let plan = compile(&doc, true);
+    let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let owners = startup.dynamic_owners().unwrap();
+    let [mono, stereo, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let apply = |doc: &mut ProjectDocument, edit| {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap()
+    };
+    let insert = |channel: &str, code: &str| MixerEdit::AddEffect {
+        channel: channel.into(),
+        tap: MixerTap::Pre,
+        edits: vec![EffectEdit::Definition {
+            name: "Gain".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: code.into(),
+            comments: String::new(),
+        }],
+    };
+    let gain = "aout1 = ain1 * 0.5\naout2 = ain2";
+    for edit in [
+        insert(&stereo.id, gain),
+        insert(&master.id, gain),
+        insert(&mono.id, "aout1 = ain2\naout2 = ain1"),
+        insert(&mono.id, "aout1 = ain1 + ain2\naout2 = ain2"),
+        MixerEdit::AddSubchannel {},
+        MixerEdit::AddSend {
+            channel: mono.id.clone(),
+            tap: MixerTap::Post,
+            destination: master.id.clone(),
+        },
+    ] {
+        let mut changed = doc.clone();
+        let undo = apply(&mut changed, edit);
+        assert!(changed.live_mixer_routing_update(&startup).is_err());
+        assert!(
+            changed
+                .live_mixer_routing_with_automation(&startup, &plan)
+                .is_err()
+        );
+        let mute = apply(
+            &mut changed,
+            MixerEdit::SetChannelGates {
+                target: mono.id.clone(),
+                muted: Some(true),
+                solo: None,
+            },
+        );
+        let mut close = changed.live_mixer_routing_gates(&startup).unwrap();
+        let muted = close.resolve_dynamic(&owners, 16, 16).unwrap();
+        assert_eq!(close.graph().strips[0].gate, 0.);
+        changed.replay(&mute.inverse).unwrap();
+        let mut open = changed.live_mixer_routing_gates(&startup).unwrap();
+        assert!(open.resolve_dynamic(&muted, 16, 16).is_err());
+        changed.replay(&undo.inverse).unwrap();
+        let mut restored = changed.live_mixer_routing_gates(&startup).unwrap();
+        restored.resolve_dynamic(&muted, 16, 16).unwrap();
+        assert_eq!(restored.graph().strips[0].gate, 1.);
+    }
+    apply(&mut doc, insert(&mono.id, gain));
+    let target = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+    apply(&mut doc, MixerEdit::DuplicateEffect { target });
+    assert!(doc.live_mixer_routing_update(&startup).is_err());
 }

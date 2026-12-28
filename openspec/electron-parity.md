@@ -426,6 +426,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Authorized Master Pre recording](specs/desktop-workbench/evidence.md#phase-309j-apply-a-mixer-sample-during-ordinary-score-playback) — GPUI Cut, Play, Paste, missing file, Undo and repaired Redo with silent stereo capture. Explicit folder setup, one reader and ordinary playback only.
 
+[Mono Track panning](specs/csd-generation/evidence.md#phase-310a-switch-mono-track-panning-at-stereo-insertion) was measured on both ordinary Score taps with a verified mono recording and stereo gain. Desktop selection and multichannel profiles need separate evidence.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

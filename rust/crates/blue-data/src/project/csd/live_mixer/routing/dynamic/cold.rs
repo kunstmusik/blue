@@ -29,6 +29,22 @@ pub(in super::super) struct Image(Vec<Insert>);
 type Site = (String, usize, usize);
 
 impl Image {
+    pub(super) fn mono_track_gain(&self, tracks: &HashMap<NodeId, String>) -> bool {
+        use crate::project::csd::live_mixer::LiveMixerInput;
+        match self.0.as_slice() {
+            [] => true,
+            [one] => {
+                tracks.contains_key(&one.strip)
+                    && one.private.is_none()
+                    && one.processor.binding.is_none()
+                    && one.processor.stateful.is_none()
+                    && one.processor.lanes.map(|lane| lane.input)
+                        == [LiveMixerInput::Left, LiveMixerInput::Right]
+            }
+            _ => false,
+        }
+    }
+
     fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         let [only] = self.0.as_slice() else {
             return None;
@@ -831,7 +847,8 @@ impl LiveMixerRoutingStartup {
     ) -> Option<(Image, &'a Entry)> {
         let profile = self.dynamic.as_ref()?;
         let mixer = &project.mixer;
-        if self.shared != plan.shared_mixer.is_some()
+        if !profile.mono_tracks.is_empty()
+            || self.shared != plan.shared_mixer.is_some()
             || self.shared
                 && (!matches!(policy, GatePolicy::Routes | GatePolicy::Only)
                     || self.requires_send_automation())

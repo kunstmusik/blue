@@ -1449,13 +1449,6 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let mixer = &project.mixer;
-        // A stereo insert makes a previously mono Track stereo. The
-        // compiled panner cannot switch that law when the insert fades.
-        if cold && mixer.panning {
-            return Err(error(
-                "Cold insertion requires panning off at playback start.",
-            ));
-        }
         if mixer.panning && (!dynamic || !super::bare_panned_mixer(mixer)) {
             return Err(error(
                 "Panned routing starts with an empty stereo Mixer rack.",
@@ -2339,7 +2332,32 @@ fn startup_csd(
             } else {
                 emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
             }
-            emit_output(&mut output, post_end)?;
+            let mut gate_start = post_end;
+            if placements.is_some()
+                && let Some((length, stereo)) = &position.mono_pan
+            {
+                // Like Electron's observePanLayout, follow the performed rows,
+                // including a retiring processor through its last fade block.
+                // Keep the original gate and meters outside both pan branches.
+                let pre = slot * 2;
+                let post = pre + 1;
+                gate_start += length;
+                let mono = stock.get(post_end..gate_start)?;
+                writeln!(
+                    output,
+                    "kBlueStereo{pre} blueMixerStereo {pre}, {post}\n\
+                    kBlueLastStereo{pre} init -1\n\
+                    if kBlueLastStereo{pre} >= 0 && kBlueLastStereo{pre} != kBlueStereo{pre} then\n\
+                    kBlueSmoothTopology = 1\n\
+                    endif\n\
+                    kBlueLastStereo{pre} = kBlueStereo{pre}\n\
+                    if kBlueStereo{pre} == 0 then\n\
+                    {mono}else\n\
+                    {stereo}endif"
+                )
+                .unwrap();
+            }
+            emit_output(&mut output, gate_start)?;
             // The stock meter accumulator belongs to the startup lifetime.
             // A removed branch stops running, retaining partial sums. Keep an
             // incarnation-aware tap for Undo, just like a new Subchannel.

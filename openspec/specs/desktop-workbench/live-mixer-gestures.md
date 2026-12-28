@@ -244,6 +244,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Master Pre sample correction](../desktop-workbench/evidence.md#phase-309j-apply-a-mixer-sample-during-ordinary-score-playback) — Real GPUI actions and controlled PCM with a preauthorized folder. A missing WAV leaves the Score running. Undo and corrected Redo install a private copy. Changing an installed reader, shared playback and arbitrary reader programs remain outside this check.
 
+[Mono Track, first stereo gain](../csd-generation/evidence.md#phase-310a-switch-mono-track-panning-at-stereo-insertion) — Ordinary host insertion and Undo on Pre and Post, including stereo through retirement and the return to mono. One verified mono Track, an independent stereo gain and an otherwise empty rack. No scheduled or shared writer claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

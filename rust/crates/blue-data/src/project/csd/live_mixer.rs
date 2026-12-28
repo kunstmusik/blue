@@ -246,6 +246,9 @@ pub(super) struct RoutingPositions {
 pub(super) struct StripPositions {
     pub(super) slot: usize,
     pub(super) gate: usize,
+    // Length of the stock mono pan span after Post, and the stereo
+    // alternative using this compilation's parameter names.
+    pub(super) mono_pan: Option<(usize, String)>,
     /// Boundaries of Pre, fader, Post, gated strip output and meter taps.
     pub(super) dsp: [usize; 6],
 }
