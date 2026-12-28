@@ -1542,8 +1542,9 @@ locked to automation. After the paste takes effect, assign the parameter to a
 Score layer and move a point. Point edits, Undo and Redo follow the current
 playback time. Remove Automation returns the gain to its saved knob value
 over ten milliseconds. Undo resumes the line at the current playback time.
-Once the gain is released, a committed knob change, Undo or Redo updates
-the same processor. Reassign the parameter to resume its retained line.
+Once the gain is released, drag its knob to hear the level. Escape restores
+the previous value. Releasing the knob commits one edit. Undo and Redo
+update the same processor. Reassign the parameter to resume its retained line.
 If Blue defers a change, play again to hear it.
 
 On a supported stereo Score, start with an empty chain or with compatible

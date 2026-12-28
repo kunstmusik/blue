@@ -198,8 +198,8 @@ fn unrelated_compiled_edits_neither_retry_nor_fence_a_mode_change() {
 }
 
 #[test]
-fn a_released_private_pair_does_not_grant_preview_or_generic_manual_writes() {
-    let (mut doc, live, mut delivery, line, release) = pending(false);
+fn a_released_private_pair_never_grants_generic_manual_writes() {
+    let (mut doc, mut live, mut delivery, line, release) = pending(false);
     let queue = live.queue();
     let manual = acknowledge(&live, &mut delivery, &line);
     assert!(
@@ -211,20 +211,7 @@ fn a_released_private_pair_does_not_grant_preview_or_generic_manual_writes() {
             .cold_manual_gains()
             .is_empty()
     );
-    let mut player = crate::engine::Player::default();
-    player.enable_preview_test(&doc);
-    player.live = Some(live);
-    assert!(
-        player
-            .preview(
-                doc.document_id(),
-                doc.revision(),
-                vec![(line.owner.clone(), line.binding.parameter_id().into(), 0.2)]
-            )
-            .is_none()
-    );
-    assert!(queue.lock().preview.is_none());
-    let live = player.live.as_mut().unwrap();
+    let live = &mut live;
     let knob = amount::knob(&mut doc, &line, 0.25);
     commit(&doc, live, &knob);
     let changed = acknowledge(live, &mut delivery, &manual);
@@ -322,3 +309,4 @@ fn a_point_before_release_and_a_restoration_before_a_point_require_the_first_rec
 }
 
 mod amount;
+mod drag;

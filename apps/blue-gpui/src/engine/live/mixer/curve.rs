@@ -1,8 +1,65 @@
 //! A point, mode or amount edit needs an acknowledged private writer. Neither an
 //! authored parameter nor a paste still in flight is a writer receipt.
 use super::*;
-use crate::engine::live::{Delivery, Desired, Write};
+use crate::engine::live::{Delivery, Desired, Drag, PreviewControl, Write, dynamic_preview};
 use blue_data::project::LiveMixerRoutingOwners;
+
+// An equal lane on a renewed graph is a different writer, even when a
+// no-op amount never changed the audible revision.
+#[derive(Clone)]
+pub(in crate::engine::live) struct Released {
+    epoch: u64,
+    owners: Arc<LiveMixerRoutingOwners>,
+}
+
+impl Released {
+    pub(in crate::engine::live) fn current(&self, desired: &Desired) -> bool {
+        self.epoch == desired.epoch
+            && desired
+                .gate_owners
+                .as_ref()
+                .is_some_and(|o| Arc::ptr_eq(o, &self.owners))
+            && matches!(desired.mixer, Mailbox::Active(None))
+            && desired.shared_routes.is_none()
+    }
+
+    pub(in crate::engine::live) fn check(&self, queue: &Queue) -> Result<(), DeliveryError> {
+        if self.current(&*queue.desired().map_err(delivery_failure)?) {
+            Ok(())
+        } else {
+            Err(delivery_failure(queue.fail()))
+        }
+    }
+
+    pub(in crate::engine::live) fn accepts(
+        &self,
+        state: &EngineLiveState,
+        owner: &str,
+        id: &str,
+        value: f64,
+    ) -> bool {
+        self.owners.inserted_gain_automation().is_some_and(|lane| {
+            lane.owner == owner
+                && lane.manual_value.is_some_and(|committed| {
+                    state.manual_gain_preview(owner, id, value) == Some((&lane.binding, committed))
+                })
+        })
+    }
+
+    pub(in crate::engine::live) fn write(
+        &self,
+        session: &mut EngineSession,
+        value: f64,
+    ) -> Result<(), DeliveryError> {
+        let handle = session
+            .confirmed_inserted_gain()
+            .filter(|h| Some(h.lane()) == self.owners.inserted_gain_automation())
+            .ok_or(DeliveryError::Fenced)?
+            .clone();
+        let preview = (handle.lane().manual_value != Some(value)).then_some(value);
+        session.preview_inserted_gain_amount(&handle, preview)
+    }
+}
 
 pub(in crate::engine::live) enum Intent<'a> {
     Automation(&'a str),
@@ -14,12 +71,27 @@ pub(in crate::engine::live) struct Curve {
     startup: Arc<LiveMixerRoutingStartup>,
     before: Arc<LiveMixerRoutingOwners>,
     proposal: LiveMixerRoutingCandidate,
+    gesture: Option<Arc<()>>,
     // An automatic target may require a restoration or a point change,
     // depending on what the preceding request actually accomplished.
     restoration: Option<Box<LiveMixerRoutingCandidate>>,
 }
 
 impl Live {
+    pub(in crate::engine::live) fn released_gain(&self, desired: &Desired) -> Option<Released> {
+        if self.catching_up
+            || !self.dependencies.has_gain_paste()
+            || desired.delivering_gain.upgrade().is_some()
+            || desired.pending_inserts.upgrade().is_some()
+        {
+            return None;
+        }
+        Some(Released {
+            epoch: self.epoch,
+            owners: desired.settled_gain_graph(self.epoch)?.clone(),
+        })
+    }
+
     pub(in crate::engine::live) fn inserted_curve(
         &self,
         doc: &ProjectDocument,
@@ -36,7 +108,7 @@ impl Live {
         }
         let (before, preceding) = {
             let desired = self.queue.desired().ok()?;
-            let owners = desired.settled_graph(self.epoch)?;
+            let owners = desired.settled_gain_graph(self.epoch)?;
             if !desired
                 .pending
                 .iter()
@@ -100,6 +172,7 @@ impl Live {
             startup: startup.clone(),
             before,
             proposal,
+            gesture: None,
             restoration,
         };
         if !preceding {
@@ -110,6 +183,15 @@ impl Live {
 }
 
 impl Curve {
+    pub(in crate::engine::live) fn consumes(&self, drag: &Drag<PreviewControl>) -> bool {
+        matches!(&drag.control, PreviewControl::Inserted(receipt)
+            if self.epoch == receipt.epoch && Arc::ptr_eq(&self.before, &receipt.owners))
+            && self
+                .gesture
+                .as_ref()
+                .is_some_and(|id| Arc::ptr_eq(id, &drag.identity))
+    }
+
     // An unstarted Undo can supersede the release. An in-flight release
     // can succeed or fail. Choose only after observing its actual receipt.
     fn proof(&self, owners: &LiveMixerRoutingOwners) -> &LiveMixerRoutingCandidate {
@@ -154,7 +236,7 @@ impl Curve {
         desired: &mut Desired,
     ) -> Result<Pending, String> {
         let unavailable = "The inserted gain is not settled.";
-        let owners = desired.settled_graph(self.epoch).ok_or(unavailable)?;
+        let owners = desired.settled_gain_graph(self.epoch).ok_or(unavailable)?;
         // The previous gain request may have landed during projection.
         // Revalidate against its receipt, never against its intended value.
         self.before = owners.clone();
@@ -192,6 +274,22 @@ impl Curve {
                     .and_then(|_| self.required_prefix(desired, owners))
             })
             .ok_or(unavailable)?;
+        if self.proposal.inserted_gain_amount_only() {
+            // The first commit clears the UI lease. A keyboard edit or Undo
+            // can replace that unstarted amount before the worker drains it.
+            // Inherit only the sole, same-receipt amount checked by older()
+            // above, never through a mode change or an in-flight request.
+            if let Some(preview) = &desired.preview {
+                self.gesture = Some(preview.identity.clone());
+            } else if keep == 0
+                && active.is_none()
+                && desired.pending.len() == 1
+                && let Some(Pending::InsertedCurve(old)) = desired.pending.front()
+                && old.proposal.inserted_gain_amount_only()
+            {
+                self.gesture = old.gesture.clone();
+            }
+        }
         desired.pending.truncate(keep);
         Ok(Pending::InsertedCurve(Arc::new(self)))
     }
@@ -275,6 +373,14 @@ impl Delivery {
         };
         if let Err(error @ DeliveryError::Unresolved(_)) = &result {
             return Err(error.to_string());
+        }
+        // A confirmed amount consumes the preview atomically, including
+        // a no-op. A local fence never reached the host and still owes
+        // restoration. A host refusal may already have restored it.
+        if result.is_ok() {
+            self.dynamic = None;
+        } else {
+            dynamic_preview::restore(&mut self.dynamic, &mut |c, v| send(Write::Dynamic(c, v)))?;
         }
         let mut state = queue.desired()?;
         if !change.current(&state) || !state.delivering_gain.ptr_eq(&Arc::downgrade(&change)) {

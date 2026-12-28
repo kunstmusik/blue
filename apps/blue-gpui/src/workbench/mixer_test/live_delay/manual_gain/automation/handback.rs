@@ -12,9 +12,16 @@ fn released_inserted_gain_follows_committed_knob_history_and_reassignment(cx: &m
     handback_playback(cx, FollowUp::EditAmount);
 }
 
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio and temporary capture only"]
+fn released_inserted_gain_previews_cancels_and_commits_without_a_bounce(cx: &mut TestAppContext) {
+    handback_playback(cx, FollowUp::DragAmount);
+}
+
 enum FollowUp {
     ReplayRemoval,
     EditAmount,
+    DragAmount,
 }
 
 fn handback_playback(cx: &mut TestAppContext, follow_up: FollowUp) {
@@ -76,25 +83,27 @@ fn handback_playback(cx: &mut TestAppContext, follow_up: FollowUp) {
             );
         }
 
-        // The installed pair stays private even when the document is manual.
-        // Measure settled samples because control replies lack an adoption frame.
+        // Never acquire a second preview while testing a real gesture.
+        // A reassigned line must reject the current owner at the current revision.
         let (_, end, _) = sample_window(&pass, view, stage, [amount.unwrap_or(LINE_START); 2]);
-        view.update(|_, cx| {
-            let target = (owner.clone(), id.clone(), 0.375);
-            assert!(
-                pass.player
-                    .read(cx)
-                    .preview(&plan.document, plan.revision, vec![target])
-                    .is_none(),
-                "{stage}"
-            );
-        });
-        windows.push(CurveWindow {
+        if assigned {
+            view.update(|_, cx| {
+                let target = (owner.clone(), id.clone(), 0.375);
+                assert!(
+                    pass.player
+                        .read(cx)
+                        .preview(&plan.document, plan.revision, vec![target])
+                        .is_none(),
+                    "{stage}"
+                );
+            });
+        }
+        CurveWindow {
             stage,
             frames: end - RATE / 10..end,
             initial: assigned.then_some(LINE_START),
             scale: amount.unwrap_or(1.),
-        });
+        }
     };
 
     let assign = |view: &mut VisualTestContext| {
@@ -110,7 +119,7 @@ fn handback_playback(cx: &mut TestAppContext, follow_up: FollowUp) {
     let assignment = "Assign Automation";
     let removal = "Remove Automation";
     assign(&mut view);
-    check(&mut view, "Assign", None, (2, 2), assignment);
+    windows.push(check(&mut view, "Assign", None, (2, 2), assignment));
     edit(
         &mut view,
         AutomationEdit::Remove {
@@ -118,30 +127,86 @@ fn handback_playback(cx: &mut TestAppContext, follow_up: FollowUp) {
             id: id.clone(),
         },
     );
-    check(&mut view, "Remove", Some(FIXED), (3, 3), removal);
+    windows.push(check(&mut view, "Remove", Some(FIXED), (3, 3), removal));
     match follow_up {
         FollowUp::ReplayRemoval => {
             project_key(&mut view, "z");
-            check(&mut view, "Undo", None, (2, 3), assignment);
+            windows.push(check(&mut view, "Undo", None, (2, 3), assignment));
             project_key(&mut view, "shift-z");
-            check(&mut view, "Redo", Some(FIXED), (3, 3), removal);
+            windows.push(check(&mut view, "Redo", Some(FIXED), (3, 3), removal));
         }
-        FollowUp::EditAmount => {
+        FollowUp::EditAmount | FollowUp::DragAmount => {
             let mut child = open_knob(cx, &shell, &mut view, FIRST, &owner);
             let top = windows::dial_top(&mut child);
-            child.simulate_click(top, Modifiers::default());
-            child.run_until_parked();
+            let dragging = matches!(follow_up, FollowUp::DragAmount);
+            if dragging {
+                let mut listen = |child: &mut VisualTestContext, stage, scale| {
+                    // Neither a held preview nor a cancelled release publishes an edit.
+                    let (_, end, _) = sample_window(&pass, child, stage, [scale; 2]);
+                    assert_history(cx, &project, true, Some(removal));
+                    cx.read(|cx| {
+                        let history = project.read(cx).history().unwrap();
+                        let pos = history.position();
+                        assert_eq!(
+                            (pos.revision, pos.cursor, pos.len),
+                            (base + 3, 3, 3),
+                            "{stage}"
+                        );
+                        let plan = history.document().to_realtime_engine_plan().unwrap();
+                        let gain = plan
+                            .controls
+                            .iter()
+                            .find(|c| c.owner == owner && c.parameter_id == id)
+                            .unwrap();
+                        assert_eq!(gain.value, FIXED, "{stage}");
+                        assert!(!gain.manual_locked && gain.automation.is_none(), "{stage}");
+                    });
+                    windows.push(CurveWindow {
+                        stage,
+                        frames: end - RATE / 10..end,
+                        initial: None,
+                        scale,
+                    });
+                };
+                let zoom = child.update(|window, _| f32::from(window.rem_size()) / 16.);
+                let left = top + point(px(-18. * zoom), px(14. * zoom));
+                let mods = Modifiers::default();
+                let button = MouseButton::Left;
+                for cancel in [true, false] {
+                    child.simulate_mouse_down(left, button, mods);
+                    child.run_until_parked();
+                    listen(&mut child, "Held left", 1. / 6.);
+                    child.simulate_mouse_move(top, Some(button), mods);
+                    child.run_until_parked();
+                    listen(&mut child, "Held top", EDITED);
+                    if cancel {
+                        key(&mut child, "escape");
+                        listen(&mut child, "Escape", FIXED);
+                    }
+                    child.simulate_mouse_up(top, button, mods);
+                    child.run_until_parked();
+                }
+            } else {
+                child.simulate_click(top, Modifiers::default());
+                child.run_until_parked();
+            }
             view.update(|window, _| window.activate_window());
             let knob = "Edit Project Effect";
-            check(&mut view, "Commit knob", Some(EDITED), (4, 4), knob);
+            let mut commit = check(&mut view, "Commit knob", Some(EDITED), (4, 4), knob);
+            if dragging {
+                // Include every intervening frame on both channels. A settled
+                // observation alone would miss a restore during mouse-up.
+                commit.frames.start = windows.last().unwrap().frames.end;
+            }
+            windows.push(commit);
             project_key(&mut view, "z");
-            check(&mut view, "Undo knob", Some(FIXED), (3, 4), removal);
+            windows.push(check(&mut view, "Undo knob", Some(FIXED), (3, 4), removal));
             project_key(&mut view, "shift-z");
-            check(&mut view, "Redo knob", Some(EDITED), (4, 4), knob);
+            windows.push(check(&mut view, "Redo knob", Some(EDITED), (4, 4), knob));
             // Reassign explicitly after Redo. The retained line must pick up
             // on the original Score clock, independent of the new fixed value.
             assign(&mut view);
-            check(&mut view, "Reassign", None, (5, 5), assignment);
+            windows.push(check(&mut view, "Reassign", None, (5, 5), assignment));
         }
     }
     pass.finish(&mut view, 6.1);

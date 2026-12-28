@@ -188,6 +188,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Preview, cancel and commit a released gain](../host-execution/evidence.md#phase-307h7a-preview-a-released-private-score-gain) — The serial worker keeps one temporary value on the confirmed private control. Stereo measured through a matching commit, history and elapsed restoration. No generic manual control granted.
 
+[Detached gain drag and Escape](../desktop-workbench/evidence.md#phase-307h7b-drag-a-released-private-score-gain) — For a confirmed released gain on the ordinary Score, the current gesture may preview, cancel or hand its value to the committed edit. A Master Post capture checks stereo across mouse-up. Reassignment ends that authority.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

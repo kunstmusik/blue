@@ -101,13 +101,13 @@ impl super::super::Desired {
     // Refusals issued by the host are terminal for this attempt. A local
     // failure may be tracked only on an otherwise settled ordinary pass.
     fn settled_owners(&self, epoch: u64) -> Option<&Arc<LiveMixerRoutingOwners>> {
-        if !self.pending.is_empty() {
+        if !self.pending.is_empty() || self.preview.is_some() {
             return None;
         }
-        self.settled_graph(epoch)
+        self.settled_gain_graph(epoch)
     }
 
-    pub(super) fn settled_graph(&self, epoch: u64) -> Option<&Arc<LiveMixerRoutingOwners>> {
+    pub(super) fn settled_gain_graph(&self, epoch: u64) -> Option<&Arc<LiveMixerRoutingOwners>> {
         let owners = self.gate_owners.as_ref()?;
         (self.epoch == epoch
             && matches!(self.mixer, Mailbox::Active(None))
@@ -118,7 +118,10 @@ impl super::super::Desired {
             && !self.dynamic_lanes.has_writers()
             && self.dynamic_lanes.deferred_topology.is_none()
             && self.dynamic_lanes.deferred_manual.is_none()
-            && self.preview.is_none()
+            && self.preview.as_ref().is_none_or(|preview| {
+                matches!(preview.dynamic.as_ref().map(|drag| &drag.control),
+                    Some(super::super::PreviewControl::Inserted(receipt)) if receipt.current(self))
+            })
             && self.cold_delivery_refusal.is_none()
             && self.declined_bypasses.is_empty()
             && !self.blocked_warm_switch)

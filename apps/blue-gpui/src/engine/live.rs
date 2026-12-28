@@ -146,6 +146,7 @@ fn batches(mut changed: Vec<(String, f64)>, values: &Values) -> Vec<Vec<(String,
 enum PreviewControl {
     Route(DynamicMixerControl),
     Gain(ManualGainControl),
+    Inserted(mixer::curve::Released),
 }
 
 impl PreviewControl {
@@ -153,6 +154,7 @@ impl PreviewControl {
         match self {
             Self::Route(control) => session.write_dynamic_mixer_control(&control, value),
             Self::Gain(control) => session.write_manual_gain(&control, value),
+            Self::Inserted(control) => control.write(session, value),
         }
     }
 
@@ -162,6 +164,7 @@ impl PreviewControl {
                 let target = control.target();
                 target.owner == owner && target.parameter_id == id && target.accepts(value)
             }
+            Self::Inserted(control) => control.accepts(state, owner, id, value),
             Self::Gain(control) => {
                 control.owner() == owner
                     && state.manual_gain_preview(owner, id, value)
@@ -1424,6 +1427,14 @@ impl Preview {
             let Ok(mut desired) = queue.desired() else {
                 return false;
             };
+            if let Some(Drag {
+                control: PreviewControl::Inserted(receipt),
+                ..
+            }) = desired.preview.as_ref().and_then(|p| p.dynamic.as_ref())
+                && !receipt.current(&desired)
+            {
+                return false;
+            }
             let Some(current) = desired.preview.as_mut() else {
                 return false;
             };
@@ -1540,10 +1551,6 @@ impl Player {
                 return None;
             }
             let (control, committed) = if let Some((binding, committed)) = gain {
-                let handle = desired
-                    .manual_gains
-                    .iter()
-                    .find(|control| control.owner() == owner && control.binding() == binding)?;
                 if live.live_input
                     || !Arc::ptr_eq(routing.as_ref()?, desired.routing.as_ref()?)
                     || !desired.pending.is_empty()
@@ -1553,16 +1560,36 @@ impl Player {
                     || desired.blocked_warm_switch
                     || !desired.declined_bypasses.is_empty()
                     || !matches!(desired.mixer, mixer::Mailbox::Active(None))
-                    || handle.amount() != committed
-                    || !desired
-                        .gate_owners
-                        .as_ref()?
-                        .cold_manual_gains()
-                        .contains(&(owner.as_str(), binding, committed))
                 {
                     return None;
                 }
-                (PreviewControl::Gain(handle.clone()), committed)
+                let owners = desired.gate_owners.as_ref()?;
+                let control = if owners
+                    .inserted_gain_automation()
+                    .is_some_and(|lane| lane.owner == owner)
+                {
+                    let receipt = live.released_gain(&desired)?;
+                    if !receipt.accepts(state, &owner, &id, value) {
+                        return None;
+                    }
+                    PreviewControl::Inserted(receipt)
+                } else {
+                    let handle = desired
+                        .manual_gains
+                        .iter()
+                        .find(|control| control.owner() == owner && control.binding() == binding)?;
+                    if handle.amount() != committed
+                        || !owners.cold_manual_gains().contains(&(
+                            owner.as_str(),
+                            binding,
+                            committed,
+                        ))
+                    {
+                        return None;
+                    }
+                    PreviewControl::Gain(handle.clone())
+                };
+                (control, committed)
             } else {
                 let control = desired
                     .dynamic_controls
@@ -2177,9 +2204,19 @@ impl Delivery {
         // retry or dispatch another batch on the same pass.
         let mut send = |write| {
             queue.delivery_check()?;
+            let receipt = match &write {
+                Write::Dynamic(PreviewControl::Inserted(receipt), _) => {
+                    receipt.check(queue)?;
+                    Some(receipt.clone())
+                }
+                _ => None,
+            };
             let result = send(write);
             if !matches!(result, Err(DeliveryError::Unresolved(_))) {
                 queue.delivery_check()?;
+                if let Some(receipt) = receipt {
+                    receipt.check(queue)?;
+                }
             }
             result
         };
@@ -2204,7 +2241,16 @@ impl Delivery {
                 }
                 edit
             };
-            if !matches!(&edit, Pending::Routing(_)) {
+            // Only the final amount from this exact gesture can consume the
+            // private override. Restore before a route can renew its receipt.
+            let carry = match (&self.dynamic, &edit) {
+                (Some(drag), Pending::InsertedCurve(change)) => change.consumes(drag),
+                (Some(drag), Pending::Routing(_)) => {
+                    !matches!(drag.control, PreviewControl::Inserted(_))
+                }
+                _ => false,
+            };
+            if !carry {
                 dynamic_preview::restore(&mut self.dynamic, &mut |c, v| {
                     send(Write::Dynamic(c, v))
                 })?;
