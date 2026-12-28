@@ -795,7 +795,92 @@ fn a_rejected_pi_insert_cannot_be_retried_by_an_unrelated_subchannel_edit() {
 
 #[test]
 fn a_stock_constant_can_be_undone_and_restored_after_an_unknown_macro_is_retracted() {
-    let (mut doc, mut live, startup) = start();
+    let (doc, live, startup) = start();
+    check_stock_constant(doc, live, startup);
+}
+
+#[test]
+fn a_numeric_orchestra_override_uses_the_ordered_score_rack() {
+    let (doc, live, startup) = pi_start();
+    check_stock_constant(doc, live, startup);
+}
+
+fn pi_start() -> (ProjectDocument, Live, MixerStartup) {
+    use blue_data::project::ProjectCodeField;
+    let (mut doc, _, _) = start();
+    let patch =
+        doc.project_code_patch(ProjectCodeField::GlobalOrchestra, "#define M_PI #2#".into());
+    doc.submit(ProjectOperation::ProjectCode(patch))
+        .unwrap()
+        .unwrap();
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(layout, _, state) = &startup else {
+        panic!("expected ordered routing");
+    };
+    assert!(layout.dynamic_owners().unwrap().supports_cold_placements());
+    let live = Live::new(plan, state.as_ref().clone());
+    (doc, live, startup)
+}
+
+#[test]
+fn a_queued_insert_keeps_its_startup_source_when_the_definition_changes() {
+    use blue_data::project::ProjectCodeField;
+    for source in ["#define M_PI #3#", ""] {
+        let (mut doc, mut live, startup) = pi_start();
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+        let kind = edit(&mut doc, constant(&master, "$M_PI"));
+        assert!(!live.commit(&doc, kind));
+        let insert_revision = doc.revision();
+        let patch = doc.project_code_patch(ProjectCodeField::GlobalOrchestra, source.into());
+        let changed = doc
+            .submit(ProjectOperation::ProjectCode(patch))
+            .unwrap()
+            .unwrap();
+        assert!(live.commit(&doc, LiveEdit::Compiled));
+        assert!(queue.take_notice().is_some());
+        assert_eq!(queue.lock().pending.len(), 1);
+        // The earlier committed gesture owns its ordered snapshot. A later
+        // Global Orchestra edit cannot substitute a new constant in this pass.
+        let update = pop(&queue);
+        let owners = queue.lock().gate_owners.clone().unwrap();
+        let mut attempted = false;
+        queue
+            .deliver_routing_with(update, &Log::default(), |mut candidate, desired| {
+                attempted = true;
+                assert_eq!(candidate.revision(), insert_revision);
+                assert_eq!(
+                    desired.load(std::sync::atomic::Ordering::Acquire),
+                    insert_revision
+                );
+                candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
+                let (_, body) = candidate.effect().processors[0].cold_definition().unwrap();
+                assert!(body.contains(" * $M_PI\n"));
+                gain_receipt(insert_revision, 1)
+            })
+            .unwrap();
+        assert!(attempted);
+        let confirmed = queue.lock().audible_rack.clone().unwrap();
+        assert_eq!(confirmed.processors.len(), 1);
+        assert!(queue.lock().blocked_cold_inserts.is_some());
+        doc.replay(&changed.inverse).unwrap();
+        live.commit(&doc, LiveEdit::Compiled);
+        assert_eq!(queue.lock().pending.len(), 1);
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+                assert!(!candidate.gates_only());
+                assert_eq!(candidate.effect(), &confirmed);
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(queue.lock().audible_rack.as_ref(), Some(&confirmed));
+        assert!(queue.lock().blocked_cold_inserts.is_none());
+    }
+}
+
+fn check_stock_constant(mut doc: ProjectDocument, mut live: Live, startup: MixerStartup) {
     let queue = live.queue();
     queue.activate_mixer(&startup);
     let master = doc.mixer_snapshot().channels.pop().unwrap().id;

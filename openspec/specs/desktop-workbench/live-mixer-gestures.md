@@ -218,6 +218,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Stock pi insert](../csd-generation/evidence.md#phase-308d-resolve-a-stock-mixer-constant-at-preparation) uses an unpanned empty-start Score and one Master Pre owner. Verified a held stereo oscillator through insertion, Undo and Redo. Simulated rejection cannot ride a Subchannel edit.
 
+[Numeric M_PI override](../csd-generation/evidence.md#phase-308e-bind-the-stock-constant-to-the-running-orchestra) captures 2 and 2.5 on reopened projects. A queued insert precedes later source edits. A mismatched definition cannot open a gate. Independent manual routing retains the Master gain.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

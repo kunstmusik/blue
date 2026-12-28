@@ -344,8 +344,34 @@ impl Insert {
 pub(super) fn project<'a>(
     doc: &ProjectDocument,
     project: &'a BlueData,
-    strips: &Strips,
+    startup: &LiveMixerRoutingStartup,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
+    let strips = &startup.strips;
+    if let Some(pi) = &strips.pi_source {
+        // Gate-only projections also come through here. A missing proof
+        // may tighten confirmed gates but must never authorize reopening.
+        qualify(&project.mixer, &[], &[])?;
+        if super::super::super::source_version(&startup.csd_text) != startup.startup_source.original
+            || startup.assignment_layout_changed(doc)
+            || doc.automation_parameters().iter().any(|p| p.enabled)
+        {
+            return Err(error(
+                "Replay to change the live Mixer M_PI source or its owners.",
+            ));
+        }
+        let (image, entries) = walk(
+            doc,
+            project,
+            Some(pi.clock),
+            false,
+            true,
+            DirectTaps::StockPi(pi),
+        )?;
+        if entries.is_empty() && !pi.matches(project, None) {
+            return Err(error("The live Mixer M_PI source changed."));
+        }
+        return Ok((image, entries));
+    }
     walk(
         doc,
         project,
@@ -383,7 +409,8 @@ pub(in super::super) fn startup<'a>(
 }
 
 #[derive(Clone, Copy)]
-enum DirectTaps {
+enum DirectTaps<'a> {
+    StockPi(&'a delay::PiSource),
     Unavailable,
     SharedStartup,
     Score,
@@ -395,7 +422,7 @@ fn walk<'a>(
     layout: Option<(u32, u32)>,
     private_ports_clear: bool,
     empty_score_start: bool,
-    direct_taps: DirectTaps,
+    direct_taps: DirectTaps<'_>,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
@@ -426,20 +453,36 @@ fn walk<'a>(
                 if image.0.iter().any(|insert| insert.processor.key == key) {
                     return Err(refusal());
                 }
-                let mut stateful =
-                    LiveMixerDelay::qualify(project, fx).or_else(|| match direct_taps {
-                        DirectTaps::Unavailable => None,
-                        DirectTaps::SharedStartup => LiveMixerDelay::qualify_shared(project, fx),
-                        DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
-                    });
-                if empty_score_start
+                let pi_site = empty_score_start
                     && slot == MixerChannelSlot::Master
                     && tap == MixerTap::Pre
-                    && chain.len() == 1
-                    && stateful.is_none()
-                {
-                    stateful = LiveMixerStateful::stock_pi(project, fx);
-                }
+                    && chain.len() == 1;
+                let mut stateful = match direct_taps {
+                    DirectTaps::StockPi(pi) => {
+                        if !pi_site {
+                            return Err(refusal());
+                        }
+                        Some(
+                            LiveMixerStateful::stock_pi(project, fx, Some(pi))
+                                .ok_or_else(refusal)?,
+                        )
+                    }
+                    mode => LiveMixerDelay::qualify(project, fx)
+                        .or_else(|| match mode {
+                            DirectTaps::SharedStartup => {
+                                LiveMixerDelay::qualify_shared(project, fx)
+                            }
+                            DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            if pi_site {
+                                LiveMixerStateful::stock_pi(project, fx, None)
+                            } else {
+                                None
+                            }
+                        }),
+                };
                 let mut private = None;
                 let mut manual_values = Vec::new();
                 let mut binding = None;

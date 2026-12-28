@@ -400,6 +400,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Stock Mixer constant](specs/csd-generation/evidence.md#phase-308d-resolve-a-stock-mixer-constant-at-preparation) supports one isolated unbound Master Pre gain during ordinary Score playback. The current test retracts the unverified entry first. Electron keeps it alongside the new gain.
 
+[Source-defined stock gain](specs/csd-generation/evidence.md#phase-308e-bind-the-stock-constant-to-the-running-orchestra) at Master Pre uses the captured value after reopen. The engine has separate option precedence checks. Rust does not expose arbitrary project launch options.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

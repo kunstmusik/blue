@@ -125,13 +125,33 @@ mod retirement;
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
 fn stock_pi_changes_only_the_left_master_lane_at_the_receipt() {
-    use std::f64::consts::PI;
-    let mut doc = held(false);
-    let master = doc.mixer_snapshot().channels.pop().unwrap().id;
-    let dry = level(-6.);
-    let mut audio = Capture::start_with(&doc, dry, false, true);
-    let gain = |factor: &str| MixerEdit::AddEffect {
-        channel: master.clone(),
+    check_stock_pi(held(false), std::f64::consts::PI);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn stock_pi_uses_the_startup_source_even_after_a_refused_change() {
+    for value in [2., 2.5] {
+        let mut doc = held(false);
+        set_orchestra(&mut doc, &format!("#define M_PI #{value}#"));
+        let xml = doc.project().unwrap().checked_save_xml().unwrap();
+        let mut reopened = ProjectDocument::default();
+        assert!(reopened.load_xml(&xml, "macro.blue", "macro").ok);
+        check_stock_pi(reopened, value);
+    }
+}
+
+fn set_orchestra(doc: &mut ProjectDocument, text: &str) -> blue_data::project::ProjectChange {
+    use blue_data::project::{ProjectCodeField, ProjectOperation};
+    let patch = doc.project_code_patch(ProjectCodeField::GlobalOrchestra, text.into());
+    doc.submit(ProjectOperation::ProjectCode(patch))
+        .unwrap()
+        .unwrap()
+}
+
+fn constant(master: &str, factor: &str) -> MixerEdit {
+    MixerEdit::AddEffect {
+        channel: master.to_owned(),
         tap: MixerTap::Pre,
         edits: vec![EffectEdit::Definition {
             name: "Stock Constant Gain".into(),
@@ -141,16 +161,29 @@ fn stock_pi_changes_only_the_left_master_lane_at_the_receipt() {
             code: format!("aout1 = ain1 * {factor}\naout2 = ain2"),
             comments: String::new(),
         }],
-    };
-    let rejected = edit(&mut doc, gain("$BLUE_UNPROVEN"));
+    }
+}
+
+fn check_stock_pi(mut doc: ProjectDocument, value: f64) {
+    let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let rejected = edit(&mut doc, constant(&master, "$BLUE_UNPROVEN"));
     assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
     doc.replay(&rejected.inverse).unwrap();
-    let added = edit(&mut doc, gain("$M_PI"));
-    audio.adopt_stereo(&doc, "insert", [dry * PI, dry]);
+    let added = edit(&mut doc, constant(&master, "$M_PI"));
+    audio.adopt_stereo(&doc, "insert", [dry * value, dry]);
+    // Changing a dependency cannot silently reinterpret an installed gain.
+    // The continuous capture below includes this unacknowledged interval.
+    let altered = set_orchestra(&mut doc, "#define M_PI #3#");
+    assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
+    let frame = audio.run.state().unwrap().sample_frames;
+    master_windows(&mut audio.run, frame);
+    doc.replay(&altered.inverse).unwrap();
     let removed = doc.replay(&added.inverse).unwrap();
     audio.adopt(&doc, "undo", dry);
     doc.replay(&removed.inverse).unwrap();
-    audio.adopt_stereo(&doc, "redo", [dry * PI, dry]);
+    audio.adopt_stereo(&doc, "redo", [dry * value, dry]);
 
     // Every settled window and revision is checked by Capture. Reuse the
     // original 22-cycle dry reference between those windows, including fades.
@@ -168,7 +201,7 @@ fn stock_pi_changes_only_the_left_master_lane_at_the_receipt() {
                     2 => 1. - ramp(n - begin),
                     _ => ramp(n - begin),
                 };
-                let left = reference(n, 0) * (1. + wet * (PI - 1.));
+                let left = reference(n, 0) * (1. + wet * (value - 1.));
                 assert!((sample(pcm, n, 0) - left).abs() < 1e-5, "left frame {n}");
                 assert!(
                     (sample(pcm, n, 1) - reference(n, 1)).abs() < 1e-5,
@@ -177,4 +210,42 @@ fn stock_pi_changes_only_the_left_master_lane_at_the_receipt() {
             }
         }
     });
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn stock_pi_retains_manual_send_routing_and_master_last() {
+    let mut doc = held(false);
+    set_orchestra(&mut doc, "#define M_PI #2#");
+    let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    edit(&mut doc, constant(&master.id, "$M_PI"));
+    let stereo = |scale| [2. * scale, scale];
+    audio.adopt_stereo(&doc, "gain", stereo(dry));
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    audio.adopt_stereo(&doc, "new Subchannel", stereo(dry));
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: room.clone(),
+            level: -9.,
+        },
+    );
+    audio.adopt_stereo(&doc, "level", stereo(dry));
+    let target = add_send(&mut doc, &source.id, MixerTap::Pre, &room, 0.25);
+    let wet = dry + 0.25 * level(-9.);
+    audio.adopt_stereo(&doc, "send", stereo(wet));
+    let transfer = edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target,
+            destination: master.id,
+        },
+    );
+    audio.adopt_stereo(&doc, "direct", stereo(dry + 0.25));
+    doc.replay(&transfer.inverse).unwrap();
+    audio.adopt_stereo(&doc, "restore", stereo(wet));
+    audio.verify();
 }

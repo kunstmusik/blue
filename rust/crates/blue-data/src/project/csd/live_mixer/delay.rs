@@ -121,6 +121,10 @@ fn source_ports_clear(project: &BlueData, clear: impl Fn(&str) -> bool + Copy) -
 /// One independently validated effect may own a private UDO or a stock
 /// token. No other owner may mention its symbol or supply another insert.
 pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &str)>) -> bool {
+    project.global_orc.trim().is_empty() && independent_body(project, private)
+}
+
+fn independent_body(project: &BlueData, private: Option<(&Effect, &str)>) -> bool {
     let plain = |code: &str| {
         private.is_none_or(|(_, name)| !code.contains(name))
             && !super::uses_reserved_names(code)
@@ -139,7 +143,6 @@ pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &st
             .any(|word| code.contains(word))
     };
     project.opcodes.len() == 0
-        && project.global_orc.trim().is_empty()
         && project.audio_post_code().into_iter().all(plain)
         && project.mixer.channels().all(|(_, channel)| {
             channel.chains.iter().flatten().all(|entry| match entry {
@@ -210,12 +213,71 @@ pub(super) fn startup_layout(project: &BlueData, plan: &EnginePlan) -> Option<(u
     ))
 }
 
+/// A single exception to the empty Global Orchestra rule, never a general
+/// delay or private-port capability. Keep spelling as well as the clock:
+/// a replacement definition in the editor cannot update a running macro.
+#[derive(Debug)]
+pub(super) struct PiSource {
+    source: String,
+    pub(super) clock: (u32, u32),
+}
+
+impl PiSource {
+    pub(super) fn capture(project: &BlueData, plan: &EnginePlan, startup: &str) -> Option<Self> {
+        let source = &project.global_orc;
+        let line = source.trim_matches([' ', '\t', '\r', '\n']);
+        let body = line.strip_prefix("#define M_PI #")?.strip_suffix('#')?;
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        // StockColdMixer::verifiedNumber accepts at most 128 bytes. Keep
+        // our language narrower: positive integers and plain decimals.
+        if body.len() > 128
+            || !body
+                .split_once('.')
+                .map_or_else(|| digits(body), |(a, b)| digits(a) && digits(b))
+            || !body.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.)
+            || plan.playback.csd_text.contains("gaBlueMixerCold")
+            || plan
+                .controls
+                .iter()
+                .any(|c| c.manual_locked || c.automation.is_some())
+            || !independent_body(project, None)
+        {
+            return None;
+        }
+        // validate_stock already checked the original plan. Require the
+        // standalone definition in both the stock and routed orchestras.
+        for csd in [plan.playback.csd_text.as_str(), startup] {
+            let (_, rest) = csd.split_once("<CsInstruments>")?;
+            let (orc, _) = rest.split_once("</CsInstruments>")?;
+            if orc.matches("M_PI").count() != 1
+                || !orc.lines().any(|s| s.trim_matches([' ', '\t']) == line)
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            source: source.clone(),
+            clock: LiveMixerStateful::clock(project)?,
+        })
+    }
+
+    pub(super) fn matches(&self, project: &BlueData, owner: Option<&Effect>) -> bool {
+        self.source == project.global_orc
+            && LiveMixerStateful::clock(project) == Some(self.clock)
+            && independent_body(project, owner.map(|fx| (fx, "$M_PI")))
+    }
+}
+
 impl LiveMixerStateful {
     pub(super) fn requires_isolation(&self) -> bool {
         matches!(self.program, Program::LowPass { .. } | Program::StockPi)
     }
 
-    pub(super) fn stock_pi(project: &BlueData, fx: &Effect) -> Option<Self> {
+    pub(super) fn stock_pi(
+        project: &BlueData,
+        fx: &Effect,
+        source: Option<&PiSource>,
+    ) -> Option<Self> {
         let (sample_rate, block_size) = Self::stereo(project, fx)?;
         // Only this owner's exact two lines may use the token. Check every
         // other source with the same isolation proof as a private processor.
@@ -227,7 +289,10 @@ impl LiveMixerStateful {
                 .ok()?
                 .widgets
                 .is_empty()
-            || !independent_with(project, Some((fx, "$M_PI")))
+            || !source.map_or_else(
+                || independent_with(project, Some((fx, "$M_PI"))),
+                |pi| pi.matches(project, Some(fx)),
+            )
         {
             return None;
         }

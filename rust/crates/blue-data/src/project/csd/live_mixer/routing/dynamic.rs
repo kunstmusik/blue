@@ -78,7 +78,7 @@ impl Startup {
         let mixer = &project.mixer;
         // The compiled ingress outlives subsequent code edits. A dormant
         // unresolved destination cannot become a new Subchannel by coincidence.
-        if strips.delay_layout.is_none()
+        if (strips.delay_layout.is_none() && strips.pi_source.is_none())
             || project
                 .audio_post_code()
                 .iter()
@@ -224,7 +224,7 @@ impl Startup {
                 // Unknown or pending processors may close, never open,
                 // gates on the acknowledged graph.
                 cold: if self.cold.is_some() {
-                    cold::project(doc, project, &startup.strips)
+                    cold::project(doc, project, startup)
                         .ok()
                         .map(|(image, _)| image)
                 } else {
@@ -423,7 +423,7 @@ impl Startup {
                 .ok_or_else(|| error("The inserted gain does not match the running Score."))?;
             (Some(image), vec![entry])
         } else if self.cold.is_some() {
-            let (image, entries) = cold::project(doc, project, strips)?;
+            let (image, entries) = cold::project(doc, project, startup)?;
             (Some(image), entries)
         } else {
             (
@@ -480,7 +480,7 @@ impl Startup {
             strips.startup_rack.check_post_placement(doc)?;
             (effect, doc.effects_outside_post(project))
         };
-        if !effect.matches_delay_layout(strips.delay_layout)
+        if !effect.matches_delay_layout(startup.cold_delay_layout())
             || !effect.preserves_stateful_owners(&strips.startup_rack)
             // Only a qualified empty-start bank may add its own
             // bindings without claiming an existing startup writer.
