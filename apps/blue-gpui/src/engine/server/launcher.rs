@@ -919,6 +919,20 @@ impl Player {
         true
     }
 
+    pub(in crate::engine) fn refresh_restored_clips(&self, document: &ProjectDocument) {
+        if let Some(refresher) = self
+            .server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .and_then(|handle| handle.refresher.as_ref())
+            // An incompatible layout can trigger a refusal before the
+            // first eligible withdrawal. Include in-flight requests too.
+            && refresher.requested() != 0
+        {
+            refresher.enqueue(document);
+        }
+    }
+
     pub(in crate::engine) fn clips_waiting(&self) -> bool {
         self.clips_status()
             .is_some_and(|status| status.clips_waiting)

@@ -1750,6 +1750,22 @@ impl Player {
             LiveEdit::Preference => LiveEdit::Stored,
             kind => kind,
         };
+        if kind == LiveEdit::Compiled && self.queue_shared_owner(document) {
+            // The original Mixer strip still carries held releases. Do not
+            // project the shortened Arrangement as a new writer or Clip graph.
+            if let Some(live) = &mut self.live {
+                live.revision = document.revision();
+                live.state = Arc::new(live.state.at_revision(live.revision));
+                live.conveyed = Arc::new(live.conveyed.at_revision(live.revision));
+                if let Ok(mut desired) = live.queue.desired() {
+                    desired.readback = None;
+                    desired.changed |= desired.preview.take().is_some();
+                }
+            }
+            self.advance_live_input_revision(document, StartupEdit::Controls);
+            self.settle_project_wait(document);
+            return Some(UNCONFIRMED);
+        }
         if kind == LiveEdit::Compiled && self.queue_owner_change(document) {
             // Undo can also remove the last deferred edit. Only the exact
             // startup state clears that notice. The owner still needs its

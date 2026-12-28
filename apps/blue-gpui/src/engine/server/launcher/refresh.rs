@@ -393,6 +393,10 @@ impl ClipRefresher {
         self.channel.has_base()
     }
 
+    pub(super) fn requested(&self) -> u32 {
+        self.channel.requested()
+    }
+
     pub(super) fn enqueue(&self, document: &ProjectDocument) {
         self.channel.enqueue(document);
     }

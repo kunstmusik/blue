@@ -22,11 +22,9 @@ impl State {
             return Err("Lost the shared Orchestra target map. Play again.".into());
         }
         for (plan, (_, status)) in bank.voices().zip(voices) {
-            if !status.active
-                || status.owner_request != 0
-                || status
-                    .last_rollback
-                    .is_some_and(|r| r.target != plan.target())
+            if status
+                .last_rollback
+                .is_some_and(|r| r.target != plan.target())
             {
                 return Err("Lost the shared Orchestra owner. Play again.".into());
             }
@@ -34,6 +32,12 @@ impl State {
                 .voices
                 .get_mut(&plan.owner().to_opaque_id())
                 .ok_or("Lost the shared Orchestra assignment.")?;
+            if !assignment
+                .dispatch
+                .confirmed(status.active, status.owner_request)
+            {
+                return Err("Lost the shared Orchestra dispatch. Play again.".into());
+            }
             assignment.reconcile(status.sounding_request)?;
             if let Some(event) = status.last_rollback
                 && assignment.rollback != Some(event)
@@ -137,6 +141,11 @@ impl Schedule {
             let Some((kind, doc)) = state.next_publication(false) else {
                 return Ok(false);
             };
+            if kind == LiveEdit::Compiled {
+                let job = state.shared_job(doc.revision())?;
+                drop(state);
+                return self.deliver_owner(session, job, &doc, cancelled, log);
+            }
             if kind != LiveEdit::Orchestra {
                 return Err("Unexpected Clip Orchestra request.".into());
             }

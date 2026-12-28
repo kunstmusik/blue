@@ -29,7 +29,7 @@ struct State {
     /// The live Orchestra that the pass started from.
     plan: Option<Arc<LiveOrchestraPlan>>,
     // A launcher owns only the assignment FIFO. It cannot publish scheduled
-    // Score moves, Track replacements or structural owner changes.
+    // Score moves or Track replacements.
     shared: Option<SharedOrchestraBank>,
     // Keyed by document assignment identity, including during admission.
     voices: std::collections::BTreeMap<String, assignment::Assignment>,

@@ -1,3 +1,4 @@
+mod retirement;
 use super::*;
 use OrchestraApplyStatus::{Loaded, Modified};
 use blue_data::project::{InstrumentEdit, ProjectEdit};

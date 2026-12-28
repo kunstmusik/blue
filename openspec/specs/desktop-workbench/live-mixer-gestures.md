@@ -300,6 +300,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316i compatible event edits](../csd-generation/evidence.md#phase-316i-apply-an-instrument-after-compatible-clip-edits) exercises typed Clip history, waits for the native refresh and applies the selected source before launching the changed loop.
 
+[Shared dispatch after Undo](../desktop-workbench/evidence.md#phase-316h-reconcile-shared-assignment-removal-and-restoration) exercises a real Arrangement checkbox, rejection while disabled, delayed decisions, supersession and graph recovery in both edit orders. It does not admit arbitrary reassignment to a new owner.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -1,6 +1,7 @@
 //! Explicit assignment edits for a scheduled Score or Clip launcher. The queue owns a detached
 //! snapshot. Its request survives editor changes and is fenced by Run::drop.
 //! Only the owning playback worker advances the sounding version.
+mod dispatch;
 mod shared;
 use super::*;
 use crate::engine::Player;
@@ -39,6 +40,7 @@ pub(super) struct Assignment {
     // Retain original text for replay comparison, never to authorize Apply.
     launcher_startup: Option<String>,
     rollback: Option<OrchestraRollback>,
+    dispatch: dispatch::Dispatch,
     sounding: Option<Version>,
     previous: Option<Version>,
     failed: Option<(String, String)>,
@@ -52,7 +54,8 @@ pub(super) struct Assignment {
 impl Assignment {
     fn waiting(&self) -> bool {
         let initial = self.launcher_startup.as_deref();
-        self.pending.is_some()
+        self.dispatch.waiting()
+            || self.pending.is_some()
             || self.committed.as_deref().or(initial)
                 != self.sounding.as_ref().map(|v| v.body.as_str()).or(initial)
     }
@@ -131,6 +134,7 @@ impl State {
     // let it transfer to a newly installed instrument at the same key.
     pub(super) fn observe_assignment(&mut self, doc: &ProjectDocument, kind: LiveEdit) {
         self.observe_owner(doc);
+        self.fence_shared_owner(doc);
         self.observed_state = Some(doc.history_state());
         // A gain adjustment cannot clear a worker's Next Play diagnosis.
         let writable =
@@ -219,10 +223,10 @@ impl State {
                 "The performance has not observed this project revision.".into(),
             );
         }
-        if self.owner.pending.is_some() {
+        if self.owner.pending.is_some() || assignment.dispatch.pending() {
             return Status::Applying;
         }
-        if self.owner.retired {
+        if self.owner.retired || assignment.dispatch.waiting() {
             return Status::NextPlay(
                 "The original assignment is still retired. Play again.".into(),
             );
@@ -244,7 +248,8 @@ impl State {
         id: &str,
         body: &str,
     ) -> Result<(), String> {
-        if self.pending_assignment().is_some() {
+        if self.pending_assignment().is_some() || self.voices.values().any(|a| a.dispatch.pending())
+        {
             return Err("An Orchestra request is already in progress.".into());
         }
         match self.assignment_status(doc, id, body) {
@@ -350,6 +355,9 @@ impl Schedule {
         if let Ok(mut state) = self.lock() {
             state.cancel_track();
             state.cancel_owner();
+            for voice in state.voices.values_mut() {
+                voice.dispatch.cancel();
+            }
             if let Some(request) = state.pending_assignment().and_then(|a| a.pending.as_ref()) {
                 request.token.store(!request.revision, Ordering::Release);
             }
@@ -513,7 +521,9 @@ impl Player {
     pub(crate) fn orchestra_apply_busy(&self) -> bool {
         self.assignment_schedule()
             .and_then(|s| s.lock().ok())
-            .is_some_and(|s| s.pending_assignment().is_some())
+            .is_some_and(|s| {
+                s.pending_assignment().is_some() || s.voices.values().any(|a| a.dispatch.pending())
+            })
     }
 
     pub(crate) fn orchestra_apply_status(

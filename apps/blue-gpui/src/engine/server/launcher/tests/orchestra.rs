@@ -540,3 +540,249 @@ fn undoing_a_body_last_settles_only_the_deferred_project_history() {
         assert_eq!(player.out_of_date(None), independent);
     }
 }
+
+fn withdraw_seventh(
+    player: &mut Player,
+    doc: &mut ProjectDocument,
+    remove: bool,
+) -> blue_data::project::ProjectChange {
+    use blue_data::project::ArrangementEdit;
+    let target = doc.instrument_targets().remove(1).id;
+    let action = if remove {
+        ArrangementEdit::Remove { target }
+    } else {
+        ArrangementEdit::SetEnabled {
+            target,
+            enabled: false,
+        }
+    };
+    let change = doc
+        .submit(ProjectOperation::Arrangement(doc.arrangement_patch(action)))
+        .unwrap()
+        .unwrap();
+    dispatch_owner(player, doc, &change);
+    change
+}
+
+fn dispatch_owner(
+    player: &mut Player,
+    doc: &ProjectDocument,
+    change: &blue_data::project::ProjectChange,
+) {
+    let kind = change.inverse.live_edit().unwrap();
+    assert_eq!(kind, LiveEdit::Compiled);
+    assert!(
+        player
+            .reconcile(Some((doc, kind)))
+            .unwrap()
+            .contains("sent to the running pass")
+    );
+    assert_eq!(player.clips_status().unwrap().revision, doc.revision());
+    assert!(player.out_of_date(None));
+    assert!(player.orchestra_apply_busy());
+}
+
+#[test]
+fn shared_retirement_and_history_preserve_the_confirmed_body_and_independent_waits() {
+    use blue_host::engine::OrchestraState;
+    for remove in [true, false] {
+        let mut doc = reversed_pair();
+        let (mut player, _performer) = admitted(&doc);
+        player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+        let queue = player.server.as_ref().unwrap().schedule.clone().unwrap();
+        let target = doc.instrument_targets().remove(1);
+        let id = target.id;
+        let body = target.text.unwrap().replace("p4", "p4 + 55");
+        let pass = player.orchestra_apply_run().unwrap();
+        commit_body(&mut player, &mut doc, &id, &body);
+        player.apply_orchestra(&doc, &id, &body, &pass).unwrap();
+        player.finish_test_assignment(Ok(1));
+
+        let change = withdraw_seventh(&mut player, &mut doc, remove);
+        queue.pop_test_owner(7, false)(Ok(Some(2)), 1, &player.log);
+        let first = OrchestraState {
+            revision: 2,
+            active: true,
+            owner_request: 0,
+            sounding_request: 0,
+            last_rollback: None,
+        };
+        let seventh = OrchestraState {
+            active: false,
+            owner_request: 2,
+            sounding_request: 1,
+            ..first
+        };
+        queue
+            .poll_test_voices(&[(1, first), (7, seventh)], &player.log)
+            .unwrap();
+        assert!(!player.out_of_date(None));
+        let undo = doc.replay(&change.inverse).unwrap();
+        dispatch_owner(&mut player, &doc, &undo);
+        queue.pop_test_owner(7, true)(Ok(Some(3)), 1, &player.log);
+        assert_eq!(
+            player.orchestra_apply_status(&doc, &id, &body),
+            Status::Loaded
+        );
+        assert!(!player.out_of_date(None));
+        let redo = doc.replay(&undo.inverse).unwrap();
+        dispatch_owner(&mut player, &doc, &redo);
+        player.mark_waiting();
+        queue.pop_test_owner(7, false)(Ok(Some(4)), 1, &player.log);
+        assert!(player.out_of_date(None));
+        assert!(!player.shared_body_waiting());
+    }
+}
+
+#[test]
+fn undo_supersedes_a_shared_withdrawal_even_if_its_receipt_lands_late() {
+    use blue_host::engine::DeliveryError;
+    for adopted in [false, true] {
+        let mut doc = reversed_pair();
+        let (mut player, _performer) = admitted(&doc);
+        let queue = player.server.as_ref().unwrap().schedule.clone().unwrap();
+        let change = withdraw_seventh(&mut player, &mut doc, true);
+        let retire = queue.pop_test_owner(7, false);
+        let undo = doc.replay(&change.inverse).unwrap();
+        dispatch_owner(&mut player, &doc, &undo);
+        retire(
+            if adopted {
+                Ok(Some(1))
+            } else {
+                Err(DeliveryError::Fenced)
+            },
+            0,
+            &player.log,
+        );
+        assert!(player.orchestra_apply_busy());
+        assert!(player.out_of_date(None));
+        queue.pop_test_owner(7, true)(Ok(adopted.then_some(2)), 0, &player.log);
+        assert!(!player.out_of_date(None));
+        let redo = doc.replay(&undo.inverse).unwrap();
+        dispatch_owner(&mut player, &doc, &redo);
+        queue.pop_test_owner(7, false)(Err(DeliveryError::Unsupported), 0, &player.log);
+        assert!(player.out_of_date(None));
+        assert!(!player.orchestra_apply_busy());
+        assert!(queue.take_notice());
+    }
+}
+
+#[test]
+fn queued_owner_undo_never_publishes_the_body_it_fenced() {
+    let mut doc = reversed_pair();
+    let (mut player, _performer) = admitted(&doc);
+    let queue = player.server.as_ref().unwrap().schedule.clone().unwrap();
+    let pass = player.orchestra_apply_run().unwrap();
+    let target = doc.instrument_targets().remove(1);
+    let body = target.text.unwrap().replace("p4", "p4 + 77");
+    commit_body(&mut player, &mut doc, &target.id, &body);
+    player
+        .apply_orchestra(&doc, &target.id, &body, &pass)
+        .unwrap();
+    let change = withdraw_seventh(&mut player, &mut doc, false);
+    assert_eq!(player.test_pending_edits(), 1);
+    let undo = doc.replay(&change.inverse).unwrap();
+    dispatch_owner(&mut player, &doc, &undo);
+    assert_eq!(player.test_pending_edits(), 1);
+    queue.pop_test_owner(7, true)(Ok(None), 0, &player.log);
+    assert_eq!(player.test_pending_edits(), 0);
+    assert!(player.out_of_date(None));
+    assert_eq!(
+        player.orchestra_apply_status(&doc, &target.id, &body),
+        Status::Modified
+    );
+    player
+        .apply_orchestra(&doc, &target.id, &body, &pass)
+        .unwrap();
+    player.finish_test_assignment(Ok(1));
+    assert!(!player.out_of_date(None));
+}
+
+fn interrupt_owner(
+    player: &mut Player,
+    doc: &mut ProjectDocument,
+    number: &str,
+) -> blue_data::project::ProjectChange {
+    let edit = blue_data::project::ArrangementEdit::AddAt { id: number.into() };
+    let change = doc
+        .submit(ProjectOperation::Arrangement(doc.arrangement_patch(edit)))
+        .unwrap()
+        .unwrap();
+    player.reconcile(Some((doc, change.inverse.live_edit().unwrap())));
+    assert_eq!(player.test_pending_edits(), 0);
+    assert!(player.shared_body_waiting());
+    change
+}
+
+#[test]
+fn queued_shared_owner_resumes_only_on_undo_of_the_incompatible_assignment() {
+    for (restore, remove) in [(false, false), (true, false), (false, true)] {
+        let mut doc = reversed_pair();
+        let (mut player, _performer) = admitted(&doc);
+        player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+        let queue = player.server.as_ref().unwrap().schedule.clone().unwrap();
+        let off = withdraw_seventh(&mut player, &mut doc, remove);
+        if restore {
+            queue.pop_test_owner(7, false)(Ok(Some(1)), 0, &player.log);
+            let on = doc.replay(&off.inverse).unwrap();
+            dispatch_owner(&mut player, &doc, &on);
+        }
+        // Reusing 7 cannot acquire the deleted assignment's private voice.
+        let extra = interrupt_owner(&mut player, &mut doc, if remove { "7" } else { "2" });
+        let undo = doc.replay(&extra.inverse).unwrap();
+        dispatch_owner(&mut player, &doc, &undo);
+        assert_eq!(player.test_pending_edits(), 1);
+        queue.pop_test_owner(7, restore)(Ok(Some(2)), 0, &player.log);
+        assert!(!player.shared_body_waiting());
+        if restore {
+            assert!(!player.out_of_date(None));
+        }
+    }
+}
+
+#[test]
+fn late_shared_owner_receipts_distinguish_fencing_from_a_definitive_refusal() {
+    use blue_host::engine::DeliveryError;
+    for restore in [false, true] {
+        for result in [
+            Ok(Some(2)),
+            Err(DeliveryError::Fenced),
+            Err(DeliveryError::Unsupported),
+        ] {
+            let mut doc = reversed_pair();
+            let (mut player, _performer) = admitted(&doc);
+            let queue = player.server.as_ref().unwrap().schedule.clone().unwrap();
+            let off = withdraw_seventh(&mut player, &mut doc, false);
+            if restore {
+                queue.pop_test_owner(7, false)(Ok(Some(1)), 0, &player.log);
+                let on = doc.replay(&off.inverse).unwrap();
+                dispatch_owner(&mut player, &doc, &on);
+            }
+            let late = queue.pop_test_owner(7, restore);
+            // A second interruption of the queued retry must retain the
+            // original in-flight token until its result arrives.
+            for _ in 0..2 {
+                let extra = interrupt_owner(&mut player, &mut doc, "2");
+                let undo = doc.replay(&extra.inverse).unwrap();
+                dispatch_owner(&mut player, &doc, &undo);
+            }
+            let refused = matches!(result, Err(DeliveryError::Unsupported));
+            let applied = result.is_ok();
+            late(result, 0, &player.log);
+            if refused {
+                assert!(queue.take_notice());
+                assert_eq!(player.test_pending_edits(), 0);
+                assert!(player.shared_body_waiting());
+                let extra = interrupt_owner(&mut player, &mut doc, "2");
+                let undo = doc.replay(&extra.inverse).unwrap();
+                player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
+                assert_eq!(player.test_pending_edits(), 0);
+                assert!(player.shared_body_waiting());
+            } else {
+                assert_eq!(player.test_pending_edits(), 1);
+                queue.pop_test_owner(7, restore)(Ok((!applied).then_some(3)), 0, &player.log);
+                assert!(!player.shared_body_waiting());
+            }
+        }
+    }
+}
