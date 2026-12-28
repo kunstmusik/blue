@@ -3,8 +3,24 @@ use super::*;
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio and temporary capture only"]
 fn automated_gain_point_playback_hands_back_the_authored_amount(cx: &mut TestAppContext) {
+    handback_playback(cx, FollowUp::ReplayRemoval);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio and temporary capture only"]
+fn released_inserted_gain_follows_committed_knob_history_and_reassignment(cx: &mut TestAppContext) {
+    handback_playback(cx, FollowUp::EditAmount);
+}
+
+enum FollowUp {
+    ReplayRemoval,
+    EditAmount,
+}
+
+fn handback_playback(cx: &mut TestAppContext, follow_up: FollowUp) {
+    const EDITED: f64 = 0.5;
     const FIXED: f64 = 0.75;
-    const FIRST: f64 = 0.125;
+    const LINE_START: f64 = 0.125;
     let xml = insertion::empty_study().replace("i1 0 4 0.5 0", "i1 0 4 1 0");
     let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, POST);
     // Keep the entire rising line below the authored amount and unity.
@@ -14,7 +30,7 @@ fn automated_gain_point_playback_hands_back_the_authored_amount(cx: &mut TestApp
     let pass = Performance::start(&shell, &mut view, &path);
     insertion::command(&mut view, POST, "mixer-paste");
     let admitted = occupied::settled_frame(&pass, &mut view, base + 1, 1);
-    let mut windows = vec![adopted_curve(admitted, Some(FIRST))];
+    let mut windows = vec![adopted_curve(admitted, Some(LINE_START))];
 
     let owner = mixer(cx, &project).channels[1].post[0].id.clone();
     let (layer, id) = cx.read(|cx| {
@@ -33,20 +49,15 @@ fn automated_gain_point_playback_hands_back_the_authored_amount(cx: &mut TestApp
         });
     };
     let mut revision = base + 1;
-    let mut check = |view: &mut VisualTestContext, stage, assigned: bool, len: usize| {
+    let mut check = |view: &mut VisualTestContext, stage, amount: Option<f64>, position, label| {
         revision += 1;
-        let label = if assigned {
-            "Assign Automation"
-        } else {
-            "Remove Automation"
-        };
+        let assigned = amount.is_none();
         assert_history(cx, &project, true, Some(label));
         let plan = cx.read(|cx| {
             let history = project.read(cx).history().unwrap();
             let pos = history.position();
             assert_eq!(pos.revision, revision, "{stage}");
-            assert_eq!(pos.cursor, if assigned { 2 } else { 3 }, "{stage}");
-            assert_eq!(pos.len, len, "{stage}");
+            assert_eq!((pos.cursor, pos.len), position, "{stage}");
             history.document().to_realtime_engine_plan().unwrap()
         });
         let control = plan
@@ -55,21 +66,21 @@ fn automated_gain_point_playback_hands_back_the_authored_amount(cx: &mut TestApp
             .find(|c| c.owner == owner && c.parameter_id == id)
             .unwrap();
         assert_eq!(control.manual_locked, assigned, "{stage}");
-        if assigned {
+        if let Some(expected) = amount {
+            assert!(control.automation.is_none());
+            assert_eq!(control.value, expected, "{stage}");
+        } else {
             assert_eq!(
                 control.automation.as_ref().unwrap().points,
-                [(0., FIRST), (4., 0.25)]
+                [(0., LINE_START), (4., 0.25)]
             );
-        } else {
-            assert!(control.automation.is_none());
-            assert_eq!(control.value, FIXED);
         }
 
         // The installed pair stays private even when the document is manual.
         // Measure settled samples because control replies lack an adoption frame.
-        let (_, end, _) = sample_window(&pass, view, stage, [FIXED; 2]);
+        let (_, end, _) = sample_window(&pass, view, stage, [amount.unwrap_or(LINE_START); 2]);
         view.update(|_, cx| {
-            let target = (owner.clone(), id.clone(), 0.5);
+            let target = (owner.clone(), id.clone(), 0.375);
             assert!(
                 pass.player
                     .read(cx)
@@ -81,20 +92,25 @@ fn automated_gain_point_playback_hands_back_the_authored_amount(cx: &mut TestApp
         windows.push(CurveWindow {
             stage,
             frames: end - RATE / 10..end,
-            initial: assigned.then_some(FIRST),
-            scale: if assigned { 1. } else { FIXED },
+            initial: assigned.then_some(LINE_START),
+            scale: amount.unwrap_or(1.),
         });
     };
 
-    edit(
-        &mut view,
-        AutomationEdit::Assign {
-            owner: owner.clone(),
-            id: id.clone(),
-            enable: true,
-        },
-    );
-    check(&mut view, "Assign", true, 2);
+    let assign = |view: &mut VisualTestContext| {
+        edit(
+            view,
+            AutomationEdit::Assign {
+                owner: owner.clone(),
+                id: id.clone(),
+                enable: true,
+            },
+        );
+    };
+    let assignment = "Assign Automation";
+    let removal = "Remove Automation";
+    assign(&mut view);
+    check(&mut view, "Assign", None, (2, 2), assignment);
     edit(
         &mut view,
         AutomationEdit::Remove {
@@ -102,11 +118,32 @@ fn automated_gain_point_playback_hands_back_the_authored_amount(cx: &mut TestApp
             id: id.clone(),
         },
     );
-    check(&mut view, "Remove", false, 3);
-    project_key(&mut view, "z");
-    check(&mut view, "Undo", true, 3);
-    project_key(&mut view, "shift-z");
-    check(&mut view, "Redo", false, 3);
+    check(&mut view, "Remove", Some(FIXED), (3, 3), removal);
+    match follow_up {
+        FollowUp::ReplayRemoval => {
+            project_key(&mut view, "z");
+            check(&mut view, "Undo", None, (2, 3), assignment);
+            project_key(&mut view, "shift-z");
+            check(&mut view, "Redo", Some(FIXED), (3, 3), removal);
+        }
+        FollowUp::EditAmount => {
+            let mut child = open_knob(cx, &shell, &mut view, FIRST, &owner);
+            let top = windows::dial_top(&mut child);
+            child.simulate_click(top, Modifiers::default());
+            child.run_until_parked();
+            view.update(|window, _| window.activate_window());
+            let knob = "Edit Project Effect";
+            check(&mut view, "Commit knob", Some(EDITED), (4, 4), knob);
+            project_key(&mut view, "z");
+            check(&mut view, "Undo knob", Some(FIXED), (3, 4), removal);
+            project_key(&mut view, "shift-z");
+            check(&mut view, "Redo knob", Some(EDITED), (4, 4), knob);
+            // Reassign explicitly after Redo. The retained line must pick up
+            // on the original Score clock, independent of the new fixed value.
+            assign(&mut view);
+            check(&mut view, "Reassign", None, (5, 5), assignment);
+        }
+    }
     pass.finish(&mut view, 6.1);
     verify_curve(&path, windows);
 }

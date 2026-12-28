@@ -184,6 +184,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Change the fixed amount after removal](../host-execution/evidence.md#phase-307h6-update-a-released-private-gain-amount) — The host accepts an amount-only change on the released processor. A retained line, binding, order or clock mismatch disqualifies it. The null capture follows history through reassignment on Master Post.
 
+[Commit a released gain from its detached knob](../desktop-workbench/evidence.md#phase-307h6b-deliver-released-gain-edits-during-playback) — The Master Post capture exercises the committed edit and keyboard Undo and Redo, then restores the moving line on the same pass. A pending fader can defer the knob. The separate private preview work covers the drag.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

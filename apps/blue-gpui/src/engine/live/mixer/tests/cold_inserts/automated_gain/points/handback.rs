@@ -198,7 +198,7 @@ fn unrelated_compiled_edits_neither_retry_nor_fence_a_mode_change() {
 }
 
 #[test]
-fn a_released_private_pair_never_grants_manual_preview_or_a_knob_write() {
+fn a_released_private_pair_does_not_grant_preview_or_generic_manual_writes() {
     let (mut doc, live, mut delivery, line, release) = pending(false);
     let queue = live.queue();
     let manual = acknowledge(&live, &mut delivery, &line);
@@ -225,19 +225,10 @@ fn a_released_private_pair_never_grants_manual_preview_or_a_knob_write() {
     );
     assert!(queue.lock().preview.is_none());
     let live = player.live.as_mut().unwrap();
-    let widget = doc.effect_snapshot(&line.owner).unwrap().interface.widgets[1]
-        .id
-        .clone();
-    let knob = doc.mixer_patch(MixerEdit::EditEffect {
-        target: line.owner.clone(),
-        edits: vec![EffectEdit::Widget {
-            edit: BsbEdit::SetValue { widget, value: 0.2 },
-        }],
-    });
-    let knob = doc.submit(ProjectOperation::Mixer(knob)).unwrap().unwrap();
-    assert!(live.commit(&doc, knob.inverse.live_edit().unwrap()));
-    assert!(queue.take_notice().is_some());
-    assert!(queue.lock().pending.is_empty());
+    let knob = amount::knob(&mut doc, &line, 0.25);
+    commit(&doc, live, &knob);
+    let changed = acknowledge(live, &mut delivery, &manual);
+    assert_eq!(changed.manual_value, Some(0.25));
     let extra = doc.mixer_patch(MixerEdit::SetExtraRenderTime { beats: 2. });
     let extra = doc.submit(ProjectOperation::Mixer(extra)).unwrap().unwrap();
     let mut check = |doc: &ProjectDocument, op: &ProjectChange| {
@@ -247,13 +238,13 @@ fn a_released_private_pair_never_grants_manual_preview_or_a_knob_write() {
         delivery
             .drain(&live.plan, &queue, |_| panic!("unexpected manual write"))
             .unwrap();
-        assert_eq!(sounding(&queue), manual);
+        assert_eq!(sounding(&queue), changed);
     };
     check(&doc, &extra);
     let undo = doc.replay(&extra.inverse).unwrap();
     check(&doc, &undo);
-    let undo = doc.replay(&knob.inverse).unwrap();
-    check(&doc, &undo);
+    replay(&mut doc, live, &knob);
+    assert_eq!(acknowledge(live, &mut delivery, &changed), manual);
     replay(&mut doc, live, &release);
     assert_eq!(acknowledge(live, &mut delivery, &manual), line);
 }
@@ -329,3 +320,5 @@ fn a_point_before_release_and_a_restoration_before_a_point_require_the_first_rec
         }
     }
 }
+
+mod amount;

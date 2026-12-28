@@ -1002,10 +1002,35 @@ impl Live {
         } else {
             None
         };
+        // Compare successive authored values, not the last receipt. A fader
+        // edit must never retry a refused knob or an automation release.
+        let private_knob = kind == LiveEdit::Manual
+            && self
+                .queue
+                .desired()?
+                .gate_owners
+                .as_ref()
+                .and_then(|o| o.inserted_gain_automation())
+                .is_some_and(|lane| {
+                    let id = lane.binding.parameter_id();
+                    self.state.manual_gain_preview(&lane.owner, id, 0.)
+                        != next.manual_gain_preview(&lane.owner, id, 0.)
+                });
         let inserted = routing
             .as_ref()
-            .filter(|_| dynamic && kind == LiveEdit::Automation && lane.is_none())
-            .and_then(|layout| self.inserted_curve(doc, layout, &owners));
+            .filter(|_| dynamic && lane.is_none())
+            .and_then(|layout| {
+                let intent = match kind {
+                    LiveEdit::Automation if owners.len() == 1 => {
+                        mixer::curve::Intent::Automation(owners.first()?)
+                    }
+                    LiveEdit::Manual if private_knob && owners.is_empty() => {
+                        mixer::curve::Intent::Amount(&next)
+                    }
+                    _ => return None,
+                };
+                self.inserted_curve(doc, layout, intent)
+            });
         let automation = (!owners.is_empty() && lane.is_none() && inserted.is_none()).then(|| {
             let proposal = self
                 .queue
@@ -1177,16 +1202,6 @@ impl Live {
         // as an uncompiled insert, or a released knob as a normal manual
         // target. Neither describes this pass's paired private control.
         let private_update = inserted.is_some();
-        let private_knob = kind == LiveEdit::Manual
-            && desired
-                .gate_owners
-                .as_ref()
-                .and_then(|o| o.inserted_gain_automation())
-                .is_some_and(|lane| {
-                    let id = lane.binding.parameter_id();
-                    self.state.manual_gain_preview(&lane.owner, id, 0.)
-                        != next.manual_gain_preview(&lane.owner, id, 0.)
-                });
         if let Some(curve) = inserted {
             edits.push(curve.enqueue(&mut desired)?);
         }
@@ -1254,8 +1269,7 @@ impl Live {
             && ((needs_replay(kind) && !transfers_return)
                 // A grouped restore may include unrelated compiled edits.
                 || restoring && matches!(original, LiveEdit::Mixed { structural: true, .. })
-                || private_knob
-                || change.deferred.is_some() && !private_update))
+                || (private_knob || change.deferred.is_some()) && !private_update))
             || kind == LiveEdit::Clips && self.live_input
             || left_out
         {

@@ -366,6 +366,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Committed private gain amounts after removal](specs/host-execution/evidence.md#phase-307h6-update-a-released-private-gain-amount) have native model, scripted host and real stereo coverage for one compatible ordinary Score processor. Desktop gestures and drag delivery remain separate.
 
+[Adjusting a released gain in a detached window](specs/desktop-workbench/evidence.md#phase-307h6b-deliver-released-gain-edits-during-playback) follows the committed knob, Undo, Redo and reassignment during ordinary Score playback. Real null capture with simulated input. A conflicting fader transaction can defer the edit.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

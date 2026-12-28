@@ -1,8 +1,13 @@
-//! A point edit or handback needs an acknowledged private writer. Neither an
+//! A point, mode or amount edit needs an acknowledged private writer. Neither an
 //! authored parameter nor a paste still in flight is a writer receipt.
 use super::*;
-use crate::engine::live::{Delivery, Desired, Write, automation::Group};
+use crate::engine::live::{Delivery, Desired, Write};
 use blue_data::project::LiveMixerRoutingOwners;
+
+pub(in crate::engine::live) enum Intent<'a> {
+    Automation(&'a str),
+    Amount(&'a EngineLiveState),
+}
 
 pub(in crate::engine::live) struct Curve {
     epoch: u64,
@@ -19,10 +24,9 @@ impl Live {
         &self,
         doc: &ProjectDocument,
         startup: &Arc<LiveMixerRoutingStartup>,
-        ids: &Group,
+        intent: Intent<'_>,
     ) -> Option<Curve> {
-        if ids.len() != 1
-            || self.live_input
+        if self.live_input
             || self.catching_up
             || self.held_layout
             || self.revision.checked_add(1) != Some(doc.revision())
@@ -33,12 +37,10 @@ impl Live {
         let (before, preceding) = {
             let desired = self.queue.desired().ok()?;
             let owners = desired.settled_graph(self.epoch)?;
-            let old = owners.inserted_gain_automation()?;
-            if !ids.contains(old.binding.parameter_id())
-                || !desired
-                    .pending
-                    .iter()
-                    .all(|p| matches!(p, Pending::InsertedCurve(_)))
+            if !desired
+                .pending
+                .iter()
+                .all(|p| matches!(p, Pending::InsertedCurve(_)))
             {
                 return None;
             }
@@ -48,24 +50,47 @@ impl Live {
             )
         };
         let old = before.inserted_gain_automation()?;
+        let id = old.binding.parameter_id();
+        // Only a manual → automatic authored transition can restore the
+        // line. A point Undo may match the retained curve exactly while
+        // the real restoration is still pending or has been refused.
+        let prior = self.state.manual_gain_preview(&old.owner, id, 0.);
+        let was_manual = prior.is_some_and(|(binding, _)| binding == &old.binding);
         let mode = || {
-            self.queue
+            let candidate = self
+                .queue
                 .compiled(doc.live_mixer_inserted_gain_mode(startup, &self.plan))
-                .ok()
+                .ok()?;
+            (was_manual || candidate.inserted_gain_automation()?.manual_value.is_some())
+                .then_some(candidate)
         };
-        let proposal = if !preceding && old.manual_value.is_some() {
-            mode()?
-        } else {
-            self.queue
+        let proposal = match intent {
+            Intent::Automation(target) if target != id => return None,
+            Intent::Automation(_) if !preceding && old.manual_value.is_some() => mode()?,
+            Intent::Automation(_) => self
+                .queue
                 .compiled(doc.live_mixer_inserted_gain_curve(startup, &self.plan))
                 .ok()
-                .or_else(mode)?
+                .or_else(mode)?,
+            Intent::Amount(next) => {
+                // The model can describe a released knob even before the
+                // release lands. Only an amount proof may follow it. Never
+                // substitute a mode change if the release was refused.
+                let (prior, from) = prior?;
+                let (binding, to) = next.manual_gain_preview(&old.owner, id, 0.)?;
+                if prior != &old.binding || binding != prior || from == to {
+                    return None;
+                }
+                self.queue
+                    .compiled(doc.live_mixer_inserted_gain_amount(startup, &self.plan))
+                    .ok()?
+            }
         };
         let lane = proposal.inserted_gain_automation()?;
-        if !ids.contains(lane.binding.parameter_id()) {
+        if lane.owner != old.owner || lane.binding != old.binding {
             return None;
         }
-        let restoration = if preceding && proposal.inserted_gain_curve_only() {
+        let restoration = if preceding && was_manual && proposal.inserted_gain_curve_only() {
             Some(Box::new(mode()?))
         } else {
             None
@@ -100,7 +125,9 @@ impl Curve {
 
     fn next_after(&self, owners: &LiveMixerRoutingOwners) -> Option<LiveMixerRoutingOwners> {
         let proof = self.proof(owners);
-        if proof.inserted_gain_mode_only() {
+        if proof.inserted_gain_amount_only() {
+            owners.with_inserted_gain_amount(proof.clone(), 256, 1024)
+        } else if proof.inserted_gain_mode_only() {
             owners.with_inserted_gain_mode(proof.clone(), 256, 1024)
         } else {
             owners.with_inserted_gain_curve(proof.clone(), 256, 1024)
@@ -137,9 +164,9 @@ impl Curve {
         {
             return Err(unavailable.into());
         }
-        // Keep an ordered prerequisite (point → release or restore →
-        // point) if the new target cannot stand alone. A popped request
-        // might already be applying, so test supersession after it too.
+        // Keep a prerequisite (point → release, restore → point or
+        // release → amount) if the new target cannot stand alone. A popped
+        // request may be applying, so test supersession after it too.
         // Nothing projected here is a receipt or survives publication.
         let older = |old: &Curve| {
             old.current(desired) && old.proposal.revision() < self.proposal.revision()
@@ -198,7 +225,9 @@ impl Curve {
             return Err(lost());
         }
         let proof = self.proof(&self.before);
-        if proof.inserted_gain_mode_only() {
+        if proof.inserted_gain_amount_only() {
+            session.replace_inserted_gain_amount(&handle, proof.clone())?;
+        } else if proof.inserted_gain_mode_only() {
             session.replace_inserted_gain_mode(&handle, proof.clone())?;
         } else {
             session.replace_inserted_gain_curve(&handle, proof.clone())?;
@@ -268,6 +297,8 @@ impl Delivery {
                 }
                 state.gate_owners = Some(next);
             }
+            // A fenced successor must not hide its prerequisite's error.
+            Err(DeliveryError::Fenced) if next.is_none() && state.event.is_some() => {}
             Err(error) => {
                 state.event = Some(format!(
                     "Inserted gain automation at revision {revision} was deferred to the next Play. {error}"
