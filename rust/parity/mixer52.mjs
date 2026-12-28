@@ -529,6 +529,17 @@ function addEffectCopyCase(add, canonical) {
       { op: alter('duplicate', 0.5), changed: true },
       { op: alter('pasted', 0.25), changed: true },
       { op: alter('pasted-again', 0.75), changed: true },
+      {
+        op: { ...paste, type: 'pasteEffectBefore', before: 'second' },
+        changed: false,
+        rejected: true,
+      },
+      {
+        op: { ...paste, type: 'pasteEffectBefore', before: 'pasted' },
+        changed: true,
+        bind: 'prepended',
+      },
+      { op: alter('prepended', 0.5), changed: true },
     ],
   });
 }
@@ -1286,7 +1297,7 @@ export function mixerReference(name, xml, edits, load) {
         assert.ok(channel);
         if (op.muted !== undefined) channel.setMuted(op.muted);
         if (op.solo !== undefined) channel.setSolo(op.solo);
-      } else if (op.type === 'addEffect' || op.type === 'pasteEffect') {
+      } else if (['addEffect', 'pasteEffect', 'pasteEffectBefore'].includes(op.type)) {
         const channel = channelAliases[op.channel];
         assert.ok(channel);
         const chain = op.tap === 'pre' ? channel.getPreEffects() : channel.getPostEffects();
@@ -1299,7 +1310,10 @@ export function mixerReference(name, xml, edits, load) {
           const { entry: original } = aliases[op.effect];
           if (!copied.has(op.effect)) copied.set(op.effect, original.saveAsXML());
           entry = Effect.loadFromXML(copied.get(op.effect)).deepCopy();
-          if (op.after) {
+          if (op.type === 'pasteEffectBefore') {
+            slot = chain.indexOf(aliases[op.before].entry);
+            assert.ok(slot >= 0);
+          } else if (op.after) {
             const anchor = chain.indexOf(aliases[op.after].entry);
             assert.ok(anchor >= 0);
             slot = anchor + 1;
@@ -1363,7 +1377,9 @@ export function mixerReference(name, xml, edits, load) {
   assert.deepEqual(reopened, previous);
   return {
     report: { ok: input.ok, diagnostics: input.diagnostics },
-    copiesEffects: edits.some(({ op }) => op.type === 'pasteEffect'),
+    copiesEffects: edits.some(
+      ({ op }) => op.type === 'pasteEffect' || op.type === 'pasteEffectBefore',
+    ),
     routingAdditions:
       routingAware &&
       edits.map(({ op, changed }) => {

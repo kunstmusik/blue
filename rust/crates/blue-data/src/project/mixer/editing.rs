@@ -26,6 +26,11 @@ use crate::project::{
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, mem};
 
+enum EffectPosition<'a> {
+    Before(&'a str),
+    After(&'a str),
+}
+
 pub(in crate::project) const CHANNEL_PREFIX: &str = "mixer-channel:";
 pub(in crate::project) const ENTRY_PREFIX: &str = "mixer-entry:";
 pub(in crate::project) const LEVEL_INDEX: usize = 0;
@@ -335,6 +340,12 @@ pub enum MixerEdit {
         after: Option<String>,
         effect: EffectTransfer,
     },
+    PasteEffectBefore {
+        channel: String,
+        tap: MixerTap,
+        before: String,
+        effect: EffectTransfer,
+    },
     /// Paste in payload order after an existing row, or append without an anchor.
     PasteChainEntries {
         channel: String,
@@ -434,7 +445,7 @@ impl MixerEdit {
             Self::EditEffect { .. } => "Edit Project Effect",
             Self::AddEffect { .. } => "Add Project Effect",
             Self::DuplicateEffect { .. } => "Duplicate Project Effect",
-            Self::PasteEffect { .. } => "Paste Project Effect",
+            Self::PasteEffect { .. } | Self::PasteEffectBefore { .. } => "Paste Project Effect",
             Self::PasteChainEntries { .. } => "Paste Mixer Entries",
             Self::AddSend { .. } => "Add Send",
             Self::MoveSend { .. } => "Move Send",
@@ -1392,26 +1403,19 @@ impl ProjectDocument {
                 tap,
                 after,
                 effect,
+            }) => self.paste_effect_at(
+                channel,
+                *tap,
+                after.as_deref().map(EffectPosition::After),
+                effect,
+            )?,
+            MixerAction::Edit(MixerEdit::PasteEffectBefore {
+                channel,
+                tap,
+                before,
+                effect,
             }) => {
-                let (_, channel) = self.resolve_mixer_channel(channel)?;
-                let index = if let Some(anchor) = after {
-                    let (_, location) = self.resolve_mixer_entry(anchor)?;
-                    if location.channel != channel || location.tap != *tap {
-                        return Err(EditError::MixerEntryIndex);
-                    }
-                    location.index + 1
-                } else {
-                    project.mixer.channel(channel).chains[tap.slot()].len()
-                };
-                let effect = effect.prepare_copy(self, project, channel)?;
-                self.insert_mixer_entry(
-                    MixerEntryLocation {
-                        channel,
-                        tap: *tap,
-                        index,
-                    },
-                    Entry::Effect(effect),
-                )?
+                self.paste_effect_at(channel, *tap, Some(EffectPosition::Before(before)), effect)?
             }
             MixerAction::Edit(MixerEdit::MoveEntry { target, tap, index }) => {
                 let Some(inverse) = self.place_entry(target, None, *tap, *index)? else {
@@ -1516,6 +1520,40 @@ impl ProjectDocument {
         } else {
             ChangeKind::Mixer
         }))
+    }
+
+    fn paste_effect_at(
+        &mut self,
+        channel: &str,
+        tap: MixerTap,
+        position: Option<EffectPosition<'_>>,
+        effect: &EffectTransfer,
+    ) -> Result<MixerAction, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, channel) = self.resolve_mixer_channel(channel)?;
+        let index = match position {
+            Some(position) => {
+                let (anchor, offset) = match position {
+                    EffectPosition::Before(anchor) => (anchor, 0),
+                    EffectPosition::After(anchor) => (anchor, 1),
+                };
+                let (_, location) = self.resolve_mixer_entry(anchor)?;
+                if location.channel != channel || location.tap != tap {
+                    return Err(EditError::MixerEntryIndex);
+                }
+                location.index + offset
+            }
+            None => project.mixer.channel(channel).chains[tap.slot()].len(),
+        };
+        let effect = effect.prepare_copy(self, project, channel)?;
+        self.insert_mixer_entry(
+            MixerEntryLocation {
+                channel,
+                tap,
+                index,
+            },
+            Entry::Effect(effect),
+        )
     }
 
     pub(super) fn mixer_chain_mut(&mut self, at: MixerEntryLocation) -> &mut Vec<Entry> {

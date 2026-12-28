@@ -40,9 +40,10 @@ fn variant(edit: &MixerEdit) -> usize {
         PasteSend { .. } => 28,
         MoveEntryTo { .. } => 29,
         PasteChainEntries { .. } => 30,
+        PasteEffectBefore { .. } => 31,
     }
 }
-const VARIANTS: usize = 31;
+const VARIANTS: usize = 32;
 
 const EFFECT: &str = "<effect><name>Insert</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts><code>aout1 = ain1\naout2 = ain2</code></effect>";
 
@@ -233,6 +234,24 @@ fn every_mixer_edit_has_a_live_class_for_commit_undo_and_redo() {
                 target: effect.clone(),
             },
             MixerStructure,
+        ),
+        (
+            MixerEdit::PasteEffectBefore {
+                channel: source.clone(),
+                tap,
+                before: send.clone(),
+                effect: transfer.clone(),
+            },
+            MixerStructure,
+        ),
+        (
+            MixerEdit::PasteEffectBefore {
+                channel: master.clone(),
+                tap,
+                before: master_effect.clone(),
+                effect: transfer.clone(),
+            },
+            MixerEffects,
         ),
         (
             MixerEdit::PasteEffect {

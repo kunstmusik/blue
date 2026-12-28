@@ -1029,3 +1029,13 @@ Only the move image is retained while waiting. The independent delivery uses the
 The cases in `project/mixer/dependency/tests.rs` cover insertion after an entry, append, disjoint chain continuity, removal and correction, projection isolation and inability to reuse the proof after replay, overlap or a second independent change. Review caught an empty Master Pre in the negative fixture. All cases now copy the source's populated Post chain. Existing correction and removal without the independent paste keep their previous order.
 
 All ten focused model tests, `pnpm rust:verify`, `pnpm test` and `pnpm lint` passed on macOS. The portable checks include native, Node and Chromium WASM comparisons. No serialized representation, public wire format, dependency, packaged asset or helper responsibility changed. These original Rust changes establish the projection proof. Phase 305f6 checks actual worker authorization and sound separately.
+
+## Phase 305g Before row Mixer insertion
+
+Electron's `packages/blue-app/src/renderer/components/workbench/panels/mixer/ChannelStrip.tsx` at 34c2ed541 allows insertion before row zero. An optional after-anchor already means append when absent. The new `pasteEffectBefore` requires an entry identity, resolves its channel and tap, and shares the original transfer validation, fresh identity allocation and inverse. It avoids a separate move, a second revision and any publication between those operations. Existing after and append requests retain their meaning.
+
+`effect_transfer.rs` and `mixer_live_classes.rs` exercise independent copies, invalid positions, replay and classification. The pending-placement tests match equivalent interior boundaries and distinguish first-row placement from the interior anchor that can start a dependency proof. A separate insertion in front of the first row on a disjoint chain can participate in an existing proof. These are projection checks. The host remains responsible for confirming sound.
+
+The JS types and adapter check the required anchor. The differential Mixer exercise binds the new entry and then edits its copied control. It compares to TypeScript's chain insertion by index and checks rejection of an anchor on the wrong chain. No project XML, desktop runtime dependency, packaging or third-party material changes.
+
+`pnpm rust:verify`, `pnpm lint` and `pnpm test` passed on macOS. Native Rust, Node WASM and Chromium WASM each passed 1,024 project XML, 645 generation and 636 standalone cases. All 77 distinct bundled originals across 134 paths loaded and reopened. Host-free generation remains 27 distinct originals. Independent review identified no further blockers in the integrated model or JS adapters.

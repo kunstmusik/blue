@@ -370,7 +370,7 @@ pub(super) fn exercise_mixer(
         bind,
     } in edits
     {
-        for field in ["target", "channel", "after", "destination"] {
+        for field in ["target", "channel", "after", "before", "destination"] {
             if let Some(alias) = op[field].as_str() {
                 assert!(targets[alias].is_string(), "Unknown mixer alias: {alias}");
                 op[field] = targets[alias].clone();
@@ -531,7 +531,7 @@ pub(super) fn exercise_mixer(
                 "setPanValue" => EditError::AutomatedMixerPanControl,
                 "addEffect" => EditError::InvalidEffectPortCount,
                 "duplicateEffect" => EditError::WrongMixerEntryKind,
-                "pasteEffect" => EditError::MixerEntryIndex,
+                "pasteEffect" | "pasteEffectBefore" => EditError::MixerEntryIndex,
                 "addSend" => EditError::MixerRouting(MixerRoutingIssue::MasterCannotRoute),
                 "moveSend" | "moveEntryTo" | "setSendDestination" | "pasteChainEntries" => {
                     EditError::MixerRouting(MixerRoutingIssue::Feedback)

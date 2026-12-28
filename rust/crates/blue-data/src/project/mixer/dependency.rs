@@ -51,6 +51,16 @@ impl PlacementIntent {
                     index,
                 }))
             }
+            MixerEdit::PasteEffectBefore {
+                channel,
+                tap,
+                before,
+                ..
+            } => {
+                let (_, channel) = doc.resolve_mixer_channel(channel).ok()?;
+                let (_, at) = doc.resolve_mixer_entry(before).ok()?;
+                (at.channel == channel && at.tap == *tap).then_some(Self::Paste(at))
+            }
             MixerEdit::MoveEntryTo {
                 target,
                 channel,

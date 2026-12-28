@@ -838,6 +838,13 @@ export type MixerEdit =
       effect: EffectTransfer;
     }
   | {
+      type: 'pasteEffectBefore';
+      channel: string;
+      tap: MixerTap;
+      before: string;
+      effect: EffectTransfer;
+    }
+  | {
       type: 'pasteChainEntries';
       channel: string;
       tap: MixerTap;

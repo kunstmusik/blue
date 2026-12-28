@@ -1490,7 +1490,7 @@ function exerciseMixer(handle, edits) {
   const before = snapshot();
   const original = handle.mixerSnapshot();
   const badTransfers = [];
-  if (edits.some(({ op }) => op.type === 'pasteEffect')) {
+  if (edits.some(({ op }) => op.type === 'pasteEffect' || op.type === 'pasteEffectBefore')) {
     const effect = JSON.parse(handle.copyEffect(targets.first));
     const pasting = { type: 'pasteEffect', channel: bus.id, tap: 'pre', effect };
     const invalidEffects = [
@@ -1599,7 +1599,7 @@ function exerciseMixer(handle, edits) {
     const rev = handle.revision();
     const beforeChannels = read().channels;
     const wire = { ...op };
-    for (const field of ['target', 'channel', 'after', 'destination']) {
+    for (const field of ['target', 'channel', 'after', 'before', 'destination']) {
       if (typeof wire[field] === 'string') {
         if (!targets[wire[field]]) throw new Error('Unknown mixer alias ' + wire[field]);
         wire[field] = targets[wire[field]];

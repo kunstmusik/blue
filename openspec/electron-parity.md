@@ -308,6 +308,8 @@ A [submitted Mixer failure](specs/host-execution/evidence.md#phase-305f7-refused
 
 A [native Csound rejection check](specs/host-execution/evidence.md#phase-305f8-sound-during-native-mixer-rejection) keeps an active processor sounding through a failed compile and failed initializer. This is file-free master observation with a null output device. The scripted host case and automatic desktop recovery are separate.
 
+The [portable before-row paste](specs/project-editing/evidence.md#phase-305g-before-row-mixer-insertion) addresses a specific effect or Send. Desktop gestures and audio adoption need separate evidence.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

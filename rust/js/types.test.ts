@@ -682,6 +682,7 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       { type: 'addEffect', channel: channel.id, tap: 'pre', edits: [] },
       { type: 'duplicateEffect', target: entry.id },
       { type: 'pasteEffect', channel: channel.id, tap: 'post', effect },
+      { type: 'pasteEffectBefore', channel: channel.id, tap: 'pre', before: entry.id, effect },
       { type: 'pasteEffect', channel: channel.id, tap: 'pre', after: entry.id, effect },
     ];
     if (subchannel && sendEntry?.send) {
@@ -800,6 +801,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     edits.push({ type: 'addEffect', channel: channel.id, tap: 'pre' });
     // @ts-expect-error duplicate requires an entry key
     edits.push({ type: 'duplicateEffect', channel: channel.id });
+    // @ts-expect-error before-placement requires an explicit entry key
+    edits.push({ type: 'pasteEffectBefore', channel: channel.id, tap: 'pre', effect });
     // @ts-expect-error the paste anchor is a stable entry key
     edits.push({ type: 'pasteEffect', channel: channel.id, tap: 'pre', after: 0, effect });
     // @ts-expect-error the transfer uses named fields and a checked version

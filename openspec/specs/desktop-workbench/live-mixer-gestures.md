@@ -126,6 +126,8 @@ The [submitted insertion check](../host-execution/evidence.md#phase-305f7-refuse
 
 An [audible native chain](../host-execution/evidence.md#phase-305f8-sound-during-native-mixer-rejection) survives both missing-opcode and invalid-delay failures and admits a new processor. The slot and failure outcome alone cannot select a recovery action.
 
+The [before-entry operation](../project-editing/evidence.md#phase-305g-before-row-mixer-insertion) uses one paste and one history action. Choosing the same interior gap from the other side retains its dependency semantics.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

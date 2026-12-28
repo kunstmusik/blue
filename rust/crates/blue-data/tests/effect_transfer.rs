@@ -100,6 +100,47 @@ fn assert_rejected(document: &mut ProjectDocument, edit: MixerEdit, expected: Ed
 }
 
 #[test]
+fn paste_before_requires_an_exact_anchor_and_replays_the_same_copy() {
+    let mut document = load(STUDY);
+    let master = channel(&document, "Master");
+    let pre = entries(&document, &master, MixerTap::Pre);
+    let post = entries(&document, &master, MixerTap::Post);
+    let effect = document.copy_effect(&post[0]).unwrap();
+    let paste = |before: &str| MixerEdit::PasteEffectBefore {
+        channel: master.clone(),
+        tap: MixerTap::Pre,
+        before: before.into(),
+        effect: effect.clone(),
+    };
+    let initial = save(&document);
+    assert_rejected(&mut document, paste(&post[0]), EditError::MixerEntryIndex);
+    let edit = paste(&pre[0]);
+    assert_eq!(edit.label(), "Paste Project Effect");
+    let mut wire = serde_json::to_value(&edit).unwrap();
+    wire["after"] = json!(pre[0]);
+    assert!(serde_json::from_value::<MixerEdit>(wire.clone()).is_err());
+    wire.as_object_mut().unwrap().remove("after");
+    wire.as_object_mut().unwrap().remove("before");
+    assert!(serde_json::from_value::<MixerEdit>(wire).is_err());
+
+    let change = submit(&mut document, edit).unwrap().unwrap();
+    let saved = save(&document);
+    let order = entries(&document, &master, MixerTap::Pre);
+    assert_eq!(order[1..], pre);
+    assert_ne!(order[0], post[0]);
+    let redo = document.replay(&change.inverse).unwrap();
+    assert_eq!(save(&document), initial);
+    assert_rejected(
+        &mut document,
+        paste(&order[0]),
+        EditError::MissingMixerEntryTarget,
+    );
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(entries(&document, &master, MixerTap::Pre), order);
+    assert_eq!(save(&document), saved);
+}
+
+#[test]
 fn new_effect_draft_has_independent_keys_and_accept_appends_once() {
     let mut document = load(STUDY);
     let bus = channel(&document, "Bus");

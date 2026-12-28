@@ -203,6 +203,9 @@ test(
     for (const invalid of [
       { ...add, edits: [['definition']] },
       { ...add, tap: 'tail' },
+      { ...paste, type: 'pasteEffectBefore' },
+      { ...paste, type: 'pasteEffectBefore', before: null },
+      { ...paste, type: 'pasteEffectBefore', channel: master, before: first, after: first },
       { ...paste, after: Symbol('anchor') },
       { ...paste, after: () => first },
       { ...add, target: first },
@@ -318,6 +321,21 @@ test(
     assert.ok(changeGain(literal, 0.625));
     assert.notEqual(await doc.compile({ disk: true }), previous);
     assert.equal(findKnob(from).kind.value, 0.25);
+
+    const prepend = {
+      type: 'pasteEffectBefore',
+      channel: channel('master').id,
+      tap: 'pre',
+      before: from,
+      effect: doc.copyEffect(literal),
+    };
+    const start = doc.revision();
+    assert.ok(apply(prepend));
+    assert.equal(doc.revision(), start + 1);
+    const [copy, oldFirst, oldSecond] = channel('master').pre;
+    assert.deepEqual([oldFirst.id, oldSecond.id], [from, literal]);
+    assert.ok(copy.id !== from && copy.id !== literal);
+    assert.equal(findKnob(copy.id).kind.value, 0.625);
   },
 );
 

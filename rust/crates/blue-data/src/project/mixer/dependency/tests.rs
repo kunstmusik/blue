@@ -46,6 +46,13 @@ fn study() -> ProjectDocument {
 }
 
 fn insert(doc: &mut ProjectDocument) -> (PendingMixerDependency, String, UndoRecord) {
+    insert_middle(doc, false)
+}
+
+fn insert_middle(
+    doc: &mut ProjectDocument,
+    before: bool,
+) -> (PendingMixerDependency, String, UndoRecord) {
     let source = &doc.mixer_snapshot().channels[0];
     let mut copy = doc.clone();
     edit(
@@ -61,15 +68,22 @@ fn insert(doc: &mut ProjectDocument) -> (PendingMixerDependency, String, UndoRec
         .unwrap();
     let prior = doc.publication();
     let base = doc.revision();
-    let undo = edit(
-        doc,
+    let action = if before {
+        MixerEdit::PasteEffectBefore {
+            channel: source.id.clone(),
+            tap: MixerTap::Post,
+            before: source.post[1].id.clone(),
+            effect,
+        }
+    } else {
         MixerEdit::PasteEffect {
             channel: source.id.clone(),
             tap: MixerTap::Post,
             after: Some(source.post[0].id.clone()),
             effect,
-        },
-    );
+        }
+    };
+    let undo = edit(doc, action);
     assert!(PendingMixerDependency::start(doc, &prior, base - 1).is_none());
     assert!(PendingMixerDependency::start(doc, &Publication::default(), base).is_none());
     let pending = PendingMixerDependency::start(doc, &prior, base).unwrap();
@@ -105,6 +119,43 @@ fn group(doc: &mut ProjectDocument, after: usize, count: usize) {
             entries: vec![MixerEntryTransfer::Effect { effect }; count],
         },
     );
+}
+
+#[test]
+fn both_interior_boundaries_release_the_same_order_but_first_row_never_starts_a_proof() {
+    let run = |before| {
+        let mut doc = study();
+        let (mut proof, anchor, _) = insert_middle(&mut doc, before);
+        movement(&mut doc, 1);
+        assert!(proof.advance(&doc));
+        group(&mut doc, 0, 2);
+        assert!(proof.advance(&doc));
+        edit(&mut doc, MixerEdit::RemoveEntry { target: anchor });
+        let projected = proof.release(&doc).unwrap();
+        (
+            projected.project().unwrap().checked_save_xml().unwrap(),
+            doc.project().unwrap().checked_save_xml().unwrap(),
+        )
+    };
+    assert_eq!(run(true), run(false));
+
+    let mut doc = study();
+    let prior = doc.publication();
+    let revision = doc.revision();
+    let source = &doc.mixer_snapshot().channels[0];
+    let first = source.post[0].id.clone();
+    let effect = doc.copy_effect(&first).unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::PasteEffectBefore {
+            channel: source.id.clone(),
+            tap: MixerTap::Post,
+            before: first.clone(),
+            effect,
+        },
+    );
+    assert_eq!(doc.mixer_snapshot().channels[0].post[1].id, first);
+    assert!(PendingMixerDependency::start(&doc, &prior, revision).is_none());
 }
 
 #[test]
@@ -485,7 +536,7 @@ fn single(doc: &ProjectDocument, index: usize, tap: MixerTap, after: Option<Stri
 #[test]
 fn independent_projection_preserves_the_pasted_key_and_disjoint_chain_through_both_resolutions() {
     for correct in [false, true] {
-        for append in [false, true] {
+        for (index, before) in [(0, true), (1, true), (1, false), (2, false)] {
             let mut doc = disjoint_study();
             let mut expected = doc.mixer_snapshot();
             let first = doc.revision() + 1;
@@ -497,11 +548,20 @@ fn independent_projection_preserves_the_pasted_key_and_disjoint_chain_through_bo
             group(&mut doc, 0, 2);
             assert!(proof.advance(&doc));
 
-            let after = (!append).then(|| expected.channels[2].pre[0].id.clone());
-            let paste = single(&doc, 2, MixerTap::Pre, after);
+            let master = &expected.channels[2];
+            let paste = if before {
+                MixerEdit::PasteEffectBefore {
+                    channel: master.id.clone(),
+                    tap: MixerTap::Pre,
+                    before: master.pre[index].id.clone(),
+                    effect: doc.copy_effect(&expected.channels[0].post[0].id).unwrap(),
+                }
+            } else {
+                let after = (index == 1).then(|| master.pre[0].id.clone());
+                single(&doc, 2, MixerTap::Pre, after)
+            };
             let undo = edit(&mut doc, paste);
             let authored = doc.mixer_snapshot();
-            let index = if append { 2 } else { 1 };
             let inserted = authored.channels[2].pre[index].clone();
             for image in [&mut expected, &mut pasted, &mut moved] {
                 assert!(

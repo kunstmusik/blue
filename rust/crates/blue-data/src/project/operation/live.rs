@@ -140,6 +140,7 @@ impl UndoOperation {
                 }
                 MixerEdit::AddEffect { channel, tap, .. }
                 | MixerEdit::PasteEffect { channel, tap, .. }
+                | MixerEdit::PasteEffectBefore { channel, tap, .. }
                     if *tap == MixerTap::Post
                         && document
                             .resolve_mixer_channel(channel)
@@ -222,7 +223,8 @@ impl UndoOperation {
                 | MixerEdit::RemoveEntry { .. }
                 | MixerEdit::AddEffect { .. }
                 | MixerEdit::DuplicateEffect { .. }
-                | MixerEdit::PasteEffect { .. } => Some(LiveEdit::MixerStructure),
+                | MixerEdit::PasteEffect { .. }
+                | MixerEdit::PasteEffectBefore { .. } => Some(LiveEdit::MixerStructure),
             },
             Self::Layer {
                 target,
