@@ -2145,3 +2145,13 @@ An installed automated Master Post gain in the shared launcher SHALL evaluate th
 - **WHEN** the shared Score reaches the end of its initial saved range twice with an inserted gain
 - **THEN** both channels reflect the repeated project beat without restarting the Clip
 - **AND** the same running transport can retire and restore the gain through Undo and Redo
+
+### Requirement: Reposition an inserted gain with a shared Score seek
+
+An installed shared gain SHALL use the destination project beat on the first block of a successful Score seek without rewinding a sounding Clip.
+
+#### Scenario: Seek in both directions
+
+- **WHEN** the participating Score seeks forward and then backward while a Clip is held
+- **THEN** both output channels track the new project position from each confirmed crossing
+- **AND** the same active Clip advances in its own phase under the same gain owner

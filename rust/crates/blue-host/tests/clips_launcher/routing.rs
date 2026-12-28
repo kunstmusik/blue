@@ -582,9 +582,13 @@ fn held_clip_stereo_insert_follows_send_order_bypass_and_removal_history() {
 mod beat_gain;
 
 fn shared_clock_study() -> ProjectDocument {
+    clock_study_from(study_xml())
+}
+
+fn clock_study_from(xml: String) -> ProjectDocument {
     // A later Score event permits a real join without adding a second
     // oscillator inside the measurement windows.
-    let xml = study_xml().replace("t 0 240", "t 0 120").replace(
+    let xml = xml.replace("t 0 240", "t 0 120").replace(
         r#"<track name="Second" uniqueId="second"/>"#,
         r#"<track name="Second" uniqueId="second">
         <soundObject type="blue.soundObject.GenericScore">

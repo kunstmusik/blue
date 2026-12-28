@@ -390,6 +390,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [307q shared saved loop](specs/host-execution/evidence.md#phase-307q-follow-a-saved-loop-with-an-inserted-gain) measures a powered launcher with an automated Master Post gain. Ordinary Score-only loops still use separate performers and have no dynamic admission here.
 
+The [shared seek capture](specs/host-execution/evidence.md#phase-307r-follow-an-inserted-gain-through-shared-score-seeks) verifies the inserted gain on the first block after forward and backward Score seeks. This is host-level evidence for a linear curve with an independent held Clip.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -367,11 +367,7 @@ fn verify(pcm: &[f64], lane: usize, start: u64, install: u64, removed: u64, rest
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn pasted_gain_wraps_with_the_saved_score_while_the_clip_keeps_its_phase() {
     // A short Score tone inside each pass leaves both boundaries clear.
-    // Seven cycles in 1,536 frames. Neither the first wrap nor the
-    // following repeats start at the original oscillator phase.
-    const PERIOD: u64 = 1_536;
-    let xml = study_xml()
-        .replace("15.9 220 0.12", "15.9 218.75 0.12")
+    let xml = phase_study()
         .replace("t 0 240", "t 0 120")
         .replace(
             r#"<track name="Second" uniqueId="second"/>"#,
@@ -489,28 +485,114 @@ fn pasted_gain_wraps_with_the_saved_score_while_the_clip_keeps_its_phase() {
 
     for_each_lane(&root, |pcm, lane| {
         let dry = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
-        let anchor = start + 4_608;
-        assert!((gain_over(pcm, anchor, 218.75, PERIOD as usize) - dry).abs() < 1e-4);
-        let check = |frame: u64, gain: f64| {
-            let expected = pcm[(anchor + (frame - anchor) % PERIOD) as usize] * gain;
-            let actual = pcm[frame as usize];
-            assert!(
-                (actual - expected).abs() < 1e-6,
-                "lane {lane} frame {frame}: {actual} vs {expected}"
-            );
-        };
+        let check = phase_check(pcm, lane, start);
         for frame in removed + 4_800..removed + 7_200 {
             check(frame, 1.);
         }
         for wrap in [start + 96_000, start + 168_000, start + 240_000] {
             // The joined Score plays a 550 Hz note around beat three.
             assert!(gain_over(pcm, wrap - 24_000, 550., 4_800) > dry * 0.4);
-            for frame in wrap - 2_400..wrap + 6_400 {
-                let block = frame - frame % BLOCK;
-                let beat =
-                    if block < wrap { 4. } else { 1. } + (block as f64 - wrap as f64) / 24_000.;
-                check(frame, amount(beat));
-            }
+            check_crossing(&check, wrap, 4., 1.);
         }
     });
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn pasted_gain_seeks_with_the_score_without_restarting_the_held_clip() {
+    let mut doc = clock_study_from(phase_study());
+    let root = Capture::new();
+    let (mut session, startup, plan, low) = prepare_study(&doc, &root);
+    let owner = session.launch_name().to_owned();
+    let ticket = session
+        .reserve_clips(&[low], ClipGrid::Immediate, true)
+        .unwrap();
+    let attack = applied(&mut session, ticket);
+    let start = frame(&attack);
+    let run = attack.receipt.run_token;
+    assert_eq!(attack.receipt.crossing.unwrap().beat, 0.);
+    state_after(&mut session, start + 12_000);
+    let join = session.play_shared_score().unwrap();
+    let joined = applied(&mut session, join);
+    assert_eq!(joined.receipt.run_token, run);
+    assert!(frame(&joined) >= start);
+    let _ = paste_gain(&mut doc);
+    let proposal = doc
+        .shared_live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap();
+    let installed = adopt(&mut session, &doc, proposal, 1);
+    let handle = session.confirmed_inserted_gain().unwrap().clone();
+    let mut origin = start;
+    let mut beat = 0.;
+    let mut crossings = Vec::new();
+    assert!(state_after(&mut session, installed + 6_400).score_participating);
+    for (target, forward) in [(1.5, true), (0.25, false)] {
+        let seek = session.seek_shared_score(target).unwrap();
+        let reply = applied(&mut session, seek);
+        let at = frame(&reply);
+        assert_eq!(reply.receipt.run_token, run);
+        let crossing = reply.receipt.crossing.unwrap();
+        assert_eq!((crossing.frame, crossing.beat), (at, target));
+        let old = beat + (at - origin) as f64 / 24_000.;
+        assert_eq!(old < target, forward, "seek from {old} to {target}");
+        assert!((amount(old) - amount(target)).abs() > 0.1);
+        crossings.push((at, old, target));
+        let state = state_after(&mut session, at + 6_400);
+        assert!(state.score_participating);
+        assert_eq!(state.run_token, run);
+        assert!((state.beat - target - (state.frame - at) as f64 / 24_000.).abs() < 0.0001);
+        let track = state
+            .tracks
+            .iter()
+            .find(|t| t.track_key == low.track_key)
+            .unwrap();
+        assert_eq!(track.source, ClipSource::Clip(low.instance_id));
+        let (phase, period) = track.phase_frames.unwrap();
+        let elapsed = (state.frame - start) as f64;
+        assert!(elapsed < period && (phase - elapsed).abs() <= BLOCK as f64);
+        assert_eq!(session.launch_name(), owner);
+        assert!(std::ptr::eq(
+            session.confirmed_inserted_gain().unwrap().lane(),
+            handle.lane()
+        ));
+        origin = at;
+        beat = target;
+    }
+    session.stop().unwrap();
+    for_each_lane(&root, |pcm, lane| {
+        let check = phase_check(pcm, lane, start);
+        for &(at, old, target) in &crossings {
+            check_crossing(&check, at, old, target);
+        }
+    });
+}
+
+// Seven cycles in 1,536 frames. The saved loop crossings occur at
+// different phases and the Clip keeps playing across Score seeks.
+fn phase_study() -> String {
+    study_xml().replace("15.9 220 0.12", "15.9 218.75 0.12")
+}
+
+fn phase_check(pcm: &[f64], lane: usize, start: u64) -> impl Fn(u64, f64) + '_ {
+    const PERIOD: u64 = 1_536;
+    let anchor = start + 4_608;
+    let dry = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
+    assert!((gain_over(pcm, anchor, 218.75, PERIOD as usize) - dry).abs() < 1e-4);
+    move |frame, gain| {
+        let expected = pcm[(anchor + (frame - anchor) % PERIOD) as usize] * gain;
+        let actual = pcm[frame as usize];
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "lane {lane} frame {frame}: {actual} vs {expected}"
+        );
+    }
+}
+
+fn check_crossing(check: &impl Fn(u64, f64), at: u64, old: f64, target: f64) {
+    assert_eq!(at % BLOCK, 0);
+    for frame in at - 2_400..at + 6_400 {
+        let block = frame - frame % BLOCK;
+        let position = if block < at { old } else { target } + (block as f64 - at as f64) / 24_000.;
+        check(frame, amount(position));
+    }
 }
