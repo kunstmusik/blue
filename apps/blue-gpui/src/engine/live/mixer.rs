@@ -2376,8 +2376,10 @@ impl Queue {
                 let (confirmed_graph, mutes, transferred) = {
                     let state = self.desired().map_err(delivery_failure)?;
                     if let Some(rack) = &state.audible_rack {
-                        deferred_definition =
-                            candidate.retain_unavailable_effects(rack.processors.iter());
+                        deferred_definition = candidate.retain_unavailable_effects_against(
+                            rack.processors.iter(),
+                            state.gate_owners.as_deref(),
+                        );
                     }
                     (
                         state.audible_graph.clone().ok_or(DeliveryError::Fenced)?,

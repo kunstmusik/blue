@@ -1427,7 +1427,7 @@ impl LiveMixerRoutingCandidate {
         }
         let delay = owners.resolve_saved_delay(self, projection, &graph)?;
         let cold_sites = if let Some(image) = &projection.cold {
-            image.resolve(&strips, owners)?
+            image.resolve(&strips, owners, self.revision)?
         } else {
             Arc::default()
         };

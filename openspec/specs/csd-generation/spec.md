@@ -1605,7 +1605,7 @@ The portable model SHALL keep the authored project beats of an eligible inserted
 
 ### Requirement: Isolate a live private filter on Master Post
 
-An ordinary Score pass with ordered routing and an initially empty rack SHALL admit one independent stereo Master Post effect that uses a private Classic a/ak butterlp definition on the left channel and passes the right channel through. The compiler SHALL validate the exact body, calls, positive literal cutoff below Nyquist, ownership and pass layout before emitting a stateful processor from typed values alone.
+An ordinary Score pass with ordered routing and an empty startup rack SHALL admit one private Master Post Classic a/ak butterlp filter with a dry right channel. Validate body, calls, positive literal cutoff below Nyquist, ownership and layout before generating from typed values alone. Only a cutoff change to the same enabled filter at its confirmed site MAY replace its definition live, using fresh state before retiring the old processor.
 
 #### Scenario: Install and restore a filter
 
@@ -1614,5 +1614,11 @@ An ordinary Score pass with ordered routing and an initially empty rack SHALL ad
 
 #### Scenario: Preserve the confirmed definition
 
-- **WHEN** the definition changes, a dependency is ambiguous or the pass layout is incompatible
+- **WHEN** an unsupported definition changes, a dependency is ambiguous or the pass layout is incompatible
 - **THEN** refuse the unsupported update without overwriting the previous processor or forwarding authored source to the live compiler
+
+#### Scenario: Replace only the literal cutoff
+
+- **WHEN** the user commits, undoes or redoes a qualifying cutoff change
+- **THEN** only an acknowledged replacement advances the audible owner while the right signal continues dry
+- **AND** a rejected or stale proposal cannot retire the current processor

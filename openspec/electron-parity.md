@@ -396,6 +396,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Starting with one unused Subchannel](specs/desktop-workbench/evidence.md#phase-308b-keep-an-unused-subchannel-eligible-for-live-processing) now permits the same ordered Master Post filter as a bare Score. The desktop test verifies selection and history. The separate silent host run uses a reopened project.
 
+[Private filter cutoff edits](specs/csd-generation/evidence.md#phase-308c-replace-one-confirmed-private-filter-cutoff) on an ordinary ordered Score pass now support same-owner Undo and Redo at Master Post. This exceeds Electron’s restart policy for this exact definition. Arbitrary code and dependency changes still need playback restart.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -599,6 +599,142 @@ void checkRapidDelayUndo() {
   }
 }
 
+// The reusable Instr path waits for multiple cleanup blocks. Exercise
+// the same publication and fade code one block apart using stock Opcode
+// racks, without a timing race between the compiler and audio thread.
+const std::string cutoffOrchestra = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-live-mixer-v1
+;@blue-live-mixer-cold-bank-v1
+;@blue-live-mixer-site
+blueMixerCold0@global:Opcode = create(opcoderef("abs"))
+blueMixerCold1@global:Opcode = create(opcoderef("abs"))
+blueMixerCold2@global:Opcode = create(opcoderef("abs"))
+blueMixerCold3@global:Opcode = create(opcoderef("abs"))
+instr 100
+  iReady blueMixerBind
+  aPhase phasor sr / 128
+  aLeft = aPhase * 0.5 - 0.25
+  aRight = 0.25 - aPhase * 0.125
+  kCount blueMixerCount 0
+  kPosition = 0
+  while kPosition < kCount do
+    kEntry, kMode, kElapsed, kHeld blueMixerEntry 0, kPosition
+    if kEntry != -1 then
+      if kEntry == -2 then
+        aWetL, aWetR perf blueMixerCold0, aLeft, aRight
+      elseif kEntry == -3 then
+        aWetL, aWetR perf blueMixerCold1, aLeft, aRight
+      elseif kEntry == -4 then
+        aWetL, aWetR perf blueMixerCold2, aLeft, aRight
+      elseif kEntry == -5 then
+        aWetL, aWetR perf blueMixerCold3, aLeft, aRight
+      endif
+      aGain blueMixerGain kMode, kElapsed, kHeld
+      aLeft = aLeft + (aWetL - aLeft) * aGain
+      aRight = aRight + (aWetR - aRight) * aGain
+    endif
+    kPosition += 1
+  od
+  outc aLeft, aRight
+  kComplete blueMixerEnd
+endin
+)";
+
+// Independent direct-form Butterworth history per incarnation, including
+// the one whose cutoff matches a processor still draining in another rack.
+struct CutoffReference {
+  size_t start;
+  int cutoff;
+  double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+
+  double process(double input, double mix) {
+    const double k = std::tan(std::acos(-1.) * cutoff / 48000);
+    const double norm = 1 / (1 + std::sqrt(2.) * k + k * k);
+    const double y = norm * (k * k * (input + 2 * x1 + x2) -
+                            2 * (k * k - 1) * y1 - (1 - std::sqrt(2.) * k + k * k) * y2);
+    x2 = x1;
+    x1 = input;
+    y2 = y1;
+    y1 = y;
+    return input + mix * (y - input);
+  }
+};
+
+void checkRapidCutoffReplacement() {
+  const auto &orc = cutoffOrchestra;
+  MixerStartup startup;
+  require(readMixerStartup(orc, startup) == MixerStartupResult::Valid, "Invalid filter rack markers");
+  auto mixer = std::make_unique<MixerRevisionPublication>(61, std::move(startup));
+  auto cs = create();
+  size_t installed = 0;
+  require(installLiveMixerHost(cs.get(), mixer.get(), installed) &&
+              Loader::csoundCompileOrc(cs.get(), orc.c_str(), 0) == 0,
+          "Could not compile the cutoff dispatcher");
+  Loader::csoundEventString(cs.get(), "i 100 0 -1\nf 0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 &&
+              mixer->start(48000, {}, {}, openStockColdBank(cs.get())),
+          "Could not start the cutoff dispatcher");
+
+  // Let the initial insertion settle. Replace, Undo and Redo one block apart.
+  CutoffReference filters[] = {{64, 800}, {1024, 250}, {1088, 800}, {1152, 250}};
+  constexpr size_t frames = 2048;
+  const auto fade = [](size_t age) { return std::min(1., double(age) / 479); };
+  std::vector<double> pcm;
+  pcm.reserve(frames * channelCount);
+  size_t active = 0;
+  for (size_t frame = 0; frame < frames; frame += blockSize) {
+    const bool change = active < std::size(filters) && frame == filters[active].start;
+    if (change) {
+      const auto token = static_cast<uint16_t>(active);
+      const MixerRevisionFence fence{"cutoff", 61, active + 1, active, active + 1};
+      const auto source = "opcode Filter, aa, aa\n  aL, aR xin\n  aWet butterlp aL, " +
+                          std::to_string(filters[active].cutoff) + "\n  xout aWet, aR\nendop";
+      const auto result = mixer->prepare({fence, {{token}}, {{token, true, "Filter", source}}});
+      require(result.outcome == MixerOutcome::Prepared, "Could not prepare filter: " + result.detail);
+      require(mixer->publish(fence).outcome == MixerOutcome::Pending, "Could not queue filter");
+      ++active;
+    }
+    mixer->beginBlock(frame);
+    audioBlock(cs.get(), pcm);
+    require(mixer->completeBlock(true) == (change ? active : 0), "Unexpected cutoff receipt");
+    if (change) {
+      const auto status = mixer->status();
+      require(status.lastApplied.sampleFrame == frame && status.coldOwned == active &&
+                  status.draining == active - 1 && status.activeChains == MixerChains{{uint16_t(active - 1)}},
+              "Filter adoption displaced a draining owner at frame " + std::to_string(frame));
+    }
+    for (size_t n = frame; n < frame + blockSize; ++n) {
+      const double phase = double(n % 128) / 128;
+      double left = phase * 0.5 - 0.25;
+      // Empty successor list: the fresh owner runs first, followed by
+      // retiring tails newest to oldest. Each keeps its own input history.
+      for (size_t i = active; i > 0; --i) {
+        auto &filter = filters[i - 1];
+        double mix = fade(n - filter.start);
+        if (i < active) {
+          const size_t retired = filters[i].start;
+          if (n - retired >= 480) continue;
+          mix = fade(retired - filter.start) * (1 - fade(n - retired));
+        }
+        left = filter.process(left, mix);
+      }
+      require(pcm[2 * n + 1] == 0.25 - phase * 0.125, "Right lane changed at frame " + std::to_string(n));
+      if (!(std::abs(pcm[2 * n] - left) < 1e-9)) {
+        std::ostringstream message;
+        message << std::setprecision(17) << "Cutoff at frame " << n << ": got " << pcm[2 * n]
+                << ", expected " << left;
+        throw std::runtime_error(message.str());
+      }
+    }
+  }
+  const auto status = mixer->status();
+  require(status.released == 3 && status.draining == 0 && status.coldOwned == 1,
+          "Rapid cutoff history did not release the three former processors");
+}
+
 void checkNestedReturnRetirement() {
   MixerStartup startup;
   startup.routeChannels = channelCount;
@@ -717,6 +853,7 @@ void checkRetirementMixerAudio() {
   checkStereoPanner();
   checkNestedReturnRetirement();
   checkRapidDelayUndo();
+  checkRapidCutoffReplacement();
 }
 
 void checkExactExpiryMixerAudio() {

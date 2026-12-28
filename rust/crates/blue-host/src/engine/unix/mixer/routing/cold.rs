@@ -27,7 +27,7 @@ pub(super) fn validate_movement(
     graph: &LiveMixerRoutingGraph,
     current: &[Placement],
     next: &[Placement],
-    private_gain: bool,
+    replacement: Replacement,
     rack: Option<&LiveMixerCandidate>,
     chain: &EffectChain,
     effect: &EffectProposal,
@@ -35,21 +35,29 @@ pub(super) fn validate_movement(
     if let Some(rack) = rack {
         // Only an authenticated private gain can replace its numeric
         // factors outside Master Post. A simultaneous move cannot qualify.
-        let replace_lanes = current == next
-            && (private_gain
-                || graph.strips.last().is_some_and(|master| {
-                    master.role == 2
-                        && next.iter().all(|(_, site, before)| {
-                            *site == usize::from(master.slot) * 2 + 1 && *before == 0
-                        })
-                }))
+        let master_post = current == next
+            && graph.strips.last().is_some_and(|master| {
+                master.role == 2
+                    && next.iter().all(|(_, site, before)| {
+                        *site == usize::from(master.slot) * 2 + 1 && *before == 0
+                    })
+            });
+        let replace_lanes = (master_post
+            || current == next && replacement == Replacement::PrivateGain)
             && chain
                 .owners
                 .iter()
                 .all(|o| o.processor.stateful.is_none() && o.processor.binding.is_none())
             && rack.processors.iter().all(|p| p.stateful.is_none());
+        // The host must actually prepare a fresh processor at the unchanged
+        // physical Master Post site, never rebind a sounding token.
+        let replace_filter = replacement == Replacement::FilterCutoff
+            && master_post
+            && matches!((chain.owners.as_slice(), effect.tokens.as_slice(), effect.definitions.as_slice()),
+                ([old], [token], [new]) if *token == new.slot && *token != old.slot);
         if !valid_order(next, rack)
-            || !replace_lanes
+            || !replace_filter
+                && !replace_lanes
                 && rack.processors.iter().any(|p| {
                     chain
                         .owners

@@ -214,6 +214,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Empty Subchannel startup](../desktop-workbench/evidence.md#phase-308b-keep-an-unused-subchannel-eligible-for-live-processing) preserves ordered eligibility, the fixed fallback, and the authored output and owner throughout insertion, refusal, removal and Undo. A Source routed through the Subchannel or containing a Post-only Send keeps its existing path.
 
+[Filter cutoff](../csd-generation/evidence.md#phase-308c-replace-one-confirmed-private-filter-cutoff) replaces a confirmed Master Post filter with fresh state. Captured 800 → 250 Hz, Undo, Redo and removal. Desktop queue tests cover Mute after refusal. One-block reversal uses a native Opcode fixture, separate from reusable Instr captures.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

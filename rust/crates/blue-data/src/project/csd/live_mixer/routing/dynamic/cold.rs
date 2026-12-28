@@ -67,6 +67,44 @@ impl Image {
         }
     }
 
+    // walk() admits a private filter only as the sole insert on an
+    // ordinary empty-start pass. Check both authored sites before allocation.
+    fn changes_filter_cutoff(&self, next: &Self) -> bool {
+        let ([old], [new]) = (self.0.as_slice(), next.0.as_slice()) else {
+            return false;
+        };
+        let (a, b) = (&old.processor, &new.processor);
+        old.strip == new.strip
+            && old.tap == MixerTap::Post
+            && new.tap == MixerTap::Post
+            && old.before == 0
+            && new.before == 0
+            && a.enabled
+            && b.enabled
+            && a.key == b.key
+            && a.lanes == b.lanes
+            && a.binding.is_none()
+            && b.binding.is_none()
+            && a.stateful
+                .as_ref()
+                .zip(b.stateful.as_ref())
+                .is_some_and(|(a, b)| a.changes_filter_cutoff(b))
+    }
+
+    fn confirms_filter_change<'a>(
+        &self,
+        next: &Self,
+        audible: impl Iterator<Item = &'a LiveMixerProcessor>,
+        rack: &LiveMixerCandidate,
+    ) -> bool {
+        self.changes_filter_cutoff(next)
+            && audible.eq(self.0.iter().map(|entry| &entry.processor))
+            && rack
+                .processors
+                .iter()
+                .eq(next.0.iter().map(|entry| &entry.processor))
+    }
+
     fn has_filter(&self) -> bool {
         self.0.iter().any(|insert| {
             insert
@@ -203,6 +241,7 @@ impl Image {
         &self,
         strips: &Bank,
         owners: &LiveMixerRoutingOwners,
+        revision: u32,
     ) -> Result<Arc<[Site]>, CompileError> {
         let previous = owners
             .confirmed
@@ -222,11 +261,18 @@ impl Image {
                 "Remove the installed processor before changing gain automation.",
             ));
         }
-        // A filter may bypass, but swapping its definition or substituting
-        // another key first needs a confirmed empty rack.
+        // Only a cutoff edit can replace an enabled filter without first
+        // confirming removal. Preserve the physical Master site as well.
+        let master = owners.confirmed.graph.strips.last().map(|s| s.slot);
+        // A safety mute may have consumed this revision while keeping the
+        // prior filter. A proposal from that same revision is not a new edit.
+        let replace_filter = revision > owners.revision
+            && previous.changes_filter_cutoff(self)
+            && strips.get(&self.0[0].strip).map(|o| o.slot) == master;
         if !previous.0.is_empty()
             && !self.0.is_empty()
             && (previous.has_filter() || self.has_filter())
+            && !replace_filter
             && !matches!((previous.0.as_slice(), self.0.as_slice()), ([old], [new])
                 if old.processor.matches_owner(&new.processor))
         {
@@ -250,10 +296,8 @@ impl Image {
                 "Remove the installed gain before changing its control owner.",
             ));
         }
-        // The ordinary Master rack permits replacing only stateless lane
-        // programs in place. The host installs a fresh token for each edit.
-        let master = owners.confirmed.graph.strips.last().map(|s| s.slot);
-        let replace_lanes = previous.same_private_site(self)
+        let replace_definition = replace_filter
+            || previous.same_private_site(self)
             || previous.0.len() == self.0.len()
                 && previous.0.iter().zip(&self.0).all(|(old, new)| {
                     old.processor.key == new.processor.key
@@ -266,7 +310,7 @@ impl Image {
                 });
         let mut sites = Vec::with_capacity(self.0.len());
         for insert in &self.0 {
-            if !replace_lanes
+            if !replace_definition
                 && previous.0.iter().any(|old| {
                     old.processor.key == insert.processor.key
                         && !old.processor.matches_owner(&insert.processor)
@@ -1004,6 +1048,26 @@ impl LiveMixerRoutingOwners {
         self.confirmed.cold.as_ref()?.manual_gain()
     }
 
+    /// Confirm a fresh filter installation against both physical receipts
+    /// and the actual audible and proposed chains. A key alone cannot prove
+    /// which definition is running after a refused revision.
+    pub fn confirms_filter_change<'a>(
+        &self,
+        next: &Self,
+        audible: impl Iterator<Item = &'a LiveMixerProcessor>,
+        rack: &LiveMixerCandidate,
+    ) -> bool {
+        Arc::ptr_eq(&self.binding.0, &next.binding.0)
+            && self.revision < next.revision
+            && self.cold_sites == next.cold_sites
+            && self
+                .confirmed
+                .cold
+                .as_ref()
+                .zip(next.confirmed.cold.as_ref())
+                .is_some_and(|(a, b)| a.confirms_filter_change(b, audible, rack))
+    }
+
     /// Both receipts identify one isolated gain UDO at the same physical
     /// and authored position. Numeric factors may change without a move.
     pub fn same_private_gain_site(&self, next: &Self) -> bool {
@@ -1043,6 +1107,27 @@ impl LiveMixerRoutingOwners {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// Only an ordered receipt for the sounding definition can admit a
+    /// changed cutoff. Physical allocation is still checked by resolution.
+    pub fn retain_unavailable_effects_against<'a>(
+        &mut self,
+        audible: impl Iterator<Item = &'a LiveMixerProcessor> + Clone,
+        owners: Option<&LiveMixerRoutingOwners>,
+    ) -> bool {
+        if !self.retain_effect()
+            && let Some(owners) = owners
+            && self.revision > owners.revision
+            && self.matches_binding(&owners.binding)
+            && let Some(projection) = &self.dynamic
+            && projection.gates == GatePolicy::Routes
+            && let Some((old, next)) = owners.confirmed.cold.as_ref().zip(projection.cold.as_ref())
+            && old.confirms_filter_change(next, audible.clone(), &self.effect)
+        {
+            return false;
+        }
+        self.retain_unavailable_effects(audible)
+    }
+
     /// Check the proposed witness against the actual receipt before reopening.
     pub fn proves_inserted_gain_gate(&self) -> bool {
         self.inserted_gain_gate_clock().is_some()

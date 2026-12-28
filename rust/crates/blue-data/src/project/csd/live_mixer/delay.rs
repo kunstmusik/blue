@@ -214,6 +214,16 @@ impl LiveMixerStateful {
         matches!(self.program, Program::LowPass { .. })
     }
 
+    // Only the literal differs. Keep equality strict so adoption must allocate
+    // fresh state, even when restoring a prior cutoff through Undo.
+    pub(super) fn changes_filter_cutoff(&self, next: &Self) -> bool {
+        self.sample_rate == next.sample_rate
+            && self.block_size == next.block_size
+            && matches!((&self.program, &next.program),
+                (Program::LowPass { owner, cutoff }, Program::LowPass { owner: other, cutoff: value })
+                if owner == other && cutoff != value)
+    }
+
     pub(super) fn filter(
         project: &BlueData,
         fx: &Effect,

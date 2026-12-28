@@ -536,6 +536,38 @@ impl Peer<'_> {
     }
 }
 
+// Only the ordered path can provide the two receipts for a cutoff change.
+// Reusing a token still requires strict processor equality.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Replacement {
+    Ordinary,
+    PrivateGain,
+    FilterCutoff,
+}
+
+impl Replacement {
+    fn classify(
+        owners: Option<(&LiveMixerRoutingOwners, &LiveMixerRoutingOwners)>,
+        chain: &EffectChain,
+        rack: Option<&LiveMixerCandidate>,
+    ) -> Self {
+        let Some(((current, next), rack)) = owners.zip(rack) else {
+            return Self::Ordinary;
+        };
+        if current.same_private_gain_site(next) {
+            Self::PrivateGain
+        } else if current.confirms_filter_change(
+            next,
+            chain.owners.iter().map(|owner| &owner.processor),
+            rack,
+        ) {
+            Self::FilterCutoff
+        } else {
+            Self::Ordinary
+        }
+    }
+}
+
 // A final capacity refusal concerns one rack in one pass. Remember that
 // image only long enough to let an independent route or gate through.
 // Never infer refusal from a timeout, a cancelled request or a stale reply.
@@ -547,6 +579,7 @@ impl RackCapacity {
         &mut self,
         chain: &EffectChain,
         rack: Option<&LiveMixerCandidate>,
+        replacement: Replacement,
         route_changed: bool,
         revision: u32,
     ) -> Result<(EffectProposal, bool), DeliveryError> {
@@ -564,7 +597,11 @@ impl RackCapacity {
                 self.0 = None;
             }
         }
-        match chain.propose_routed(rack.cloned()) {
+        let proposal = match rack {
+            Some(rack) => chain.propose_definition(rack.clone(), replacement),
+            None => chain.propose_routed(None),
+        };
+        match proposal {
             Ok(proposal) => Ok((proposal, false)),
             // A logical limit or an oversized installation batch is final
             // for this proposal. Malformed input stays rejected.
@@ -655,8 +692,9 @@ impl Session {
         let private;
         let (mut graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
-                candidate.retain_unavailable_effects(
+                candidate.retain_unavailable_effects_against(
                     self.effect.owners.iter().map(|owner| &owner.processor),
+                    self.startup.owners.as_deref(),
                 );
                 private = candidate.cold_private_gain_owner().is_some();
                 if candidate.is_dynamic() != self.startup.owners.is_some() {
@@ -931,12 +969,11 @@ impl Session {
                 return Err(DeliveryError::Fenced);
             }
         }
-        let private_gain = self
-            .startup
-            .owners
-            .as_deref()
-            .zip(next_owners.as_deref())
-            .is_some_and(|(current, next)| current.same_private_gain_site(next));
+        let replacement = Replacement::classify(
+            self.startup.owners.as_deref().zip(next_owners.as_deref()),
+            &self.effect,
+            rack.as_ref(),
+        );
         let manual = !gates_only
             && [self.startup.owners.as_deref(), next_owners.as_deref()]
                 .into_iter()
@@ -997,7 +1034,7 @@ impl Session {
                 private_gain::propose(
                     &self.effect,
                     rack.as_ref().ok_or(DeliveryError::Unsupported)?,
-                    private_gain,
+                    replacement == Replacement::PrivateGain,
                 )?,
                 false,
             )
@@ -1005,6 +1042,7 @@ impl Session {
             self.capacity.prepare(
                 &self.effect,
                 rack.as_ref(),
+                replacement,
                 graph != self.audible || placement != confirmed || mutes != self.startup.mutes,
                 revision,
             )?
@@ -1032,7 +1070,7 @@ impl Session {
                     &graph,
                     old,
                     new,
-                    private_gain,
+                    replacement,
                     rack.as_ref(),
                     &self.effect,
                     &effect,
@@ -1836,6 +1874,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cutoff_requires_ordered_receipts_and_fresh_capacity_before_adoption() {
+        use blue_data::project::{EffectEdit, MixerEdit, ProjectDocument, ProjectOperation};
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../../fixtures/live-private-filter.blue");
+        assert!(doc.load_xml(xml, "study.blue", "filter").ok);
+        let target = doc.mixer_snapshot().channels.last().unwrap().post[0]
+            .id
+            .clone();
+        let remove = MixerEdit::RemoveEntry {
+            target: target.clone(),
+        };
+        let removed = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(remove)))
+            .unwrap()
+            .unwrap();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let pass = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        let initial = pass.dynamic_owners().unwrap();
+        doc.replay(&removed.inverse).unwrap();
+        let mut first = doc.live_mixer_routing_update(&pass).unwrap();
+        let installed = first.resolve_dynamic(&initial, 256, 1024).unwrap();
+        let mut chain = EffectChain {
+            delay_layout: Some((44100, 64)),
+            ..EffectChain::default()
+        };
+        let paste = chain.propose(first.effect().clone()).unwrap();
+        chain.reserve(&paste);
+        chain.adopt(paste);
+
+        let change = MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Definition {
+                name: "Post filter".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: "aout1 BlueLibraryFixtureFilter ain1, 1600\naout2 = ain2".into(),
+                comments: String::new(),
+            }],
+        };
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(change)))
+            .unwrap()
+            .unwrap();
+        let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+        let next = candidate.resolve_dynamic(&installed, 256, 1024).unwrap();
+        let rack = candidate.effect();
+        assert!(chain.propose(rack.clone()).is_err());
+        let replacement = Replacement::classify(Some((&installed, &next)), &chain, Some(rack));
+        assert!(replacement == Replacement::FilterCutoff);
+        let mut capacity = RackCapacity::default();
+        let (cancelled, _) = capacity
+            .prepare(&chain, Some(rack), replacement, false, 3)
+            .unwrap();
+        chain.reserve(&cancelled);
+        assert_eq!(cancelled.tokens, [1]);
+        assert_eq!(chain.owners[0].token(), 0);
+        let (retry, retained) = capacity
+            .prepare(&chain, Some(rack), replacement, false, 4)
+            .unwrap();
+        assert!(!retained);
+        assert_eq!(retry.tokens, [2]);
+        assert!(
+            retry.definitions[0]
+                .source
+                .contains("butterlp gaBlueMixerColdIn1, 1600\n")
+        );
+        let movement = |sites: &[cold::Placement]| {
+            cold::validate_movement(
+                candidate.graph(),
+                installed.cold_placements(),
+                sites,
+                replacement,
+                Some(rack),
+                &chain,
+                &retry,
+            )
+        };
+        assert!(!movement(next.cold_placements()).unwrap());
+        let mut moved = next.cold_placements().to_vec();
+        moved[0].1 -= 1;
+        assert!(movement(&moved).is_err());
+        chain.next_slot = wire::MAX_SLOTS;
+        assert!(matches!(
+            capacity.prepare(&chain, Some(rack), replacement, false, 5),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert_eq!(chain.owners[0].processor, first.effect().processors[0]);
+        assert_eq!(chain.owners[0].token(), 0);
+    }
+
+    #[test]
     fn indexed_rows_preserve_disabled_ordinals_and_validate_each_site_and_offset() {
         let mut doc = blue_data::project::ProjectDocument::default();
         let xml = include_str!("../../../../../../fixtures/live-delay.blue");
@@ -2183,7 +2313,9 @@ mod tests {
         restore(&fresh).unwrap();
 
         let mut capacity = RackCapacity::default();
-        let (undo, retained) = capacity.prepare(&chain, Some(&rack), true, 4).unwrap();
+        let (undo, retained) = capacity
+            .prepare(&chain, Some(&rack), Replacement::Ordinary, true, 4)
+            .unwrap();
         assert!(!retained);
         assert_eq!(undo.tokens, [0, 3]);
         let rows = Layout::Ordered(&positions)

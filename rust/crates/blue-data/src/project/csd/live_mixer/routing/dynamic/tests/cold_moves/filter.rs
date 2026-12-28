@@ -92,8 +92,40 @@ fn a_filter_uses_private_memory_and_requires_a_removal_receipt_before_substituti
         assert!(next.resolve_dynamic(&installed, 256, 1024).is_err());
     };
     let changed = update(&mut doc, vec![calls(801)]);
-    rejected(&doc);
-    doc.replay(&changed.inverse).unwrap();
+    let mut next = doc.live_mixer_routing_update(&pass).unwrap();
+    let audible = candidate.effect();
+    assert!(!audible.processors[0].matches_owner(&next.effect().processors[0]));
+    assert!(!next.effect().preserves_stateful_owners(audible));
+    assert!(
+        next.clone()
+            .retain_unavailable_effects(audible.processors.iter())
+    );
+    assert!(
+        next.clone()
+            .retain_unavailable_effects_against(audible.processors.iter(), Some(&initial))
+    );
+    assert!(
+        next.clone()
+            .retain_unavailable_effects_against(audible.processors.iter(), Some(&disabled))
+    );
+    assert!(next.clone().resolve_dynamic(&disabled, 256, 1024).is_err());
+    assert!(!next.retain_unavailable_effects_against(audible.processors.iter(), Some(&installed)));
+    let mut stale = next.clone();
+    let replaced = next.resolve_dynamic(&installed, 256, 1024).unwrap();
+    assert!(installed.confirms_filter_change(&replaced, audible.processors.iter(), next.effect()));
+    assert!(!installed.confirms_filter_change(
+        &replaced,
+        next.effect().processors.iter(),
+        next.effect()
+    ));
+    let undo = doc.replay(&changed.inverse).unwrap();
+    let (_, reverted) = resolve(&doc, &pass, &replaced);
+    assert!(replaced.confirms_filter_change(&reverted, next.effect().processors.iter(), audible));
+    assert!(stale.resolve_dynamic(&reverted, 256, 1024).is_err());
+    let redo = doc.replay(&undo.inverse).unwrap();
+    let (_, redone) = resolve(&doc, &pass, &reverted);
+    assert!(reverted.confirms_filter_change(&redone, audible.processors.iter(), next.effect()));
+    doc.replay(&redo.inverse).unwrap();
 
     let removed = update(
         &mut doc,
@@ -141,6 +173,49 @@ fn a_filter_uses_private_memory_and_requires_a_removal_receipt_before_substituti
     paste(&mut doc, filter);
     assert_ne!(master_effect(&doc), target);
     rejected(&doc);
+}
+
+#[test]
+fn an_independent_mute_receipt_cannot_also_authorize_a_cutoff_change() {
+    let (mut doc, filter) = empty();
+    let pass = prepare(&doc);
+    paste(&mut doc, filter);
+    let (_, installed) = resolve(&doc, &pass, &pass.dynamic_owners().unwrap());
+    let target = master_effect(&doc);
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Definition {
+                name: "Post filter".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: "aout1 BlueLibraryFixtureFilter ain1, 801\naout2 = ain2".into(),
+                comments: String::new(),
+            }],
+        },
+    );
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let mut gates = doc.live_mixer_routing_gates(&pass).unwrap();
+    let muted = gates.resolve_dynamic(&installed, 256, 1024).unwrap();
+    assert_eq!(gates.graph().strips[0].gate, 0.);
+    let mut proposal = doc.live_mixer_routing_update(&pass).unwrap();
+    assert!(
+        proposal
+            .clone()
+            .resolve_dynamic(&installed, 256, 1024)
+            .is_ok()
+    );
+    assert!(proposal.resolve_dynamic(&muted, 256, 1024).is_err());
 }
 
 #[test]

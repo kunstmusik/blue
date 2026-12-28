@@ -241,6 +241,14 @@ impl EffectChain {
     }
 
     fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
+        self.propose_definition(candidate, routing::Replacement::Ordinary)
+    }
+
+    fn propose_definition(
+        &self,
+        candidate: LiveMixerCandidate,
+        replacement: routing::Replacement,
+    ) -> Result<EffectProposal, DeliveryError> {
         let processors = &candidate.processors;
         if processors.len() > MAX_LIVE_MIXER_PROCESSORS
             || processors.iter().enumerate().any(|(i, processor)| {
@@ -268,7 +276,8 @@ impl EffectChain {
                     .collect::<Vec<_>>(),
             );
             if !candidate.matches_delay_layout(self.delay_layout)
-                || !candidate.preserves_stateful_owners(&audible)
+                || replacement != routing::Replacement::FilterCutoff
+                    && !candidate.preserves_stateful_owners(&audible)
             {
                 return Err(DeliveryError::InvalidInput(
                     "The Mixer layout or a running processor changed. Replay to apply.".into(),
@@ -1192,26 +1201,58 @@ mod tests {
         // Never split the first edit. A later independent gate can retain
         // the exact refused rack without claiming a failed owner.
         assert!(matches!(
-            capacity.prepare(&chain, Some(&desired), true, 11),
+            capacity.prepare(
+                &chain,
+                Some(&desired),
+                routing::Replacement::Ordinary,
+                true,
+                11
+            ),
             Err(DeliveryError::Rejected(_))
         ));
         assert!(matches!(
-            capacity.prepare(&chain, Some(&desired), true, 11),
+            capacity.prepare(
+                &chain,
+                Some(&desired),
+                routing::Replacement::Ordinary,
+                true,
+                11
+            ),
             Err(DeliveryError::InvalidInput(_))
         ));
-        let (gate, retained) = capacity.prepare(&chain, Some(&desired), true, 12).unwrap();
+        let (gate, retained) = capacity
+            .prepare(
+                &chain,
+                Some(&desired),
+                routing::Replacement::Ordinary,
+                true,
+                12,
+            )
+            .unwrap();
         assert!(retained);
         assert_eq!(gate.tokens, [0, 4]);
         assert_eq!(gate.cold().len(), 0);
         assert!(matches!(
-            capacity.prepare(&chain, Some(&desired), false, 13),
+            capacity.prepare(
+                &chain,
+                Some(&desired),
+                routing::Replacement::Ordinary,
+                false,
+                13
+            ),
             Err(DeliveryError::Rejected(_))
         ));
         // A different order must be qualified in its own right.
         let mut desired = desired;
         desired.processors.swap(0, 1);
         assert!(matches!(
-            capacity.prepare(&chain, Some(&desired), true, 14),
+            capacity.prepare(
+                &chain,
+                Some(&desired),
+                routing::Replacement::Ordinary,
+                true,
+                14
+            ),
             Err(DeliveryError::Rejected(_))
         ));
     }
