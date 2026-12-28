@@ -242,3 +242,91 @@ fn nested_automation_cannot_borrow_the_source_launch_profile() {
         );
     }
 }
+
+#[test]
+fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
+    let mut doc = reopened(MixerTap::Post);
+    let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap: MixerTap::Pre,
+            destination: sub.id,
+        },
+    );
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let owners = routing.dynamic_owners().unwrap();
+    assert_eq!(owners.controls().len(), 2);
+    for (target, value) in owners.controls().iter().zip([0.125, 0.75]) {
+        assign(&mut doc, target);
+        edit(
+            &mut doc,
+            AutomationEdit::MovePoint {
+                owner: target.owner.clone(),
+                id: target.parameter_id.clone(),
+                index: 0,
+                time: 0.,
+                value,
+            },
+        );
+    }
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    let mut doc = load(&saved);
+    let launch = doc
+        .prepare_automated_launcher(true, Default::default())
+        .unwrap();
+    assert!(launch.matches(&doc));
+    assert_eq!(saved, doc.project().unwrap().checked_save_xml().unwrap());
+    let [(pre, first), (post, second)] = launch.curves() else {
+        panic!("expected both Sends")
+    };
+    assert_ne!(pre.token, post.token);
+    assert_ne!(pre.owner, post.owner);
+    assert_ne!(pre.parameter_id, post.parameter_id);
+    assert_eq!(first.points, [(0., 0.125), (1., 0.125)]);
+    assert_eq!(second.points, [(0., 0.75), (1., 0.75)]);
+    for target in [pre, post] {
+        let missing = saved.replace(
+            &format!("<parameterId>{}</parameterId>", target.parameter_id),
+            "",
+        );
+        assert_ne!(missing, saved);
+        assert!(
+            load(&missing)
+                .prepare_automated_launcher(false, Default::default())
+                .is_err()
+        );
+    }
+    let release = edit(
+        &mut doc,
+        AutomationEdit::Remove {
+            owner: pre.owner.clone(),
+            id: pre.parameter_id.clone(),
+        },
+    );
+    assert!(!launch.matches(&doc));
+    assert!(
+        doc.prepare_automated_launcher(false, Default::default())
+            .is_err()
+    );
+    let after = launch
+        .routing()
+        .installed_controls(launch.plan(), &doc)
+        .unwrap();
+    assert_eq!(
+        launch.state().dynamic_automation_to(&after, pre).unwrap(),
+        None
+    );
+    assert_eq!(after.enabled_dynamic_automation(post).unwrap(), *second);
+    doc.replay(&release.inverse).unwrap();
+    let restored = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    assert_eq!(restored.curves(), launch.curves());
+    assert_ne!(
+        launch.score().automated_launch(),
+        restored.score().automated_launch()
+    );
+}

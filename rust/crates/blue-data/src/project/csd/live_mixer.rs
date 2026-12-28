@@ -809,7 +809,7 @@ fn shared_strip_capacity(mixer: &Mixer) -> bool {
     !mixer.sources.is_empty() && mixer.sources.len() + mixer.subs.len() < MAX_SITES / 2
 }
 
-fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
+fn shared_layout(mixer: &Mixer, attached: Option<&[String]>) -> bool {
     if !shared_strip_capacity(mixer)
         || !mixer.enabled
         || mixer.panning
@@ -846,7 +846,7 @@ fn shared_routes(
     channel: &Channel,
     downstream: &std::collections::HashSet<&str>,
     remaining: &mut usize,
-    attached: Option<&str>,
+    attached: Option<&[String]>,
 ) -> bool {
     if channel.output != "Master" && !downstream.contains(channel.output.as_str()) {
         return false;
@@ -857,7 +857,7 @@ fn shared_routes(
         };
         if *remaining == 0
             || !downstream.contains(send.target.as_str())
-            || send.automation.enabled && attached != Some(send.id.as_str())
+            || send.automation.enabled && !attached.is_some_and(|ids| ids.contains(&send.id))
         {
             return false;
         }

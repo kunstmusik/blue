@@ -1662,28 +1662,37 @@ impl EngineSession {
                 orchestra: None,
             }),
         )?
-        .install_saved_send(
+        .install_saved_sends(
             prepared.score().revision,
-            prepared.target(),
-            Curve::projected(prepared.curve(), "-1"),
+            prepared
+                .curves()
+                .iter()
+                .map(|(target, curve)| (target, Curve::projected(curve, "-1")))
+                .collect(),
             &cancelled,
         )?;
         session.automated_launch = Some(binding);
         Ok(session)
     }
 
-    fn install_saved_send(
+    fn install_saved_sends(
         mut self,
         revision: u32,
-        target: &blue_data::project::DynamicMixerTarget,
-        curve: Curve,
+        curves: Vec<(&blue_data::project::DynamicMixerTarget, Curve)>,
         cancelled: &AtomicBool,
     ) -> Result<Self, EngineError> {
-        let controls = self.confirmed_dynamic_routes();
-        let Some([send]) = controls.as_deref() else {
-            return Err(EngineError::Protocol("Missing saved Send receipt"));
-        };
-        if send.target() != target {
+        let controls = self
+            .confirmed_dynamic_routes()
+            .ok_or(EngineError::Protocol("Missing saved Send receipt"))?;
+        // Validate every receipt before installing the first curve. The
+        // worker is still private and is retired on any partial failure.
+        if curves.is_empty()
+            || controls.len() != curves.len()
+            || controls
+                .iter()
+                .zip(&curves)
+                .any(|(send, (target, _))| send.target() != *target)
+        {
             return Err(EngineError::Protocol("Mismatched saved Send receipt"));
         }
         let check_parked = |session: &mut Self| {
@@ -1708,18 +1717,20 @@ impl EngineSession {
             Ok(())
         };
         check_parked(&mut self)?;
-        self.set_dynamic_mixer_automation(send, Some(curve))
-            .map_err(|error| match error {
-                DeliveryError::Unresolved(error) => error,
-                DeliveryError::Unsupported => {
-                    EngineError::Protocol("The engine cannot automate a saved shared Send")
-                }
-                error => EngineError::Rejected {
-                    command: "install saved Send curve",
-                    message: error.to_string(),
-                },
-            })?;
-        check_parked(&mut self)?;
+        for (send, (_, curve)) in controls.iter().zip(curves) {
+            self.set_dynamic_mixer_automation(send, Some(curve))
+                .map_err(|error| match error {
+                    DeliveryError::Unresolved(error) => error,
+                    DeliveryError::Unsupported => {
+                        EngineError::Protocol("The engine cannot automate a saved shared Send")
+                    }
+                    error => EngineError::Rejected {
+                        command: "install saved Send curve",
+                        message: error.to_string(),
+                    },
+                })?;
+            check_parked(&mut self)?;
+        }
         Ok(self)
     }
 

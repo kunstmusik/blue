@@ -310,6 +310,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Held live and preview sources](../desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) use a transient Send preview, Undo and Redo, Notes Off, device termination and event, audio, solo and Master gates. A committed project edit cancels the Piano Roll gesture.
 
+[Pre and Post Send automation](../csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) follows the parked, sought and wrapped clock. A mixed manual and automated pair at startup remains outside this path.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

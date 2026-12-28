@@ -2269,7 +2269,7 @@ mod tests {
             let dropped = session.dropped.clone();
             drop(rx); // A poll would produce Worker instead of Protocol.
             assert!(matches!(
-                session.install_saved_send(1, &target, curve(), &AtomicBool::new(false)),
+                session.install_saved_sends(1, vec![(&target, curve())], &AtomicBool::new(false)),
                 Err(EngineError::Protocol(_))
             ));
             assert!(dropped.load(Ordering::Acquire));
@@ -2279,6 +2279,7 @@ mod tests {
             Playing,
             Unsupported,
             Rejected,
+            SecondRejected,
             Uncertain,
             Cancelled,
             Stale,
@@ -2287,6 +2288,7 @@ mod tests {
             Fault::Playing,
             Fault::Unsupported,
             Fault::Rejected,
+            Fault::SecondRejected,
             Fault::Uncertain,
             Fault::Cancelled,
             Fault::Stale,
@@ -2297,7 +2299,19 @@ mod tests {
             let retire = cancelled.clone();
             let dropped = session.dropped.clone();
             let handle = DynamicMixerControl(Arc::new(target.clone()));
-            session.dynamic_controls = Some(vec![handle.clone()].into());
+            let first = DynamicMixerTarget {
+                owner: "pre-send".into(),
+                parameter_id: "pre-gain".into(),
+                token: 1025,
+                ..target.clone()
+            };
+            let mut curves = vec![(&target, curve())];
+            let mut controls = vec![handle.clone()];
+            if matches!(fault, Fault::SecondRejected) {
+                curves.insert(0, (&first, curve()));
+                controls.insert(0, DynamicMixerControl(Arc::new(first.clone())));
+            }
+            session.dynamic_controls = Some(controls.into());
             let worker = thread::spawn(move || {
                 let state = |playing: bool, stale: bool| {
                     let Command::ClipsState(reply) = rx.recv().unwrap() else {
@@ -2315,6 +2329,16 @@ mod tests {
                     reply.send(Ok((snapshot, None))).unwrap();
                 };
                 state(matches!(fault, Fault::Playing), false);
+                if matches!(fault, Fault::SecondRejected) {
+                    let Command::Delivery(Delivery::RouteAutomation(bound, Some(_)), reply) =
+                        rx.recv().unwrap()
+                    else {
+                        panic!("missing first curve")
+                    };
+                    assert_eq!(bound.target().token, 1025);
+                    reply.send(Ok(())).unwrap();
+                    state(false, false);
+                }
                 if !matches!(fault, Fault::Playing) {
                     let Command::Delivery(
                         Delivery::RouteAutomation(bound, Some(definition)),
@@ -2328,7 +2352,9 @@ mod tests {
                     let result = match fault {
                         Fault::Playing => unreachable!(),
                         Fault::Unsupported => Err(DeliveryError::Unsupported),
-                        Fault::Rejected => Err(DeliveryError::Rejected("full".into())),
+                        Fault::Rejected | Fault::SecondRejected => {
+                            Err(DeliveryError::Rejected("full".into()))
+                        }
                         Fault::Uncertain => Err(DeliveryError::Unresolved(EngineError::WrongPeer)),
                         Fault::Cancelled => {
                             retire.store(true, Ordering::Release);
@@ -2344,7 +2370,7 @@ mod tests {
                 assert!(rx.recv().is_err(), "unexpected command after failure");
             });
             let error = session
-                .install_saved_send(1, &target, curve(), &cancelled)
+                .install_saved_sends(1, curves, &cancelled)
                 .err()
                 .unwrap();
             assert!(dropped.load(Ordering::Acquire));
@@ -2355,8 +2381,10 @@ mod tests {
                     (
                         Fault::Playing | Fault::Unsupported | Fault::Stale,
                         EngineError::Protocol(_)
-                    ) | (Fault::Rejected, EngineError::Rejected { .. })
-                        | (Fault::Uncertain, EngineError::WrongPeer)
+                    ) | (
+                        Fault::Rejected | Fault::SecondRejected,
+                        EngineError::Rejected { .. }
+                    ) | (Fault::Uncertain, EngineError::WrongPeer)
                         | (Fault::Cancelled, EngineError::Cancelled)
                 ),
                 "{fault:?}: {error}"

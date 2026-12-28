@@ -314,3 +314,165 @@ fn a_sounding_loop_accepts_only_its_own_refresh_before_and_after_release() {
     ));
     ordinary.stop().unwrap();
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block() {
+    use blue_host::engine::Curve;
+    let mut doc = automated_document();
+    add_path(&mut doc, MixerTap::Pre);
+    let pre = doc.mixer_snapshot().channels[0].pre[0].clone();
+    let id = pre.send.unwrap().parameter_id;
+    apply_edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: pre.id.clone(),
+            amount: 0.625,
+        },
+    );
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap()
+        .id;
+    let mut edit = |change| {
+        let patch = doc.automation_patch(layer.clone(), change);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+    };
+    edit(AutomationEdit::Assign {
+        owner: pre.id.clone(),
+        id: id.clone(),
+        enable: true,
+    });
+    edit(AutomationEdit::MovePoint {
+        owner: pre.id.clone(),
+        id: id.clone(),
+        index: 0,
+        time: 0.,
+        value: 0.5,
+    });
+    for (index, time, value) in [(1, 1., 0.5), (2, 2., 0.25)] {
+        edit(AutomationEdit::InsertPoint {
+            owner: pre.id.clone(),
+            id: id.clone(),
+            index,
+            time,
+            value,
+        });
+    }
+    let doc = reopen(&doc);
+    let prepared = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    let root = Capture::new();
+    let path = "pair.pcm";
+    let mut session =
+        EngineSession::prepare_automated_launcher(root.config(path), &prepared, 1, Some((0., 6.)))
+            .unwrap();
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    let [first, second] = &*controls else {
+        panic!("expected two Send receipts")
+    };
+    assert_eq!(first.target().parameter_id, id);
+    assert_eq!(first.target(), &prepared.curves()[0].0);
+    assert_eq!(second.target(), &prepared.curves()[1].0);
+    let low = prepared
+        .score()
+        .clips
+        .iter()
+        .find(|c| c.clip_id == "low")
+        .unwrap();
+    let launch = |session: &mut EngineSession| {
+        let ticket = session
+            .reserve_clips(
+                &[ClipLaunch {
+                    track_key: low.track_key,
+                    instance_id: low.instance_id,
+                    entry: ClipEntry::FromStart,
+                }],
+                ClipGrid::Immediate,
+                true,
+            )
+            .unwrap();
+        let played = applied(session, ticket);
+        assert_eq!(played.receipt.crossing.unwrap().beat, 0.);
+        (frame(&played), played.receipt.run_token)
+    };
+    let (start, run) = launch(&mut session);
+    state_after(&mut session, start + 4800);
+    let join = session.play_shared_score().unwrap();
+    assert_eq!(applied(&mut session, join).receipt.run_token, run);
+    let seek = session.seek_shared_score(4.).unwrap();
+    let sought = frame(&applied(&mut session, seek));
+    let wrap = sought + 24_000;
+    let after = state_after(&mut session, wrap + 30_000);
+    assert_eq!(after.run_token, run);
+    assert_eq!(after.tracks[0].source, ClipSource::Clip(low.instance_id));
+    assert!((after.beat - (after.frame - wrap) as f64 / 12_000.).abs() < 0.0001);
+
+    // Release only the Pre writer. Post must keep its current project-beat
+    // value throughout. Reinstall Pre while well past its final point.
+    session.set_dynamic_mixer_automation(first, None).unwrap();
+    session
+        .write_dynamic_mixer_control(first, first.target().amount)
+        .unwrap();
+    assert!(matches!(
+        session.write_dynamic_mixer_control(second, 0.0),
+        Err(DeliveryError::Rejected(_))
+    ));
+    let released = session.clips_state().unwrap().frame + 2400;
+    state_after(&mut session, released + 4800);
+    session
+        .set_dynamic_mixer_automation(first, Some(Curve::projected(&prepared.curves()[0].1, "-1")))
+        .unwrap();
+    let restored = session.clips_state().unwrap().frame + 2400;
+    assert!(restored + 4800 < wrap + 72_000);
+    state_after(&mut session, restored + 4800);
+    let park = session.park_shared_score(run).unwrap();
+    let quiet = frame(&applied(&mut session, park));
+    state_after(&mut session, quiet + 4800);
+    let (again, new_run) = launch(&mut session);
+    assert_ne!(new_run, run);
+    state_after(&mut session, again + 4800);
+    session.stop().unwrap();
+
+    let bytes = fs::read(root.0.join(path)).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    let (pcm, tail) = bytes[16..].as_chunks::<16>();
+    assert!(tail.is_empty());
+    let db = |value: f64| 10_f64.powf(value / 20.);
+    let measure = |origin: u64, at: u64, pre: f64, post: f64| {
+        let level = 0.12 * db(-6.) * (db(-3.) + db(-6.) * (pre + db(-3.) * post));
+        for i in at..at + 2400 {
+            let phase = std::f64::consts::TAU * 220. * (i - origin) as f64 / f64::from(RATE);
+            for (lane, scale) in pcm[i as usize].as_chunks::<8>().0.iter().zip([1., 0.5]) {
+                let sample = f64::from_le_bytes(*lane);
+                let expected = phase.sin() * level * scale;
+                assert!(
+                    (sample - expected).abs() < 1e-5,
+                    "frame {i} from {at}: {sample} vs {expected}"
+                );
+            }
+        }
+    };
+    measure(start, start, 0.5, 0.125);
+    measure(start, sought + 2 * BLOCK, 0.25, 0.75);
+    measure(start, wrap + 2 * BLOCK, 0.5, 0.125);
+    measure(start, wrap + 26_000, 0.25, 0.75);
+    measure(start, released, 0.625, 0.75);
+    measure(start, restored, 0.25, 0.75);
+    assert!(
+        pcm[(quiet + 2 * BLOCK) as usize..(quiet + 4800) as usize]
+            .iter()
+            .all(|frame| frame
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .all(|lane| f64::from_le_bytes(*lane).abs() < 1e-6))
+    );
+    measure(again, again, 0.5, 0.125);
+}

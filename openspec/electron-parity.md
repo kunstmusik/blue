@@ -492,6 +492,8 @@ The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-aut
 
 [Blue Live, keyboard and preview gestures](specs/desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) have controlled audio evidence through the shared launcher. The MIDI endpoint is simulated. Hardware and mixed-media scenes are unverified.
 
+[Paired automated Sends](specs/csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) reopen together. Both must be enabled and assigned at startup. One can be released and restored independently during a performance.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -800,7 +800,9 @@ fn saved_send_release_between_publication_and_adoption_uses_the_confirmed_curve(
     let (mut player, ready, _performer) = starting(&doc);
     let queue = crate::engine::live::Queue::default();
     let mut delivery = crate::engine::live::Delivery::default();
-    delivery.simulate_saved_curve(&queue, &doc, &prepared);
+    delivery
+        .simulate_saved_curve(&queue, &doc, &prepared, vec![prepared.target().clone()])
+        .unwrap();
     let handle = player.server.as_ref().unwrap().launcher.as_ref().unwrap();
     HandOver {
         ready,
@@ -833,4 +835,46 @@ fn saved_send_release_between_publication_and_adoption_uses_the_confirmed_curve(
     player.adopt_live_input();
     delivery.expect_saved_release(&queue, &prepared);
     assert!(queue.take_notice().is_none());
+}
+
+#[test]
+fn paired_saved_curve_admission_requires_all_receipts_in_order() {
+    let mut doc = automated_project();
+    crate::test_support::add_automated_pre_send(&mut doc);
+    let prepared = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    let [(pre, _), (post, _)] = prepared.curves() else {
+        panic!("expected two saved sends")
+    };
+    let queue = crate::engine::live::Queue::default();
+    let mut delivery = crate::engine::live::Delivery::default();
+    for targets in [
+        vec![pre.clone()],
+        vec![post.clone(), pre.clone()],
+        vec![pre.clone(), pre.clone()],
+        vec![pre.clone(), post.clone(), pre.clone()],
+    ] {
+        assert!(
+            delivery
+                .simulate_saved_curve(&queue, &doc, &prepared, targets)
+                .is_err()
+        );
+    }
+    let both = vec![pre.clone(), post.clone()];
+    let missing = ProjectDocument::default();
+    assert!(
+        delivery
+            .simulate_saved_curve(&queue, &missing, &prepared, both.clone())
+            .is_err()
+    );
+    // A partial install above would prevent the exact receipt from succeeding.
+    delivery
+        .simulate_saved_curve(&queue, &doc, &prepared, both)
+        .unwrap();
+    assert!(
+        delivery
+            .accept_startup_curve(&queue, &doc, &prepared)
+            .is_err()
+    );
 }

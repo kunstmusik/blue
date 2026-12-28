@@ -60,7 +60,7 @@ fn mix(amount: f64) -> [f64; 6] {
 
 // Each new note adds a 20 ms triangular marker to the right channel.
 // Verify the first block, including sample zero, before any UI measurement.
-fn check_attack_block(pcm: &Path) {
+fn check_attack_block(pcm: &Path, initial_gain: f64) {
     let bytes = fs::read(pcm).unwrap();
     let frames = bytes[16..].as_chunks::<16>().0;
     let marker = |frame: &[u8; 16]| {
@@ -73,7 +73,7 @@ fn check_attack_block(pcm: &Path) {
         .position(|frame| marker(frame).abs() > 1e-6)
         .unwrap();
     for (index, frame) in frames[start..start + 64].iter().enumerate() {
-        let expected = gain(0.875) * 0.06 * (1. - index as f64 / (0.020 * RATE as f64));
+        let expected = initial_gain * 0.06 * (1. - index as f64 / (0.020 * RATE as f64));
         let actual = marker(frame);
         assert!(
             (expected - actual).abs() < 0.0002,
@@ -195,7 +195,7 @@ fn saved_send_curve_owns_first_block_score_join_release_undo_and_replay(cx: &mut
             })
         };
         witness.measure(cx, "initial plateau", mix(0.875));
-        check_attack_block(&pcm);
+        check_attack_block(&pcm, gain(0.875));
         let mut cursor = 0;
         check_attacks(&pcm, &mut cursor, 2, gain(0.875));
         assert!(preview(cx).is_none());
@@ -324,4 +324,111 @@ fn unsupported_saved_send_powers_input_only_and_keeps_the_automated_amount_locke
         assert!(Instant::now() < deadline);
         drive(cx);
     }
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestAppContext) {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&saved_curve(), "pair.blue", "fixture").ok);
+    crate::test_support::add_automated_pre_send(&mut doc);
+    let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
+    let (shell, cx) = open_input(cx, input);
+    let (project, layer, targets) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("editable")
+        };
+        let doc = project.read(cx).history().unwrap().document();
+        let source = &doc.mixer_snapshot().channels[0];
+        let targets = [&source.pre[0], &source.post[0]].map(|entry| {
+            let send = entry.send.as_ref().unwrap();
+            assert!(send.amount_automated);
+            (entry.id.clone(), send.parameter_id.clone(), send.amount)
+        });
+        let layer = doc
+            .automation_snapshot()
+            .layers
+            .into_iter()
+            .find(|l| targets.iter().all(|(_, id, _)| l.ids.contains(id)))
+            .unwrap();
+        (project.clone(), layer.id, targets)
+    });
+    let pcm = dir.path().join("paired-saved-curves.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    let mut witness = Witness::new(cx, &pcm, &player, true);
+    let lease = cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .input
+            .lease()
+            .unwrap()
+    });
+    let preview = |cx: &mut VisualTestContext, index: usize| {
+        let (owner, id, manual) = &targets[index];
+        cx.update(|_, cx| {
+            let doc = project.read(cx).history().unwrap().document();
+            player.read(cx).preview(
+                doc.document_id(),
+                doc.revision(),
+                vec![(owner.clone(), id.clone(), *manual)],
+            )
+        })
+    };
+    // Both Sends share the same Subchannel. Only Post crosses the source fader.
+    let db = |level: f64| 10_f64.powf(level / 20.);
+    let gain = |pre: f64, post: f64| db(-6.) * (db(-3.) + db(-6.) * (pre + db(-3.) * post));
+    let mix = |pre, post| {
+        let level = 0.12 * gain(pre, post);
+        [level, level, 0., 0., 0., 0.]
+    };
+    witness.measure(cx, "paired launch plateau", mix(0.25, 0.875));
+    check_attack_block(&pcm, gain(0.25, 0.875));
+    let mut cursor = 0;
+    check_attacks(&pcm, &mut cursor, 2, gain(0.25, 0.875));
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .beat
+    }) < 12.
+    {
+        assert!(Instant::now() < deadline, "waiting for the Post curve");
+        drive(cx);
+    }
+    witness.measure(cx, "Post changes while Pre holds", mix(0.25, 0.125));
+    for (index, expected) in [(0, mix(0.625, 0.125)), (1, mix(0.25, 0.375))] {
+        let (owner, id, manual) = &targets[index];
+        assert!(preview(cx, index).is_none());
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Automation(doc.automation_patch(
+                layer.clone(),
+                AutomationEdit::Remove {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                },
+            ))
+            .into()
+        });
+        witness.measure(cx, "only selected Send becomes manual", expected);
+        assert!(preview(cx, 1 - index).is_none());
+        let released = preview(cx, index).unwrap();
+        apply(&shell, cx, |_| Command::Undo);
+        assert!(!released.update(vec![(owner.clone(), id.clone(), *manual)]));
+        drop(released);
+        witness.measure(cx, "Undo reacquires only that tap", mix(0.25, 0.125));
+        assert!(preview(cx, index).is_none());
+        assert!(preview(cx, 1 - index).is_none());
+        assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
+    }
+    check_attacks(&pcm, &mut cursor, 0, gain(0.25, 0.125));
+    click_transport(cx, "blue-audio");
+    witness.await_retirement(cx, &lease);
 }

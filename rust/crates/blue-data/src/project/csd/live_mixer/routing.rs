@@ -43,7 +43,7 @@ pub(super) const SEND_OFFSET: u16 = 1024;
 pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
     shared: bool,
-    required_send: Option<String>,
+    required_sends: Option<Vec<String>>,
     startup_source: super::StartupSource,
     dynamic: Option<Arc<dynamic::Startup>>,
     pub graph: LiveMixerRoutingGraph,
@@ -1655,7 +1655,7 @@ impl ProjectDocument {
             .transpose()?;
         let startup = LiveMixerRoutingStartup {
             shared,
-            required_send: None,
+            required_sends: None,
             dynamic: profile.map(Arc::new),
             startup_source: super::startup_source(
                 project,

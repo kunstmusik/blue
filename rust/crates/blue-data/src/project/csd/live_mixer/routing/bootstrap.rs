@@ -1,5 +1,5 @@
-//! A saved Send is a required part of this launch. A host may publish the
-//! parked performer only after installing the exact curve at the confirmed site.
+//! Publish the parked performer only after installing every saved Send
+//! curve at its confirmed site.
 use super::*;
 use crate::project::{
     ClipHost, EngineAutomation, PreparedClipScore, RenderCsdResult, csd::clip_requirements,
@@ -11,8 +11,7 @@ pub struct PreparedAutomatedLauncher {
     plan: Arc<EnginePlan>,
     routing: Arc<LiveMixerRoutingStartup>,
     state: Arc<EngineLiveState>,
-    target: DynamicMixerTarget,
-    curve: EngineAutomation,
+    curves: Vec<(DynamicMixerTarget, EngineAutomation)>,
 }
 
 impl PreparedAutomatedLauncher {
@@ -28,11 +27,16 @@ impl PreparedAutomatedLauncher {
     pub fn state(&self) -> &Arc<EngineLiveState> {
         &self.state
     }
+    /// All required owners in native receipt order. Always nonempty.
+    pub fn curves(&self) -> &[(DynamicMixerTarget, EngineAutomation)] {
+        &self.curves
+    }
+    /// First owner for single-Send callers.
     pub fn target(&self) -> &DynamicMixerTarget {
-        &self.target
+        &self.curves[0].0
     }
     pub fn curve(&self) -> &EngineAutomation {
-        &self.curve
+        &self.curves[0].1
     }
 
     /// Before admission only. Later edits use the admitted control owners.
@@ -43,10 +47,11 @@ impl PreparedAutomatedLauncher {
             && self
                 .routing
                 .shared_state_with_automation(&self.plan, doc)
-                .ok()
-                .and_then(|state| state.enabled_dynamic_automation(&self.target).ok())
-                .as_ref()
-                == Some(&self.curve)
+                .is_ok_and(|state| {
+                    self.curves.iter().all(|(target, curve)| {
+                        state.enabled_dynamic_automation(target).as_ref() == Ok(curve)
+                    })
+                })
     }
 }
 
@@ -113,13 +118,13 @@ impl EnginePlan {
 
 impl LiveMixerRoutingStartup {
     pub fn requires_send_automation(&self) -> bool {
-        self.required_send.is_some()
+        self.required_sends.is_some()
     }
 }
 
 fn unsupported() -> CompileError {
     error(
-        "Shared launch needs exactly one enabled, assigned source Send curve on its original Mixer route, with playable Score and Clips events.",
+        "Shared launch needs one or two enabled, assigned source Send curves on their original Mixer routes, with playable Score and Clips events.",
     )
 }
 
@@ -143,14 +148,11 @@ impl ProjectDocument {
         host: ClipHost<'_>,
     ) -> Result<PreparedAutomatedLauncher, CompileError> {
         let project = self.compilable()?;
-        let mut sends = project.mixer.sources.iter().flat_map(fixed_sends);
-        let send = sends
-            .next()
-            .filter(|s| s.enabled && s.automation.enabled && !s.id.is_empty())
-            .ok_or_else(unsupported)?;
-        // The private manual view below also supports idle and nested
-        // Subchannels. Keep the automated launch on its single direct path.
-        if sends.next().is_some()
+        let sends: Vec<_> = project.mixer.sources.iter().flat_map(fixed_sends).collect();
+        if !(1..=2).contains(&sends.len())
+            || sends
+                .iter()
+                .any(|s| !s.enabled || !s.automation.enabled || s.id.is_empty())
             || project.mixer.subs.len() != 1
             || project
                 .mixer
@@ -162,30 +164,31 @@ impl ProjectDocument {
             return Err(unsupported());
         }
         let snapshot = self.automation_snapshot();
-        let mut active = snapshot.parameters.iter().filter(|p| p.enabled);
-        let lane = active
-            .next()
-            .filter(|p| p.id == send.id && p.eligible)
-            .ok_or_else(unsupported)?;
-        let mut assignments = snapshot.layers.iter().flat_map(|layer| {
-            layer
-                .ids
-                .iter()
-                .filter(|id| **id == send.id)
-                .map(move |_| layer)
-        });
-        if active.next().is_some()
-            || project.other_automation_reference(&send.id)
-            || snapshot
-                .parameters
-                .iter()
-                .filter(|p| p.id == send.id)
-                .count()
-                != 1
-            || !assignments.next().is_some_and(|layer| layer.accepts(lane))
-            || assignments.next().is_some()
-        {
+        if snapshot.parameters.iter().filter(|p| p.enabled).count() != sends.len() {
             return Err(unsupported());
+        }
+        let mut lanes = HashMap::new();
+        for send in &sends {
+            let mut parameters = snapshot.parameters.iter().filter(|p| p.id == send.id);
+            let lane = parameters
+                .next()
+                .filter(|p| p.enabled && p.eligible)
+                .ok_or_else(unsupported)?;
+            let mut assignments = snapshot.layers.iter().flat_map(|layer| {
+                layer
+                    .ids
+                    .iter()
+                    .filter(|id| **id == send.id)
+                    .map(move |_| layer)
+            });
+            if parameters.next().is_some()
+                || project.other_automation_reference(&send.id)
+                || !assignments.next().is_some_and(|layer| layer.accepts(lane))
+                || assignments.next().is_some()
+                || lanes.insert(&send.id, (lane, send.level)).is_some()
+            {
+                return Err(unsupported());
+            }
         }
 
         // A private compilation view preserves runtime keys, revision, history
@@ -231,7 +234,7 @@ impl ProjectDocument {
                 .ok_or_else(unsupported)?
                 .requires_send_automation = true;
         }
-        routing.required_send = Some(send.id.clone());
+        routing.required_sends = Some(sends.iter().map(|s| s.id.clone()).collect());
         if !routing.matches_shared_plan(&score, &plan)
             || !routing.matches_shared_startup_layout(self)
         {
@@ -241,9 +244,6 @@ impl ProjectDocument {
         // Validate against the original, never against the manual view. This
         // is the same site/epoch proof used for a live assignment.
         let initial = routing.dynamic_owners().ok_or_else(unsupported)?;
-        let [target] = initial.controls() else {
-            return Err(unsupported());
-        };
         let (state, proposal) = routing
             .controls(&plan, self, ControlPolicy::RetainSharedAutomation)
             .map_err(|err| match err {
@@ -256,26 +256,33 @@ impl ProjectDocument {
             routing.graph.strips.len(),
             routing.graph.sends.len(),
         )?;
-        if target.kind != DynamicMixerKind::Send
-            || target.owner != lane.owner
-            || target.parameter_id != send.id
-            || target.amount != send.level
-            || proposal.graph() != &routing.graph
-            || checked.required_automation() != std::slice::from_ref(target)
-            || !checked.retains_automation_site(&initial, target)
+        if proposal.graph() != &routing.graph
+            || checked.required_automation() != initial.controls()
+            || initial.controls().len() != lanes.len()
         {
             return Err(unsupported());
         }
-        let curve = state
-            .enabled_dynamic_automation(target)
-            .map_err(|_| unsupported())?;
+        let mut curves = Vec::with_capacity(lanes.len());
+        for target in initial.controls() {
+            let (lane, amount) = lanes.remove(&target.parameter_id).ok_or_else(unsupported)?;
+            if target.kind != DynamicMixerKind::Send
+                || target.owner != lane.owner
+                || target.amount != amount
+                || !checked.retains_automation_site(&initial, target)
+            {
+                return Err(unsupported());
+            }
+            let curve = state
+                .enabled_dynamic_automation(target)
+                .map_err(|_| unsupported())?;
+            curves.push((target.clone(), curve));
+        }
         Ok(PreparedAutomatedLauncher {
             score,
             plan: Arc::new(plan),
             routing: Arc::new(routing),
             state: Arc::new(state),
-            target: target.clone(),
-            curve,
+            curves,
         })
     }
 }

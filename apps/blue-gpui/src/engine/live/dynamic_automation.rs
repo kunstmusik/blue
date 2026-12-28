@@ -1,5 +1,5 @@
 //! Only a worker receipt can lend a control to one Score automation edit.
-//! A shared launcher can supply it for a saved Send before the first edit.
+//! A shared launcher can supply controls for saved Sends before the first edit.
 use super::{
     Arc, BTreeMap, Delivery, DeliveryError, DynamicMixerControl, EngineLiveState, Live, Queue,
     Write, automation::Group, mixer::Mailbox,
@@ -396,12 +396,10 @@ impl Delivery {
         queue: &Queue,
         doc: &ProjectDocument,
         prepared: &blue_data::project::PreparedAutomatedLauncher,
-    ) {
-        queue
-            .lock()
-            .dynamic_lanes
-            .refresh(false, true, vec![prepared.target().clone()]);
-        self.accept_startup_curve(queue, doc, prepared).unwrap();
+        targets: Vec<DynamicMixerTarget>,
+    ) -> Result<(), String> {
+        queue.lock().dynamic_lanes.refresh(false, true, targets);
+        self.accept_startup_curve(queue, doc, prepared)
     }
 
     #[cfg(test)]
@@ -430,36 +428,45 @@ impl Delivery {
         );
     }
 
-    /// The host has installed this exact curve while parked. Mirror its
-    /// receipt before exposing either controls or launch commands to the UI.
+    /// The parked host installs every required curve before handoff. Resolve
+    /// all sites and verify the ordered receipt before confirming any writer.
     pub(in crate::engine) fn accept_startup_curve(
         &mut self,
         queue: &Queue,
         doc: &ProjectDocument,
         prepared: &blue_data::project::PreparedAutomatedLauncher,
     ) -> Result<(), String> {
-        let target = prepared.target();
-        let site = Site::resolve(doc, target).ok_or("Missing saved Send attachment.")?;
+        let curves = prepared.curves();
+        let sites = curves
+            .iter()
+            .map(|(target, _)| Site::resolve(doc, target).ok_or("Missing saved Send attachment."))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut desired = queue.desired()?;
         if desired.epoch != 0
             || desired.dynamic_lanes.has_writers()
-            || desired.dynamic_lanes.known.as_slice() != std::slice::from_ref(target)
+            || desired
+                .dynamic_lanes
+                .known
+                .iter()
+                .ne(curves.iter().map(|(target, _)| target))
             || !self.confirmed_dynamic.is_empty()
         {
-            return Err("The engine did not confirm the saved Send owner.".into());
+            return Err("The engine did not confirm the saved Send owners.".into());
         }
-        let change = Change {
-            epoch: desired.epoch,
-            shared: true,
-            revision: doc.revision(),
-            target: target.clone(),
-            site,
-            topology: desired.dynamic_lanes.topology.clone(),
-            definition: Some(Arc::new(prepared.curve().clone())),
-            needs_owner: false,
-        };
-        desired.dynamic_lanes.complete(&change, true, true);
-        self.confirm_dynamic(change, &desired.dynamic_lanes);
+        for ((target, curve), site) in curves.iter().zip(sites) {
+            let change = Change {
+                epoch: desired.epoch,
+                shared: true,
+                revision: doc.revision(),
+                target: target.clone(),
+                site,
+                topology: desired.dynamic_lanes.topology.clone(),
+                definition: Some(Arc::new(curve.clone())),
+                needs_owner: false,
+            };
+            desired.dynamic_lanes.complete(&change, true, true);
+            self.confirm_dynamic(change, &desired.dynamic_lanes);
+        }
         Ok(())
     }
 

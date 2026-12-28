@@ -306,6 +306,65 @@ pub(crate) fn saved_shared_send(xml: &str, tap: blue_data::project::MixerTap) ->
     doc.project().unwrap().checked_save_xml().unwrap()
 }
 
+/// Pair a saved Post writer with a Pre writer on the same Subchannel.
+/// The source fader distinguishes tap order in the captured audio.
+pub(crate) fn add_automated_pre_send(doc: &mut blue_data::project::ProjectDocument) {
+    use blue_data::project::{AutomationEdit, MixerEdit, MixerTap, ProjectOperation};
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    for edit in [
+        MixerEdit::SetChannelLevel {
+            target: source.id.clone(),
+            level: -3.,
+        },
+        MixerEdit::AddSend {
+            channel: source.id,
+            tap: MixerTap::Pre,
+            destination: room.id,
+        },
+    ] {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+    }
+    let pre = &doc.mixer_snapshot().channels[0].pre[0];
+    let owner = pre.id.clone();
+    let id = pre.send.as_ref().unwrap().parameter_id.clone();
+    let amount = MixerEdit::SetSendAmount {
+        target: owner.clone(),
+        amount: 0.625,
+    };
+    doc.submit(ProjectOperation::Mixer(doc.mixer_patch(amount)))
+        .unwrap()
+        .unwrap();
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap()
+        .id;
+    for edit in [
+        AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+        AutomationEdit::MovePoint {
+            owner,
+            id,
+            index: 0,
+            time: 0.,
+            value: 0.25,
+        },
+    ] {
+        doc.submit(ProjectOperation::Automation(
+            doc.automation_patch(layer.clone(), edit),
+        ))
+        .unwrap()
+        .unwrap();
+    }
+}
+
 /// One saved Post Send through a stereo delay, optionally using a
 /// behaviorally equivalent definition outside the retained template.
 pub(crate) fn saved_shared_delay(voices: &str, routed: bool) -> String {
