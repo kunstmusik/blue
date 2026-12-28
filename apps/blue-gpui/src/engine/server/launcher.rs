@@ -2165,14 +2165,14 @@ fn try_voice<T>(
     }
 }
 
-fn shared_voice(
+fn shared_bank(
     doc: &ProjectDocument,
     score: &PreparedClipScore,
     plan: &EnginePlan,
     layout: &LiveMixerRoutingStartup,
-) -> Result<Option<blue_data::project::SharedLiveOrchestraPlan>, EngineError> {
-    match doc.prepare_shared_live_orchestra(score, plan, layout) {
-        Ok(voice) => Ok(Some(voice)),
+) -> Result<Option<blue_data::project::SharedOrchestraBank>, EngineError> {
+    match doc.prepare_shared_orchestra_bank(score, plan, layout) {
+        Ok(bank) => Ok(Some(bank)),
         Err(error) if error.is_live_state_unavailable() => {
             Err(EngineError::InvalidInput(error.to_string()))
         }
@@ -2451,21 +2451,21 @@ fn perform(
             // Keep the insert-capable bank first. A definite voice refusal
             // retries this exact routing image before considering another.
             if let Some((doc, schedule)) = controls.as_ref().and_then(|c| c.orchestra.as_ref())
-                && let Some(voice) = shared_voice(doc, &score, plan, layout)?
+                && let Some(bank) = shared_bank(doc, &score, plan, layout)?
                 && let Some(session) = try_voice(
-                    EngineSession::prepare_clips_with_orchestra(
+                    EngineSession::prepare_clips_with_orchestra_bank(
                         config.clone(),
                         &score,
                         plan,
                         layout,
-                        &voice,
+                        &bank,
                         run,
                         saved_loop,
                     ),
                     cancelled,
                 )?
             {
-                orchestra = Some((schedule.clone(), voice));
+                orchestra = Some((schedule.clone(), bank));
                 return Ok(session);
             }
             EngineSession::prepare_clips_with_routing(
@@ -2568,8 +2568,8 @@ fn perform(
     } else {
         None
     };
-    let assignment = if let Some((schedule, voice)) = orchestra {
-        schedule.install_shared(voice)?;
+    let assignment = if let Some((schedule, bank)) = orchestra {
+        schedule.install_shared(bank)?;
         Some(schedule)
     } else {
         None

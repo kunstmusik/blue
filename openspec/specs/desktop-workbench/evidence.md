@@ -3822,3 +3822,11 @@ Independent review exposed an incorrect parked restart and a hidden Next Play re
 `pnpm rust:ui:verify` passed with 2,883 ordinary tests and 231 opt-in tests skipped, both Clippy checks and the linked binary. The verification checkout also contained the fixed multi-target compiler and host changes recorded separately.
 
 Original desktop code and tests. No additional dependencies or permissions.
+
+## Phase 316f Apply individual instruments during Clip playback
+
+The Clip launcher uses one publication queue. Each assignment retains its own confirmed source, rollback predecessor and status. A pending request belongs to the admitted instrument, project history and run. Switching the selected row cannot retarget it. A powered restart compares every committed body to the matching receipt. A reversible project wait now clears when Undo returns to the startup state without discarding an independent runtime warning. This was added after milestone review found the body-edit, panning-change and two-Undo sequence.
+
+The guarded desktop test `sparse_apply_is_per_assignment_and_parked_reuse_requires_both_receipts` commits the two edits through typed project history, uses Orchestra row selection and Apply controls, confirms the separate Modified and Loaded states, and measures both stereo lanes through reversed strips at −9 dB and unity. A powered Scene restart retains the same run after both receipts. Undo of the previously selected instrument forces a fresh run that produces the expected combination. Three desktop audio cases passed twice on macOS with the silent paced engine. The later verification run passed 2,885 ordinary cases and separately skipped 232 opt-in cases. The portable workspace also contained the next owner-change work.
+
+The unchanged toolbar uses the matched Phase 316c Electron and GPUI stopped captures at 1,200 × 768 and constrained 900 × 650. No live or physical display comparison is implied. A separate compound workflow with an edited looping Clip was found during review and is tracked under Phase 316i. Original Rust and tests, no new dependencies or grants.

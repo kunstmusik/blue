@@ -50,8 +50,8 @@ fn a_confirmed_clip_without_a_voice_waits_for_next_play_only_while_running() {
 fn admitted(doc: &ProjectDocument) -> (Player, Performer) {
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
     let route = shared_inserts(doc, &score, &plan).unwrap().unwrap();
-    let voice = shared_voice(doc, &score, &plan, &route.0).unwrap().unwrap();
-    let schedule = Schedule::new(doc.document_id(), doc.revision(), false, None);
+    let bank = shared_bank(doc, &score, &plan, &route.0).unwrap().unwrap();
+    let schedule = Schedule::launcher(doc, false);
     let (mut player, ready, performer) = starting(doc);
     let run = player.server.as_mut().unwrap();
     run.schedule = Some(schedule.clone());
@@ -68,7 +68,7 @@ fn admitted(doc: &ProjectDocument) -> (Player, Performer) {
     .unwrap();
     player.adopt_live_input();
     assert!(player.orchestra_apply_run().is_none());
-    schedule.install_shared(voice).unwrap();
+    schedule.install_shared(bank).unwrap();
     assert!(player.elapsed().is_none());
     assert!(player.orchestra_apply_run().is_some());
     (player, performer)
@@ -291,9 +291,7 @@ fn a_body_committed_during_admission_waits_for_the_actual_voice_or_a_fresh_run()
         let mut doc = dry_shared_project();
         let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
         let route = shared_inserts(&doc, &score, &plan).unwrap().unwrap();
-        let voice = shared_voice(&doc, &score, &plan, &route.0)
-            .unwrap()
-            .unwrap();
+        let bank = shared_bank(&doc, &score, &plan, &route.0).unwrap().unwrap();
         let state = plan.live_state(&doc).unwrap();
         let schedule = Schedule::launcher(&doc, false);
         let (mut player, ready, _performer) = starting(&doc);
@@ -316,7 +314,7 @@ fn a_body_committed_during_admission_waits_for_the_actual_voice_or_a_fresh_run()
             .unwrap();
         player.adopt_live_input();
         if admitted {
-            schedule.install_shared(voice).unwrap();
+            schedule.install_shared(bank).unwrap();
         }
         observe_run(
             player.server.as_mut().unwrap().launcher.as_mut().unwrap(),
@@ -390,5 +388,155 @@ fn a_powered_input_only_pass_reports_next_play_even_without_a_transport_poll() {
         assert!(player.orchestra_apply_run().is_none());
         assert!(player.messages().contains(crate::engine::live::DEFERRED));
         assert!(player.out_of_date(None));
+    }
+}
+
+fn reversed_pair() -> ProjectDocument {
+    let xml = dry_shared_xml()
+        .replace("</arrangement>", r#"
+    <instrumentAssignment arrangementId="7" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Shared sine</name>
+        <instrumentText>aHigh poscil p5, p4
+blueMixerOut aHigh, aHigh</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+    </arrangement>"#)
+        .replace("i1 0 3.9 440", "i7 0 3.9 440")
+        .replacen("<channel><name>1</name>", r#"<channel association="7"><name>High</name><outChannel>Master</outChannel><level>-9</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+        <channel association="1"><name>Low</name>"#, 1);
+    let mut doc = ProjectDocument::default();
+    let loaded = doc.load_xml(&xml, "pair.blue", "pair");
+    assert!(loaded.ok, "{loaded:?}");
+    doc
+}
+
+#[test]
+fn two_pending_bodies_share_one_fifo_but_only_the_selected_voice_changes() {
+    use blue_host::engine::{OrchestraRollback, OrchestraState};
+    let mut doc = reversed_pair();
+    let (mut player, _performer) = admitted(&doc);
+    player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+    let pass = player.orchestra_apply_run().unwrap();
+    let targets = doc.instrument_targets();
+    let one = &targets[0].id;
+    let seven = &targets[1].id;
+    let low = targets[0].text.as_ref().unwrap().replace("p4", "p4 + 55");
+    let high = targets[1].text.as_ref().unwrap().replace("p4", "p4 + 88");
+    commit_body(&mut player, &mut doc, one, &low);
+    let stale = doc.clone();
+    let edit = commit_body(&mut player, &mut doc, seven, &high);
+    assert!(player.apply_orchestra(&stale, one, &low, &pass).is_err());
+    player.apply_orchestra(&doc, seven, &high, &pass).unwrap();
+    assert_eq!(
+        player.orchestra_apply_status(&doc, one, &low),
+        Status::Modified
+    );
+    assert_eq!(
+        player.orchestra_apply_status(&doc, seven, &high),
+        Status::Applying
+    );
+    assert!(player.apply_orchestra(&doc, one, &low, &pass).is_err());
+    player.finish_test_assignment(Ok(1));
+    assert_eq!(
+        player.orchestra_apply_status(&doc, seven, &high),
+        Status::Loaded
+    );
+    assert!(player.out_of_date(None));
+    player.apply_orchestra(&doc, one, &low, &pass).unwrap();
+    player.finish_test_assignment(Err("refused low"));
+    assert!(matches!(
+        player.orchestra_apply_status(&doc, one, &low),
+        Status::Failed(_)
+    ));
+    assert_eq!(
+        player.orchestra_apply_status(&doc, seven, &high),
+        Status::Loaded
+    );
+    player.apply_orchestra(&doc, one, &low, &pass).unwrap();
+    player.finish_test_assignment(Ok(2));
+    assert!(!player.out_of_date(None));
+
+    let queue = player.server.as_ref().unwrap().schedule.as_ref().unwrap();
+    let low_state = OrchestraState {
+        revision: 3,
+        active: true,
+        owner_request: 0,
+        sounding_request: 2,
+        last_rollback: None,
+    };
+    let restored = OrchestraState {
+        sounding_request: 0,
+        last_rollback: Some(OrchestraRollback {
+            target: 7,
+            request: 1,
+            frame: 1024,
+        }),
+        ..low_state
+    };
+    assert!(
+        queue
+            .poll_test_voices(&[(1, low_state)], &player.log)
+            .is_err()
+    );
+    assert!(
+        queue
+            .poll_test_voices(&[(1, restored), (7, low_state)], &player.log)
+            .is_err()
+    );
+    queue
+        .poll_test_voices(&[(1, low_state), (7, restored)], &player.log)
+        .unwrap();
+    assert!(queue.take_notice());
+    queue
+        .poll_test_voices(&[(1, low_state), (7, restored)], &player.log)
+        .unwrap();
+    assert!(!queue.take_notice());
+    assert_eq!(
+        player.orchestra_apply_status(&doc, one, &low),
+        Status::Loaded
+    );
+    assert!(matches!(
+        player.orchestra_apply_status(&doc, seven, &high),
+        Status::Failed(_)
+    ));
+    assert!(player.out_of_date(None));
+    let undo = doc.replay(&edit.inverse).unwrap();
+    player.reconcile(Some((&doc, LiveEdit::Orchestra)));
+    assert!(!player.out_of_date(None));
+    doc.replay(&undo.inverse).unwrap();
+    player.reconcile(Some((&doc, LiveEdit::Orchestra)));
+    assert!(player.out_of_date(None));
+    assert_eq!(
+        player.orchestra_apply_status(&doc, one, &low),
+        Status::Loaded
+    );
+}
+
+#[test]
+fn undoing_a_body_last_settles_only_the_deferred_project_history() {
+    for independent in [false, true] {
+        let mut doc = reversed_pair();
+        let (mut player, _performer) = admitted(&doc);
+        player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+        let target = doc.instrument_targets().remove(0);
+        let body = target.text.unwrap().replace("p4", "p4 + 55");
+        let edit = commit_body(&mut player, &mut doc, &target.id, &body);
+        let patch = doc.mixer_patch(MixerEdit::SetPanningEnabled { enabled: true });
+        let mixer = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        player.reconcile(Some((&doc, mixer.inverse.live_edit().unwrap())));
+        assert!(player.compiled_waits());
+        let undo = doc.replay(&mixer.inverse).unwrap();
+        player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
+        assert!(player.compiled_waits());
+        if independent {
+            player.note_deferred();
+        }
+        doc.replay(&edit.inverse).unwrap();
+        player.reconcile(Some((&doc, LiveEdit::Orchestra)));
+        assert!(!player.shared_body_waiting());
+        assert_eq!(player.compiled_waits(), independent);
+        assert_eq!(player.out_of_date(None), independent);
     }
 }

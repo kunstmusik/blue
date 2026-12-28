@@ -10,6 +10,9 @@ pub(super) struct Compiled {
     /// `None` for a stand-in pass, which no folder moves.
     directory: Option<Option<PathBuf>>,
     waits: bool,
+    // A deferred history edit can settle independently when a body-only
+    // Undo returns to the compiled savepoint. Other obligations survive.
+    project_wait: bool,
     /// A pending shared-launcher layout can settle independently of
     /// changes that still require another compilation.
     layout_wait: bool,
@@ -26,6 +29,7 @@ impl Compiled {
             state: state.clone(),
             directory: Some(directory.map(Path::to_owned)),
             waits: false,
+            project_wait: false,
             layout_wait: false,
             transport: None,
             outside: false,
@@ -77,8 +81,21 @@ impl Player {
             return false;
         };
         compiled.waits = false;
+        compiled.project_wait = false;
         compiled.layout_wait = false;
         true
+    }
+
+    pub(super) fn settle_project_wait(&mut self, document: &ProjectDocument) {
+        if let Some(compiled) = self.compiled.as_mut().filter(|c| c.matches(document)) {
+            compiled.project_wait = false;
+        }
+    }
+
+    pub(super) fn mark_project_waiting(&mut self) {
+        if let Some(compiled) = &mut self.compiled {
+            compiled.project_wait = true;
+        }
     }
 
     pub(super) fn mark_layout_waiting(&mut self) {
@@ -91,6 +108,7 @@ impl Player {
         if let Some(compiled) = &mut self.compiled
             && std::mem::take(&mut compiled.layout_wait)
             && !compiled.waits
+            && !compiled.project_wait
         {
             self.retract_deferred();
         }
@@ -109,6 +127,7 @@ impl Player {
             || self.shared_body_waiting()
             || (self.compiled.as_ref()).is_some_and(|c| {
                 c.waits
+                    || c.project_wait
                     || c.layout_wait
                     || c.directory
                         .as_ref()
@@ -119,7 +138,7 @@ impl Player {
     pub(super) fn compiled_waits(&self) -> bool {
         self.compiled
             .as_ref()
-            .is_some_and(|c| c.waits || c.layout_wait)
+            .is_some_and(|c| c.waits || c.project_wait || c.layout_wait)
     }
 
     /// Media was repaired in place, under the same project revision.

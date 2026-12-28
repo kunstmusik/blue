@@ -8,8 +8,7 @@ use super::{
     Log, OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available,
 };
 use blue_data::project::{
-    CompileError, LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore,
-    SharedLiveOrchestraPlan,
+    CompileError, LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore, SharedOrchestraBank,
 };
 use blue_host::engine::{
     DeliveryError, EngineError, EngineSession, OrchestraApplied, OrchestraRollback,
@@ -31,7 +30,10 @@ struct State {
     plan: Option<Arc<LiveOrchestraPlan>>,
     // A launcher owns only the assignment FIFO. It cannot publish scheduled
     // Score moves, Track replacements or structural owner changes.
-    shared: Option<Arc<SharedLiveOrchestraPlan>>,
+    shared: Option<SharedOrchestraBank>,
+    // Keyed by document assignment identity, including during admission.
+    voices: std::collections::BTreeMap<String, assignment::Assignment>,
+    input_only: bool,
     rollback: Option<OrchestraRollback>,
     active: bool,
     // The engine declined this schedule before publishing any revision.
@@ -446,14 +448,18 @@ impl State {
             && self.rollback != Some(event)
         {
             self.rollback = Some(event);
-            self.orchestra_failure(
+            self.report_rollback(event, log);
+        }
+    }
+
+    fn report_rollback(&mut self, event: OrchestraRollback, log: &Log) {
+        self.orchestra_failure(
                 log,
                 format!(
                     "Orchestra request {} failed to initialize at frame {}. The engine restored the previous definition. Use Apply to Audio to retry or Play again.",
                     event.request, event.frame
                 ),
             );
-        }
     }
 
     fn orchestra_failure(&mut self, log: &Log, message: String) {

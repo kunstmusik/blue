@@ -1775,6 +1775,7 @@ impl Player {
                 }
                 if self.clips_active() {
                     self.advance_live_input_revision(document, StartupEdit::Controls);
+                    self.settle_project_wait(document);
                     // A Score join while this body was waiting may have
                     // announced Next Play. Undo can now match the sounding
                     // voice without returning to the startup savepoint.
@@ -1952,12 +1953,13 @@ impl Player {
         }
         let unheard = !written && !held && !inaudible && !current;
         if unheard {
-            self.note_deferred();
+            self.mark_project_waiting();
+            self.notify_clip_deferred();
         } else if waits && !current {
             if held && matches!(kind, LiveEdit::MixerStructure | LiveEdit::MixerRouting) {
                 self.mark_layout_waiting();
             } else {
-                self.mark_waiting();
+                self.mark_project_waiting();
             }
         }
         (waits || unheard).then_some(DEFERRED)

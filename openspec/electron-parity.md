@@ -476,6 +476,8 @@ Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-
 
 [Two shared instruments](specs/host-execution/evidence.md#phase-316e-adopt-sparse-shared-voices-independently) were applied independently from one project revision and measured through reversed Mixer strips with a held voice.
 
+[Desktop multi-instrument Apply](specs/desktop-workbench/evidence.md#phase-316f-apply-individual-instruments-during-clip-playback) measured independent updates on two reversed strips. The remaining Clip-refresh interaction is tracked under 316i.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

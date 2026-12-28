@@ -294,6 +294,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316e multiple voices](../host-execution/evidence.md#phase-316e-adopt-sparse-shared-voices-independently) measures both targets after both edits through reversed source strips and Master, including a second attack from the first edited target.
 
+[316f selected instrument](../desktop-workbench/evidence.md#phase-316f-apply-individual-instruments-during-clip-playback) covers applying 7 then 1, reusing the healthy performance and rebuilding after a nonselected Undo.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

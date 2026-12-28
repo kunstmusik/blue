@@ -1723,12 +1723,14 @@ correct the code and try again. **Next Play** explains why the change
 requires a new performance. Reverting to the sounding code clears the
 Modified label even if the project still has unsaved changes.
 
-When you launch Clips first, **Apply to Audio** also works with one
-eligible numeric GenericInstrument using a direct stereo Mixer strip.
-Leave panning off, use direct oscillator outputs and keep the note fields
-the instrument needs. After Stop, launching a Scene from a powered project
-uses the committed source. If a source edit is still waiting, Blue starts
-a fresh session for it. Input-only playback shows **Next Play**.
+When you launch Clips first, **Apply to Audio** can also update eligible
+numeric GenericInstruments with their own stereo Mixer strips. Select
+one instrument at a time. Applying one leaves other **Modified** bodies
+pending. Leave panning off, use direct oscillator outputs and keep the
+note fields each instrument needs. After Stop, launching a Scene from a
+powered project uses the committed sources. Blue starts a fresh session
+if any committed body still differs from its sounding version.
+Input-only playback shows **Next Play**.
 
 This works for a scheduled Score with one eligible numeric GenericInstrument
 or fixed-control BlueSynthBuilder assignment and the mixer off. A direct

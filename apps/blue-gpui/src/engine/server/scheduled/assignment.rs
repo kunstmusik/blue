@@ -1,4 +1,4 @@
-//! One admitted assignment per scheduled Score or Clip launcher. The queue owns a detached
+//! Explicit assignment edits for a scheduled Score or Clip launcher. The queue owns a detached
 //! snapshot. Its request survives editor changes and is fenced by Run::drop.
 //! Only the owning playback worker advances the sounding version.
 mod shared;
@@ -36,11 +36,9 @@ pub(super) struct Assignment {
     // against the latest receipt. None retains the original startup body.
     committed: Option<String>,
     // A source commit can arrive before the launcher installs its voice.
-    // Keep only the single candidate's identity and original text. These
-    // are for replay comparison only and never authorize Apply.
-    launcher_startup: Option<(String, String)>,
-    // A powered fallback can accept MIDI without ever producing Clip polls.
-    input_only: bool,
+    // Retain original text for replay comparison, never to authorize Apply.
+    launcher_startup: Option<String>,
+    rollback: Option<OrchestraRollback>,
     sounding: Option<Version>,
     previous: Option<Version>,
     failed: Option<(String, String)>,
@@ -52,6 +50,13 @@ pub(super) struct Assignment {
 }
 
 impl Assignment {
+    fn waiting(&self) -> bool {
+        let initial = self.launcher_startup.as_deref();
+        self.pending.is_some()
+            || self.committed.as_deref().or(initial)
+                != self.sounding.as_ref().map(|v| v.body.as_str()).or(initial)
+    }
+
     fn status(&self, initial: &str, body: &str) -> Status {
         if self.changed_dependencies {
             return Status::NextPlay(
@@ -104,30 +109,22 @@ impl Assignment {
 }
 
 impl State {
-    fn initial_body(&self) -> Option<&str> {
-        self.shared
-            .as_ref()
-            .map(|p| p.authored_body())
-            .or_else(|| self.plan.as_ref().map(|p| p.authored_body()))
+    fn pending_assignment(&self) -> Option<&Assignment> {
+        std::iter::once(&self.assignment)
+            .chain(self.voices.values())
+            .find(|a| a.pending.is_some())
     }
 
-    fn matches_assignment(&self, doc: &ProjectDocument, id: &str) -> bool {
-        match &self.shared {
-            Some(voice) => voice.matches_assignment(doc, id),
-            None => self
-                .plan
-                .as_ref()
-                .is_some_and(|p| p.matches_assignment(doc, id)),
-        }
+    fn pending_assignment_mut(&mut self) -> Option<&mut Assignment> {
+        std::iter::once(&mut self.assignment)
+            .chain(self.voices.values_mut())
+            .find(|a| a.pending.is_some())
     }
 
     fn original_assignment(&self, doc: &ProjectDocument) -> bool {
-        let owner = self
-            .shared
+        self.plan
             .as_ref()
-            .map(|p| p.owner())
-            .or_else(|| self.plan.as_ref().map(|p| p.owner()));
-        owner.is_some_and(|owner| self.matches_assignment(doc, &owner.to_opaque_id()))
+            .is_some_and(|p| p.matches_assignment(doc, &p.owner().to_opaque_id()))
     }
 
     // Keep an explicitly submitted version across further typing, but never
@@ -139,39 +136,42 @@ impl State {
         let writable =
             self.shared.is_some() || self.plan.as_ref().is_some_and(|p| p.has_live_writer());
         let gain = kind == LiveEdit::Manual && writable;
-        if (!gain && kind != LiveEdit::Stored)
-            || self.observed.checked_add(1) != Some(doc.revision())
-        {
+        let gap = self.observed.checked_add(1) != Some(doc.revision());
+        let program_change = (!gain && kind != LiveEdit::Stored) || gap;
+        if program_change {
             self.assignment.last_program_change = doc.revision();
         }
-        if (matches!(kind, LiveEdit::Orchestra | LiveEdit::Compiled)
-            || self.observed.checked_add(1) != Some(doc.revision()))
-            && let Some(id) = self
-                .shared
-                .as_ref()
-                .map(|voice| voice.owner().to_opaque_id())
-                .or_else(|| {
-                    self.assignment
-                        .launcher_startup
-                        .as_ref()
-                        .map(|(id, _)| id.clone())
-                })
-        {
-            self.assignment.committed = doc
-                .instrument_targets()
-                .into_iter()
-                .find(|target| target.id == id)
-                .and_then(|target| target.text);
+        self.assignment.changed_dependencies = self.plan.as_ref().is_some_and(|plan| {
+            plan.track_owner().is_none() && !plan.matches_assignment_dependencies(doc)
+        });
+        // The shared dependency check covers all owners, their marks and
+        // the fixed writer layout. A peer body edit alone is independent.
+        let changed = self
+            .shared
+            .as_ref()
+            .and_then(|bank| bank.voices().next())
+            .is_some_and(|voice| !voice.matches_assignment_dependencies(doc));
+        for voice in self.voices.values_mut() {
+            voice.changed_dependencies = changed;
         }
-        self.assignment.changed_dependencies = match &self.shared {
-            Some(voice) => !voice.matches_assignment_dependencies(doc),
-            None => self.plan.as_ref().is_some_and(|plan| {
-                plan.track_owner().is_none() && !plan.matches_assignment_dependencies(doc)
-            }),
-        };
-
-        if let Some(request) = &self.assignment.pending
-            && (!self.original_assignment(doc) || writable && self.assignment.changed_dependencies)
+        if !self.voices.is_empty()
+            && (matches!(kind, LiveEdit::Orchestra | LiveEdit::Compiled) || gap)
+        {
+            for target in doc.instrument_targets() {
+                if let Some(voice) = self.voices.get_mut(&target.id) {
+                    if voice.committed.as_ref().or(voice.launcher_startup.as_ref())
+                        != target.text.as_ref()
+                    {
+                        voice.last_program_change = doc.revision();
+                    }
+                    voice.committed = target.text;
+                }
+            }
+        }
+        if let Some(assignment) = self.pending_assignment()
+            && let Some(request) = &assignment.pending
+            && ((self.shared.is_none() && !self.original_assignment(doc))
+                || writable && assignment.changed_dependencies)
         {
             request.token.store(!request.revision, Ordering::Release);
             if let Some(index) = self
@@ -180,7 +180,9 @@ impl State {
                 .position(|(kind, _)| *kind == LiveEdit::Orchestra)
             {
                 self.pending.remove(index);
-                self.assignment.pending = None;
+                if let Some(assignment) = self.pending_assignment_mut() {
+                    assignment.pending = None;
+                }
             }
         }
     }
@@ -194,10 +196,18 @@ impl State {
         if !self.active || self.document != doc.document_id() {
             return Status::Unavailable;
         }
-        let Some(initial) = self
-            .initial_body()
-            .filter(|_| self.orchestra && self.matches_assignment(doc, id))
-        else {
+        let shared = self.shared.as_ref().and_then(|bank| bank.select(id));
+        let selected = match &shared {
+            Some(voice) if voice.matches_assignment(doc, id) => {
+                self.voices.get(id).map(|a| (a, voice.authored_body()))
+            }
+            _ => self
+                .plan
+                .as_ref()
+                .filter(|p| p.matches_assignment(doc, id))
+                .map(|p| (&self.assignment, p.authored_body())),
+        };
+        let Some((assignment, initial)) = selected.filter(|_| self.orchestra) else {
             return Status::NextPlay(
                 "This instrument cannot be replaced in the running performance.".into(),
             );
@@ -219,14 +229,13 @@ impl State {
         }
         // The UI may have observed edits before the worker installed the
         // shared voice. Confirm the fixed layout even on that first revision.
-        if self
-            .shared
+        if shared
             .as_ref()
             .is_some_and(|voice| !voice.matches_assignment_dependencies(doc))
         {
             return Status::NextPlay("The running Clip program has different dependencies.".into());
         }
-        self.assignment.status(initial, body)
+        assignment.status(initial, body)
     }
 
     fn enqueue_assignment(
@@ -235,7 +244,7 @@ impl State {
         id: &str,
         body: &str,
     ) -> Result<(), String> {
-        if self.assignment.pending.is_some() {
+        if self.pending_assignment().is_some() {
             return Err("An Orchestra request is already in progress.".into());
         }
         match self.assignment_status(doc, id, body) {
@@ -253,12 +262,19 @@ impl State {
         {
             return Err("The committed instrument body changed. Review it before applying.".into());
         }
-        self.assignment.pending = Some(Request {
+        let assignment = if self.shared.is_some() {
+            self.voices
+                .get_mut(id)
+                .ok_or("Lost the selected Clip assignment.")?
+        } else {
+            &mut self.assignment
+        };
+        assignment.pending = Some(Request {
             revision: doc.revision(),
             token: Arc::new(AtomicU32::new(doc.revision())),
             body: body.into(),
         });
-        self.assignment.failed = None;
+        assignment.failed = None;
         self.pending.push_back((LiveEdit::Orchestra, doc.clone()));
         Ok(())
     }
@@ -270,8 +286,11 @@ impl State {
         result: Result<(OrchestraApplied, u64), DeliveryError>,
         log: &Log,
     ) -> Result<(), String> {
-        let request = self
-            .assignment
+        let plan = self.plan.clone();
+        let assignment = self
+            .pending_assignment_mut()
+            .ok_or("Lost the pending Orchestra target.")?;
+        let request = assignment
             .pending
             .take()
             .filter(|r| r.revision == revision && Arc::ptr_eq(&r.token, token))
@@ -279,18 +298,20 @@ impl State {
         let body = request.body;
         let result = match result {
             Ok((receipt, base)) => {
-                self.assignment.reconcile(base)?;
+                assignment.reconcile(base)?;
                 let request = match receipt {
                     OrchestraApplied::Applied { request, .. } => {
                         if request <= base {
                             return Err("Invalid Orchestra receipt. Play again.".into());
                         }
-                        self.assignment.previous = Some(match self.assignment.sounding.take() {
+                        assignment.previous = Some(match assignment.sounding.take() {
                             Some(previous) => previous,
                             None => Version {
                                 request: 0,
-                                body: self
-                                    .initial_body()
+                                body: assignment
+                                    .launcher_startup
+                                    .as_deref()
+                                    .or_else(|| plan.as_ref().map(|p| p.authored_body()))
                                     .ok_or("Lost the initial Orchestra definition.")?
                                     .into(),
                             },
@@ -299,23 +320,22 @@ impl State {
                     }
                     OrchestraApplied::Unchanged => base,
                 };
-                if self.assignment.rolled_back.as_ref() == Some(&body) {
-                    self.assignment.rolled_back = None;
+                if assignment.rolled_back.as_ref() == Some(&body) {
+                    assignment.rolled_back = None;
                 }
-                self.assignment.sounding = Some(Version { request, body });
+                assignment.sounding = Some(Version { request, body });
                 Ok(receipt)
             }
             Err(error) => {
                 if matches!(error, DeliveryError::Unsupported) {
-                    self.assignment.unsupported = Some((revision, error.to_string()));
+                    assignment.unsupported = Some((revision, error.to_string()));
                 } else if !matches!(error, DeliveryError::Unresolved(_))
-                    && self
-                        .assignment
+                    && assignment
                         .unsupported
                         .as_ref()
                         .is_none_or(|(rev, _)| *rev != revision)
                 {
-                    self.assignment.failed = Some((body, error.to_string()));
+                    assignment.failed = Some((body, error.to_string()));
                 }
                 Err(error)
             }
@@ -330,7 +350,7 @@ impl Schedule {
         if let Ok(mut state) = self.lock() {
             state.cancel_track();
             state.cancel_owner();
-            if let Some(request) = &state.assignment.pending {
+            if let Some(request) = state.pending_assignment().and_then(|a| a.pending.as_ref()) {
                 request.token.store(!request.revision, Ordering::Release);
             }
         }
@@ -441,9 +461,17 @@ impl Player {
             return false;
         }
         if preparing && state.shared.is_none() {
-            return !state.assignment.input_only
-                && state.assignment.launcher_startup.is_some()
-                && state.assignment.committed.is_some();
+            return !state.input_only
+                && !state.voices.is_empty()
+                && state.voices.values().all(|a| a.committed.is_some());
+        }
+        if let Some(bank) = &state.shared {
+            return state.active
+                && state.orchestra
+                && bank
+                    .voices()
+                    .next()
+                    .is_some_and(|v| v.matches_assignment_dependencies(doc));
         }
         state.active
             && state.orchestra
@@ -455,7 +483,7 @@ impl Player {
         let state = self.assignment_schedule()?.lock().ok()?;
         if !state.active
             || !state.orchestra
-            || state.initial_body().is_none()
+            || (state.shared.is_none() && state.plan.is_none())
             || state
                 .plan
                 .as_ref()
@@ -479,32 +507,13 @@ impl Player {
         let Ok(state) = schedule.lock() else {
             return true;
         };
-        let assignment = &state.assignment;
-        let Some(initial) = state
-            .shared
-            .as_ref()
-            .map(|v| v.authored_body())
-            .or_else(|| {
-                assignment
-                    .launcher_startup
-                    .as_ref()
-                    .map(|(_, body)| body.as_str())
-            })
-        else {
-            return false;
-        };
-        assignment.pending.is_some()
-            || assignment.committed.as_deref().unwrap_or(initial)
-                != assignment
-                    .sounding
-                    .as_ref()
-                    .map_or(initial, |v| v.body.as_str())
+        state.voices.values().any(Assignment::waiting)
     }
 
     pub(crate) fn orchestra_apply_busy(&self) -> bool {
         self.assignment_schedule()
             .and_then(|s| s.lock().ok())
-            .is_some_and(|s| s.assignment.pending.is_some())
+            .is_some_and(|s| s.pending_assignment().is_some())
     }
 
     pub(crate) fn orchestra_apply_status(
@@ -528,7 +537,7 @@ impl Player {
                                 && (clips.state.is_some()
                                     || clips.input.ready()
                                         && run.schedule.as_ref().is_some_and(|queue| {
-                                            queue.lock().is_ok_and(|s| s.assignment.input_only)
+                                            queue.lock().is_ok_and(|s| s.input_only)
                                         }))
                         })
                 }
@@ -579,13 +588,19 @@ impl Player {
 impl Player {
     /// Simulate a subsequent status poll confirming the startup definition.
     pub(crate) fn rollback_test_assignment(&self) {
-        self.assignment_schedule()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .assignment
-            .reconcile(0)
-            .unwrap();
+        let mut state = self.assignment_schedule().unwrap().lock().unwrap();
+        if state.shared.is_some() {
+            assert_eq!(state.voices.len(), 1);
+            state
+                .voices
+                .values_mut()
+                .next()
+                .unwrap()
+                .reconcile(0)
+                .unwrap();
+        } else {
+            state.assignment.reconcile(0).unwrap();
+        }
     }
 
     /// Simulate the scheduled worker taking one assignment from the FIFO.
@@ -593,8 +608,9 @@ impl Player {
         let mut state = self.assignment_schedule().unwrap().lock().unwrap();
         let (edit, doc) = state.next_publication(false).unwrap();
         assert_eq!(edit, LiveEdit::Orchestra);
-        let token = state.assignment.pending.as_ref().unwrap().token.clone();
-        let base = state.assignment.sounding.as_ref().map_or(0, |v| v.request);
+        let assignment = state.pending_assignment().unwrap();
+        let token = assignment.pending.as_ref().unwrap().token.clone();
+        let base = assignment.sounding.as_ref().map_or(0, |v| v.request);
         let receipt = result
             .map(|request| {
                 (
