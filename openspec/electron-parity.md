@@ -354,6 +354,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307g3](specs/host-execution/evidence.md#phase-307g3-retain-independent-switches-and-levels-across-gain-edits) verifies ordinary Score point edits under mute and after a fader change. Reopening requires the confirmed curve. This does not expand initial installation or grant manual access.
 
+[Phase 307h1](specs/host-execution/evidence.md#phase-307h1-measure-automatic-and-manual-gain-transitions) measures changing between automatic and manual control in the native test fixture. It does not expose a manual release gesture in the desktop.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

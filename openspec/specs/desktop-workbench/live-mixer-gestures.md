@@ -172,6 +172,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307g3 independent controls](../host-execution/evidence.md#phase-307g3-retain-independent-switches-and-levels-across-gain-edits) — Confirmed inserted gain point edits no longer depend on startup fader or mute settings. Measured Master Post under source mute and at −6 dB. Simulated Pre and Post, including a refused write with queued reopening.
 
+[307h1 paired control probe](../host-execution/evidence.md#phase-307h1-measure-automatic-and-manual-gain-transitions) — One held stereo processor, disjoint automatic and fixed values, rejected batch and elapsed restoration. Native qualification only. The host admission and actual desktop mode changes require separate evidence.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

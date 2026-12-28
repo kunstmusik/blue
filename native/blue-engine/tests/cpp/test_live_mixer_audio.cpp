@@ -949,6 +949,153 @@ void checkColdScoreAutomation(bool instrument) {
   }
 }
 
+void checkColdScoreGainMode() {
+  constexpr uint64_t rate = 48000;
+  constexpr double manual = 0.9375;
+  CsoundEngine engine;
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
+          engine.getLastError());
+  // The recycling fixture normally monitors only the left return. Listen to
+  // both outputs and mark each held input block so restarting i1 is observable.
+  auto orchestra = fixture("cold-instrument-bank.orc");
+  const std::string left = "aLeft = gaBlueMixerColdOut1_0";
+  const std::string right = "aRight = 0.25";
+  const auto output = orchestra.find(left);
+  require(output != std::string::npos && orchestra.find(right) != std::string::npos,
+          "Missing held stereo fixture routing");
+  orchestra.insert(output + left.size(), "\n        aRight = gaBlueMixerColdOut2_0");
+  orchestra.replace(orchestra.find(right), right.size(),
+                    "kBlock init 0\n  kBlock += 1\n  aRight = 0.25 + kBlock / 65536");
+  require(engine.compileOrc(orchestra) && engine.readScore("i1 0 -1\nf0 z") &&
+              engine.observeMaster(10 * rate) && engine.start(), engine.getLastError());
+  const auto through = [&](uint64_t frame) {
+    return test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+      const auto current = engine.mixerRevisionStatus();
+      require(engine.isRunning(), "Score stopped during paired gain automation");
+      return (current.flags & MixerReady) && current.currentFrame >= frame
+          ? std::optional(current) : std::nullopt;
+    });
+  };
+  const auto startup = through(rate / 8);
+  const auto pass = engine.getStateSnapshot().passId;
+  const std::string level = "gk_ModeGain_0", mode = "gk_ModeGain_1";
+  // Direct automation remembers the preceding audible block. For a manual
+  // target, use the native ten-millisecond fade as a sample interpolation weight.
+  const std::string body = R"(;@blue-live-mixer-instr-v1
+;@blue-live-mixer-body
+kFrom init 0
+kTarget init 0
+kElapsed init 0
+if gk_ModeGain_1 == 1 then
+  kFrom = gk_ModeGain_0
+  kElapsed = 0
+  aLevel = kFrom
+else
+  if kElapsed > 0 && kTarget != gk_ModeGain_0 then
+    kFrom = kTarget
+    kElapsed = 0
+  endif
+  if kElapsed == 0 then
+    kTarget = gk_ModeGain_0
+  endif
+  aWeight blueMixerGain 2, kElapsed, 0
+  aLevel = kFrom + (kTarget - kFrom) * aWeight
+  kElapsed += ksmps
+endif
+; Disjoint ranges let the capture expose even a single split block.
+; Without this check, automatic mode with the old fixed level could
+; sound like a legal extension of the manual interval.
+if (gk_ModeGain_1 == 1 && gk_ModeGain_0 > 0.75) || (gk_ModeGain_1 == 0 && gk_ModeGain_0 != 0.9375) then
+  aLevel = -1
+endif
+gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aLevel
+gaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aLevel
+)";
+  const MixerColdDescriptor gain{0, true, "ModeGain", body, {{level, 0}, {mode, 0}}, {}};
+  const auto store = engine.getAutomationStore();
+  const AutomationBatchEntry curve{level, AutomationCurve::LINEAR, {{0, 0.125}, {10, 0.75}}, true, "-1"};
+  const AutomationBatchEntry automatic{mode, AutomationCurve::LINEAR, {{0, 1}}, true, "-1"};
+  const AutomationBatchEntry fixed{level, AutomationCurve::LINEAR, {{0, manual}}, true, "-1"};
+  const AutomationBatchEntry released{mode, AutomationCurve::LINEAR, {{0, 0}}, true, "-1"};
+  require(store->createAutomations({curve, automatic}) == AutomationPrepareError::Ok,
+          "Could not create the gain and mode pair");
+  const auto original = store->getList();
+  const MixerRevisionFence insert{"paired", startup.engineGeneration, 1, 0, 1};
+  const auto prepared = engine.prepareMixerRevision({insert, {{0}}, {gain}});
+  require(prepared.outcome == MixerOutcome::Prepared, "Gain mode preparation failed: " + prepared.detail);
+  engine.publishMixerRevision(insert);
+  const auto applied = test::waitForMixerReceipt(engine, insert);
+  require(applied.outcome == MixerOutcome::Applied && applied.sampleFrame > startup.currentFrame &&
+              applied.sampleFrame % quantum == 0, "Missing paired gain admission");
+  through(applied.sampleFrame + 16 * quantum);
+  auto missing = released;
+  missing.channelName = "gk_ModeGain_missing";
+  require(store->updateAutomations({fixed, missing}) == AutomationPrepareError::NotFound &&
+              store->getList() == original, "Rejected mode update changed the gain definitions");
+
+  // The writer acknowledges publication, not adoption. Bracket each update
+  // with completed blocks, then find the actual transition in the capture.
+  const auto releaseAfter = through(engine.mixerRevisionStatus().currentFrame + 16 * quantum).currentFrame;
+  require(store->updateAutomations({fixed, released}) == AutomationPrepareError::Ok,
+          "Could not release the curve to a manual gain");
+  const auto releaseBy = engine.mixerRevisionStatus().currentFrame + 2 * quantum;
+  const auto restoreAfter = through(releaseBy + 32 * quantum).currentFrame;
+  require(store->updateAutomations({curve, automatic}) == AutomationPrepareError::Ok,
+          "Could not restore paired automation");
+  const auto restoreBy = engine.mixerRevisionStatus().currentFrame + 2 * quantum;
+  const auto final = through(restoreBy + 32 * quantum);
+  require(engine.getStateSnapshot().passId == pass && final.engineGeneration == startup.engineGeneration &&
+              final.audibleRevision == 1 && final.activeChains == MixerChains{{0}} &&
+              final.coldOwned == 1 && final.released == 0, "Gain mode switched processor or pass");
+  const auto restored = store->getList();
+  require(restored->automations.size() == 2, "Unexpected gain definition count");
+  for (const auto &name : {level, mode}) {
+    const auto &first = original->automations.at(name);
+    const auto &last = restored->automations.at(name);
+    require(last->id == first->id && last->definitionRevision == first->definitionRevision + 2,
+            "Gain mode did not update the two original definitions in place");
+  }
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.frame == 0 &&
+              capture.samples.size() / channels >= final.currentFrame + quantum,
+          "Incomplete paired gain capture");
+  size_t admissions = 0;
+  for (const auto &receipt : capture.receipts) {
+    if (!receipt.identity)
+      continue;
+    require(receipt.identity == insert.requestId && receipt.frame == applied.sampleFrame &&
+                receipt.order == applied.order, "Unexpected revision during gain mode switch");
+    ++admissions;
+  }
+  require(admissions == 1, "Expected only the initial gain admission");
+
+  const auto automated = [](uint64_t frame) {
+    return 0.125 + static_cast<double>(frame / quantum * quantum) / (16 * rate);
+  };
+  auto release = releaseAfter + quantum;
+  while (release <= releaseBy && std::abs(capture.samples[release * channels] - 0.125 * automated(release)) < 1e-14)
+    release += quantum;
+  auto restore = restoreAfter + quantum;
+  while (restore <= restoreBy && capture.samples[restore * channels] == 0.125 * manual)
+    restore += quantum;
+  require(release <= releaseBy && restore <= restoreBy, "Missing measured gain mode boundary");
+  const double preceding = automated(release - quantum);
+  for (size_t frame = 0; frame < capture.samples.size() / channels; ++frame) {
+    double expected = frame < applied.sampleFrame ? 1 : automated(frame);
+    if (frame >= release && frame < restore) {
+      const double weight = std::min(1.0, (frame - release) / 479.0);
+      expected = preceding + (manual - preceding) * weight;
+    }
+    const double rightInput = 0.25 + (frame / quantum + 1) / 65536.0;
+    if (!(std::abs(capture.samples[frame * channels] - 0.125 * expected) < 1e-14 &&
+          std::abs(capture.samples[frame * channels + 1] - rightInput * expected) < 1e-14))
+      throw std::runtime_error("Paired gain differs at frame " + std::to_string(frame) +
+                               " (release " + std::to_string(release) +
+                               ", restore " + std::to_string(restore) + ")");
+  }
+}
+
 void checkColdRuntimeAutomation() {
   CsoundEngine engine;
   require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
@@ -1384,6 +1531,7 @@ int main(int argc, char **argv) {
       checkColdStockRestoration();
       checkColdScoreAutomation(true);
       checkColdScoreAutomation(false);
+      checkColdScoreGainMode();
       checkColdRuntimeAutomation();
       checkColdStandaloneClipAutomation(false);
       checkColdStandaloneClipAutomation(true);
