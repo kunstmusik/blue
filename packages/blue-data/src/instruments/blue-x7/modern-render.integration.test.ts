@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -155,12 +155,9 @@ function maxControlBoundaryDiscontinuityRatio(
 }
 
 describe.skipIf(!hasCsound)('modern BlueX7 Csound renders', () => {
-  const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bluex7-render-'));
-  let scratchIndex = 0;
-
   function scratch(): string {
-    const dir = path.join(scratchRoot, `case-${scratchIndex++}`);
-    fs.mkdirSync(dir, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bluex7-render-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
     return dir;
   }
 
