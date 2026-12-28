@@ -272,3 +272,186 @@ fn the_engine_plan_records_the_exact_startup_publication() {
     assert_eq!(plan.source_state(), &doc.history_state());
     assert_ne!(plan.source_publication(), doc.publication());
 }
+
+fn definition(code: &str) -> EffectEdit {
+    EffectEdit::Definition {
+        name: "Trim".into(),
+        inputs: 2,
+        outputs: 2,
+        modern: true,
+        code: code.into(),
+        comments: String::new(),
+    }
+}
+
+const CORRECTED: &str = "aout1 = ain1 * 0.875\naout2 = ain2";
+
+#[test]
+fn correction_preserves_original_placement_revisions_and_leaves_the_group_for_last() {
+    for count in [1, 2, 5] {
+        let mut doc = study();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let layout = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        let (mut proof, anchor, _) = insert(&mut doc);
+        let first = doc.revision();
+        let mut paste = doc.mixer_snapshot();
+        paste.channels[0].post[1].name = "Trim".into();
+        let undo_move = movement(&mut doc, 1);
+        assert!(proof.advance(&doc));
+        let mut moved = doc.mixer_snapshot();
+        moved.channels[0].post[2].name = "Trim".into();
+        group(&mut doc, 0, count);
+        assert!(proof.advance(&doc));
+        let before = doc.history_state();
+        let original = doc.effect_snapshot(&anchor).unwrap();
+        let undo = edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: anchor.clone(),
+                edits: vec![definition(CORRECTED)],
+            },
+        );
+        let authored = doc.mixer_snapshot();
+        let xml = doc.project().unwrap().checked_save_xml().unwrap();
+        let state = doc.history_state();
+        let publication = doc.publication();
+        assert!(proof.is_correction(&doc));
+        let (corrected, movement) = proof.release_correction(&doc).unwrap();
+        assert_ne!(corrected.history_state(), movement.history_state());
+        assert_ne!(corrected.publication(), movement.publication());
+        for (mut image, revision, expected) in
+            [(corrected, first, paste), (movement, first + 1, moved)]
+        {
+            assert_eq!(image.document_id(), doc.document_id());
+            assert_eq!(image.revision(), revision);
+            assert_eq!(image.mixer_snapshot(), expected);
+            assert_eq!(
+                image.effect_snapshot(&anchor).unwrap(),
+                doc.effect_snapshot(&anchor).unwrap()
+            );
+            let candidate = image.live_mixer_routing_update(&layout).unwrap();
+            assert_eq!(candidate.revision(), revision);
+            assert_eq!(candidate.cold_placements().len(), 3);
+            let op = image.mixer_patch(MixerEdit::RemoveEntry {
+                target: anchor.clone(),
+            });
+            assert_eq!(
+                image.submit(ProjectOperation::Mixer(op)).unwrap_err(),
+                EditError::HistoryStateMismatch
+            );
+            assert_eq!(
+                image.replay(&undo_move).unwrap_err(),
+                EditError::HistoryStateMismatch
+            );
+            assert_eq!(image.mixer_snapshot(), expected);
+        }
+        let candidate = doc.live_mixer_routing_update(&layout).unwrap();
+        assert_eq!(candidate.revision(), first + 3);
+        assert_eq!(candidate.cold_placements().len(), count + 3);
+        assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), xml);
+        assert_eq!(doc.publication(), publication);
+        assert_eq!(doc.history_state(), state);
+        let redo = doc.replay(&undo).unwrap();
+        assert_eq!(doc.history_state(), before);
+        assert_eq!(doc.effect_snapshot(&anchor).unwrap(), original);
+        assert!(doc.last_placement.is_none());
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(doc.history_state(), state);
+        assert_eq!(doc.mixer_snapshot(), authored);
+        assert_eq!(doc.effect_snapshot(&anchor).unwrap().code, CORRECTED);
+        assert!(doc.last_placement.is_none());
+    }
+}
+
+fn waiting_group() -> (ProjectDocument, PendingMixerDependency, String) {
+    let mut doc = study();
+    let (mut proof, anchor, _) = insert(&mut doc);
+    movement(&mut doc, 1);
+    assert!(proof.advance(&doc));
+    group(&mut doc, 0, 2);
+    assert!(proof.advance(&doc));
+    (doc, proof, anchor)
+}
+
+fn reject_correction(proof: PendingMixerDependency, doc: &ProjectDocument) {
+    assert!(!proof.is_correction(doc));
+    assert!(proof.release_correction(doc).is_none());
+}
+
+#[test]
+fn only_a_single_committed_code_change_on_the_waiting_effect_is_a_correction() {
+    for edits in [
+        vec![definition("")],
+        vec![definition("other"), definition(CORRECTED)],
+    ] {
+        let (mut doc, proof, target) = waiting_group();
+        edit(&mut doc, MixerEdit::EditEffect { target, edits });
+        reject_correction(proof, &doc);
+    }
+
+    let (mut doc, proof, _) = waiting_group();
+    let target = doc.mixer_snapshot().channels[0].post[1].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target,
+            edits: vec![definition(CORRECTED)],
+        },
+    );
+    reject_correction(proof, &doc);
+
+    let (mut doc, proof, target) = waiting_group();
+    let before = doc.publication();
+    let original = doc.effect_snapshot(&target).unwrap();
+    let op = doc.mixer_patch(MixerEdit::EditEffect {
+        target: target.clone(),
+        edits: vec![EffectEdit::Definition {
+            name: original.name,
+            inputs: original.inputs,
+            outputs: original.outputs,
+            modern: original.modern,
+            code: original.code,
+            comments: original.comments,
+        }],
+    });
+    assert!(doc.submit(ProjectOperation::Mixer(op)).unwrap().is_none());
+    assert!(!proof.is_correction(&doc));
+    let op = doc.mixer_patch(MixerEdit::EditEffect {
+        target,
+        edits: vec![definition("bad\0text")],
+    });
+    assert_eq!(
+        doc.submit(ProjectOperation::Mixer(op)).unwrap_err(),
+        EditError::InvalidProjectText
+    );
+    assert_eq!(doc.publication(), before);
+    reject_correction(proof, &doc);
+}
+
+#[test]
+fn identical_corrections_cannot_bridge_a_fork_or_undo_and_redo() {
+    let mut doc = study();
+    let (mut proof, target, _) = insert(&mut doc);
+    movement(&mut doc, 1);
+    assert!(proof.advance(&doc));
+    let mut fork = doc.clone();
+    group(&mut doc, 0, 2);
+    group(&mut fork, 0, 2);
+    assert!(proof.advance(&doc));
+    let correction = MixerEdit::EditEffect {
+        target,
+        edits: vec![definition(CORRECTED)],
+    };
+    edit(&mut fork, correction.clone());
+    let undo = edit(&mut doc, correction);
+    assert_eq!(doc.revision(), fork.revision());
+    assert_eq!(
+        doc.project().unwrap().checked_save_xml().unwrap(),
+        fork.project().unwrap().checked_save_xml().unwrap()
+    );
+    assert!(!proof.is_correction(&fork));
+    assert!(proof.is_correction(&doc));
+    let redo = doc.replay(&undo).unwrap();
+    doc.replay(&redo.inverse).unwrap();
+    reject_correction(proof, &doc);
+}

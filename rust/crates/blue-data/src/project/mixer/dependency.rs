@@ -1,11 +1,18 @@
 //! Prove authored order only. Qualification, receipts and cancellation belong to the pass.
-use super::{Entry, MixerAction, MixerEdit, MixerEntryTransfer};
+use super::{
+    Effect, EffectEdit, Entry, MixerAction, MixerEdit, MixerEntryLocation, MixerEntryTransfer,
+};
 use crate::project::{ProjectDocument, Publication, editing::identity::NodeId};
 
 #[derive(Retained, Clone, Copy, Debug)]
 pub(in crate::project) enum PlacementIntent {
     PasteAfter(NodeId),
-    MoveBefore { mover: NodeId, successor: NodeId },
+    MoveBefore {
+        mover: NodeId,
+        origin: MixerEntryLocation,
+        successor: NodeId,
+    },
+    ChangeCode(NodeId),
     GroupBefore(NodeId),
     Remove(NodeId),
 }
@@ -29,17 +36,16 @@ impl PlacementIntent {
             } => {
                 let (mover, from) = doc.resolve_mixer_entry(target).ok()?;
                 let (_, to) = doc.resolve_mixer_channel(channel).ok()?;
-                if from.channel == to
-                    || !matches!(
-                        doc.project()?.mixer.channel(from.channel).chains[from.tap.slot()]
-                            .get(from.index)?,
-                        Entry::Effect(_)
-                    )
-                {
+                if from.channel == to {
                     return None;
                 }
+                effect(doc, from)?;
                 let successor = *doc.identities.mixer_entry_keys(to, *tap).get(*index)?;
-                Some(Self::MoveBefore { mover, successor })
+                Some(Self::MoveBefore {
+                    mover,
+                    origin: from,
+                    successor,
+                })
             }
             MixerEdit::PasteChainEntries {
                 after: Some(id),
@@ -53,11 +59,25 @@ impl PlacementIntent {
                 let (anchor, _) = doc.resolve_mixer_entry(id).ok()?;
                 Some(Self::GroupBefore(successor(doc, anchor)?))
             }
+            MixerEdit::EditEffect { target, edits } => {
+                let [EffectEdit::Definition { code, .. }] = edits.as_slice() else {
+                    return None;
+                };
+                let (key, at) = doc.resolve_mixer_entry(target).ok()?;
+                (effect(doc, at)?.code != *code).then_some(Self::ChangeCode(key))
+            }
             MixerEdit::RemoveEntry { target } => {
                 Some(Self::Remove(doc.resolve_mixer_entry(target).ok()?.0))
             }
             _ => None,
         }
+    }
+}
+
+fn effect(doc: &ProjectDocument, at: MixerEntryLocation) -> Option<&Effect> {
+    match doc.project()?.mixer.channel(at.channel).chains[at.tap.slot()].get(at.index)? {
+        Entry::Effect(effect) => Some(effect),
+        Entry::Send(_) => None,
     }
 }
 
@@ -78,8 +98,26 @@ fn observed(doc: &ProjectDocument, state: &Publication, revision: u32) -> Option
 #[derive(Debug)]
 enum Waiting {
     Move,
-    Group(NodeId, Box<ProjectDocument>),
-    Removal(Box<ProjectDocument>),
+    Group(Movement),
+    Resolution(Movement),
+}
+
+#[derive(Debug)]
+struct Movement {
+    mover: NodeId,
+    origin: MixerEntryLocation,
+    paste_revision: u32,
+    image: Box<ProjectDocument>,
+}
+
+fn projection(doc: &ProjectDocument, revision: u32) -> Box<ProjectDocument> {
+    let mut image = Box::new(doc.clone());
+    image.history_state = Default::default();
+    image.set_revision(revision);
+    image.identities.detach_allocator();
+    image.next_redo = None;
+    image.routing_projection = true;
+    image
 }
 
 /// A pass may retain one waiting move image. Drop it on refusal, pass change or
@@ -120,28 +158,26 @@ impl PendingMixerDependency {
     /// Consume the move, then the group. An invalid observation ends the sequence.
     pub fn advance(&mut self, doc: &ProjectDocument) -> bool {
         self.waiting = match (self.waiting.take(), self.next(doc)) {
-            (Some(Waiting::Move), Some(PlacementIntent::MoveBefore { mover, successor }))
-                if successor == self.anchor =>
-            {
-                let mut projection = Box::new(doc.clone());
-                let target = doc.mixer_entry_id(self.anchor);
-                let mut removal = MixerAction::Edit(MixerEdit::RemoveEntry { target });
-                if !matches!(projection.swap_mixer(&mut removal), Ok(Some(_))) {
-                    return false;
-                }
-                // No commit, revision change, inverse or allocation of new keys.
-                projection.history_state = Default::default();
-                projection.publication = Publication::default();
-                projection.identities.detach_allocator();
-                projection.next_redo = None;
-                projection.last_placement = None;
-                projection.routing_projection = true;
-                Some(Waiting::Group(mover, projection))
+            (
+                Some(Waiting::Move),
+                Some(PlacementIntent::MoveBefore {
+                    mover,
+                    origin,
+                    successor,
+                }),
+            ) if successor == self.anchor => {
+                // Keep the anchor until we know whether it was removed or corrected.
+                Some(Waiting::Group(Movement {
+                    mover,
+                    origin,
+                    paste_revision: self.revision,
+                    image: projection(doc, doc.revision),
+                }))
             }
-            (Some(Waiting::Group(mover, projection)), Some(PlacementIntent::GroupBefore(key)))
-                if mover == key =>
+            (Some(Waiting::Group(movement)), Some(PlacementIntent::GroupBefore(key)))
+                if movement.mover == key =>
             {
-                Some(Waiting::Removal(projection))
+                Some(Waiting::Resolution(movement))
             }
             _ => return false,
         };
@@ -152,12 +188,69 @@ impl PendingMixerDependency {
 
     /// The caller must qualify this move and the final document independently.
     pub fn release(self, doc: &ProjectDocument) -> Option<Box<ProjectDocument>> {
-        match (self.next(doc)?, self.waiting?) {
-            (PlacementIntent::Remove(key), Waiting::Removal(projection)) if key == self.anchor => {
-                Some(projection)
-            }
-            _ => None,
+        if !matches!(self.next(doc)?, PlacementIntent::Remove(key) if key == self.anchor) {
+            return None;
         }
+        let Waiting::Resolution(mut movement) = self.waiting? else {
+            return None;
+        };
+        let target = movement.image.mixer_entry_id(self.anchor);
+        let mut removal = MixerAction::Edit(MixerEdit::RemoveEntry { target });
+        movement.image.swap_mixer(&mut removal).ok()??;
+        Some(movement.image)
+    }
+
+    /// Only an explicit, committed code change to this waiting anchor qualifies.
+    /// This does not decide whether the corrected definition can run.
+    pub fn is_correction(&self, doc: &ProjectDocument) -> bool {
+        matches!(self.waiting, Some(Waiting::Resolution(_)))
+            && matches!(self.next(doc), Some(PlacementIntent::ChangeCode(key)) if key == self.anchor)
+    }
+
+    /// Corrected paste, then move. Only for a locally excluded anchor.
+    /// Independently qualify both images and the final authored group.
+    pub fn release_correction(
+        self,
+        doc: &ProjectDocument,
+    ) -> Option<(Box<ProjectDocument>, Box<ProjectDocument>)> {
+        if !self.is_correction(doc) {
+            return None;
+        }
+        let Waiting::Resolution(Movement {
+            mover,
+            origin,
+            paste_revision,
+            mut image,
+        }) = self.waiting?
+        else {
+            return None;
+        };
+        let target = doc.mixer_entry_id(self.anchor);
+        let corrected = effect(doc, doc.identities.mixer_entry_location(self.anchor)?)?;
+        // Undo only the captured relocation on its own frozen image. A
+        // current project index cannot identify the original destination.
+        let mut paste = projection(&image, paste_revision);
+        let mut restore = MixerAction::Move {
+            key: mover,
+            location: origin,
+        };
+        paste.swap_mixer(&mut restore).ok()??;
+        // Validate the single changed definition in each placement. A
+        // definition cannot create widget, opcode or parameter identities.
+        let mut definition = MixerAction::Edit(MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Definition {
+                name: corrected.name.clone(),
+                inputs: corrected.inputs,
+                outputs: corrected.outputs,
+                modern: corrected.modern,
+                code: corrected.code.clone(),
+                comments: corrected.comments.clone(),
+            }],
+        });
+        paste.swap_mixer(&mut definition.clone()).ok()??;
+        image.swap_mixer(&mut definition).ok()??;
+        Some((paste, image))
     }
 }
 

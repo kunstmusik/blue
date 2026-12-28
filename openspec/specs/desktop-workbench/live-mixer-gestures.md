@@ -114,6 +114,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305f2.** [Removal releases the move and then the paste](../host-execution/evidence.md#phase-305f2-release-ordered-mixer-dependencies) on source Post, with a retained Send, Subchannel and Master delay. A failed or stale acknowledgement cannot authorize the second stage. This qualifies a locally excluded insert in ordinary Score only.
 
+**305f3.** [Correct an excluded insert](../project-editing/evidence.md#phase-305f3-prove-explicit-mixer-correction) in the inactive placement images without duplicating project edits or identities. The portable model covers the exact code change on one branch. Native refusals and active definitions require separate handling.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
