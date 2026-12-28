@@ -209,6 +209,7 @@ impl Startup {
                 },
                 switches: switches(mixer),
                 gates: GatePolicy::Only,
+                manual_score: false,
                 bindings: Vec::new(),
                 subchannels: Arc::default(),
                 confirmed_levels: Vec::new(),
@@ -465,6 +466,9 @@ impl Startup {
                 warm,
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
+                manual_score: !startup.shared
+                    && automated_strips.is_empty()
+                    && automated_sends.is_empty(),
                 bindings,
                 subchannels: subchannels(doc, mixer),
                 confirmed_levels: Vec::new(),
@@ -531,6 +535,7 @@ pub(super) struct Projection {
     keys: Keys,
     switches: Vec<(bool, bool)>,
     gates: GatePolicy,
+    manual_score: bool,
     bindings: Vec<Binding>,
     subchannels: Arc<[(NodeId, String)]>,
     confirmed_levels: Vec<(NodeId, f64)>,
@@ -940,6 +945,7 @@ impl LiveMixerRoutingStartup {
             confirmed: Arc::new(Confirmed {
                 cold: profile.cold.clone(),
                 warm: profile.warm,
+                manual_score: !self.shared,
                 warm_enabled: profile.warm.is_some(),
                 delay: profile.saved_delay().then_some(warm::SavedDelay::Original),
                 graph: self.graph.clone(),
@@ -956,6 +962,7 @@ impl LiveMixerRoutingStartup {
 /// produce identical gates. Neither a preview nor a proposal changes this.
 #[derive(Clone, Debug)]
 struct Confirmed {
+    manual_score: bool,
     warm_enabled: bool,
     delay: Option<warm::SavedDelay>,
     cold: Option<cold::Image>,
@@ -1384,6 +1391,7 @@ impl LiveMixerRoutingCandidate {
             .map(|b| (b.parameter_id.clone(), b.site.clone()))
             .collect();
         let confirmed = Arc::new(Confirmed {
+            manual_score: projection.manual_score,
             warm_enabled: projection.warm.is_some()
                 && !self.retain_effect
                 && matches!(self.effect.processors.as_slice(), [processor] if processor.enabled),

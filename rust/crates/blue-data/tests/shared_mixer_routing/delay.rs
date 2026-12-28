@@ -260,6 +260,7 @@ fn changed_delay_owner_code_site_and_other_topology_require_replay() {
             .unwrap()
             .0
             .into(),
+        "aout1 delay ain1, .005\naout2 delay ain2, .005".into(),
         CODE.replace("0.013", "0.0001"),
         CODE.replace("0.019", "1.001"),
         CODE.replace("-0.25", "-1.01"),

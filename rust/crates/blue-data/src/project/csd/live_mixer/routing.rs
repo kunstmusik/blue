@@ -1404,7 +1404,7 @@ impl ProjectDocument {
         // arbitrary new processors is separate from emitting those positions.
         let ordered = cold || shared && super::shared_delay_layout(mixer);
         let (initial, image, qualified) = if ordered {
-            let (image, entries) = dynamic::cold::startup(self, project, delay_layout)?;
+            let (image, entries) = dynamic::cold::startup(self, project, delay_layout, shared)?;
             if shared && cold && !entries.is_empty() {
                 return Err(error(
                     "The shared insertion profile requires an empty startup rack.",

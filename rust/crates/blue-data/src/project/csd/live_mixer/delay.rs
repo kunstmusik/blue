@@ -257,11 +257,19 @@ impl LiveMixerDelay {
     /// The two-channel insert from the shared routing comparison. Only
     /// explicit numeric gain and time literals at the original UDO qualify.
     pub(super) fn qualify_shared(project: &BlueData, fx: &Effect) -> Option<Self> {
+        Self::independent(project, fx, false)
+    }
+
+    pub(super) fn independent(
+        project: &BlueData,
+        fx: &Effect,
+        implicit_unity: bool,
+    ) -> Option<Self> {
         let (sample_rate, block_size) = Self::stereo(project, fx)?;
         let mut lines = fx.code.lines().map(str::trim).filter(|s| !s.is_empty());
         let taps = [
-            Tap::independent(lines.next()?, "aout1", "ain1")?,
-            Tap::independent(lines.next()?, "aout2", "ain2")?,
+            Tap::independent(lines.next()?, "aout1", "ain1", implicit_unity)?,
+            Tap::independent(lines.next()?, "aout2", "ain2", implicit_unity)?,
         ];
         if lines.next().is_some() || !valid_times(&taps, sample_rate, block_size) {
             return None;
@@ -328,9 +336,13 @@ fn decimal(s: &str) -> Option<f64> {
 }
 
 impl Tap {
-    fn independent(line: &str, output: &str, input: &str) -> Option<Self> {
+    fn independent(line: &str, output: &str, input: &str, implicit_unity: bool) -> Option<Self> {
         let (signal, seconds) = line.split_once(',')?;
-        let (source, literal) = signal.split_once('*')?;
+        let (source, literal) = match signal.split_once('*') {
+            Some(product) => product,
+            None if implicit_unity => (signal, "1"),
+            None => return None,
+        };
         if !source.split_ascii_whitespace().eq([output, "delay", input]) {
             return None;
         }

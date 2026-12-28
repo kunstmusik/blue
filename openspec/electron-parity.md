@@ -278,6 +278,8 @@ The shared delay and Score use the same placement rules where qualified. The sav
 
 [Score Subchannel routing](specs/host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership) covers six typed cases with captured stereo output before and after reopening. Cases include disabled Sends, a parallel unaffected destination and two Subchannels with main outputs to Master. Processor retirement, automated ownership and UI gestures have separate checks.
 
+[Ordered Subchannel removal in the portable model](specs/csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) matches the arrangement of Electron's saved gain and new stereo delay. Two Post Sends keep their control identity and become Master inputs. Restoring the original sites, running new instances and hearing them are distinct checks.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

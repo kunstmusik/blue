@@ -639,6 +639,11 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    // Keep both directions fenced until the native host can
+                    // verify and settle the ordered owners together with the strip.
+                    if proposed.retired_ordered_strip() != owners.retired_ordered_strip() {
+                        return Err(DeliveryError::Unsupported);
+                    }
                     // Gates reuse the confirmed graph. Its requirement list
                     // can predate later assignments or releases. Only a full
                     // proposal attests the current set of automated sites.

@@ -2,10 +2,20 @@
 //! already preserves surviving keys and reserves their physical addresses.
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct RetiredStrip {
-    placement: warm::Placement,
+    profile: Profile,
     strip: LiveMixerRouteStrip,
+}
+
+#[derive(Clone, Debug)]
+enum Profile {
+    Warm(warm::Placement),
+    Ordered {
+        key: NodeId,
+        full: Arc<Confirmed>,
+        sites: Arc<HashMap<String, Site>>,
+    },
 }
 
 fn refusal() -> CompileError {
@@ -44,6 +54,13 @@ impl LiveMixerRoutingCandidate {
 }
 
 impl LiveMixerRoutingOwners {
+    /// A settled ordered retirement has a physical owner even when the last
+    /// insert left with the strip. Neither a warm nor a bare removal sets it.
+    pub fn retired_ordered_strip(&self) -> Option<LiveMixerRouteStrip> {
+        let retired = self.retired.as_ref()?;
+        matches!(retired.profile, Profile::Ordered { .. }).then_some(retired.strip)
+    }
+
     pub(super) fn check_removal(
         &self,
         strips: &Bank,
@@ -67,11 +84,25 @@ impl LiveMixerRoutingOwners {
         };
         let mut removed = larger.iter().filter(|(key, _)| !smaller.contains_key(*key));
         let Some((&key, owner)) = removed.next() else {
-            return Ok(self.retired);
+            // A removed processor cannot be smuggled back on a surviving
+            // strip by undoing and moving it before the next delivery.
+            if let Some(RetiredStrip {
+                profile: Profile::Ordered { key, full, .. },
+                ..
+            }) = &self.retired
+                && !full
+                    .cold
+                    .as_ref()
+                    .zip(next.cold.as_ref())
+                    .is_some_and(|(image, reduced)| image.excludes_retired(*key, reduced))
+            {
+                return Err(refusal());
+            }
+            return Ok(self.retired.clone());
         };
         if removed.next().is_some()
             || smaller.len() + 1 != larger.len()
-            || full.cold != reduced.cold
+            || !restoring && self.retired_ordered_strip().is_some()
             || reduced
                 .warm
                 .is_some_and(|placement| !smaller.contains_key(&placement.strip))
@@ -116,7 +147,8 @@ impl LiveMixerRoutingOwners {
             }
         }
 
-        if full.warm == reduced.warm && !restoring {
+        let ordered = full.cold != reduced.cold;
+        if !ordered && full.warm == reduced.warm && !restoring {
             // Unaffected processors retain their sites. Compiled faders
             // have independent writers for ordinary routing revisions.
             return self
@@ -131,7 +163,7 @@ impl LiveMixerRoutingOwners {
         // including no simultaneous changes to independently written faders.
         // Reconcile the older side only. The native graph keeps the startup
         // values for these slots and cannot publish an independent fader.
-        let mut prior = self.retired;
+        let mut prior = self.retired.clone();
         let mut reduced_graph = std::borrow::Cow::Borrowed(&reduced.graph);
         for &(id, value) in levels {
             let Some(slot) = self.startup.0.get(&id).map(|owner| owner.slot) else {
@@ -153,20 +185,91 @@ impl LiveMixerRoutingOwners {
                     .level_db = value;
             }
         }
-        let placement = full.warm.ok_or_else(refusal)?;
-        if placement.strip != key
-            || !self.startup.0.contains_key(&key)
-            || larger.len() != self.startup.0.len()
-            || !full.warm_enabled
+        if !self.startup.0.contains_key(&key)
             || reduced.warm.is_some()
-            || full_sites != self.startup_sites.as_ref()
             || expected != *reduced_graph
         {
             return Err(refusal());
         }
+        let profile = if ordered {
+            let reduced_sites = if restoring {
+                self.sites.as_ref()
+            } else {
+                sites
+            };
+            // Each Send keeps its token, authored position and control
+            // identity. Outgoing Sends would require independent restoration.
+            let master_key = smaller
+                .iter()
+                .find(|(_, owner)| owner.slot == master)
+                .map(|(&id, _)| id)
+                .ok_or_else(refusal)?;
+            // Added Subchannels also contribute level controls to the site map.
+            let send_count = full_sites
+                .values()
+                .filter(|site| site.send.is_some())
+                .count();
+            if !full.manual_score
+                || !reduced.manual_score
+                || !outgoing.is_empty()
+                || !full
+                    .cold
+                    .as_ref()
+                    .zip(reduced.cold.as_ref())
+                    .is_some_and(|(image, rest)| image.removes_only(key, rest))
+                || send_count != full.graph.sends.len()
+                || full_sites.len() != reduced_sites.len()
+                || full_sites.iter().any(|(parameter, site)| {
+                    let mut corrected = site.clone();
+                    if corrected.destination == key {
+                        corrected.destination = master_key;
+                    }
+                    reduced_sites.get(parameter) != Some(&corrected)
+                })
+            {
+                return Err(refusal());
+            }
+            Profile::Ordered {
+                key,
+                full: self.confirmed.clone(),
+                sites: self.sites.clone(),
+            }
+        } else {
+            let placement = full.warm.ok_or_else(refusal)?;
+            if placement.strip != key
+                || larger.len() != self.startup.0.len()
+                || !full.warm_enabled
+                || full_sites != self.startup_sites.as_ref()
+            {
+                return Err(refusal());
+            }
+            Profile::Warm(placement)
+        };
+
         if let Some(old) = prior {
+            let matches = match old.profile {
+                Profile::Warm(placement) => full.warm == Some(placement),
+                Profile::Ordered {
+                    key: saved,
+                    full: original,
+                    sites,
+                } => {
+                    // Redirection to Master erases which inputs originally
+                    // reached this strip. Require that exact full image too.
+                    saved == key
+                        && original.cold == full.cold
+                        && sites.as_ref() == full_sites
+                        && original.graph.sends == full.graph.sends
+                        && original
+                            .graph
+                            .strips
+                            .iter()
+                            .map(|s| (s.slot, s.output))
+                            .eq(full.graph.strips.iter().map(|s| (s.slot, s.output)))
+                }
+            };
             if !restoring
-                || old.placement != placement
+                || !matches
                 || strip.incarnation <= old.strip.incarnation
                 || strip
                     != (LiveMixerRouteStrip {
@@ -178,7 +281,7 @@ impl LiveMixerRoutingOwners {
             }
             Ok(None)
         } else {
-            Ok(Some(RetiredStrip { placement, strip }))
+            Ok(Some(RetiredStrip { profile, strip }))
         }
     }
 }

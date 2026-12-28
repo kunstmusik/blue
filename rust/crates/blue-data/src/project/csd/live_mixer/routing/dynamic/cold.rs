@@ -22,6 +22,30 @@ pub(in super::super) struct Image(Vec<Insert>);
 type Site = (String, usize, usize);
 
 impl Image {
+    /// The entire ordered subsequence must survive, including bypassed
+    /// entries that never held a token. Private UDOs use a separate owner.
+    pub(super) fn removes_only(&self, strip: NodeId, reduced: &Self) -> bool {
+        self.private_owner().is_none()
+            && self.0.len() > reduced.0.len()
+            && self
+                .0
+                .iter()
+                .filter(|entry| entry.strip != strip)
+                .eq(&reduced.0)
+    }
+
+    pub(super) fn excludes_retired(&self, strip: NodeId, next: &Self) -> bool {
+        self.0
+            .iter()
+            .filter(|entry| entry.strip == strip)
+            .all(|old| {
+                !next
+                    .0
+                    .iter()
+                    .any(|new| new.processor.key == old.processor.key)
+            })
+    }
+
     // lanes() proves that the private UDO is the sole effect. Sends may
     // share its chain, so the count preceding it is part of the site.
     fn private_owner(&self) -> Option<&private_gain::Owner> {
@@ -136,7 +160,11 @@ pub(super) fn project<'a>(
         project,
         strips.delay_layout,
         strips.private_gain_ports_clear,
-        strips.shared_sources.is_none(),
+        if strips.shared_sources.is_some() {
+            DirectTaps::Unavailable
+        } else {
+            DirectTaps::Score
+        },
     )
 }
 
@@ -146,8 +174,26 @@ pub(in super::super) fn startup<'a>(
     doc: &ProjectDocument,
     project: &'a BlueData,
     layout: Option<(u32, u32)>,
+    shared: bool,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
-    walk(doc, project, layout, false, true)
+    walk(
+        doc,
+        project,
+        layout,
+        false,
+        if shared {
+            DirectTaps::SharedStartup
+        } else {
+            DirectTaps::Score
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum DirectTaps {
+    Unavailable,
+    SharedStartup,
+    Score,
 }
 
 fn walk<'a>(
@@ -155,7 +201,7 @@ fn walk<'a>(
     project: &'a BlueData,
     layout: Option<(u32, u32)>,
     private_ports_clear: bool,
-    score: bool,
+    direct_taps: DirectTaps,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
@@ -185,12 +231,10 @@ fn walk<'a>(
                 if image.0.iter().any(|insert| insert.processor.key == key) {
                     return Err(refusal());
                 }
-                let stateful = LiveMixerDelay::qualify(project, fx).or_else(|| {
-                    if score {
-                        LiveMixerDelay::qualify_shared(project, fx)
-                    } else {
-                        None
-                    }
+                let stateful = LiveMixerDelay::qualify(project, fx).or_else(|| match direct_taps {
+                    DirectTaps::Unavailable => None,
+                    DirectTaps::SharedStartup => LiveMixerDelay::qualify_shared(project, fx),
+                    DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
                 });
                 let mut private = None;
                 let lanes = if fx.opcodes.len() != 0 {

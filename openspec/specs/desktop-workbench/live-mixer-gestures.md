@@ -96,6 +96,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Score removal with multiple Sends](../host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership) compares both channels around each adoption on live and saved strips. An independent Post path stays connected, disabled incoming and outgoing paths can be enabled after Undo, and the former runtime controls remain invalid. Cascaded main outputs retain their existing profile.
 
+[Ordered processor reduction](../csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) verifies the surviving subsequence, identity, tap, bypass and strict restoration of a saved Subchannel’s inserts on Score. Mixed owner deletion remains guarded until the ordered host handles both directions.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

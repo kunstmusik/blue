@@ -47,7 +47,8 @@ impl LiveMixerRoutingOwners {
     /// Compare stable strip identity, tap and preceding Sends even before
     /// assigning physical slots to a newly proposed graph.
     pub fn matches_warm_placement(&self, candidate: &LiveMixerRoutingCandidate) -> bool {
-        (self.confirmed.warm.is_some() || self.retired.is_some())
+        (self.confirmed.warm.is_some()
+            || self.retired.is_some() && self.retired_ordered_strip().is_none())
             && candidate.matches_binding(&self.binding)
             && candidate
                 .dynamic
